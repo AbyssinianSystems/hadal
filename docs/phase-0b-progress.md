@@ -7,7 +7,9 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 - `cargo run -p abyss-hadal-shell --bin hadal`: GUI.
 - `cargo run -p abyss-hadal-shell --bin hadal -- run examples/stub/edit.hcl`: headless. Runs a command file with no window and prints one line per command plus each document's state.
 - `cargo run -p abyss-hadal-shell --bin hadal -- commands`: lists every command with its id, version, kind, shortcut and parameters.
-- GUI flags: `--open FILE`, `--run FILE` (the same command file, run inside the GUI), `--palette QUERY`, `--menu NAME`, `--shot PNG` (in-app screenshot, then exit).
+- GUI flags: `--open FILE`, `--run FILE` (the same command file, run inside the GUI), `--palette QUERY`, `--menu NAME`, `--shot PNG` (in-app screenshot, then exit), `--bench` (100 MP pan and zoom path, prints timings, then exits; use a release build).
+- Pixels: `doc.new_test` (palette or command file; `pattern = "chart"` or `"large"`) or open a PNG. Drag with the left button to pan, wheel to zoom.
+- Colour gate: `cargo test -p gpu-canvas --test colour -- --nocapture`. Set `HADAL_REQUIRE_GPU=1` to fail instead of skip when no GPU adapter exists.
 - Environment variables:
   - `HADAL_CONFIG_DIR`: where `layout.toml` lives. The default is the OS config folder plus `Hadal`.
   - `HADAL_TOKENS`: loads a token file from disk instead of the built-in dark set.
@@ -19,6 +21,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | `design-tokens` | standalone | Typed token structs loaded from TOML. Missing, unknown or malformed tokens are load errors. Has sRGB and linear helpers. |
 | `command-registry` | standalone | `CommandSpec` (id, version, kind, typed params, shortcut, menu), `Registry` (validation, defaults, dispatch), `History` (undo and redo through commands), palette filter, `Shortcut` (`Mod` = Ctrl or Cmd) |
 | `dock-layout` | standalone | Split tree of tabbed panel groups, with move and select operations, saved as TOML |
+| `gpu-canvas` | standalone | Tiled image pyramid with mips averaged in linear light, view maths, tile cache with per-frame upload budget, test patterns, benchmark path. Feature `wgpu` adds the renderer. It is on in the crate's own defaults, but the workspace entry turns defaults off, so the core gets no GPU dependency and headless mode stays GPU-free; the shell turns `wgpu` on. |
 | `abyss-hadal-core` | suite | Workspace state, the shell's command set, HCL command files and recipes, `Shell::run` (the single entry point). No UI toolkit dependency. |
 | `abyss-hadal-shell` | suite, binary `hadal` | iced GUI and headless front end. The GUI turns every action into an `Invocation` for `Shell::run`. |
 
@@ -35,7 +38,7 @@ Standalone crates import no suite code, and none depends on iced.
 | Headless mode: same binary, commands from a file or local IPC | File: built. Local IPC: not started; it comes with the port harness. |
 | Workflow orchestrator v0 | Not started |
 | Engine port harness, stub adapter, conformance runner | Not started. Waits on the owner decisions in `design-engine-ports.md` section 8. |
-| GPU viewport: 100 MP at 60 fps, plus the linear-light colour pipeline | Not started. Next slice. |
+| GPU viewport: 100 MP at 60 fps, plus the linear-light colour pipeline | Built. 100 MP pan and zoom holds vsync at the median and p99 on this machine, with occasional long stalls of unknown cause (numbers below). The colour gate (filtering and blending) passes on a non-sRGB and an sRGB target, on an RTX 5060 Ti and on llvmpipe (WSL2). Pan, wheel zoom and the view menu are commands (`view.pan`, `view.zoom_at`, `view.set`, zoom in and out, fit, actual size). Owner hands-on check pending. |
 | CI on three OSes | Not started. The repo has no remote yet. |
 
 ## Formats (proposal, owner to confirm)
@@ -64,7 +67,8 @@ command "stub.set_tint" {
 
 ## Verified on Windows (2026-12-18)
 
-- `cargo test --workspace`: 25 tests pass. They cover:
+- After the viewport slice: `cargo test --workspace` passes 36 tests (adds gpu-canvas 7 unit tests plus the GPU colour gate, and core view and PNG tests). The same run passes on WSL2, where the colour gate runs on llvmpipe. In-app screenshots: the chart at Fit (pixel-checked), the palette and the View menu over the canvas, and the 100 MP image at 300% after `view.set`, `view.zoom_at` and `view.pan` from a command file. `hadal run examples/stub/edit.hcl` still works.
+- First slice: `cargo test --workspace`: 25 tests pass. They cover:
   - tokens 5, registry 6, dock layout 3, core 10, GUI dock bridge 1;
   - validation errors, undo and redo, recipe round trip, refusing non-edit commands in recipes, relative paths, stopping at the first failure, layout save and load, a bad layout file falling back to the default.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean. `cargo fmt --check`: clean.
@@ -86,6 +90,35 @@ Not verified by the agent (owner hands-on):
 
 WSL2 (Ubuntu, Rust 1.100.1): `cargo test --workspace` passes (25 tests), and `hadal run examples/stub/edit.hcl` completes with `DISPLAY` and `WAYLAND_DISPLAY` unset, so headless mode needs no window system. No macOS run, no bare-metal Linux run, no GUI run on Linux.
 
+## GPU viewport (2026-12-18)
+
+How colour works (`crates/gpu-canvas/src/render.rs`):
+1. Mips are built on the CPU in linear light, weighted by alpha, then encoded back to sRGB bytes.
+2. At upload, tiles are premultiplied in linear light and re-encoded. They sit in an `Rgba8UnormSrgb` atlas, so the GPU decodes before its bilinear filter and filters premultiplied values: a transparent neighbour does not darken an edge.
+3. Tiles composite (premultiplied blending) over the surround colour in an `Rgba16Float` canvas-sized target, in linear light. `prepare` renders this pass and submits it itself.
+4. `draw` copies that target 1:1 into iced's pass. It encodes to sRGB in the shader when the surface is not sRGB (iced's default), and leaves the encode to the hardware when it is.
+5. Each atlas slot holds the tile plus a one-pixel border from its neighbours, so filtering across tile seams matches filtering inside one texture.
+
+Colour gate (`crates/gpu-canvas/tests/colour.rs`) checks, on both target kinds:
+- A 1 px black and white checker at 50% reads 188, not 128. This only checks the CPU mip, because 50% uses mip level 1 exactly.
+- A black and white edge sampled halfway between texels reads 188. This checks the GPU filter.
+- Blending: white at alpha 128 over the surround reads 190 (a gamma blend gives about 150), and an opaque to transparent edge sampled halfway reads 190. The first version of the renderer (straight alpha) read 140 there, a dark fringe; premultiplying at upload fixed it.
+- Every pixel at 1x (sub-pixel offset), 2.5x and 3x (across tile seams) is within 2 levels of a CPU reference computed in linear light, including the translucent regions. The worst seen is 2 on the RTX: near the top edge at image (255.8, 2.2), beside the x = 256 tile seam, and at the top-left corner. llvmpipe stays within 1. Within tolerance, but the seam case is worth a second look if banding ever shows there.
+- The surround is exactly #2C2C2C, and the flat patches are within 1 level.
+- Negative control, run by hand: switching the renderer to gamma filtering fails the edge check (reads 128).
+- Through the real iced surface: an in-app screenshot of the chart at Fit, decoded and checked with a script, has every flat patch exact, the surround exact #2C2C2C and alpha-128 white at 190.
+
+Benchmark (`hadal --bench`, release, Windows, RTX 5060 Ti, 20 logical CPUs, vsync on, canvas about 1180x908 logical px, 900 frames on the Phase 0a path). Frame interval is measured on iced's `frames()` event. Ten runs:
+
+- p50 16.68 to 16.76 ms and p99 19.0 to 22.1 ms in every run.
+- Phase 0a iced slice, same path: p99 19.9 to 20.0, max 30.5 to 32.6. The extra linear pass costs nothing visible at the median.
+- Long stalls: max per run was 22, 26, 27, 29, 29, 72, 77, 250, 405, 417 and 1,464 ms (frame 3 in two runs, else mid-path at frames 140, 391, 392 and 531). The ones checked had no tile uploads nearby, and the mip build had finished (about 100 ms). Cause unknown. These runs opened windows while the owner was typing elsewhere, so focus changes may explain some; a run on a quiet machine is needed before calling the 60 fps item passed.
+- `view.set` through `Shell::run`, once per frame: p50 0.01 ms, max 0.10 ms.
+- Tile uploads: 459 tiles over 64 frames, at most 32 a frame (the budget), at most 56 tiles waiting on a coarser fallback. The CPU cost of building gutters, premultiplying and calling `write_texture` is p50 0.5 to 1.2 ms and max 3.5 to 12.9 ms per uploading frame. These are cold first uploads, measured on the CPU side only, not GPU transfer time and not dirty re-uploads after an edit. There is no invalidate path yet, and with gutters an edit at a tile edge also dirties the neighbouring tiles. The Phase 0a dirty-tile item stays open.
+- The 100 MP level 0 builds in about 45 ms here; mips build on a background thread in about 100 ms.
+
+Not measured: vsync-off headroom, scale factors other than 1, macOS, Linux GUI.
+
 ## Deviations and second looks
 
 - Tokens added beyond `design-system.md`:
@@ -100,4 +133,15 @@ WSL2 (Ubuntu, Rust 1.100.1): `cargo test --workspace` passes (25 tests), and `ha
 - Pane drag and resize send `layout.set` with the whole layout as TOML on every resize event. It is cheap at this size; revisit if layouts grow.
 - On this Windows machine `reuse lint` 6.3 scans git-ignored folders below the root (`spikes/target`, `spikes/toolkit/slice-gpui/target`), though `git` lists them as ignored. The root `target/` is skipped. That is why it counts about 11,600 files. Not root-caused. The example writes its output to the root `out/`, which lint skips. A clean CI checkout has none of these folders.
 - The palette stays open across a command that asks for parameters: it closes, then reopens with the form.
+- Viewport:
+  - PNG decoding lives in `abyss-hadal-core/src/image_io.rs` and is marked temporary. It ignores colour chunks (ICC, gAMA, cHRM) and assumes sRGB. It decodes on the command thread, so a large PNG freezes the UI while it loads.
+  - `doc.new_test pattern = "large"` builds level 0 on the command thread too (about 45 ms here, slower on fewer cores).
+  - `Workspace::viewport` (canvas size) is set by the GUI directly, not through a command: it follows the window and is not a user action. Headless runs use 1280x800, so `view.zoom_in` from Fit and `view.zoom_at` anchors give the same result in a file as in a window of that size.
+  - View commands are kind View, so they stay out of history and recipes. A drag sends one `view.pan` per mouse move.
+  - Tile uploads run on the render thread inside `prepare`, up to 32 tiles a frame. The worst seen is 10.9 ms of CPU, within a 16.7 ms frame but not by much on a slower machine. A lower budget or a worker that builds gutters ahead would fix it.
+  - Long frame stalls, see the benchmark notes: cause unknown.
+  - `--shot` and `--bench` open a window that takes focus (iced 0.14 has no "open without focus" setting). Capture runs ignore the keyboard, so stray typing cannot change a capture, but the keystrokes are lost to the window.
+  - The image is drawn with bilinear filtering only. Above 100% the pixels blur rather than staying square; photo apps usually switch to nearest-neighbour when zoomed in. Owner call.
+  - Fit scales the image to fill the canvas with a 5% margin, so small images are enlarged past 100% (the chart shows at 109%). Many editors cap Fit at 100%. Owner call.
+  - The canvas has no checkerboard behind transparent pixels yet; transparent areas show the surround.
 - Suite crates use the `abyss-hadal-` prefix, which the owner chose. The standalone crates (`design-tokens`, `command-registry`, `dock-layout`) have neutral names, because they are meant to be publishable. Confirm.

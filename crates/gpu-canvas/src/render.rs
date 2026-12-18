@@ -1,0 +1,374 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The wgpu renderer (wgpu 27, the version iced 0.14 uses).
+//!
+//! Two passes:
+//! 1. `prepare` draws the tiles into an offscreen linear-light float texture the size of the
+//!    canvas, over the surround colour, and submits that work itself. Tiles are premultiplied
+//!    in linear light at upload, and the atlas is `Rgba8UnormSrgb`, so sampling decodes to
+//!    linear before the bilinear filter. Blending (premultiplied) happens in the float target,
+//!    also in linear.
+//! 2. `draw` copies that texture 1:1 into the caller's render pass. If the target format is not
+//!    sRGB (iced's default surface), the shader encodes to sRGB; if it is, the hardware does.
+//!
+//! Each atlas slot holds a tile plus a one-pixel border from its neighbours, so filtering across
+//! tile seams matches filtering inside one texture.
+
+use crate::cache::{FramePlan, TileCache};
+use crate::pyramid::{Pyramid, TILE};
+use crate::view::View;
+use bytemuck::{Pod, Zeroable};
+
+const SLOT: u32 = TILE + 2;
+const INTERMEDIATE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+const TILE_SHADER: &str = r#"
+struct U { screen: vec2<f32>, _pad: vec2<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs(@builtin(vertex_index) vi: u32, @location(0) rect: vec4<f32>, @location(1) uv: vec4<f32>) -> VOut {
+  var corners = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0));
+  let c = corners[vi];
+  let p = mix(rect.xy, rect.zw, c);
+  var o: VOut;
+  o.pos = vec4(p.x / u.screen.x * 2.0 - 1.0, 1.0 - p.y / u.screen.y * 2.0, 0.0, 1.0);
+  o.uv = mix(uv.xy, uv.zw, c);
+  return o;
+}
+// The atlas is sRGB: this sample is already linear, premultiplied, and was filtered in linear light.
+@fragment fn fs(i: VOut) -> @location(0) vec4<f32> { return textureSample(atlas, samp, i.uv); }
+"#;
+
+const BLIT_SHADER: &str = r#"
+struct U { origin: vec2<f32>, encode: f32, _pad: f32 };
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+  let p = vec2(f32((vi << 1u) & 2u), f32(vi & 2u));
+  return vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+fn encode(c: vec3<f32>) -> vec3<f32> {
+  let lo = c * 12.92;
+  let hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+  return select(hi, lo, c <= vec3(0.0031308));
+}
+@fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let size = vec2<i32>(textureDimensions(src));
+  let p = clamp(vec2<i32>(floor(pos.xy - u.origin)), vec2(0), size - 1);
+  var c = textureLoad(src, p, 0);
+  c = clamp(c, vec4(0.0), vec4(1.0));
+  if (u.encode > 0.5) { return vec4(encode(c.rgb), 1.0); }
+  return vec4(c.rgb, 1.0);
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Instance {
+    rect: [f32; 4],
+    uv: [f32; 4],
+}
+
+/// Per-frame numbers for benchmarks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameInfo {
+    pub quads: usize,
+    pub uploads: usize,
+    pub deferred: usize,
+    /// CPU time to build gutters and call `write_texture` for this frame's uploads. Not GPU time.
+    pub upload_cpu_ms: f64,
+}
+
+pub struct CanvasRenderer {
+    atlas: wgpu::Texture,
+    per_row: u32,
+    atlas_px: u32,
+    pub cache: TileCache,
+    tile_pipeline: wgpu::RenderPipeline,
+    tile_bind: wgpu::BindGroup,
+    tile_uniform: wgpu::Buffer,
+    instances: wgpu::Buffer,
+    capacity: usize,
+    blit_pipeline: wgpu::RenderPipeline,
+    blit_layout: wgpu::BindGroupLayout,
+    blit_uniform: wgpu::Buffer,
+    /// Linear-light canvas and its bind group, rebuilt when the canvas size changes.
+    target: Option<(wgpu::Texture, wgpu::BindGroup)>,
+    /// Identity of the image the cache holds tiles for.
+    image: Option<u64>,
+    /// 1.0 when `draw` must encode to sRGB in the shader (non-sRGB target).
+    encode: f32,
+    pub last: FrameInfo,
+}
+
+impl CanvasRenderer {
+    /// `target_format` is the format `draw` will write to.
+    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> CanvasRenderer {
+        let max = device.limits().max_texture_dimension_2d.min(8192);
+        let per_row = max / SLOT;
+        let atlas_px = per_row * SLOT;
+        let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("canvas tile atlas"),
+            size: wgpu::Extent3d { width: atlas_px, height: atlas_px, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("canvas sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let uniform = |label| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let tile_uniform = uniform("canvas tile uniform");
+        let blit_uniform = uniform("canvas blit uniform");
+
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+        let uniform_ty =
+            wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+        let tex_ty = |filterable| wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let tile_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("canvas tile layout"),
+            entries: &[
+                entry(0, wgpu::ShaderStages::VERTEX, uniform_ty),
+                entry(1, wgpu::ShaderStages::FRAGMENT, tex_ty(true)),
+                entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            ],
+        });
+        let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("canvas blit layout"),
+            entries: &[entry(0, wgpu::ShaderStages::FRAGMENT, uniform_ty), entry(1, wgpu::ShaderStages::FRAGMENT, tex_ty(false))],
+        });
+        let atlas_view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
+        let tile_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("canvas tile bind"),
+            layout: &tile_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: tile_uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+
+        let pipeline = |label, src: &str, layout: &wgpu::BindGroupLayout, buffers: &[wgpu::VertexBufferLayout], format, blend| {
+            let module = device
+                .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[layout],
+                push_constant_ranges: &[],
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let attrs = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
+        ];
+        let tile_pipeline = pipeline(
+            "canvas tiles",
+            TILE_SHADER,
+            &tile_layout,
+            &[wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs }],
+            INTERMEDIATE,
+            // Premultiplied (see `upload`), blended in the linear float target.
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
+        let blit_pipeline = pipeline("canvas blit", BLIT_SHADER, &blit_layout, &[], target_format, None);
+
+        let capacity = 1024;
+        let instances = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("canvas instances"),
+            size: (capacity * size_of::<Instance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // A sRGB target encodes in hardware; anything else needs the shader to encode.
+        let encode = if target_format.is_srgb() { 0.0 } else { 1.0 };
+        CanvasRenderer {
+            atlas,
+            per_row,
+            atlas_px,
+            cache: TileCache::new(per_row * per_row, 32),
+            tile_pipeline,
+            tile_bind,
+            tile_uniform,
+            instances,
+            capacity,
+            blit_pipeline,
+            blit_layout,
+            blit_uniform,
+            target: None,
+            image: None,
+            encode,
+            last: FrameInfo::default(),
+        }
+    }
+
+    /// Uploads tiles for `view` and renders the canvas into the linear intermediate. Submits its
+    /// own command buffer, so it runs before the caller's pass that later calls `draw`.
+    ///
+    /// - `image_id` identifies the pyramid; a new id drops every cached tile.
+    /// - `view` is in physical pixels; its size is the canvas size.
+    /// - `surround` is the colour outside the image, as linear RGBA.
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pyr: &Pyramid, image_id: u64, view: &View, surround: [f64; 4]) {
+        let w = (view.size[0].round() as u32).max(1);
+        let h = (view.size[1].round() as u32).max(1);
+        if self.image != Some(image_id) {
+            self.cache.clear();
+            self.image = Some(image_id);
+        }
+        self.ensure_target(device, w, h);
+        let plan = self.cache.plan(pyr, view);
+        self.upload(queue, pyr, &plan);
+
+        let instances: Vec<Instance> = plan
+            .quads
+            .iter()
+            .map(|q| {
+                // Slot origin in atlas texels, past the one-pixel gutter.
+                let ox = (q.slot % self.per_row * SLOT + 1) as f32;
+                let oy = (q.slot / self.per_row * SLOT + 1) as f32;
+                let a = self.atlas_px as f32;
+                Instance { rect: q.rect, uv: [(ox + q.uv[0]) / a, (oy + q.uv[1]) / a, (ox + q.uv[2]) / a, (oy + q.uv[3]) / a] }
+            })
+            .collect();
+        if instances.len() > self.capacity {
+            self.capacity = instances.len().next_power_of_two();
+            self.instances = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("canvas instances"),
+                size: (self.capacity * size_of::<Instance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if !instances.is_empty() {
+            queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
+        }
+        queue.write_buffer(&self.tile_uniform, 0, bytemuck::cast_slice(&[w as f32, h as f32, 0.0, 0.0]));
+
+        let (target, _) = self.target.as_ref().expect("target built above");
+        let view_tex = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas linear pass") });
+        {
+            let [r, g, b, a] = surround;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("canvas linear pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view_tex,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            if !instances.is_empty() {
+                pass.set_pipeline(&self.tile_pipeline);
+                pass.set_bind_group(0, &self.tile_bind, &[]);
+                pass.set_vertex_buffer(0, self.instances.slice(..));
+                pass.draw(0..6, 0..instances.len() as u32);
+            }
+        }
+        queue.submit([encoder.finish()]);
+        self.last.quads = instances.len();
+        self.last.deferred = plan.deferred;
+    }
+
+    /// Where `draw` places the canvas inside the caller's target, in physical pixels.
+    pub fn set_origin(&self, queue: &wgpu::Queue, origin: [f32; 2]) {
+        queue.write_buffer(&self.blit_uniform, 0, bytemuck::cast_slice(&[origin[0], origin[1], self.encode, 0.0]));
+    }
+
+    /// Copies the canvas into the caller's pass, 1:1, encoding to the target format. The pass's
+    /// viewport and scissor should cover the canvas; `set_origin` gives its top-left corner.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some((_, bind)) = &self.target else { return };
+        pass.set_pipeline(&self.blit_pipeline);
+        pass.set_bind_group(0, bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    fn ensure_target(&mut self, device: &wgpu::Device, w: u32, h: u32) {
+        if let Some((t, _)) = &self.target
+            && t.width() == w
+            && t.height() == h
+        {
+            return;
+        }
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("canvas linear target"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: INTERMEDIATE,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("canvas blit bind"),
+            layout: &self.blit_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.blit_uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+            ],
+        });
+        self.target = Some((tex, bind));
+    }
+
+    fn upload(&mut self, queue: &wgpu::Queue, pyr: &Pyramid, plan: &FramePlan) {
+        let t = std::time::Instant::now();
+        for &(slot, key) in &plan.uploads {
+            let mut px = pyr.tile_with_gutter(key);
+            crate::pyramid::premultiply_srgb(&mut px);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.atlas,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: slot % self.per_row * SLOT, y: slot / self.per_row * SLOT, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &px,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SLOT * 4), rows_per_image: Some(SLOT) },
+                wgpu::Extent3d { width: SLOT, height: SLOT, depth_or_array_layers: 1 },
+            );
+        }
+        self.last.uploads = plan.uploads.len();
+        self.last.upload_cpu_ms = t.elapsed().as_secs_f64() * 1000.0;
+    }
+}

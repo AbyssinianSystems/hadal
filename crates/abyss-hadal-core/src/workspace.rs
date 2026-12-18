@@ -5,7 +5,9 @@
 
 use design_tokens::Rgba;
 use dock_layout::{Axis, Group, Layout, Node};
+use gpu_canvas::{Pyramid, View};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DocId(pub u64);
@@ -36,6 +38,47 @@ impl Zoom {
     }
 }
 
+/// A document's pixels. Shared with the renderer; mips build in the background.
+#[derive(Clone)]
+pub struct Image {
+    /// Unique per image for the life of the process; the renderer keys its tile cache on it.
+    pub id: u64,
+    pub pyramid: Arc<Pyramid>,
+}
+
+impl Image {
+    /// Wraps `pyramid` and starts building its mip levels on a background thread, so the first
+    /// zoomed-out frame does not stall the UI. The renderer builds any tile it needs sooner.
+    pub fn new(id: u64, pyramid: Pyramid) -> Image {
+        let pyramid = Arc::new(pyramid);
+        let p = pyramid.clone();
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            p.build_all_levels();
+            if std::env::var_os("HADAL_DEBUG_MIPS").is_some() {
+                eprintln!("mips built in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+            }
+        });
+        Image { id, pyramid }
+    }
+
+    pub fn size(&self) -> [f64; 2] {
+        [self.pyramid.width as f64, self.pyramid.height as f64]
+    }
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Image {{ id: {}, {}x{} }}", self.id, self.pyramid.width, self.pyramid.height)
+    }
+}
+
+impl PartialEq for Image {
+    fn eq(&self, other: &Image) -> bool {
+        self.id == other.id
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     pub id: DocId,
@@ -43,6 +86,47 @@ pub struct Document {
     pub name: String,
     pub stub: StubState,
     pub zoom: Zoom,
+    /// Image pixel at the viewport centre. `None` centres the image.
+    pub center: Option<[f64; 2]>,
+    /// `None` for documents without pixels (stub files).
+    pub image: Option<Image>,
+}
+
+impl Document {
+    /// Screen pixels per image pixel in a viewport of `viewport` logical pixels.
+    pub fn scale(&self, viewport: [f64; 2]) -> f64 {
+        match (self.zoom, &self.image) {
+            (Zoom::Scale(s), _) => s,
+            (Zoom::Fit, Some(img)) => View::fit_zoom(img.size(), viewport),
+            // Fit has no scale without pixels; steps start from 100%.
+            (Zoom::Fit, None) => 1.0,
+        }
+    }
+
+    /// The view in logical pixels, or `None` without pixels.
+    pub fn view(&self, viewport: [f64; 2]) -> Option<View> {
+        let size = self.image.as_ref()?.size();
+        let center = match self.zoom {
+            Zoom::Fit => None,
+            Zoom::Scale(_) => self.center,
+        }
+        .unwrap_or([size[0] / 2.0, size[1] / 2.0]);
+        Some(View { center, zoom: self.scale(viewport), size: viewport })
+    }
+
+    /// Applies a view change, leaving Fit for an explicit scale and centre.
+    pub fn set_view(&mut self, v: View) {
+        self.zoom = Zoom::Scale(v.zoom.clamp(Zoom::MIN, Zoom::MAX));
+        self.center = Some(v.center);
+    }
+
+    /// Status bar text: "Fit (12%)" or "250%".
+    pub fn zoom_label(&self, viewport: [f64; 2]) -> String {
+        match self.zoom {
+            Zoom::Fit if self.image.is_some() => format!("Fit ({})", Zoom::Scale(self.scale(viewport)).label()),
+            z => z.label(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -55,19 +139,45 @@ pub struct Workspace {
     pub layout_path: Option<PathBuf>,
     pub palette_open: bool,
     pub quit_requested: bool,
+    /// Canvas size in logical pixels. The GUI keeps it current; headless runs use the default.
+    /// Not a command: it follows the window, it is not a user action.
+    pub viewport: [f64; 2],
 }
 
 impl Workspace {
     pub fn new(layout: Layout, layout_path: Option<PathBuf>) -> Workspace {
-        Workspace { docs: vec![], active: None, next_id: 1, layout, layout_path, palette_open: false, quit_requested: false }
+        Workspace {
+            docs: vec![],
+            active: None,
+            next_id: 1,
+            layout,
+            layout_path,
+            palette_open: false,
+            quit_requested: false,
+            viewport: Workspace::DEFAULT_VIEWPORT,
+        }
     }
 
+    pub const DEFAULT_VIEWPORT: [f64; 2] = [1280.0, 800.0];
+
+    /// Adds a document named after its source and makes it active.
     pub fn add(&mut self, source: PathBuf) -> DocId {
+        let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| source.display().to_string());
+        self.add_named(source, name)
+    }
+
+    pub fn add_named(&mut self, source: PathBuf, name: String) -> DocId {
         let id = DocId(self.next_id);
         self.next_id += 1;
-        let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| source.display().to_string());
-        self.docs.push(Document { id, source, name, stub: StubState::default(), zoom: Zoom::Fit });
+        self.docs.push(Document { id, source, name, stub: StubState::default(), zoom: Zoom::Fit, center: None, image: None });
         self.active = Some(id);
+        id
+    }
+
+    /// A fresh image id. Never reused, so a renderer never shows stale tiles.
+    pub fn next_image_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
         id
     }
 

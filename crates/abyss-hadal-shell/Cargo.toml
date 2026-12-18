@@ -20,4 +20,6 @@ dock-layout.workspace = true
 iced.workspace = true
 dirs.workspace = true
 rfd.workspace = true
-png = "0.18"
+png.workspace = true
+gpu-canvas = { workspace = true, features = ["wgpu"] }
+wgpu.workspace = true

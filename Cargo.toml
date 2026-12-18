@@ -17,6 +17,7 @@ publish = false
 design-tokens = { path = "crates/design-tokens" }
 command-registry = { path = "crates/command-registry" }
 dock-layout = { path = "crates/dock-layout" }
+gpu-canvas = { path = "crates/gpu-canvas", default-features = false }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
@@ -24,6 +25,11 @@ hcl-rs = "0.20"
 thiserror = "2"
 iced = { version = "0.14", features = ["advanced"] }
 dirs = "6"
+png = "0.18"
+# Must match the wgpu that iced uses (iced 0.14: wgpu 27).
+wgpu = "27"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
 rfd = "0.15"
 
 [profile.release]

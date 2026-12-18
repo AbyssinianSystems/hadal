@@ -4,7 +4,8 @@
 //! The shell's command set. Ids are the contract with workflow files: never rename one; add a
 //! new version instead.
 
-use crate::workspace::{DocId, Workspace, Zoom, default_layout};
+use crate::image_io;
+use crate::workspace::{DocId, Image, Workspace, Zoom, default_layout};
 use command_registry::{Args, CommandSpec, Effect, Kind, ParamKind, ParamSpec, Registry, Value};
 use design_tokens::Rgba;
 use dock_layout::Layout;
@@ -39,13 +40,32 @@ fn zoom(ws: &mut Workspace, f: impl FnOnce(Zoom) -> Zoom) -> Result<Effect<Works
     Ok(Effect::Done)
 }
 
-fn step_zoom(z: Zoom, factor: f64) -> Zoom {
-    // Fit has no scale until the viewport reports one; step from 100% until then.
-    let s = match z {
-        Zoom::Fit => 1.0,
-        Zoom::Scale(s) => s,
-    };
-    Zoom::Scale((s * factor).clamp(Zoom::MIN, Zoom::MAX))
+/// Changes the active document's view through `f`, which gets the current view in logical
+/// pixels. Documents without pixels only change scale.
+fn change_view(ws: &mut Workspace, f: impl FnOnce(&mut gpu_canvas::View)) -> Result<Effect<Workspace>, String> {
+    let vp = ws.viewport;
+    let d = ws.active_doc_mut().ok_or_else(no_doc)?;
+    let mut v = d.view(vp).unwrap_or(gpu_canvas::View { center: [0.0, 0.0], zoom: d.scale(vp), size: vp });
+    f(&mut v);
+    let had_center = d.image.is_some();
+    d.set_view(v);
+    if !had_center {
+        d.center = None;
+    }
+    Ok(Effect::Done)
+}
+
+/// Zooms by `factor` about the viewport centre.
+fn step_zoom(ws: &mut Workspace, factor: f64) -> Result<Effect<Workspace>, String> {
+    let c = [ws.viewport[0] / 2.0, ws.viewport[1] / 2.0];
+    change_view(ws, |v| v.zoom_to((v.zoom * factor).clamp(Zoom::MIN, Zoom::MAX), c))
+}
+
+fn open_image(ws: &mut Workspace, id: DocId, pyramid: gpu_canvas::Pyramid) {
+    let image = Image::new(ws.next_image_id(), pyramid);
+    if let Some(d) = ws.doc_mut(id) {
+        d.image = Some(image);
+    }
 }
 
 fn path_arg(a: &Args, name: &str) -> PathBuf {
@@ -63,9 +83,31 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
             return Err(format!("not a file: {}", p.display()));
         }
         // Absolute, so a recipe names its source the same way from any working folder.
-        ws.add(std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()))?);
+        let abs = std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        // TEMPORARY: PNG pixels decoded in the shell until the stub adapter exists.
+        let pixels = if image_io::is_png(&abs) { Some(image_io::decode_png(&abs)?) } else { None };
+        let id = ws.add(abs);
+        if let Some(px) = pixels {
+            open_image(ws, id, px);
+        }
         Ok(Effect::Done)
     });
+    r.register(
+        CommandSpec::new("doc.new_test", 1, "New test image", App)
+            .menu("File")
+            .param(ParamSpec::optional("pattern", ParamKind::Text, Value::Text("chart".into()), "chart or large"))
+            .help("chart: the colour test chart, 1024x768. large: the 100-megapixel stress image (slow to build)"),
+        |ws, a| {
+            let (pyramid, name) = match a.text("pattern") {
+                "chart" => (gpu_canvas::patterns::colour_chart(), "Colour chart"),
+                "large" => (gpu_canvas::patterns::large(), "Large 100 MP"),
+                other => return Err(format!("unknown pattern {other:?}: use chart or large")),
+            };
+            let id = ws.add_named(PathBuf::from(format!("test:{}", a.text("pattern"))), name.into());
+            open_image(ws, id, pyramid);
+            Ok(Effect::Done)
+        },
+    );
     r.register(CommandSpec::new("file.close", 1, "Close document", App).menu("File").shortcut("Mod+W"), |ws, _| {
         let id = ws.active.ok_or_else(no_doc)?;
         let i = ws.docs.iter().position(|d| d.id == id).unwrap();
@@ -138,16 +180,49 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
     });
 
     // View
-    r.register(CommandSpec::new("view.zoom_in", 1, "Zoom in", View).menu("View").shortcut("Mod+="), |ws, _| {
-        zoom(ws, |z| step_zoom(z, 1.25))
-    });
-    r.register(CommandSpec::new("view.zoom_out", 1, "Zoom out", View).menu("View").shortcut("Mod+-"), |ws, _| {
-        zoom(ws, |z| step_zoom(z, 0.8))
-    });
+    r.register(CommandSpec::new("view.zoom_in", 1, "Zoom in", View).menu("View").shortcut("Mod+="), |ws, _| step_zoom(ws, 1.25));
+    r.register(CommandSpec::new("view.zoom_out", 1, "Zoom out", View).menu("View").shortcut("Mod+-"), |ws, _| step_zoom(ws, 0.8));
     r.register(CommandSpec::new("view.fit", 1, "Fit to window", View).menu("View").shortcut("Mod+0"), |ws, _| zoom(ws, |_| Zoom::Fit));
     r.register(CommandSpec::new("view.actual_size", 1, "Actual size (100%)", View).menu("View").shortcut("Mod+1"), |ws, _| {
-        zoom(ws, |_| Zoom::Scale(1.0))
+        let c = [ws.viewport[0] / 2.0, ws.viewport[1] / 2.0];
+        change_view(ws, |v| v.zoom_to(1.0, c))
     });
+    let float = |name, help| ParamSpec::required(name, ParamKind::Float { min: None, max: None }, help);
+    r.register(
+        CommandSpec::new("view.pan", 1, "Pan", View)
+            .param(float("dx", "Horizontal move in screen (logical) pixels; positive moves the image right"))
+            .param(float("dy", "Vertical move in screen (logical) pixels; positive moves the image down")),
+        |ws, a| change_view(ws, |v| v.pan_screen(a.float("dx"), a.float("dy"))),
+    );
+    r.register(
+        CommandSpec::new("view.set", 1, "Set view", View)
+            .param(float("x", "Image pixel to centre, from the left"))
+            .param(float("y", "Image pixel to centre, from the top"))
+            .param(ParamSpec::required(
+                "zoom",
+                ParamKind::Float { min: Some(Zoom::MIN), max: Some(Zoom::MAX) },
+                "Screen pixels per image pixel; 1 is 100%",
+            ))
+            .help("Places the view exactly: for workflows, screenshots and benchmarks"),
+        |ws, a| {
+            let (c, z) = ([a.float("x"), a.float("y")], a.float("zoom"));
+            change_view(ws, |v| {
+                v.center = c;
+                v.zoom = z;
+            })
+        },
+    );
+    r.register(
+        CommandSpec::new("view.zoom_at", 1, "Zoom at point", View)
+            .param(ParamSpec::required("factor", ParamKind::Float { min: Some(1.0 / 64.0), max: Some(64.0) }, "Zoom multiplier"))
+            .param(float("x", "Anchor from the canvas left edge, logical pixels"))
+            .param(float("y", "Anchor from the canvas top edge, logical pixels"))
+            .help("Zooms keeping the image point under the anchor fixed, as the mouse wheel does"),
+        |ws, a| {
+            let (f, at) = (a.float("factor"), [a.float("x"), a.float("y")]);
+            change_view(ws, |v| v.zoom_to((v.zoom * f).clamp(Zoom::MIN, Zoom::MAX), at))
+        },
+    );
     r.register(CommandSpec::new("palette.open", 1, "Command palette", App).menu("View").shortcut("Mod+K"), |ws, _| {
         ws.palette_open = true;
         Ok(Effect::Done)

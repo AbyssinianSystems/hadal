@@ -4,7 +4,7 @@
 //! `hadal`: the shell. One binary, two front ends over the same commands.
 //!
 //! ```text
-//! hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG]   GUI
+//! hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench]   GUI
 //! hadal run FILE                                                    headless: run a command file
 //! hadal commands                                                    list every command
 //! ```
@@ -38,7 +38,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG]\n  hadal run FILE\n  hadal commands"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench]\n  hadal run FILE\n  hadal commands"
     );
     ExitCode::from(2)
 }
@@ -66,6 +66,10 @@ fn main() -> ExitCode {
                     "--palette" => val().map(|v| opts.palette = Some(v)),
                     "--shot" => val().map(|v| opts.shot = Some(v.into())),
                     "--menu" => val().map(|v| opts.menu = Some(v)),
+                    "--bench" => {
+                        opts.bench = true;
+                        Ok(())
+                    }
                     _ => Err(()),
                 };
                 if r.is_err() {

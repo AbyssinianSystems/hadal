@@ -33,6 +33,7 @@
 | 2026-12-17 | Imported code tracked with REUSE: SPDX headers, LICENSES/, PROVENANCE.md, `reuse lint` in CI | Clear provenance for MIT code taken from iced and others |
 | 2026-12-17 | Viewport colour pipeline (linear-light filtering) moves into Phase 0b | Spike 1 found iced and Slint filtering in gamma space |
 | 2026-12-18 | Suite crates prefixed `abyss-hadal-`; one git repo at the root | Owner's choice; spike crates' empty nested repos removed |
+| 2026-12-18 | Viewport pixels in Phase 0b: built-in test images (`doc.new_test`) plus PNG decoding inside the shell core, marked temporary | Owner's choice ("both"). File decoding belongs behind an engine port; the PNG path goes when the stub adapter lands |
 | 2026-12-18 | Copyright holder in SPDX headers: Abyssinian Systems; docs (`docs/`, `CLAUDE.md`, `PROVENANCE.md`) under CC-BY-SA-4.0, code stays GPL-3.0-or-later | Owner's choice. The label is not a registered business, so who holds the rights in law is a question for the attorney review |
 
 ## Open

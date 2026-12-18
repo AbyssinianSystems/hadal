@@ -166,7 +166,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         None => {
             let input = text_input("Type a command", &app.palette.query)
                 .id(INPUT_ID)
-                .on_input(|q| Message::Palette(Msg::Query(q)))
+                // Read-only during `--shot` and `--bench`, so stray typing cannot change a capture.
+                .on_input_maybe((!app.capturing()).then_some(|q| Message::Palette(Msg::Query(q))))
                 .on_submit(Message::Palette(Msg::Submit))
                 .size(ty.body.size)
                 .padding(l.t.space.s3)

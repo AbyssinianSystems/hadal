@@ -11,10 +11,12 @@
 //! (`invert`, `tint`). Pixels arrive with the port harness and stub adapter.
 
 mod commands;
+mod image_io;
 pub mod recipe;
 mod shell;
 mod workspace;
 
 pub use command_registry::{CommandError, CommandSpec, Invocation, Kind, ParamKind, Value};
+pub use gpu_canvas::View;
 pub use shell::{Config, Shell};
-pub use workspace::{DocId, Document, StubState, Workspace, Zoom, default_layout};
+pub use workspace::{DocId, Document, Image, StubState, Workspace, Zoom, default_layout};

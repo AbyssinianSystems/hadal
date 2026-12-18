@@ -160,3 +160,56 @@ fn closing_a_document_drops_its_history() {
     assert!(s.ws.active.is_none());
     assert!(s.histories.is_empty());
 }
+
+fn float(id: &str, args: &[(&str, f64)]) -> Invocation {
+    args.iter().fold(inv(id), |i, (k, v)| i.arg(k, Value::Float(*v)))
+}
+
+#[test]
+fn view_commands_move_the_image_and_keep_the_anchor() {
+    let (mut s, _) = Shell::new(Config::default());
+    s.ws.viewport = [800.0, 600.0];
+    s.run(&inv("doc.new_test")).unwrap();
+    let d = s.ws.active_doc().unwrap();
+    assert_eq!(d.name, "Colour chart");
+    let fit = d.scale(s.ws.viewport);
+    assert!((fit - 800.0 / 1024.0 * 0.95).abs() < 1e-9, "{fit}");
+    assert_eq!(d.zoom_label(s.ws.viewport), "Fit (74%)");
+
+    // Zoom in steps from the real fit scale, about the viewport centre.
+    s.run(&inv("view.zoom_in")).unwrap();
+    let v = s.ws.active_doc().unwrap().view(s.ws.viewport).unwrap();
+    assert!((v.zoom - fit * 1.25).abs() < 1e-9);
+    assert_eq!(v.center, [512.0, 384.0]);
+
+    // Wheel zoom keeps the image point under the cursor.
+    let before = v.screen_to_image([100.0, 50.0]);
+    s.run(&float("view.zoom_at", &[("factor", 2.0), ("x", 100.0), ("y", 50.0)])).unwrap();
+    let v = s.ws.active_doc().unwrap().view(s.ws.viewport).unwrap();
+    let after = v.screen_to_image([100.0, 50.0]);
+    assert!((before[0] - after[0]).abs() < 1e-9 && (before[1] - after[1]).abs() < 1e-9);
+
+    // Dragging right by 10 screen pixels moves the centre left by 10 / zoom image pixels.
+    s.run(&float("view.pan", &[("dx", 10.0), ("dy", 0.0)])).unwrap();
+    let w = s.ws.active_doc().unwrap().view(s.ws.viewport).unwrap();
+    assert!((w.center[0] - (v.center[0] - 10.0 / v.zoom)).abs() < 1e-9);
+
+    s.run(&inv("view.fit")).unwrap();
+    assert_eq!(s.ws.active_doc().unwrap().view(s.ws.viewport).unwrap().center, [512.0, 384.0]);
+    assert!(s.history().0.is_empty(), "view commands stay out of history");
+    assert!(s.run(&with("doc.new_test", "pattern", "nope")).is_err());
+}
+
+#[test]
+fn png_files_open_with_pixels() {
+    let d = TempDir::new("png");
+    let p = d.0.join("two.png");
+    let mut enc = png::Encoder::new(std::fs::File::create(&p).unwrap(), 2, 1);
+    enc.set_color(png::ColorType::Rgb);
+    enc.write_header().unwrap().write_image_data(&[255, 0, 0, 0, 0, 255]).unwrap();
+    let (mut s, _) = Shell::new(Config::default());
+    s.run(&with("file.open", "path", p.to_str().unwrap())).unwrap();
+    let img = s.ws.active_doc().unwrap().image.clone().expect("pixels");
+    assert_eq!(img.size(), [2.0, 1.0]);
+    assert_eq!(img.pyramid.pixel(0, 1, 0), [0, 0, 255, 255]);
+}

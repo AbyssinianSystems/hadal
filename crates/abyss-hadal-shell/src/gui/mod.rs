@@ -8,13 +8,14 @@
 mod dock;
 mod palette;
 mod style;
+mod viewport;
 
-use abyss_hadal_core::{Config, Invocation, ParamKind, Shell, Value};
+use abyss_hadal_core::{Config, Invocation, ParamKind, Shell, Value, View};
 use command_registry::{Key, Shortcut};
 use design_tokens::Tokens;
 use dock::Panes;
 use dock_layout::Layout;
-use iced::widget::{Space, button, column, container, mouse_area, pane_grid, row, scrollable, stack, text, text_input};
+use iced::widget::{Space, button, column, container, mouse_area, pane_grid, row, scrollable, shader, stack, text, text_input};
 use iced::{Alignment, Element, Length, Subscription, Task, keyboard, window};
 use palette::Palette;
 use std::path::PathBuf;
@@ -32,6 +33,8 @@ pub struct Options {
     pub menu: Option<String>,
     /// Save an in-app screenshot to this PNG after the first frames, then exit.
     pub shot: Option<PathBuf>,
+    /// Open the 100 MP test image, replay the fixed pan and zoom path, print timings, exit.
+    pub bench: bool,
 }
 
 pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> {
@@ -73,8 +76,10 @@ pub enum Message {
     NavKey(&'static str),
     Palette(palette::Msg),
     TintDraft(String),
-    Frame,
+    Frame(std::time::Instant),
     Shot(window::Screenshot),
+    /// The canvas widget's size in logical pixels (window state, not a command).
+    CanvasSize([f32; 2]),
 }
 
 struct App {
@@ -90,6 +95,18 @@ struct App {
     menu_open: Option<usize>,
     shot: Option<PathBuf>,
     frames: u32,
+    bench: Option<Bench>,
+}
+
+/// `--bench` state: frame intervals, the cost of each `view.set` through the shell, and the
+/// renderer's per-frame numbers.
+struct Bench {
+    frame: u32,
+    last: Option<std::time::Instant>,
+    intervals: Vec<f64>,
+    command_ms: Vec<f64>,
+    log: viewport::FrameLog,
+    started: std::time::Instant,
 }
 
 impl App {
@@ -108,11 +125,25 @@ impl App {
             menu_open: None,
             shot: opts.shot,
             frames: 0,
+            bench: None,
         };
         if let Some(w) = warning {
             app.set_status(w, true);
         }
         let mut tasks = vec![];
+        if opts.bench {
+            let t = std::time::Instant::now();
+            tasks.push(app.run(Invocation::new("doc.new_test", 1).arg("pattern", Value::Text("large".into()))));
+            eprintln!("bench: 100 MP level 0 built in {:.0} ms (mips continue in the background)", t.elapsed().as_secs_f64() * 1000.0);
+            app.bench = Some(Bench {
+                frame: 0,
+                last: None,
+                intervals: vec![],
+                command_ms: vec![],
+                log: Default::default(),
+                started: std::time::Instant::now(),
+            });
+        }
         if let Some(p) = opts.open {
             tasks.push(app.run(Invocation::new("file.open", 1).arg("path", Value::Text(p.display().to_string()))));
         }
@@ -252,7 +283,14 @@ impl App {
                 self.tint_draft = s;
                 Task::none()
             }
-            Message::Frame => {
+            Message::CanvasSize([w, h]) => {
+                self.shell.ws.viewport = [w as f64, h as f64];
+                Task::none()
+            }
+            Message::Frame(at) => {
+                if self.bench.is_some() {
+                    return self.bench_frame(at);
+                }
                 self.frames += 1;
                 if self.frames == 20 && self.shot.is_some() {
                     return window::latest().and_then(window::screenshot).map(Message::Shot);
@@ -271,6 +309,58 @@ impl App {
         }
     }
 
+    fn bench_frame(&mut self, at: std::time::Instant) -> Task<Message> {
+        use gpu_canvas::bench;
+        let vp = self.shell.ws.viewport;
+        let b = self.bench.as_mut().unwrap();
+        if let Some(last) = b.last {
+            b.intervals.push((at - last).as_secs_f64() * 1000.0);
+        }
+        b.last = Some(at);
+        if b.frame == bench::FRAMES {
+            let log = std::mem::take(&mut *b.log.lock().unwrap());
+            let p = |name: &str, v: Vec<f64>| match bench::stats(v) {
+                Some(s) => println!("{name}: {s}"),
+                None => println!("{name}: no samples"),
+            };
+            println!("bench: {} frames in {:.1} s, canvas {}x{} logical px", b.frame, b.started.elapsed().as_secs_f64(), vp[0], vp[1]);
+            // Renderer log entries line up with frames only roughly (one per prepare), so the upload
+            // count is a hint of what a slow frame was doing, not proof.
+            let slow: Vec<String> = b
+                .intervals
+                .iter()
+                .enumerate()
+                .filter(|(_, ms)| **ms > 25.0)
+                .map(|(i, ms)| {
+                    let up: usize = log.iter().skip(i.saturating_sub(1)).take(3).map(|f| f.uploads).sum();
+                    format!("{}:{:.0}ms/{}up", i + 1, ms, up)
+                })
+                .collect();
+            println!("frames over 25 ms (frame:ms/uploads near it): {}", if slow.is_empty() { "none".into() } else { slow.join(" ") });
+            p("frame interval", std::mem::take(&mut b.intervals));
+            p("view.set through Shell::run", std::mem::take(&mut b.command_ms));
+            let with_uploads: Vec<f64> = log.iter().filter(|f| f.uploads > 0).map(|f| f.upload_cpu_ms).collect();
+            println!(
+                "tile uploads: {} tiles over {} of {} frames, at most {} in one frame, at most {} deferred",
+                log.iter().map(|f| f.uploads).sum::<usize>(),
+                with_uploads.len(),
+                log.len(),
+                log.iter().map(|f| f.uploads).max().unwrap_or(0),
+                log.iter().map(|f| f.deferred).max().unwrap_or(0)
+            );
+            p("upload CPU ms (gutter + write_texture) per uploading frame", with_uploads);
+            return iced::exit();
+        }
+        let Some(img) = self.shell.ws.active_doc().and_then(|d| d.image.clone()) else { return Task::none() };
+        let (c, z) = bench::path(b.frame, img.size(), View::fit_zoom(img.size(), vp));
+        b.frame += 1;
+        let inv = Invocation::new("view.set", 1).arg("x", Value::Float(c[0])).arg("y", Value::Float(c[1])).arg("zoom", Value::Float(z));
+        let t = std::time::Instant::now();
+        let task = self.run(inv);
+        self.bench.as_mut().unwrap().command_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        task
+    }
+
     /// After a drag or resize, the pane grid holds the truth for a moment; hand it to the shell.
     fn report_layout(&mut self) -> Task<Message> {
         let l = dock::from_panes(&self.panes);
@@ -278,9 +368,17 @@ impl App {
         self.run(Invocation::new("layout.set", 1).arg("layout", Value::Text(l.to_text())))
     }
 
+    /// `--shot` and `--bench` runs take focus when the window opens; they ignore the keyboard so
+    /// stray typing cannot change what they capture or measure.
+    fn capturing(&self) -> bool {
+        self.shot.is_some() || self.bench.is_some()
+    }
+
     fn subscription(&self) -> Subscription<Message> {
-        let keys = Subscription::batch([keyboard::listen().map(Message::Key), iced::event::listen_with(nav_key)]);
-        if self.shot.is_some() { Subscription::batch([keys, window::frames().map(|_| Message::Frame)]) } else { keys }
+        if self.capturing() {
+            return window::frames().map(Message::Frame);
+        }
+        Subscription::batch([keyboard::listen().map(Message::Key), iced::event::listen_with(nav_key)])
     }
 
     // ---------- view ----------
@@ -388,7 +486,7 @@ impl App {
         let l = &self.look;
         let ty = &l.t.type_;
         let doc = self.shell.ws.active_doc();
-        let zoom = doc.map(|d| d.zoom.label()).unwrap_or_else(|| "-".into());
+        let zoom = doc.map(|d| d.zoom_label(self.shell.ws.viewport)).unwrap_or_else(|| "-".into());
         let cell = |s: String| self.label(s, &ty.mono).color(l.text_secondary);
         let bar = row![
             cell(zoom),
@@ -481,6 +579,15 @@ impl App {
             .spacing(l.t.space.s3)
             .align_x(Alignment::Center)
             .into(),
+            Some(d) if d.image.is_some() => {
+                let image = d.image.clone().unwrap();
+                let view = d.view(ws.viewport).unwrap();
+                let [r, g, b, a] = l.t.color.canvas_surround.linear_f32();
+                let surround = [r as f64, g as f64, b as f64, a as f64];
+                let log = self.bench.as_ref().map(|b| b.log.clone());
+                return column![tabs, shader(viewport::Canvas { image, view, surround, log }).width(Length::Fill).height(Length::Fill)]
+                    .into();
+            }
             Some(d) => column![
                 self.label(d.name.clone(), &ty.title).color(l.text),
                 self.label(
@@ -488,7 +595,7 @@ impl App {
                     &ty.mono
                 )
                 .color(l.text_secondary),
-                self.label("The GPU viewport lands in the next Phase 0b slice.", &ty.body).color(l.text_muted),
+                self.label("No pixels: stub file. Open a PNG, or run doc.new_test.", &ty.body).color(l.text_muted),
             ]
             .spacing(l.t.space.s3)
             .align_x(Alignment::Center)

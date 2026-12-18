@@ -14,3 +14,7 @@ dock-layout.workspace = true
 design-tokens.workspace = true
 hcl-rs.workspace = true
 thiserror.workspace = true
+# CPU half only: no wgpu in the core.
+gpu-canvas.workspace = true
+# TEMPORARY, see src/image_io.rs.
+png.workspace = true

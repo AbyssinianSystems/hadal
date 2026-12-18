@@ -26,7 +26,7 @@ pub fn run(config: Config, file: &Path) -> ExitCode {
     };
     for d in &shell.ws.docs {
         let tint = d.stub.tint.map(|c| c.hex()).unwrap_or_else(|| "none".into());
-        println!("doc {} {}: invert={} tint={} zoom={}", d.id.0, d.name, d.stub.invert, tint, d.zoom.label());
+        println!("doc {} {}: invert={} tint={} zoom={}", d.id.0, d.name, d.stub.invert, tint, d.zoom_label(shell.ws.viewport));
     }
     code
 }
