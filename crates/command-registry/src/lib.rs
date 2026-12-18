@@ -1,0 +1,374 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Typed, versioned commands.
+//!
+//! Every user action is a [`CommandSpec`] registered with a handler. A GUI, a keyboard shortcut,
+//! a menu, a palette and a command file all produce the same [`Invocation`], which the
+//! [`Registry`] validates against the spec before the handler runs. Edit commands return an undo
+//! action, which [`History`] keeps; the applied edits, in order, are the session's recipe.
+//!
+//! The crate knows nothing about any UI toolkit or file format. `C` is whatever context the
+//! handlers act on.
+
+mod filter;
+mod history;
+mod shortcut;
+
+pub use filter::filter;
+pub use history::{History, HistoryEntry};
+pub use shortcut::{Key, Shortcut};
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// What a command does, which decides whether history records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Changes a document. Recorded in history, undoable, part of the recipe.
+    Edit,
+    /// Changes how a document is shown (zoom, pan). Not recorded.
+    View,
+    /// Everything else: files, layout, history itself, the palette. Not recorded.
+    App,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParamKind {
+    Bool,
+    Int {
+        min: Option<i64>,
+        max: Option<i64>,
+    },
+    Float {
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    Text,
+    /// `#RRGGBB` or `#RRGGBBAA`, sRGB.
+    Color,
+    /// A file system path, as text.
+    Path,
+}
+
+impl ParamKind {
+    pub fn name(&self) -> &'static str {
+        match self {
+            ParamKind::Bool => "bool",
+            ParamKind::Int { .. } => "int",
+            ParamKind::Float { .. } => "float",
+            ParamKind::Text => "text",
+            ParamKind::Color => "color",
+            ParamKind::Path => "path",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamSpec {
+    pub name: &'static str,
+    pub kind: ParamKind,
+    /// `None` means the parameter is required.
+    pub default: Option<Value>,
+    pub help: &'static str,
+}
+
+impl ParamSpec {
+    pub fn required(name: &'static str, kind: ParamKind, help: &'static str) -> ParamSpec {
+        ParamSpec { name, kind, default: None, help }
+    }
+    pub fn optional(name: &'static str, kind: ParamKind, default: Value, help: &'static str) -> ParamSpec {
+        ParamSpec { name, kind, default: Some(default), help }
+    }
+}
+
+/// A parameter value as it appears in a command file or comes from a UI.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Bool(v) => write!(f, "{v}"),
+            Value::Int(v) => write!(f, "{v}"),
+            Value::Float(v) => write!(f, "{v}"),
+            Value::Text(v) => write!(f, "{v:?}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandSpec {
+    /// Stable id, `domain.verb`, e.g. `view.zoom_in`. Workflow files call this.
+    pub id: &'static str,
+    /// Bumped when parameters or meaning change. Invocations must name the version they were
+    /// written for.
+    pub version: u32,
+    pub title: &'static str,
+    pub kind: Kind,
+    /// Top-level menu the command appears in, if any.
+    pub menu: Option<&'static str>,
+    pub shortcut: Option<Shortcut>,
+    pub params: Vec<ParamSpec>,
+    pub help: &'static str,
+}
+
+impl CommandSpec {
+    pub fn new(id: &'static str, version: u32, title: &'static str, kind: Kind) -> CommandSpec {
+        CommandSpec { id, version, title, kind, menu: None, shortcut: None, params: vec![], help: "" }
+    }
+    pub fn menu(mut self, menu: &'static str) -> Self {
+        self.menu = Some(menu);
+        self
+    }
+    /// Panics on a malformed shortcut: shortcuts are written in code, so this is a bug.
+    pub fn shortcut(mut self, s: &str) -> Self {
+        self.shortcut = Some(s.parse().unwrap_or_else(|e| panic!("{}: {e}", self.id)));
+        self
+    }
+    pub fn param(mut self, p: ParamSpec) -> Self {
+        self.params.push(p);
+        self
+    }
+    pub fn help(mut self, h: &'static str) -> Self {
+        self.help = h;
+        self
+    }
+}
+
+/// One request to run a command, from any source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Invocation {
+    pub id: String,
+    pub version: u32,
+    #[serde(default)]
+    pub args: BTreeMap<String, Value>,
+}
+
+impl Invocation {
+    pub fn new(id: impl Into<String>, version: u32) -> Invocation {
+        Invocation { id: id.into(), version, args: BTreeMap::new() }
+    }
+    pub fn arg(mut self, name: &str, v: Value) -> Self {
+        self.args.insert(name.to_string(), v);
+        self
+    }
+}
+
+/// Validated arguments: every declared parameter is present with the declared type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Args(BTreeMap<String, Value>);
+
+impl Args {
+    pub fn bool(&self, name: &str) -> bool {
+        match self.0.get(name) {
+            Some(Value::Bool(v)) => *v,
+            other => panic!("param `{name}` is not a validated bool: {other:?}"),
+        }
+    }
+    pub fn int(&self, name: &str) -> i64 {
+        match self.0.get(name) {
+            Some(Value::Int(v)) => *v,
+            other => panic!("param `{name}` is not a validated int: {other:?}"),
+        }
+    }
+    pub fn float(&self, name: &str) -> f64 {
+        match self.0.get(name) {
+            Some(Value::Float(v)) => *v,
+            other => panic!("param `{name}` is not a validated float: {other:?}"),
+        }
+    }
+    /// Text, colour and path parameters.
+    pub fn text(&self, name: &str) -> &str {
+        match self.0.get(name) {
+            Some(Value::Text(v)) => v,
+            other => panic!("param `{name}` is not validated text: {other:?}"),
+        }
+    }
+    pub fn into_map(self) -> BTreeMap<String, Value> {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum CommandError {
+    #[error("unknown command `{0}`")]
+    Unknown(String),
+    #[error("`{id}` version {found} is not supported (this build has version {current})")]
+    Version { id: String, found: u32, current: u32 },
+    #[error("`{id}` has no parameter `{name}`")]
+    UnknownParam { id: String, name: String },
+    #[error("`{id}` needs parameter `{name}`")]
+    MissingParam { id: String, name: String },
+    #[error("`{id}` parameter `{name}`: {reason}")]
+    BadParam { id: String, name: String, reason: String },
+    #[error("{0}")]
+    Failed(String),
+    #[error("nothing to {0}")]
+    Nothing(&'static str),
+}
+
+/// Undoes one edit. Captures whatever it needs from before the edit.
+pub type Undo<C> = Box<dyn FnOnce(&mut C) + Send>;
+
+pub enum Effect<C> {
+    Done,
+    Undoable(Undo<C>),
+}
+
+impl<C> fmt::Debug for Effect<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Effect::Done => "Done",
+            Effect::Undoable(_) => "Undoable",
+        })
+    }
+}
+
+/// The result of [`Registry::execute`].
+pub struct Executed<'r, C> {
+    pub spec: &'r CommandSpec,
+    /// Present for edits.
+    pub undo: Option<Undo<C>>,
+    /// The invocation as validated: values normalised, defaults filled in. History records this
+    /// form, so a recipe states every parameter even if a default changes later.
+    pub invocation: Invocation,
+}
+
+pub type Handler<C> = Box<dyn Fn(&mut C, &Args) -> Result<Effect<C>, String> + Send + Sync>;
+
+pub struct Registry<C> {
+    commands: Vec<(CommandSpec, Handler<C>)>,
+}
+
+impl<C> Default for Registry<C> {
+    fn default() -> Self {
+        Registry { commands: vec![] }
+    }
+}
+
+impl<C> Registry<C> {
+    /// Panics on a duplicate id or shortcut: both are bugs in the code that registers them.
+    pub fn register(&mut self, spec: CommandSpec, handler: impl Fn(&mut C, &Args) -> Result<Effect<C>, String> + Send + Sync + 'static) {
+        assert!(self.spec(spec.id).is_none(), "duplicate command `{}`", spec.id);
+        if let Some(s) = &spec.shortcut
+            && let Some(other) = self.by_shortcut(s)
+        {
+            panic!("shortcut {s} of `{}` is already used by `{}`", spec.id, other.id);
+        }
+        self.commands.push((spec, Box::new(handler)));
+    }
+
+    pub fn spec(&self, id: &str) -> Option<&CommandSpec> {
+        self.commands.iter().map(|(s, _)| s).find(|s| s.id == id)
+    }
+
+    pub fn specs(&self) -> impl Iterator<Item = &CommandSpec> {
+        self.commands.iter().map(|(s, _)| s)
+    }
+
+    pub fn by_shortcut(&self, sc: &Shortcut) -> Option<&CommandSpec> {
+        self.specs().find(|s| s.shortcut.as_ref() == Some(sc))
+    }
+
+    pub fn menu(&self, menu: &str) -> Vec<&CommandSpec> {
+        self.specs().filter(|s| s.menu == Some(menu)).collect()
+    }
+
+    /// An invocation of the current version with every parameter at its default. Fails if a
+    /// parameter is required.
+    pub fn invocation(&self, id: &str) -> Result<Invocation, CommandError> {
+        let spec = self.spec(id).ok_or_else(|| CommandError::Unknown(id.into()))?;
+        let mut inv = Invocation::new(id, spec.version);
+        for p in &spec.params {
+            match &p.default {
+                Some(v) => {
+                    inv.args.insert(p.name.into(), v.clone());
+                }
+                None => return Err(CommandError::MissingParam { id: id.into(), name: p.name.into() }),
+            }
+        }
+        Ok(inv)
+    }
+
+    /// Checks the version and every argument against the spec and fills defaults.
+    pub fn validate(&self, inv: &Invocation) -> Result<(&CommandSpec, Args), CommandError> {
+        let spec = self.spec(&inv.id).ok_or_else(|| CommandError::Unknown(inv.id.clone()))?;
+        if inv.version != spec.version {
+            return Err(CommandError::Version { id: inv.id.clone(), found: inv.version, current: spec.version });
+        }
+        if let Some(name) = inv.args.keys().find(|k| !spec.params.iter().any(|p| p.name == k.as_str())) {
+            return Err(CommandError::UnknownParam { id: inv.id.clone(), name: name.clone() });
+        }
+        let mut out = BTreeMap::new();
+        for p in &spec.params {
+            let v = match (inv.args.get(p.name), &p.default) {
+                (Some(v), _) => v.clone(),
+                (None, Some(d)) => d.clone(),
+                (None, None) => {
+                    return Err(CommandError::MissingParam { id: inv.id.clone(), name: p.name.into() });
+                }
+            };
+            let v = check(&p.kind, v).map_err(|reason| CommandError::BadParam { id: inv.id.clone(), name: p.name.into(), reason })?;
+            out.insert(p.name.to_string(), v);
+        }
+        Ok((spec, Args(out)))
+    }
+
+    /// Validates and runs one command.
+    pub fn execute(&self, ctx: &mut C, inv: &Invocation) -> Result<Executed<'_, C>, CommandError> {
+        let (spec, args) = self.validate(inv)?;
+        let handler = &self.commands.iter().find(|(s, _)| s.id == spec.id).expect("validated").1;
+        let undo = match (handler(ctx, &args).map_err(CommandError::Failed)?, spec.kind) {
+            (Effect::Undoable(u), Kind::Edit) => Some(u),
+            (Effect::Done, Kind::Edit) => {
+                return Err(CommandError::Failed(format!("bug: edit command `{}` returned no undo", spec.id)));
+            }
+            (_, _) => None,
+        };
+        let invocation = Invocation { id: inv.id.clone(), version: inv.version, args: args.into_map() };
+        Ok(Executed { spec, undo, invocation })
+    }
+}
+
+fn check(kind: &ParamKind, v: Value) -> Result<Value, String> {
+    let wrong = |v: &Value| format!("expected {}, got {v}", kind.name());
+    match (kind, v) {
+        (ParamKind::Bool, v @ Value::Bool(_)) => Ok(v),
+        (ParamKind::Int { min, max }, Value::Int(i)) => {
+            if min.is_some_and(|m| i < m) || max.is_some_and(|m| i > m) {
+                Err(format!("{i} is outside {min:?}..={max:?}"))
+            } else {
+                Ok(Value::Int(i))
+            }
+        }
+        (ParamKind::Float { min, max }, Value::Int(i)) => check(&ParamKind::Float { min: *min, max: *max }, Value::Float(i as f64)),
+        (ParamKind::Float { min, max }, Value::Float(f)) => {
+            if !f.is_finite() || min.is_some_and(|m| f < m) || max.is_some_and(|m| f > m) {
+                Err(format!("{f} is outside {min:?}..={max:?}"))
+            } else {
+                Ok(Value::Float(f))
+            }
+        }
+        (ParamKind::Text | ParamKind::Path, v @ Value::Text(_)) => Ok(v),
+        (ParamKind::Color, Value::Text(s)) => {
+            let h = s.strip_prefix('#').unwrap_or("");
+            if (h.len() == 6 || h.len() == 8) && h.chars().all(|c| c.is_ascii_hexdigit()) {
+                Ok(Value::Text(s.to_ascii_uppercase()))
+            } else {
+                Err(format!("`{s}` is not #RRGGBB or #RRGGBBAA"))
+            }
+        }
+        (_, v) => Err(wrong(&v)),
+    }
+}
+
+#[cfg(test)]
+mod tests;

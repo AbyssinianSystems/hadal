@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# The Phase 0a spikes keep their own workspace and lockfile.
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+design-tokens = { path = "crates/design-tokens" }
+command-registry = { path = "crates/command-registry" }
+dock-layout = { path = "crates/dock-layout" }
+abyss-hadal-core = { path = "crates/abyss-hadal-core" }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+hcl-rs = "0.20"
+thiserror = "2"
+iced = { version = "0.14", features = ["advanced"] }
+dirs = "6"
+rfd = "0.15"
+
+[profile.release]
+debug = 1

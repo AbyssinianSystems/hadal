@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = ["hcl-workflow", "ipc-latency", "toolkit/canvas-core", "toolkit/slice-baseline", "toolkit/tokens", "toolkit/cmd-registry", "toolkit/slice-iced", "toolkit/slice-slint"]
+exclude = ["toolkit/slice-gpui"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[profile.release]
+debug = 1

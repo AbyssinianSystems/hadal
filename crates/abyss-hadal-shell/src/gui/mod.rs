@@ -1,0 +1,669 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The iced front end. It owns no behaviour: every user action becomes a command
+//! [`Invocation`] passed to [`Shell::run`], the same call headless command files make. What
+//! stays here is purely presentational state (the palette's query, a text field's draft).
+
+mod dock;
+mod palette;
+mod style;
+
+use abyss_hadal_core::{Config, Invocation, ParamKind, Shell, Value};
+use command_registry::{Key, Shortcut};
+use design_tokens::Tokens;
+use dock::Panes;
+use dock_layout::Layout;
+use iced::widget::{Space, button, column, container, mouse_area, pane_grid, row, scrollable, stack, text, text_input};
+use iced::{Alignment, Element, Length, Subscription, Task, keyboard, window};
+use palette::Palette;
+use std::path::PathBuf;
+use style::Look;
+
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// File to open at start.
+    pub open: Option<PathBuf>,
+    /// Command file to run at start, through the same path as headless `hadal run`.
+    pub run: Option<PathBuf>,
+    /// Open the palette with this query at start.
+    pub palette: Option<String>,
+    /// Open this top-level menu at start (for screenshots).
+    pub menu: Option<String>,
+    /// Save an in-app screenshot to this PNG after the first frames, then exit.
+    pub shot: Option<PathBuf>,
+}
+
+pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> {
+    let look = Look::new(tokens);
+    let theme = look.theme();
+    iced::application(move || App::boot(config.clone(), look.clone(), opts.clone()), App::update, App::view)
+        .title("Hadal")
+        .subscription(App::subscription)
+        .theme(move |_: &App| theme.clone())
+        .window_size((1600.0, 1000.0))
+        .run()
+        .map_err(|e| e.to_string())
+}
+
+/// Commands whose path parameter names a file to write, so the GUI shows a save dialog.
+const SAVE_DIALOG: &[&str] = &["history.export_recipe"];
+
+const MENUS: &[&str] = &["File", "Edit", "Image", "View", "Window"];
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// Run a fully formed command.
+    Run(Invocation),
+    /// Run a command by id: at once if every parameter has a default, else ask for parameters.
+    Command(&'static str),
+    /// A file dialog for `id`'s path parameter closed.
+    PathChosen(&'static str, Option<PathBuf>),
+    /// Open or close a top-level menu (presentational, not a command).
+    MenuToggle(usize),
+    MenuClose,
+    /// Swallows a click so it does not reach what is underneath.
+    Noop,
+    /// A menu item: run its command.
+    MenuPick(&'static str),
+    Dragged(pane_grid::DragEvent),
+    Resized(pane_grid::ResizeEvent),
+    Key(keyboard::Event),
+    /// Escape or an arrow key, seen even when a focused text field captured it.
+    NavKey(&'static str),
+    Palette(palette::Msg),
+    TintDraft(String),
+    Frame,
+    Shot(window::Screenshot),
+}
+
+struct App {
+    shell: Shell,
+    look: Look,
+    panes: Panes,
+    /// The layout `panes` was built from or last reported.
+    synced: Layout,
+    palette: Palette,
+    status: String,
+    status_error: bool,
+    tint_draft: String,
+    menu_open: Option<usize>,
+    shot: Option<PathBuf>,
+    frames: u32,
+}
+
+impl App {
+    fn boot(config: Config, look: Look, opts: Options) -> (App, Task<Message>) {
+        let (shell, warning) = Shell::new(config);
+        let synced = shell.ws.layout.clone();
+        let mut app = App {
+            panes: dock::to_panes(&synced),
+            synced,
+            shell,
+            look,
+            palette: Palette::default(),
+            status: "Ready".into(),
+            status_error: false,
+            tint_draft: "#FF8800".into(),
+            menu_open: None,
+            shot: opts.shot,
+            frames: 0,
+        };
+        if let Some(w) = warning {
+            app.set_status(w, true);
+        }
+        let mut tasks = vec![];
+        if let Some(p) = opts.open {
+            tasks.push(app.run(Invocation::new("file.open", 1).arg("path", Value::Text(p.display().to_string()))));
+        }
+        if let Some(f) = opts.run {
+            match app.shell.run_file(&f) {
+                Ok(log) => app.set_status(format!("Ran {} commands from {}", log.len(), f.display()), false),
+                Err(e) => app.set_status(e.lines().rev().nth(1).unwrap_or(&e).to_string(), true),
+            }
+            app.sync_layout();
+        }
+        app.menu_open = opts.menu.and_then(|m| MENUS.iter().position(|n| n.eq_ignore_ascii_case(&m)));
+        if let Some(q) = opts.palette {
+            tasks.push(app.run(Invocation::new("palette.open", 1)));
+            app.palette.query = q;
+        }
+        (app, Task::batch(tasks))
+    }
+
+    fn set_status(&mut self, s: String, error: bool) {
+        self.status = s;
+        self.status_error = error;
+    }
+
+    /// The one path to the shell. Everything the GUI does that changes state passes here.
+    fn run(&mut self, inv: Invocation) -> Task<Message> {
+        let was_open = self.shell.ws.palette_open;
+        match self.shell.run(&inv) {
+            Ok(msg) if !inv.id.starts_with("palette.") => self.set_status(msg, false),
+            Ok(_) => {}
+            Err(e) => self.set_status(e.to_string(), true),
+        }
+        self.sync_layout();
+        if self.shell.ws.quit_requested {
+            return iced::exit();
+        }
+        if self.shell.ws.palette_open && !was_open {
+            self.palette = Palette::default();
+            return iced::widget::operation::focus(palette::INPUT_ID);
+        }
+        Task::none()
+    }
+
+    /// Rebuilds the pane grid when a command changed the layout model.
+    fn sync_layout(&mut self) {
+        if self.shell.ws.layout != self.synced {
+            self.synced = self.shell.ws.layout.clone();
+            self.panes = dock::to_panes(&self.synced);
+        }
+    }
+
+    /// Runs `id` with defaults, or collects its parameters first.
+    fn command(&mut self, id: &'static str) -> Task<Message> {
+        let Some(spec) = self.shell.registry.spec(id) else { return Task::none() };
+        let required: Vec<_> = spec.params.iter().filter(|p| p.default.is_none()).collect();
+        match required.as_slice() {
+            [] => match self.shell.registry.invocation(id) {
+                Ok(inv) => self.run(inv),
+                Err(e) => {
+                    self.set_status(e.to_string(), true);
+                    Task::none()
+                }
+            },
+            [p] if p.kind == ParamKind::Path && spec.params.len() == 1 => file_dialog(id, SAVE_DIALOG.contains(&id)),
+            _ => {
+                let form = palette::Form::new(spec);
+                let t = self.run(Invocation::new("palette.open", 1));
+                self.palette.form = Some(form);
+                t.chain(iced::widget::operation::focus(palette::field_id(0)))
+            }
+        }
+    }
+
+    fn update(&mut self, m: Message) -> Task<Message> {
+        match m {
+            Message::Run(inv) => self.run(inv),
+            Message::Command(id) => self.command(id),
+            Message::MenuToggle(i) => {
+                self.menu_open = if self.menu_open == Some(i) { None } else { Some(i) };
+                Task::none()
+            }
+            Message::Noop => Task::none(),
+            Message::MenuClose => {
+                self.menu_open = None;
+                Task::none()
+            }
+            Message::MenuPick(id) => {
+                self.menu_open = None;
+                self.command(id)
+            }
+            Message::PathChosen(_, None) => Task::none(),
+            Message::PathChosen(id, Some(p)) => {
+                let version = self.shell.registry.spec(id).map_or(1, |s| s.version);
+                self.run(Invocation::new(id, version).arg("path", Value::Text(p.display().to_string())))
+            }
+            Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
+                self.panes.drop(pane, target);
+                self.report_layout()
+            }
+            Message::Dragged(_) => Task::none(),
+            Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
+                self.panes.resize(split, ratio);
+                self.report_layout()
+            }
+            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                let Some(sc) = shortcut(&key, modifiers) else { return Task::none() };
+                // Navigation keys arrive through `NavKey` instead, captured or not.
+                if self.shell.ws.palette_open || self.menu_open.is_some() || NAV_KEYS.contains(&sc.key.as_str()) {
+                    return Task::none();
+                }
+                match self.shell.registry.by_shortcut(&sc) {
+                    Some(spec) => {
+                        let id = spec.id;
+                        self.command(id)
+                    }
+                    None => Task::none(),
+                }
+            }
+            Message::NavKey(k) => {
+                if self.menu_open.is_some() {
+                    if k == "escape" {
+                        self.menu_open = None;
+                    }
+                    return Task::none();
+                }
+                if !self.shell.ws.palette_open {
+                    return Task::none();
+                }
+                match k {
+                    "arrowdown" => self.update(Message::Palette(palette::Msg::Move(1))),
+                    "arrowup" => self.update(Message::Palette(palette::Msg::Move(-1))),
+                    _ => self.run(Invocation::new("palette.close", 1)),
+                }
+            }
+            Message::Key(_) => Task::none(),
+            Message::Palette(pm) => palette::update(self, pm),
+            Message::TintDraft(s) => {
+                self.tint_draft = s;
+                Task::none()
+            }
+            Message::Frame => {
+                self.frames += 1;
+                if self.frames == 20 && self.shot.is_some() {
+                    return window::latest().and_then(window::screenshot).map(Message::Shot);
+                }
+                Task::none()
+            }
+            Message::Shot(img) => {
+                if let Some(path) = self.shot.take() {
+                    match save_png(&path, &img) {
+                        Ok(()) => eprintln!("screenshot saved to {}", path.display()),
+                        Err(e) => eprintln!("screenshot failed: {e}"),
+                    }
+                }
+                iced::exit()
+            }
+        }
+    }
+
+    /// After a drag or resize, the pane grid holds the truth for a moment; hand it to the shell.
+    fn report_layout(&mut self) -> Task<Message> {
+        let l = dock::from_panes(&self.panes);
+        self.synced = l.clone();
+        self.run(Invocation::new("layout.set", 1).arg("layout", Value::Text(l.to_text())))
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let keys = Subscription::batch([keyboard::listen().map(Message::Key), iced::event::listen_with(nav_key)]);
+        if self.shot.is_some() { Subscription::batch([keys, window::frames().map(|_| Message::Frame)]) } else { keys }
+    }
+
+    // ---------- view ----------
+
+    fn view(&self) -> Element<'_, Message> {
+        let l = &self.look;
+        let r = &l.t.region;
+        let rail = container(Space::new()).width(r.tool_rail_width).height(Length::Fill).style(l.bar());
+        let body = row![rail, self.dock()].height(Length::Fill);
+        let base = column![self.title_bar(), body, self.status_bar()];
+        let base = container(base).width(Length::Fill).height(Length::Fill).style(l.fill(l.bg_app));
+        if let Some(i) = self.menu_open {
+            let dropdown =
+                column![Space::new().height(r.title_bar_height), row![Space::new().width(menu_x(l, i)), self.menu_dropdown(MENUS[i])],];
+            let catcher = mouse_area(container(dropdown).width(Length::Fill).height(Length::Fill)).on_press(Message::MenuClose);
+            return stack![base, catcher].into();
+        }
+        if self.shell.ws.palette_open {
+            let scrim = mouse_area(
+                container(palette::view(self))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .padding(l.t.space.s8 * 2.0)
+                    .style(l.fill(l.scrim)),
+            )
+            .on_press(Message::Run(Invocation::new("palette.close", 1)));
+            stack![base, scrim].into()
+        } else {
+            base.into()
+        }
+    }
+
+    fn shortcut_label(&self, id: &str) -> String {
+        self.shell.registry.spec(id).and_then(|s| s.shortcut.as_ref()).map(Shortcut::label).unwrap_or_else(|| id.to_string())
+    }
+
+    fn label<'a>(&self, s: impl text::IntoFragment<'a>, spec: &design_tokens::TypeSpec) -> text::Text<'a> {
+        text(s).size(spec.size).font(self.look.font(spec))
+    }
+
+    fn title_bar(&self) -> Element<'_, Message> {
+        let l = &self.look;
+        let ty = &l.t.type_;
+        let menus = MENUS.iter().enumerate().map(|(i, name)| {
+            let open = self.menu_open == Some(i);
+            button(self.label(*name, &ty.ui))
+                .width(menu_width(l))
+                .padding([l.t.space.s2, l.t.space.s4])
+                .style(l.tab(open))
+                .on_press(Message::MenuToggle(i))
+                .into()
+        });
+        let trigger_label =
+            self.shell.registry.spec("palette.open").and_then(|s| s.shortcut.as_ref()).map(Shortcut::label).unwrap_or_default();
+        let trigger = button(
+            row![
+                self.label("Search commands", &ty.ui).color(l.text_secondary),
+                Space::new().width(l.t.space.s6),
+                self.label(trigger_label, &ty.mono).color(l.text_muted)
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([l.t.space.s2, l.t.space.s4])
+        .style(l.secondary())
+        .on_press(Message::Command("palette.open"));
+        let bar = row![
+            container(self.label("Hadal", &ty.heading).color(l.text)).width(app_name_width(l)).padding([0.0, l.t.space.s4]),
+            row(menus).spacing(l.t.space.s1),
+            Space::new().width(Length::Fill),
+            trigger,
+        ]
+        .align_y(Alignment::Center)
+        .padding([0.0, l.t.space.s3]);
+        container(bar).height(l.t.region.title_bar_height).width(Length::Fill).center_y(l.t.region.title_bar_height).style(l.bar()).into()
+    }
+
+    fn menu_dropdown(&self, name: &str) -> Element<'_, Message> {
+        let l = &self.look;
+        let ty = &l.t.type_;
+        let items = self.shell.registry.menu(name).into_iter().map(|s| {
+            let dots = if s.params.iter().any(|p| p.default.is_none()) { "..." } else { "" };
+            let sc = s.shortcut.as_ref().map(Shortcut::label).unwrap_or_default();
+            button(
+                row![
+                    self.label(format!("{}{dots}", s.title), &ty.body).color(l.text),
+                    Space::new().width(Length::Fill),
+                    self.label(sc, &ty.mono).color(l.text_muted),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([l.t.space.s2, l.t.space.s4])
+            .style(l.ghost())
+            .on_press(Message::MenuPick(s.id))
+            .into()
+        });
+        // The panel swallows clicks so only clicks outside it close the menu.
+        mouse_area(container(column(items)).width(l.t.space.s8 * 6.0).padding(l.t.space.s2).style(l.raised()))
+            .on_press(Message::Noop)
+            .into()
+    }
+
+    fn status_bar(&self) -> Element<'_, Message> {
+        let l = &self.look;
+        let ty = &l.t.type_;
+        let doc = self.shell.ws.active_doc();
+        let zoom = doc.map(|d| d.zoom.label()).unwrap_or_else(|| "-".into());
+        let cell = |s: String| self.label(s, &ty.mono).color(l.text_secondary);
+        let bar = row![
+            cell(zoom),
+            cell("sRGB".into()),
+            self.label("No workflow running", &ty.ui).color(l.text_muted),
+            Space::new().width(Length::Fill),
+            self.label(self.status.clone(), &ty.ui).color(if self.status_error { l.error } else { l.text_secondary }),
+        ]
+        .spacing(l.t.space.s5)
+        .align_y(Alignment::Center)
+        .padding([0.0, l.t.space.s4]);
+        container(bar).height(l.t.region.status_bar_height).width(Length::Fill).center_y(l.t.region.status_bar_height).style(l.bar()).into()
+    }
+
+    fn dock(&self) -> Element<'_, Message> {
+        let l = &self.look;
+        pane_grid::PaneGrid::new(&self.panes, |_pane, group, _max| {
+            let active = group.active_tab();
+            let content = pane_grid::Content::new(
+                container(self.panel(active)).width(Length::Fill).height(Length::Fill).style(l.fill(if active == "canvas" {
+                    l.canvas_surround
+                } else {
+                    l.surface_1
+                })),
+            );
+            // The canvas alone in its group shows document tabs, not a panel tab.
+            if group.tabs.len() == 1 && active == "canvas" {
+                return content;
+            }
+            let tabs = row(group.tabs.iter().map(|p| {
+                let is_active = p == active;
+                button(self.label(panel_title(p), &l.t.type_.ui))
+                    .padding([l.t.space.s2, l.t.space.s4])
+                    .style(l.tab(is_active))
+                    .on_press(Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text(p.clone()))))
+                    .into()
+            }));
+            content.title_bar(pane_grid::TitleBar::new(tabs).style(l.fill(l.bg_app)))
+        })
+        .spacing(l.t.space.s1)
+        .on_drag(Message::Dragged)
+        .on_resize(l.t.space.s3, Message::Resized)
+        .into()
+    }
+
+    fn panel(&self, id: &str) -> Element<'_, Message> {
+        match id {
+            "canvas" => self.canvas_panel(),
+            "properties" => self.properties_panel(),
+            "history" => self.history_panel(),
+            "layers" => self.note("Layers arrive with the raster app."),
+            other => self.note(format!("Unknown panel `{other}`")),
+        }
+    }
+
+    fn note<'a>(&self, s: impl text::IntoFragment<'a>) -> Element<'a, Message> {
+        let l = &self.look;
+        container(text(s).size(l.t.type_.body.size).color(l.text_muted)).padding(l.t.space.s5).into()
+    }
+
+    fn canvas_panel(&self) -> Element<'_, Message> {
+        let l = &self.look;
+        let ty = &l.t.type_;
+        let ws = &self.shell.ws;
+        let tabs = row(ws.docs.iter().enumerate().map(|(i, d)| {
+            button(self.label(d.name.clone(), &ty.ui))
+                .padding([l.t.space.s2, l.t.space.s4])
+                .style(l.tab(Some(d.id) == ws.active))
+                .on_press(Message::Run(Invocation::new("doc.select", 1).arg("index", Value::Int(i as i64))))
+                .into()
+        }));
+        let tabs = container(tabs)
+            .height(l.t.region.document_tabs_height)
+            .width(Length::Fill)
+            .center_y(l.t.region.document_tabs_height)
+            .style(l.fill(l.bg_app));
+        let centre: Element<'_, Message> = match ws.active_doc() {
+            None => column![
+                self.label("No document open", &ty.title).color(l.text_secondary),
+                self.label(
+                    format!(
+                        "Open a file with {}, or run any command with {}.",
+                        self.shortcut_label("file.open"),
+                        self.shortcut_label("palette.open")
+                    ),
+                    &ty.body
+                )
+                .color(l.text_muted),
+            ]
+            .spacing(l.t.space.s3)
+            .align_x(Alignment::Center)
+            .into(),
+            Some(d) => column![
+                self.label(d.name.clone(), &ty.title).color(l.text),
+                self.label(
+                    format!("invert {}   tint {}", on_off(d.stub.invert), d.stub.tint.map(|c| c.hex()).unwrap_or_else(|| "none".into())),
+                    &ty.mono
+                )
+                .color(l.text_secondary),
+                self.label("The GPU viewport lands in the next Phase 0b slice.", &ty.body).color(l.text_muted),
+            ]
+            .spacing(l.t.space.s3)
+            .align_x(Alignment::Center)
+            .into(),
+        };
+        column![tabs, container(centre).center(Length::Fill)].into()
+    }
+
+    fn properties_panel(&self) -> Element<'_, Message> {
+        let l = &self.look;
+        let ty = &l.t.type_;
+        let Some(d) = self.shell.ws.active_doc() else { return self.note("No document.") };
+        let heading = |s: &'static str| self.label(s.to_uppercase(), &ty.label).color(l.text_muted);
+        let swatch_color = d.stub.tint.map(style::color).unwrap_or(l.surface_3);
+        let swatch = container(Space::new()).width(l.t.space.s6).height(l.t.space.s6).style(move |_| container::Style {
+            background: Some(swatch_color.into()),
+            border: iced::Border { color: l.border_strong, width: 1.0, radius: l.t.radius.sm.into() },
+            ..Default::default()
+        });
+        let set = Invocation::new("stub.set_tint", 1).arg("color", Value::Text(self.tint_draft.clone()));
+        let tint_row = row![
+            swatch,
+            text_input("#RRGGBB", &self.tint_draft)
+                .on_input(Message::TintDraft)
+                .on_submit(Message::Run(set.clone()))
+                .size(ty.mono.size)
+                .font(l.font(&ty.mono))
+                .padding(l.t.space.s2)
+                .width(l.t.space.s8 * 2.0)
+                .style(l.input()),
+            button(self.label("Set", &ty.ui)).padding([l.t.space.s2, l.t.space.s4]).style(l.primary()).on_press(Message::Run(set)),
+            button(self.label("Clear", &ty.ui))
+                .padding([l.t.space.s2, l.t.space.s4])
+                .style(l.ghost())
+                .on_press_maybe(d.stub.tint.map(|_| Message::Command("stub.clear_tint"))),
+        ]
+        .spacing(l.t.space.s3)
+        .align_y(Alignment::Center);
+        column![
+            self.label(d.name.clone(), &ty.heading).color(l.text),
+            self.label(d.source.display().to_string(), &ty.mono).color(l.text_muted),
+            heading("Invert"),
+            button(self.label(format!("Invert: {}", on_off(d.stub.invert)), &ty.ui))
+                .padding([l.t.space.s2, l.t.space.s4])
+                .style(l.secondary())
+                .on_press(Message::Command("stub.invert")),
+            heading("Tint"),
+            tint_row,
+        ]
+        .spacing(l.t.space.s3)
+        .padding(l.t.space.s5)
+        .into()
+    }
+
+    fn history_panel(&self) -> Element<'_, Message> {
+        let l = &self.look;
+        let ty = &l.t.type_;
+        let (done, undone) = self.shell.history();
+        let btn = |s: &'static str, id: &'static str, enabled: bool| {
+            button(self.label(s, &ty.ui))
+                .padding([l.t.space.s2, l.t.space.s3])
+                .style(l.secondary())
+                .on_press_maybe(enabled.then_some(Message::Command(id)))
+        };
+        let has_doc = self.shell.ws.active.is_some();
+        let actions = row![
+            btn("Undo", "history.undo", !done.is_empty()),
+            btn("Redo", "history.redo", !undone.is_empty()),
+            Space::new().width(Length::Fill),
+            btn("Export recipe", "history.export_recipe", has_doc),
+            btn("Apply recipe", "recipe.apply", has_doc),
+        ]
+        .spacing(l.t.space.s2);
+        let entry = |e: &command_registry::HistoryEntry, applied: bool| {
+            row![
+                self.label(e.title.clone(), &ty.body).color(if applied { l.text } else { l.text_muted }),
+                Space::new().width(Length::Fill),
+                self.label(e.invocation.id.clone(), &ty.mono).color(l.text_muted),
+            ]
+            .padding([l.t.space.s1, 0.0])
+            .into()
+        };
+        let list: Vec<Element<'_, Message>> = done.iter().map(|e| entry(e, true)).chain(undone.iter().map(|e| entry(e, false))).collect();
+        let list: Element<'_, Message> =
+            if list.is_empty() { self.note(if has_doc { "No edits yet." } else { "No document." }) } else { column(list).into() };
+        column![actions, scrollable(list).height(Length::Fill)].spacing(l.t.space.s3).padding(l.t.space.s5).into()
+    }
+}
+
+fn on_off(b: bool) -> &'static str {
+    if b { "on" } else { "off" }
+}
+
+fn panel_title(id: &str) -> String {
+    match id {
+        "canvas" => "Canvas".into(),
+        "properties" => "Properties".into(),
+        "history" => "History".into(),
+        "layers" => "Layers".into(),
+        other => other.into(),
+    }
+}
+
+// Title bar geometry. Fixed widths, built from spacing tokens, so a dropdown can sit under its
+// menu without measuring text.
+fn app_name_width(l: &Look) -> f32 {
+    l.t.space.s8 + l.t.space.s6
+}
+fn menu_width(l: &Look) -> f32 {
+    l.t.space.s8 + l.t.space.s5
+}
+fn menu_x(l: &Look, i: usize) -> f32 {
+    l.t.space.s3 + app_name_width(l) + i as f32 * (menu_width(l) + l.t.space.s1)
+}
+
+const NAV_KEYS: &[&str] = &["escape", "arrowup", "arrowdown"];
+
+/// A focused text field captures Escape, so the palette would need two presses to close. This
+/// listener sees navigation keys whatever their capture status.
+fn nav_key(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
+    use keyboard::key::Named;
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(n), modifiers, .. }) if modifiers.is_empty() => {
+            match n {
+                Named::Escape => Some(Message::NavKey("escape")),
+                Named::ArrowUp => Some(Message::NavKey("arrowup")),
+                Named::ArrowDown => Some(Message::NavKey("arrowdown")),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// An iced key press as a registry shortcut. `None` for bare modifier presses.
+fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut> {
+    use keyboard::key::Named;
+    let name = match key.as_ref() {
+        keyboard::Key::Character(c) => c.to_lowercase(),
+        keyboard::Key::Named(n) => match n {
+            Named::Escape => "escape".into(),
+            Named::Enter => "enter".into(),
+            Named::Tab => "tab".into(),
+            Named::Delete => "delete".into(),
+            Named::Backspace => "backspace".into(),
+            Named::ArrowUp => "arrowup".into(),
+            Named::ArrowDown => "arrowdown".into(),
+            Named::ArrowLeft => "arrowleft".into(),
+            Named::ArrowRight => "arrowright".into(),
+            Named::Space => "space".into(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Shortcut { primary: m.command(), shift: m.shift(), alt: m.alt(), key: Key::new(&name) })
+}
+
+fn file_dialog(id: &'static str, save: bool) -> Task<Message> {
+    let mut d = rfd::AsyncFileDialog::new();
+    if id.contains("recipe") {
+        d = d.add_filter("Recipe", &["hcl"]);
+    }
+    if save {
+        Task::perform(d.set_file_name("history.recipe.hcl").save_file(), move |h| {
+            Message::PathChosen(id, h.map(|h| h.path().to_path_buf()))
+        })
+    } else {
+        Task::perform(d.pick_file(), move |h| Message::PathChosen(id, h.map(|h| h.path().to_path_buf())))
+    }
+}
+
+fn save_png(path: &std::path::Path, img: &window::Screenshot) -> Result<(), String> {
+    let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.size.width, img.size.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().and_then(|mut w| w.write_image_data(&img.rgba)).map_err(|e| e.to_string())
+}

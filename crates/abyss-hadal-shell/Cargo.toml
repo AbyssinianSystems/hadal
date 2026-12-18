@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-shell"
+description = "The Hadal shell binary: iced GUI, or headless command runner with no window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hadal"
+path = "src/main.rs"
+
+[dependencies]
+abyss-hadal-core.workspace = true
+command-registry.workspace = true
+design-tokens.workspace = true
+dock-layout.workspace = true
+iced.workspace = true
+dirs.workspace = true
+rfd.workspace = true
+png = "0.18"

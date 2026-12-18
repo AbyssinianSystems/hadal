@@ -1,0 +1,43 @@
+# Dark token set v0, from docs/design-system.md. Names are the contract.
+[color]
+"bg.app" = "#121316"
+"surface.1" = "#1A1C20"
+"surface.2" = "#22252A"
+"surface.3" = "#2B2F35"
+"canvas.surround" = "#2C2C2C"
+"selection.bg" = "#1E3A66"
+"text.primary" = "#E8EAED"
+"text.secondary" = "#A4A9B0"
+"text.muted" = "#868C94"
+"text.on-accent" = "#0B1220"
+"border.subtle" = "#2E3238"
+"border.strong" = "#40454D"
+"accent" = "#5B9BFF"
+"accent.pressed" = "#3F7FE6"
+"status.ok" = "#4CC38A"
+"status.warn" = "#F2B84B"
+"status.error" = "#F27272"
+"status.cached" = "#9A8CFF"
+
+[space]
+"1" = 2
+"2" = 4
+"3" = 8
+"4" = 12
+"5" = 16
+"6" = 24
+"7" = 32
+"8" = 48
+
+[radius]
+sm = 2
+md = 4
+lg = 6
+xl = 8
+
+[type]
+body = 13
+ui = 12
+label = 11
+heading = 13
+title = 17

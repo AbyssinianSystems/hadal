@@ -1,0 +1,18 @@
+[package]
+name = "slice-slint"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+canvas-core = { version = "0.1.0", path = "../canvas-core" }
+cmd-registry = { version = "0.1.0", path = "../cmd-registry" }
+png = "0.18"
+slint = { version = "1.19", default-features = false, features = ["std", "backend-default", "renderer-femtovg-wgpu", "unstable-wgpu-30", "accessibility", "compat-1-2"] }
+tokens = { version = "0.1.0", path = "../tokens" }
+wgpu = "30"
+
+[features]
+default = ["wgpu30"]
+wgpu30 = []
+wgpu31 = []

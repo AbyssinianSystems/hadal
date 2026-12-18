@@ -1,0 +1,248 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Command palette: filter every registered command, run one, or fill in its parameters from
+//! the command's typed schema. Each row shows the title, the shortcut and the command id that
+//! workflow files call.
+
+use super::{App, Message};
+use abyss_hadal_core::{CommandSpec, Invocation, ParamKind, Value};
+use command_registry::{ParamSpec, filter};
+use iced::widget::{Space, button, column, container, row, text, text_input};
+use iced::{Alignment, Element, Length, Task};
+use std::path::PathBuf;
+
+pub const INPUT_ID: &str = "palette-input";
+const MAX_ROWS: usize = 10;
+
+pub fn field_id(i: usize) -> String {
+    format!("palette-field-{i}")
+}
+
+#[derive(Debug, Default)]
+pub struct Palette {
+    pub query: String,
+    pub selected: usize,
+    pub form: Option<Form>,
+}
+
+/// Parameters for one command, as text drafts until submitted.
+#[derive(Debug)]
+pub struct Form {
+    id: &'static str,
+    version: u32,
+    title: &'static str,
+    params: Vec<ParamSpec>,
+    drafts: Vec<String>,
+    error: Option<String>,
+}
+
+impl Form {
+    pub fn new(spec: &CommandSpec) -> Form {
+        Form {
+            id: spec.id,
+            version: spec.version,
+            title: spec.title,
+            drafts: spec.params.iter().map(|p| p.default.as_ref().map(draft).unwrap_or_default()).collect(),
+            params: spec.params.clone(),
+            error: None,
+        }
+    }
+
+    /// Drafts to typed values. Empty drafts of optional parameters fall back to the default.
+    fn invocation(&self) -> Result<Invocation, String> {
+        let mut inv = Invocation::new(self.id, self.version);
+        for (p, d) in self.params.iter().zip(&self.drafts) {
+            let d = d.trim();
+            if d.is_empty() && p.default.is_some() {
+                continue;
+            }
+            let v = match p.kind {
+                ParamKind::Bool => Value::Bool(d.parse().map_err(|_| format!("{}: enter true or false", p.name))?),
+                ParamKind::Int { .. } => Value::Int(d.parse().map_err(|_| format!("{}: enter a whole number", p.name))?),
+                ParamKind::Float { .. } => Value::Float(d.parse().map_err(|_| format!("{}: enter a number", p.name))?),
+                ParamKind::Text | ParamKind::Color | ParamKind::Path => Value::Text(d.to_string()),
+            };
+            inv.args.insert(p.name.to_string(), v);
+        }
+        Ok(inv)
+    }
+}
+
+fn draft(v: &Value) -> String {
+    match v {
+        Value::Text(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    Query(String),
+    Move(i32),
+    Submit,
+    Pick(&'static str),
+    Field(usize, String),
+    Browse(usize),
+    Browsed(usize, Option<PathBuf>),
+    Back,
+}
+
+fn results(app: &App) -> Vec<&CommandSpec> {
+    filter(app.shell.registry.specs(), &app.palette.query).into_iter().take(MAX_ROWS).collect()
+}
+
+pub fn update(app: &mut App, m: Msg) -> Task<Message> {
+    match m {
+        Msg::Query(q) => {
+            app.palette.query = q;
+            app.palette.selected = 0;
+        }
+        Msg::Move(d) => {
+            let n = results(app).len();
+            if n > 0 {
+                app.palette.selected = (app.palette.selected as i64 + d as i64).rem_euclid(n as i64) as usize;
+            }
+        }
+        Msg::Submit => {
+            if app.palette.form.is_some() {
+                return submit_form(app);
+            }
+            let id = results(app).get(app.palette.selected).map(|s| s.id);
+            if let Some(id) = id {
+                return update(app, Msg::Pick(id));
+            }
+        }
+        Msg::Pick(id) => {
+            let close = app.run(Invocation::new("palette.close", 1));
+            return close.chain(app.command(id));
+        }
+        Msg::Field(i, s) => {
+            if let Some(f) = &mut app.palette.form {
+                f.drafts[i] = s;
+                f.error = None;
+            }
+        }
+        Msg::Browse(i) => {
+            return Task::perform(rfd::AsyncFileDialog::new().pick_file(), move |h| {
+                Message::Palette(Msg::Browsed(i, h.map(|h| h.path().to_path_buf())))
+            });
+        }
+        Msg::Browsed(i, Some(p)) => {
+            if let Some(f) = &mut app.palette.form {
+                f.drafts[i] = p.display().to_string();
+            }
+        }
+        Msg::Browsed(_, None) => {}
+        Msg::Back => {
+            app.palette.form = None;
+            return iced::widget::operation::focus(INPUT_ID);
+        }
+    }
+    Task::none()
+}
+
+fn submit_form(app: &mut App) -> Task<Message> {
+    let Some(form) = &mut app.palette.form else { return Task::none() };
+    let checked = form.invocation().and_then(|inv| app.shell.registry.validate(&inv).map(|_| inv).map_err(|e| e.to_string()));
+    match checked {
+        Ok(inv) => {
+            let close = app.run(Invocation::new("palette.close", 1));
+            close.chain(app.run(inv))
+        }
+        Err(e) => {
+            form.error = Some(e);
+            Task::none()
+        }
+    }
+}
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let ty = &l.t.type_;
+    let width = l.t.space.s8 * 12.0;
+    let inner: Element<'_, Message> = match &app.palette.form {
+        Some(f) => form_view(app, f),
+        None => {
+            let input = text_input("Type a command", &app.palette.query)
+                .id(INPUT_ID)
+                .on_input(|q| Message::Palette(Msg::Query(q)))
+                .on_submit(Message::Palette(Msg::Submit))
+                .size(ty.body.size)
+                .padding(l.t.space.s3)
+                .style(l.input());
+            let rows = results(app).into_iter().enumerate().map(|(i, s)| {
+                let sc = s.shortcut.as_ref().map(|s| s.label()).unwrap_or_default();
+                let dots = if s.params.iter().any(|p| p.default.is_none()) { "..." } else { "" };
+                let label = row![
+                    app.label(format!("{}{dots}", s.title), &ty.body).color(l.text),
+                    Space::new().width(Length::Fill),
+                    app.label(sc, &ty.mono).color(l.text_muted),
+                    Space::new().width(l.t.space.s5),
+                    app.label(s.id, &ty.mono).color(l.text_muted),
+                ]
+                .align_y(Alignment::Center);
+                let selected = i == app.palette.selected;
+                let (sel, hover) = (l.surface_3, l.surface_3);
+                button(label)
+                    .width(Length::Fill)
+                    .padding([l.t.space.s2, l.t.space.s4])
+                    .on_press(Message::Palette(Msg::Pick(s.id)))
+                    .style(move |_, status| button::Style {
+                        background: (selected || status == button::Status::Hovered).then_some(if selected { sel } else { hover }.into()),
+                        ..Default::default()
+                    })
+                    .into()
+            });
+            let list: Element<'_, Message> = if results(app).is_empty() {
+                app.label("No matching command", &ty.body).color(l.text_muted).into()
+            } else {
+                column(rows).into()
+            };
+            column![input, list].spacing(l.t.space.s2).into()
+        }
+    };
+    // Clicks inside the panel must not reach the scrim, which closes the palette.
+    iced::widget::mouse_area(container(inner).width(width).padding(l.t.space.s3).style(l.raised())).on_press(Message::Noop).into()
+}
+
+fn form_view<'a>(app: &'a App, f: &'a Form) -> Element<'a, Message> {
+    let l = &app.look;
+    let ty = &l.t.type_;
+    let mut col = column![
+        row![app.label(f.title, &ty.title).color(l.text), Space::new().width(Length::Fill), app.label(f.id, &ty.mono).color(l.text_muted)]
+            .align_y(Alignment::Center)
+    ]
+    .spacing(l.t.space.s3);
+    for (i, p) in f.params.iter().enumerate() {
+        let req = if p.default.is_none() { "" } else { " (optional)" };
+        let mut input_row = row![
+            text_input(p.kind.name(), &f.drafts[i])
+                .id(field_id(i))
+                .on_input(move |s| Message::Palette(Msg::Field(i, s)))
+                .on_submit(Message::Palette(Msg::Submit))
+                .size(ty.body.size)
+                .padding(l.t.space.s3)
+                .style(l.input())
+        ]
+        .spacing(l.t.space.s2);
+        if p.kind == ParamKind::Path {
+            input_row = input_row.push(
+                button(app.label("Browse", &ty.ui))
+                    .padding([l.t.space.s3, l.t.space.s4])
+                    .style(l.secondary())
+                    .on_press(Message::Palette(Msg::Browse(i))),
+            );
+        }
+        col = col.push(app.label(format!("{}{req}: {}", p.name, p.help), &ty.ui).color(l.text_secondary)).push(input_row);
+    }
+    if let Some(e) = &f.error {
+        col = col.push(text(e).size(ty.ui.size).color(l.error));
+    }
+    col.push(row![
+        button(app.label("Back", &ty.ui)).padding([l.t.space.s2, l.t.space.s4]).style(l.ghost()).on_press(Message::Palette(Msg::Back)),
+        Space::new().width(Length::Fill),
+        button(app.label("Run", &ty.ui)).padding([l.t.space.s2, l.t.space.s5]).style(l.primary()).on_press(Message::Palette(Msg::Submit)),
+    ])
+    .into()
+}

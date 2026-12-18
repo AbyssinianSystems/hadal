@@ -1,0 +1,16 @@
+[package]
+name = "slice-baseline"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+canvas-core = { version = "0.1.0", path = "../canvas-core" }
+pollster = "0.4"
+tokens = { version = "0.1.0", path = "../tokens" }
+wgpu = "31"
+winit = "0.30"
+
+[features]
+default = ["wgpu31"]
+wgpu31 = []

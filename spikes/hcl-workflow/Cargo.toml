@@ -1,0 +1,12 @@
+[package]
+name = "hcl-workflow"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+globset = "0.4"
+hcl-rs = "0.20"
+
+[dev-dependencies]
+hcl-edit = "0.10"

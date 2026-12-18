@@ -1,0 +1,57 @@
+# CLAUDE.md
+
+Context for Claude Code working in this repo. Read this first, then the files under `docs/`.
+
+## What this project is
+
+**Hadal**: a suite of 13 native creative apps that replace Adobe Creative Cloud tools. They share one shell, one dark theme, one interaction model and one automation language, so moving between apps feels like moving between rooms in one house. Each app wraps an existing open source engine behind a port, so the engine can be swapped for another library or a home-built one later.
+
+Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a registered business). The repo stays private, with no outside contributions, until a licence and DCO are in place.
+
+Names (working, pending trademark checks): suite Hadal; apps Cuttle (raster), Lantern (photo/RAW), Seal (PDF), Ammonite (vector), Current (video), Sonar (audio), Strata (layout), Reef (UI design), Drift (motion), Medusa (2D animation), Octo (3D texture), Diatom (material graph), Trench (3D staging); services Harbor (asset browser) and Tide (workflow engine, `tide plan` / `tide build`). Do not use "AbyssForge": it is a separate existing project.
+
+Status: Phase 0a spikes run on Windows and WSL2 (results in `docs/phase-0a-results.md`); macOS and bare-metal Linux runs still missing. Toolkit chosen: iced. Licence: GPL-3.0-or-later. Phase 0b (shell 0.1 on iced) in progress: first slice built (tokens, command registry, history and recipes, headless command files, iced window with regions, docking, palette, menus); progress in `docs/phase-0b-progress.md`.
+
+## Where things are
+
+- `docs/plan.md`: the full plan: constraints, architecture, roster, phases, gates.
+- `docs/decisions.md`: settled and open decisions, with reasons.
+- `docs/workflow-language.md`: the automation and as-code design, HCL workflow syntax, state model.
+- `docs/design-system.md`: dark tokens, window regions, shared component states.
+- `docs/names.md`: the single list of product names, why each was chosen, and trademark check status.
+- `docs/research.md`: Adobe tools vs open source counterparts, pros and cons summary.
+- `docs/phase-0b-progress.md`: shell 0.1 status per gate item, how to run `hadal`, formats, deviations.
+- `crates/`: the real crates (root workspace). Suite crates are `abyss-hadal-*`; standalone reusable crates have neutral names. `spikes/` is Phase 0a throwaway code with its own workspace.
+- `docs/design-engine-ports.md`: proposed engine port and out-of-process IPC design (harness, transport, lifecycle, latency budgets, conformance). Not settled until accepted and spike 2 confirms the numbers.
+
+Source artifacts (claude.ai, owner only):
+- Plan doc: https://claude.ai/artifact/5dYBjuGfdAUF5ZHkXfmPBu
+- Design canvas (tokens, shell regions, components): https://claude.ai/artifact/A7fgWfnXtjte3je6nreoak
+- Research sheet (Adobe vs open source, pros and cons): https://claude.ai/artifact/6aiBmj753s4F9BfCAd2yZz
+
+The docs in this repo are the source of truth once work starts here. Update them when a decision changes.
+
+## Hard rules
+
+- Rust for everything: apps, shell, orchestrator, shared crates.
+- Shell first. No app work until the shell 0.1 gate passes (`docs/plan.md`, "Shell first").
+- 0.1 is internal feasibility testing. Nothing is released, signed or packaged for the public.
+- Apps never call engine libraries directly. Every engine sits behind a port with a conformance test suite. Adapters run out of process by default.
+- Every user action is a typed, versioned command in the command registry. The GUI and workflow files drive the same commands. No GUI-only features.
+- Every app's edit stack saves and reloads as a plain-text recipe.
+- Reusable pieces are standalone crates with no suite imports, toolkit-neutral (draw through wgpu, take input through the suite's own input interface). Nothing is published until the API has held through one app phase.
+- Dark theme first. All colours, spacing, type and radius come from the token file. No hard-coded colours in app code.
+- Licence: Hadal's own code is GPL-3.0-or-later; docs are CC-BY-SA-4.0. SPDX copyright text is `2026 Abyssinian Systems`. Record each dependency's and engine's licence as you add it. A GPL-3.0-only dependency makes the combined work GPLv3-only; flag any before adding.
+- Provenance: follow REUSE. Every file carries SPDX licence and copyright headers, licence texts live in `LICENSES/`, and any code copied from another project (for example from iced) is logged in `PROVENANCE.md` with upstream repo, commit, files, licence and changes. `reuse lint` runs in CI.
+- UI toolkit: iced. Accessibility (AccessKit) and wgpu upgrades come later through an iced fork, ours or an existing AccessKit fork, under GPL-3.0-or-later.
+- Targets: macOS, Windows, Linux. CI builds all three on every merge (unsigned).
+
+## Current next step
+
+Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). Next slice: the GPU viewport and the colour pipeline (the canvas filters and blends in linear light). Then the port harness, workflow orchestrator v0 and CI. Status per item in `docs/phase-0b-progress.md`.
+
+Still open from Phase 0a:
+- macOS and bare-metal Linux runs of spikes 1 and 2, and the wgpu dirty-tile upload measurement.
+- Owner decision: pause semantics in per-file runs (`docs/decisions.md`).
+
+Claude Design is working in parallel on token structure, window regions and component specs (see `docs/design-system.md`). Shared UI components wait for those specs.

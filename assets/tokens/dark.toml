@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Dark token set v0, from docs/design-system.md (Claude Design canvas, not yet reviewed by the owner).
+# Names are the contract; values may change. Loaded at start; the shell reads nothing else for colour,
+# spacing, radius or type.
+
+format = 1
+
+[color]
+"bg.app" = "#121316"
+"surface.1" = "#1A1C20"
+"surface.2" = "#22252A"
+"surface.3" = "#2B2F35"
+"canvas.surround" = "#2C2C2C"
+"selection.bg" = "#1E3A66"
+"text.primary" = "#E8EAED"
+"text.secondary" = "#A4A9B0"
+"text.muted" = "#868C94"
+"text.on-accent" = "#0B1220"
+"border.subtle" = "#2E3238"
+"border.strong" = "#40454D"
+"accent" = "#5B9BFF"
+"accent.pressed" = "#3F7FE6"
+"status.ok" = "#4CC38A"
+"status.warn" = "#F2B84B"
+"status.error" = "#F27272"
+"status.cached" = "#9A8CFF"
+"scrim" = "#000000A6"
+
+[space]
+"1" = 2
+"2" = 4
+"3" = 8
+"4" = 12
+"5" = 16
+"6" = 24
+"7" = 32
+"8" = 48
+
+[radius]
+sm = 2
+md = 4
+lg = 6
+xl = 8
+
+[font]
+ui = "Inter"
+mono = "JetBrains Mono"
+
+[type]
+display = { size = 28, weight = 600, family = "ui" }
+title = { size = 17, weight = 600, family = "ui" }
+heading = { size = 13, weight = 600, family = "ui" }
+body = { size = 13, weight = 400, family = "ui" }
+ui = { size = 12, weight = 500, family = "ui" }
+label = { size = 11, weight = 500, family = "ui", uppercase = true }
+mono = { size = 12, weight = 400, family = "mono" }
+
+[elevation.float]
+shadow = "#00000073"
+offset_y = 8
+blur = 24
+
+[region]
+"tool-rail.width" = 48
+"title-bar.height" = 36
+"status-bar.height" = 24
+"document-tabs.height" = 32

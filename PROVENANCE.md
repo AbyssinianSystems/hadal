@@ -1,0 +1,45 @@
+# Provenance
+
+Code copied or adapted from other projects. One entry per import: upstream repo, commit or version, files, licence, and what changed. Dependencies used as crates are listed under "Dependencies", not here.
+
+## Imported code
+
+None yet.
+
+## Internal reuse from the Phase 0a spikes
+
+Spike code is the owner's own GPL-3.0-or-later code; listed so the origin is traceable.
+
+| Into | From | Changes |
+| --- | --- | --- |
+| `crates/command-registry/src/filter.rs` | `spikes/toolkit/cmd-registry/src/lib.rs` (palette subsequence filter) | Generic over the spec type, unchanged scoring |
+| `crates/design-tokens` | `spikes/toolkit/tokens` | Typed token structs instead of string lookups; type specs with weight and family |
+| `crates/dock-layout` | `spikes/toolkit/slice-iced/src/main.rs` (layout text) | New toolkit-neutral tree model; TOML instead of the spike's ad hoc format |
+
+## Dependencies
+
+Direct dependencies of the root workspace, with licence. Transitive licences are listed below from `cargo metadata`; `cargo deny` should enforce them in CI (not set up yet).
+
+| Crate | Version | Licence | Used by |
+| --- | --- | --- | --- |
+| serde | 1 | MIT OR Apache-2.0 | all |
+| toml | 0.9 | MIT OR Apache-2.0 | design-tokens, dock-layout |
+| thiserror | 2 | MIT OR Apache-2.0 | all |
+| hcl-rs | 0.20 | MIT OR Apache-2.0 | abyss-hadal-core (recipes, command files) |
+| iced | 0.14 | MIT | abyss-hadal-shell |
+| dirs | 6 | MIT OR Apache-2.0 | abyss-hadal-shell |
+| rfd | 0.15 | MIT | abyss-hadal-shell (file dialogs) |
+| png | 0.18 | MIT OR Apache-2.0 | abyss-hadal-shell (`--shot` screenshots) |
+
+### Transitive licences (root workspace, `cargo metadata`, 2026-12-18)
+
+About 470 packages. By declared licence expression:
+- Permissive, most of the tree: MIT, Apache-2.0, or a choice between them (with Zlib, 0BSD, BSD-2-Clause, BSD-3-Clause or BSL-1.0 as extra options in some).
+- Single permissive licences: Zlib (`foldhash`, `slotmap`, `zlib-rs`), BSD-3-Clause (`tiny-skia`, `tiny-skia-path`), BSD-2-Clause (`arrayref`), ISC (`libloading`), BSL-1.0 (`clipboard-win`, `error-code`), CC0-1.0 (`hexf-parse`).
+- Unicode-3.0 (ICU data crates), Apache-2.0 alone (14 crates), `Apache-2.0 WITH LLVM-exception` options (`rustix`, `linux-raw-sys`, `wasip2`, `wit-bindgen`).
+- Second look:
+  - MPL-2.0: `option-ext`, pulled in by `dirs`. File-level copyleft, compatible with GPL-3.0-or-later.
+  - `Apache-2.0 OR GPL-2.0-only`: `self_cell`. Use it under Apache-2.0.
+  - `MIT OR Apache-2.0 OR LGPL-2.1-or-later`: `r-efi`.
+
+No GPL-3.0-only crate and no crate without a declared licence.

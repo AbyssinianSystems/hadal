@@ -1,0 +1,23 @@
+[package]
+name = "slice-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+canvas-core = { version = "0.1.0", path = "../canvas-core" }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "b0c463b31c2548c3387f92b499a9b180a73968be" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "b0c463b31c2548c3387f92b499a9b180a73968be" }
+image = { version = "0.25", default-features = false }
+png = "0.18"
+tokens = { version = "0.1.0", path = "../tokens" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_UI_WindowsAndMessaging"] }
+
+# Own workspace and lockfile. With GPUI in the shared workspace, wgpu-hal 30 (Slint) failed to
+# build on a windows-crate type mismatch; not root-caused (see phase-0a-results.md).
+[workspace]
+
+[profile.release]
+debug = 1

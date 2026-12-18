@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-core"
+description = "Hadal shell core: workspace state, the shell's commands, recipes and command files. No UI toolkit."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+command-registry.workspace = true
+dock-layout.workspace = true
+design-tokens.workspace = true
+hcl-rs.workspace = true
+thiserror.workspace = true
