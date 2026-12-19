@@ -247,7 +247,9 @@ mod tests {
         let out = build_command(&s, &temp.0).stdout(Stdio::piped()).output().await.unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let mut lines = text.lines();
-        assert_eq!(lines.next().unwrap().trim(), (256 * 1024).to_string(), "{text}");
+        // macOS: the memory limit is declared only (see spawn_unix.rs).
+        let want = if cfg!(target_os = "macos") { "unlimited".to_string() } else { (256 * 1024).to_string() };
+        assert_eq!(lines.next().unwrap().trim(), want, "{text}");
         assert!(text.contains(&format!("TMPDIR={}", temp.0.display())), "{text}");
         for l in text.lines().filter(|l| l.contains('=')) {
             let k = l.split_once('=').unwrap().0;

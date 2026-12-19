@@ -1337,13 +1337,15 @@ mod tests {
                 send_hello(&mut l, good_hello());
                 serve(l, |tx, f| {
                     if let Frame::Request { id, rev, body: Req::Batch { n }, .. } = f {
-                        // 400 ms of work, progress every 50 ms: longer than the 150 ms watchdog.
+                        // 400 ms of work, progress every 25 ms: longer than the 150 ms watchdog,
+                        // with 6x headroom per tick for slow CI runners (50 ms ticks flaked on
+                        // macOS).
                         let tx = tx.clone();
                         std::thread::spawn(move || {
-                            for i in 0..8 {
-                                std::thread::sleep(Duration::from_millis(50));
+                            for i in 0..16 {
+                                std::thread::sleep(Duration::from_millis(25));
                                 if n > 0 {
-                                    let _ = tx.send(Frame::Event { id, event: Event::Progress { done: i, total: 8 } });
+                                    let _ = tx.send(Frame::Event { id, event: Event::Progress { done: i, total: 16 } });
                                 }
                             }
                             let _ = tx.send(Frame::Event { id, event: Event::Port("done".into()) });
@@ -1371,7 +1373,7 @@ mod tests {
                 Event::Port(s) => port.push(s),
             }
         }
-        assert_eq!((progress, port), (8, vec!["done".to_string()]));
+        assert_eq!((progress, port), (16, vec!["done".to_string()]));
         // Same work with no progress events: the watchdog fires.
         let r = c.call(Req::Batch { n: 0 }, opts()).await;
         assert!(matches!(r, Err(PortError::AdapterLost(ref m)) if m.contains("no progress")), "{r:?}");
