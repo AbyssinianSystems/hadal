@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Tokens to iced styles. The only place iced colours are made; every one comes from a token.
+//! Component states come from `design-components` (ADR-002); this file only maps them to iced.
 
+use design_components as dc;
 use design_tokens::{Family, Rgba, Tokens, TypeSpec};
-use iced::widget::{button, container, text_input};
+use iced::overlay::menu;
+use iced::widget::{button, checkbox, container, pick_list, text_input, toggler};
 use iced::{Background, Border, Color, Font, Shadow, Theme, Vector, font};
 
 pub const UI_FONT: Font = Font::with_name("Inter");
@@ -30,18 +33,14 @@ pub struct Look {
     pub t: Tokens,
     pub bg_app: Color,
     pub surface_1: Color,
-    pub surface_2: Color,
     pub surface_3: Color,
     pub canvas_surround: Color,
-    pub selection: Color,
     pub text: Color,
     pub text_secondary: Color,
     pub text_muted: Color,
-    pub on_accent: Color,
     pub border_subtle: Color,
     pub border_strong: Color,
     pub accent: Color,
-    pub accent_pressed: Color,
     pub ok: Color,
     pub warn: Color,
     pub error: Color,
@@ -56,18 +55,14 @@ impl Look {
         Look {
             bg_app: color(c.bg_app),
             surface_1: color(c.surface_1),
-            surface_2: color(c.surface_2),
             surface_3: color(c.surface_3),
             canvas_surround: color(c.canvas_surround),
-            selection: color(c.selection_bg),
             text: color(c.text_primary),
             text_secondary: color(c.text_secondary),
             text_muted: color(c.text_muted),
-            on_accent: color(c.text_on_accent),
             border_subtle: color(c.border_subtle),
             border_strong: color(c.border_strong),
             accent: color(c.accent),
-            accent_pressed: color(c.accent_pressed),
             ok: color(c.status_ok),
             warn: color(c.status_warn),
             error: color(c.status_error),
@@ -114,11 +109,13 @@ impl Look {
 
     /// Raised surface (elev.2): menus, the palette, dialogs.
     pub fn raised(&self) -> impl Fn(&Theme) -> container::Style + use<> {
-        let (bg, border, radius, shadow) = (self.surface_2, self.border_strong, self.t.radius.lg, self.float_shadow);
+        let p = dc::panel(&self.t);
+        let shadow = self.float_shadow;
         move |_| container::Style {
-            background: Some(Background::Color(bg)),
-            border: Border { color: border, width: 1.0, radius: radius.into() },
+            background: bg(p.look.fill),
+            border: border(&p.look),
             shadow,
+            text_color: Some(color(p.look.text)),
             ..Default::default()
         }
     }
@@ -133,90 +130,218 @@ impl Look {
         }
     }
 
-    /// Ghost button: no fill until hovered.
+    /// A button variant, every state from `design-components`. iced 0.14 buttons take no
+    /// keyboard focus, so the focus state (ring) is never drawn.
+    pub fn button(&self, variant: dc::Variant) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
+        let t = self.t.clone();
+        move |_, status| button_style(&dc::button(&t, variant, state(status)))
+    }
+
+    /// A button drawn in one fixed state, whatever the pointer does (component sheet).
+    pub fn button_in(&self, variant: dc::Variant, s: dc::State) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
+        let look = dc::button(&self.t, variant, s);
+        move |_, _| button_style(&look)
+    }
+
     pub fn ghost(&self) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
-        let (hover, pressed, fg, muted, radius) = (self.surface_3, self.selection, self.text, self.text_muted, self.t.radius.md);
-        move |_, status| button::Style {
-            background: match status {
-                button::Status::Hovered => Some(Background::Color(hover)),
-                button::Status::Pressed => Some(Background::Color(pressed)),
-                _ => None,
-            },
-            text_color: if status == button::Status::Disabled { muted } else { fg },
-            border: Border { radius: radius.into(), ..Default::default() },
-            ..Default::default()
-        }
+        self.button(dc::Variant::Ghost)
     }
 
-    /// Secondary button: control surface with an outline.
     pub fn secondary(&self) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
-        let (bg, hover, pressed, line, focus, fg, muted, radius) = (
-            self.surface_3,
-            self.border_strong,
-            self.selection,
-            self.border_strong,
-            self.accent,
-            self.text,
-            self.text_muted,
-            self.t.radius.md,
-        );
-        move |_, status| button::Style {
-            background: Some(Background::Color(match status {
-                button::Status::Hovered => hover,
-                button::Status::Pressed => pressed,
-                _ => bg,
-            })),
-            text_color: if status == button::Status::Disabled { muted } else { fg },
-            border: Border { color: if status == button::Status::Pressed { focus } else { line }, width: 1.0, radius: radius.into() },
-            ..Default::default()
-        }
+        self.button(dc::Variant::Secondary)
     }
 
-    /// Primary button: accent fill.
     pub fn primary(&self) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
-        let (bg, pressed, fg, disabled_bg, muted, radius) =
-            (self.accent, self.accent_pressed, self.on_accent, self.surface_3, self.text_muted, self.t.radius.md);
-        move |_, status| button::Style {
-            background: Some(Background::Color(match status {
-                button::Status::Pressed => pressed,
-                button::Status::Disabled => disabled_bg,
-                _ => bg,
-            })),
-            text_color: if status == button::Status::Disabled { muted } else { fg },
-            border: Border { radius: radius.into(), ..Default::default() },
-            ..Default::default()
+        self.button(dc::Variant::Primary)
+    }
+
+    /// A top-level menu button: ghost, held in its pressed look while its menu is open.
+    pub fn menu_button(&self, open: bool) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
+        let t = self.t.clone();
+        move |_, status| button_style(&dc::button(&t, dc::Variant::Ghost, if open { dc::State::Pressed } else { state(status) }))
+    }
+
+    /// One option in a dropdown menu: highlighted on hover.
+    pub fn menu_item(&self) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
+        let t = self.t.clone();
+        move |_, status| {
+            let mut s = button_style(&dc::menu_item(&t, matches!(status, button::Status::Hovered | button::Status::Pressed)));
+            // Menu items run commands: full-strength text, the shortcut column stays muted.
+            s.text_color = color(t.color.text_primary);
+            s
         }
     }
 
-    /// A tab: active tabs sit on the panel surface with an accent underline colour.
+    /// A tab's label button. The underline is drawn by the caller ([`Look::tab_indicator`]), since
+    /// iced borders cannot draw one side.
     pub fn tab(&self, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
-        let (fg, idle_fg, bg, hover, line) = (self.text, self.text_secondary, self.surface_1, self.surface_3, self.accent);
-        move |_, status| button::Style {
-            background: Some(Background::Color(match (active, status) {
-                (true, _) => bg,
-                (false, button::Status::Hovered) => hover,
-                _ => Color::TRANSPARENT,
-            })),
-            text_color: if active { fg } else { idle_fg },
-            border: Border { color: line, width: if active { 1.0 } else { 0.0 }, radius: 0.0.into() },
-            ..Default::default()
+        let t = self.t.clone();
+        move |_, status| {
+            let s = match (active, status) {
+                (true, _) => dc::Tab::Active,
+                (false, button::Status::Hovered | button::Status::Pressed) => dc::Tab::Hover,
+                _ => dc::Tab::Idle,
+            };
+            button::Style { background: None, text_color: color(dc::tab(&t, s).text), ..Default::default() }
         }
     }
 
+    /// The active tab's underline colour and thickness (None for an inactive tab).
+    pub fn tab_indicator(&self, active: bool) -> Option<(Color, f32)> {
+        dc::tab(&self.t, if active { dc::Tab::Active } else { dc::Tab::Idle }).indicator.map(|i| (color(i.color), i.width))
+    }
+
+    /// Text field: default, focused (accent outline) or invalid (error outline). The focus glow
+    /// is not drawn: iced 0.14 text inputs have no shadow.
     pub fn input(&self) -> impl Fn(&Theme, text_input::Status) -> text_input::Style + use<> {
-        let (bg, line, focus, fg, ph, sel, radius) =
-            (self.surface_3, self.border_strong, self.accent, self.text, self.text_muted, self.selection, self.t.radius.md);
-        move |_, status| text_input::Style {
-            background: Background::Color(bg),
-            border: Border {
-                color: if matches!(status, text_input::Status::Focused { .. }) { focus } else { line },
-                width: 1.0,
-                radius: radius.into(),
-            },
-            icon: fg,
-            placeholder: ph,
-            value: fg,
-            selection: sel,
+        self.field(false)
+    }
+
+    pub fn field(&self, invalid: bool) -> impl Fn(&Theme, text_input::Status) -> text_input::Style + use<> {
+        let t = self.t.clone();
+        move |_, status| {
+            let s = match (invalid, status) {
+                (true, _) => dc::Field::Invalid,
+                (false, text_input::Status::Focused { .. }) => dc::Field::Focused,
+                _ => dc::Field::Default,
+            };
+            field_style(&dc::field(&t, s))
         }
+    }
+
+    /// A field drawn in one fixed state (component sheet).
+    pub fn field_in(&self, s: dc::Field) -> impl Fn(&Theme, text_input::Status) -> text_input::Style + use<> {
+        let f = dc::field(&self.t, s);
+        move |_, _| field_style(&f)
+    }
+
+    pub fn checkbox(&self) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style + use<> {
+        let t = self.t.clone();
+        move |_, status| {
+            let (checked, disabled) = match status {
+                checkbox::Status::Active { is_checked } | checkbox::Status::Hovered { is_checked } => (is_checked, false),
+                checkbox::Status::Disabled { is_checked } => (is_checked, true),
+            };
+            let c = dc::checkbox(&t, checked, disabled);
+            checkbox::Style {
+                background: bg(c.look.fill).unwrap_or(Background::Color(Color::TRANSPARENT)),
+                icon_color: color(c.mark),
+                border: border(&c.look),
+                text_color: Some(color(c.look.text)),
+            }
+        }
+    }
+
+    pub fn toggler(&self) -> impl Fn(&Theme, toggler::Status) -> toggler::Style + use<> {
+        let t = self.t.clone();
+        move |_, status| {
+            let (on, disabled) = match status {
+                toggler::Status::Active { is_toggled } | toggler::Status::Hovered { is_toggled } => (is_toggled, false),
+                toggler::Status::Disabled { is_toggled } => (is_toggled, true),
+            };
+            let g = dc::toggle(&t, on, disabled);
+            let b = border(&g.track);
+            toggler::Style {
+                background: bg(g.track.fill).unwrap_or(Background::Color(Color::TRANSPARENT)),
+                background_border_width: b.width,
+                background_border_color: b.color,
+                foreground: Background::Color(color(g.knob)),
+                foreground_border_width: 0.0,
+                foreground_border_color: Color::TRANSPARENT,
+                text_color: Some(color(g.track.text)),
+                border_radius: None,
+                // Gap between track and knob, as a share of the track height.
+                padding_ratio: (g.size.1 - g.knob_size) / 2.0 / g.size.1,
+            }
+        }
+    }
+
+    pub fn pick_list(&self) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style + use<> {
+        let t = self.t.clone();
+        move |_, status| {
+            let s = match status {
+                pick_list::Status::Active => dc::Select::Closed,
+                pick_list::Status::Hovered => dc::Select::Hover,
+                pick_list::Status::Opened { .. } => dc::Select::Open,
+            };
+            let l = dc::select(&t, s);
+            pick_list::Style {
+                text_color: color(l.look.text),
+                placeholder_color: color(t.color.text_muted),
+                handle_color: color(l.handle),
+                background: bg(l.look.fill).unwrap_or(Background::Color(Color::TRANSPARENT)),
+                border: border(&l.look),
+            }
+        }
+    }
+
+    /// The open list of a pick list.
+    pub fn pick_menu(&self) -> impl Fn(&Theme) -> menu::Style + use<> {
+        let (p, item) = (dc::panel(&self.t), dc::menu_item(&self.t, true));
+        let idle = dc::menu_item(&self.t, false);
+        let shadow = self.float_shadow;
+        move |_| menu::Style {
+            background: bg(p.look.fill).unwrap_or(Background::Color(Color::TRANSPARENT)),
+            border: border(&p.look),
+            text_color: color(idle.text),
+            selected_text_color: color(item.text),
+            selected_background: bg(item.fill).unwrap_or(Background::Color(Color::TRANSPARENT)),
+            shadow,
+        }
+    }
+
+    /// Tooltip chip: inverted surface. Its shortcut and command id use [`Look::tooltip_meta`].
+    pub fn tooltip(&self) -> impl Fn(&Theme) -> container::Style + use<> {
+        let l = dc::tooltip(&self.t).look;
+        move |_| container::Style { background: bg(l.fill), text_color: Some(color(l.text)), border: border(&l), ..Default::default() }
+    }
+
+    pub fn tooltip_meta(&self) -> Color {
+        color(dc::tooltip(&self.t).meta)
+    }
+
+    /// A container drawn from a neutral [`dc::Look`] (rows, swatches, sheet samples).
+    pub fn boxed(&self, look: dc::Look) -> impl Fn(&Theme) -> container::Style + use<> {
+        move |_| container::Style {
+            background: bg(look.fill),
+            text_color: Some(color(look.text)),
+            border: border(&look),
+            ..Default::default()
+        }
+    }
+}
+
+fn bg(c: Option<Rgba>) -> Option<Background> {
+    c.map(|c| Background::Color(color(c)))
+}
+
+fn border(l: &dc::Look) -> Border {
+    match l.border {
+        Some(b) => Border { color: color(b.color), width: b.width, radius: l.radius.into() },
+        None => Border { radius: l.radius.into(), ..Default::default() },
+    }
+}
+
+fn state(s: button::Status) -> dc::State {
+    match s {
+        button::Status::Active => dc::State::Default,
+        button::Status::Hovered => dc::State::Hover,
+        button::Status::Pressed => dc::State::Pressed,
+        button::Status::Disabled => dc::State::Disabled,
+    }
+}
+
+fn button_style(l: &dc::Look) -> button::Style {
+    button::Style { background: bg(l.fill), text_color: color(l.text), border: border(l), ..Default::default() }
+}
+
+fn field_style(f: &dc::FieldLook) -> text_input::Style {
+    text_input::Style {
+        background: bg(f.input.fill).unwrap_or(Background::Color(Color::TRANSPARENT)),
+        border: border(&f.input),
+        icon: color(f.input.text),
+        placeholder: color(f.placeholder),
+        value: color(f.input.text),
+        selection: color(f.selection),
     }
 }

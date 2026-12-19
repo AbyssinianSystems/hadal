@@ -15,6 +15,7 @@ publish = false
 
 [workspace.dependencies]
 design-tokens = { path = "crates/design-tokens" }
+design-components = { path = "crates/design-components" }
 command-registry = { path = "crates/command-registry" }
 dock-layout = { path = "crates/dock-layout" }
 gpu-canvas = { path = "crates/gpu-canvas", default-features = false }

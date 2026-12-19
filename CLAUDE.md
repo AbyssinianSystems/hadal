@@ -61,4 +61,4 @@ Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). All buildable 0.1 i
 Still open from Phase 0a:
 - macOS and bare-metal Linux runs of spikes 1 and 2, and the macOS run of the dirty-tile bench (`gpu-canvas` example `dirty_bench`; Windows RTX numbers are in `docs/phase-0b-progress.md`).
 
-Claude Design is working in parallel on token structure, window regions and component specs (see `docs/design-system.md`). Shared UI components wait for those specs.
+Claude Design is working in parallel on token structure, window regions and component specs (see `docs/design-system.md`). Component states follow the canvas's "Shared components and states" board through `design-components` (ADR-002); states the board does not show are flagged in `docs/phase-0b-progress.md`.

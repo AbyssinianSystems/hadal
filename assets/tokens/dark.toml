@@ -3,9 +3,12 @@
 #
 # Dark token set v0, from docs/design-system.md (Claude Design canvas, not yet reviewed by the owner).
 # Names are the contract; values may change. Loaded at start; the shell reads nothing else for colour,
-# spacing, radius or type.
+# spacing, radius, type or control size.
+#
+# Format 2 (ADR-002) adds the component tokens from the canvas's "Shared components and states"
+# board: hover colours, focus ring, control sizes and the hidden-row opacity.
 
-format = 1
+format = 2
 
 [color]
 "bg.app" = "#121316"
@@ -21,7 +24,12 @@ format = 1
 "border.subtle" = "#2E3238"
 "border.strong" = "#40454D"
 "accent" = "#5B9BFF"
+"accent.hover" = "#79AEFF"
 "accent.pressed" = "#3F7FE6"
+"control.hover" = "#343941"
+"border.hover" = "#4A5059"
+"focus.glow" = "#5B9BFF59"
+"text.inverse-muted" = "#4A4F57"
 "status.ok" = "#4CC38A"
 "status.warn" = "#F2B84B"
 "status.error" = "#F27272"
@@ -61,6 +69,33 @@ mono = { size = 12, weight = 400, family = "mono" }
 shadow = "#00000073"
 offset_y = 8
 blur = 24
+
+# Keyboard focus: a ring outside the control (buttons) or a glow around a field.
+[focus]
+"ring.width" = 2
+"ring.offset" = 2
+"glow.width" = 2
+
+# Fixed control sizes from the component board, in px.
+[control]
+"button.height" = 30
+"field.height" = 28
+"row.height" = 36
+"tab.height" = 30
+"tab.indicator" = 2
+"toggle.width" = 32
+"toggle.height" = 18
+"toggle.knob" = 14
+"checkbox.size" = 16
+"step.dot" = 10
+"swatch.height" = 36
+"picker.sv.width" = 150
+"picker.sv.height" = 120
+"picker.hue.width" = 14
+
+[opacity]
+# Layer row thumbnail when the layer is hidden.
+hidden = 0.4
 
 [region]
 "tool-rail.width" = 48

@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "design-components"
+description = "Toolkit-neutral styles for every shared component state, resolved from design tokens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+design-tokens.workspace = true

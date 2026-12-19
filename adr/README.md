@@ -12,3 +12,4 @@ Rules:
 | ADR | Title | Status |
 | --- | --- | --- |
 | [ADR-001](ADR-001-repo-per-app.md) | One repo per app; shell and services stay in hadal | Approved |
+| [ADR-002](ADR-002-component-state-table.md) | Shared component states as a toolkit-neutral table from tokens | Approved |

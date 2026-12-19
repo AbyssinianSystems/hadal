@@ -67,7 +67,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench]\n  hadal run FILE\n  hadal serve [NAME]\n  hadal send [--to NAME] FILE\n  hadal commands"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME]\n  hadal send [--to NAME] FILE\n  hadal commands"
     );
     ExitCode::from(2)
 }
@@ -107,6 +107,10 @@ fn main() -> ExitCode {
                     "--menu" => val().map(|v| opts.menu = Some(v)),
                     "--bench" => {
                         opts.bench = true;
+                        Ok(())
+                    }
+                    "--components" => {
+                        opts.components = true;
                         Ok(())
                     }
                     _ => Err(()),

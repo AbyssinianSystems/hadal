@@ -1,0 +1,366 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The component sheet (`hadal --components`): every shared component in every state
+//! `design-system.md` lists, drawn from `design-components` and the token file, laid out like
+//! the design canvas's "Shared components and states" board. It is for token review: change a
+//! value in a token file, run `HADAL_TOKENS=FILE hadal --components`, and compare. Interactive
+//! widgets on it do nothing.
+
+use super::{App, Message};
+use design_components as dc;
+use iced::widget::{Space, button, checkbox, column, container, pick_list, row, scrollable, stack, text, text_input, toggler};
+use iced::{Alignment, Background, Border, Color, Element, Length, Radians, gradient};
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let s = &l.t.space;
+    let grid = column![
+        row![section(app, "Button · 3 variants × 5 states", buttons(app)), section(app, "Workflow step · 7 states", steps(app))]
+            .spacing(s.s6),
+        row![
+            section(app, "Number field · scrub, focus, invalid", fields(app)),
+            section(app, "Layer row · 4 states", rows(app)),
+            section(app, "Colour picker · compact", picker(app)),
+        ]
+        .spacing(s.s6),
+        section(app, "Controls · select, toggle, checkbox, tabs, tooltip", controls(app)),
+    ]
+    .spacing(s.s6);
+    let page = column![
+        app.label("Shared components and states", &l.t.type_.display).color(l.text),
+        app.label(
+            "Drawn from design-components and the token file (HADAL_TOKENS to load another). Hover and press the live widgets to compare.",
+            &l.t.type_.body
+        )
+        .color(l.text_secondary),
+        grid,
+    ]
+    .spacing(s.s6)
+    .padding(s.s8);
+    container(scrollable(page).width(Length::Fill).height(Length::Fill)).style(l.fill(l.bg_app)).into()
+}
+
+fn section<'a>(app: &'a App, title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
+    let l = &app.look;
+    container(column![app.label(title, &l.t.type_.heading).color(l.text), body].spacing(l.t.space.s4))
+        .padding(l.t.space.s6)
+        .style(l.boxed(dc::Look {
+            fill: Some(l.t.color.surface_1),
+            text: l.t.color.text_primary,
+            border: Some(dc::Stroke { color: l.t.color.border_subtle, width: 1.0 }),
+            radius: l.t.radius.lg,
+            ring: None,
+        }))
+        .into()
+}
+
+/// Draws a focus ring or glow around `content`: a border `ring.width` wide, `ring.offset` px
+/// outside the content's edge.
+fn ringed<'a>(content: impl Into<Element<'a, Message>>, ring: Option<dc::Ring>, radius: f32) -> Element<'a, Message> {
+    let Some(r) = ring else { return content.into() };
+    let pad = r.offset + r.width;
+    let c = super::style::color(r.color);
+    container(content)
+        .padding(pad)
+        .style(move |_| container::Style {
+            border: Border { color: c, width: r.width, radius: (radius + pad).into() },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn mono_note<'a>(app: &'a App, s: impl text::IntoFragment<'a>, c: Color) -> text::Text<'a> {
+    app.label(s, &app.look.t.type_.label).font(super::style::MONO_FONT).color(c)
+}
+
+fn buttons(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let s = &l.t.space;
+    let col_w = l.t.space.s8 * 2.0;
+    let mut header = row![Space::new().width(col_w)].spacing(s.s4);
+    for st in dc::State::ALL {
+        header = header.push(container(mono_note(app, st.name(), l.text_muted)).width(col_w));
+    }
+    let mut out = column![header].spacing(s.s4);
+    for (v, label) in [(dc::Variant::Primary, "Export"), (dc::Variant::Secondary, "Plan"), (dc::Variant::Ghost, "Cancel")] {
+        let mut r = row![container(mono_note(app, v.name(), l.text_secondary)).width(col_w)].spacing(s.s4).align_y(Alignment::Center);
+        for st in dc::State::ALL {
+            let look = dc::button(&l.t, v, st);
+            let b = button(container(app.label(label, &l.t.type_.ui)).center_y(Length::Fill))
+                .height(l.t.control.button_height)
+                .padding([0.0, s.s5])
+                .style(l.button_in(v, st))
+                .on_press(Message::Noop);
+            r = r.push(container(ringed(b, look.ring, look.radius)).width(col_w));
+        }
+        out = out.push(r);
+    }
+    out.into()
+}
+
+fn steps(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let notes = [
+        "Not reached yet",
+        "In the plan, will run",
+        "Working on file 12 of 40",
+        "Paused for a person",
+        "Outputs written",
+        "Inputs unchanged, skipped",
+        "Retries used up",
+    ];
+    let items = dc::Step::ALL.iter().zip(notes).map(|(st, note)| {
+        let g = dc::step(&l.t, *st);
+        let dot = container(Space::new()).width(g.dot_size).height(g.dot_size).style(l.boxed(dc::Look {
+            fill: Some(g.dot),
+            text: g.name,
+            border: None,
+            radius: g.dot_size / 2.0,
+            ring: None,
+        }));
+        row![
+            dot,
+            container(app.label(st.name(), &l.t.type_.ui).color(super::style::color(g.name))).width(l.t.space.s8 * 1.5),
+            app.label(note, &l.t.type_.ui).color(super::style::color(g.note)),
+        ]
+        .spacing(l.t.space.s3)
+        .align_y(Alignment::Center)
+        .into()
+    });
+    column(items).spacing(l.t.space.s3).into()
+}
+
+fn fields(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let data = [
+        (dc::Field::Default, "Exposure", "+0.35", "EV", "Drag the label to scrub"),
+        (dc::Field::Focused, "Width", "4096", "px", "Focused · arrow keys step by 1, Shift by 10"),
+        (dc::Field::Invalid, "DPI", "72", "dpi", "Print policy needs at least 300"),
+    ];
+    let items = data.into_iter().map(|(st, label, value, unit, note)| {
+        let f = dc::field(&l.t, st);
+        let input = text_input("", value)
+            .on_input(|_| Message::Noop)
+            .size(l.t.type_.mono.size)
+            .font(l.font(&l.t.type_.mono))
+            .line_height(text::LineHeight::Absolute((f.height - 2.0).into()))
+            .padding([0.0, l.t.space.s3])
+            .width(l.t.space.s8 * 2.0)
+            .style(l.field_in(st));
+        let boxed = row![ringed(input, f.input.ring, f.input.radius), mono_note(app, unit, super::style::color(f.unit)),]
+            .spacing(l.t.space.s2)
+            .align_y(Alignment::Center);
+        column![
+            row![
+                app.label(label.to_uppercase(), &l.t.type_.label).color(super::style::color(f.label)),
+                Space::new().width(Length::Fill),
+                boxed
+            ]
+            .align_y(Alignment::Center)
+            .width(l.t.space.s8 * 6.0),
+            app.label(note, &l.t.type_.label).color(super::style::color(f.note)),
+        ]
+        .spacing(l.t.space.s2)
+        .into()
+    });
+    column(items).spacing(l.t.space.s5).into()
+}
+
+fn rows(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let names = ["Curves", "Skin cleanup", "Background fill", "Old crop"];
+    let items = dc::Row::ALL.iter().zip(names).map(|(st, name)| {
+        let g = dc::row(&l.t, *st);
+        // The thumbnail is content; the canvas surround stands in for a layer's pixels.
+        let thumb_fill = super::style::color(l.t.color.canvas_surround).scale_alpha(g.thumb_opacity);
+        let thumb_line = super::style::color(g.thumb_border).scale_alpha(g.thumb_opacity);
+        let thumb = container(Space::new()).width(l.t.space.s7 - l.t.space.s1).height(l.t.space.s6 - l.t.space.s1).style(move |_| {
+            container::Style {
+                background: Some(Background::Color(thumb_fill)),
+                border: Border { color: thumb_line, width: 1.0, radius: 2.0.into() },
+                ..Default::default()
+            }
+        });
+        container(
+            row![
+                thumb,
+                app.label(name, &l.t.type_.ui).color(super::style::color(g.look.text)),
+                Space::new().width(Length::Fill),
+                mono_note(app, st.name(), super::style::color(g.meta)),
+            ]
+            .spacing(l.t.space.s3)
+            .align_y(Alignment::Center),
+        )
+        .height(g.height)
+        .width(l.t.space.s8 * 6.0)
+        .center_y(g.height)
+        .padding([0.0, l.t.space.s3])
+        .style(l.boxed(g.look))
+        .into()
+    });
+    column(items).spacing(l.t.space.s2).into()
+}
+
+/// HSV (h in degrees, s and v in 0..1) to sRGB. The picker draws the colour space itself, which
+/// is content, not a design colour.
+fn hsv(h: f32, s: f32, v: f32) -> Color {
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let (r, g, b) = match (h / 60.0) as u32 % 6 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    Color::from_rgb(r + m, g + m, b + m)
+}
+
+fn picker(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let p = dc::picker(&l.t);
+    let (w, h) = p.sv_size;
+    let radius = p.radius;
+    // Sample colour: the accent's hue, so the sheet shows the picker over a real value.
+    let sample = super::style::color(l.t.color.accent);
+    let hue = {
+        let (r, g, b) = (sample.r, sample.g, sample.b);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let d = max - min;
+        let h = if d == 0.0 {
+            0.0
+        } else if max == r {
+            60.0 * (((g - b) / d) % 6.0)
+        } else if max == g {
+            60.0 * ((b - r) / d + 2.0)
+        } else {
+            60.0 * ((r - g) / d + 4.0)
+        };
+        if h < 0.0 { h + 360.0 } else { h }
+    };
+    let layer = move |g: gradient::Linear| {
+        container(Space::new()).width(w).height(h).style(move |_| container::Style {
+            background: Some(Background::Gradient(g.into())),
+            border: Border { radius: radius.into(), ..Default::default() },
+            ..Default::default()
+        })
+    };
+    let across = gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, Color::WHITE).add_stop(1.0, hsv(hue, 1.0, 1.0));
+    let down = gradient::Linear::new(Radians(std::f32::consts::PI)).add_stop(0.0, Color::TRANSPARENT).add_stop(1.0, Color::BLACK);
+    let sv = stack![layer(across), layer(down)];
+    let mut strip = gradient::Linear::new(Radians(std::f32::consts::PI));
+    for i in 0..=6 {
+        strip = strip.add_stop(i as f32 / 6.0, hsv(i as f32 * 60.0 % 360.0, 1.0, 1.0));
+    }
+    let hue_strip = container(Space::new()).width(p.hue_width).height(h).style(move |_| container::Style {
+        background: Some(Background::Gradient(strip.into())),
+        border: Border { radius: radius.into(), ..Default::default() },
+        ..Default::default()
+    });
+    let swatch_line = super::style::color(p.swatch_border.color);
+    let swatch = container(Space::new()).width(Length::Fill).height(p.swatch_height).style(move |_| container::Style {
+        background: Some(Background::Color(sample)),
+        border: Border { color: swatch_line, width: p.swatch_border.width, radius: radius.into() },
+        ..Default::default()
+    });
+    let hex = text_input("", &l.t.color.accent.hex())
+        .on_input(|_| Message::Noop)
+        .size(l.t.type_.mono.size)
+        .font(l.font(&l.t.type_.mono))
+        .padding([l.t.space.s2, l.t.space.s3])
+        .style(l.field_in(dc::Field::Default));
+    let side = column![
+        swatch,
+        app.label("Hex", &l.t.type_.label).color(l.text_secondary),
+        hex,
+        app.label("sRGB · in gamut", &l.t.type_.label).color(super::style::color(p.note)),
+    ]
+    .spacing(l.t.space.s2)
+    .width(l.t.space.s8 * 2.5);
+    row![sv, hue_strip, side].spacing(l.t.space.s4).into()
+}
+
+fn controls(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let s = &l.t.space;
+    let ty = &l.t.type_;
+    const MODES: [&str; 3] = ["Normal", "Multiply", "Screen"];
+    // Select: a live pick list, then the open state drawn statically (an open iced list is an
+    // overlay that closes when the pointer leaves).
+    let live = pick_list(&MODES[..], Some("Multiply"), |_| Message::Noop)
+        .text_size(ty.ui.size)
+        .padding([s.s2, s.s3])
+        .width(s.s8 * 4.0)
+        .style(l.pick_list())
+        .menu_style(l.pick_menu());
+    let open = dc::select(&l.t, dc::Select::Open);
+    let open_btn = container(
+        row![
+            app.label("Multiply", &ty.ui).color(super::style::color(open.look.text)),
+            Space::new().width(Length::Fill),
+            app.label("▾", &ty.ui).color(super::style::color(open.handle))
+        ]
+        .align_y(Alignment::Center),
+    )
+    .height(open.height)
+    .center_y(open.height)
+    .width(s.s8 * 4.0)
+    .padding([0.0, s.s3])
+    .style(l.boxed(open.look));
+    let list = MODES.iter().map(|m| {
+        let item = dc::menu_item(&l.t, *m == "Multiply");
+        container(app.label(*m, &ty.ui).color(super::style::color(item.text)))
+            .width(Length::Fill)
+            .padding([s.s2, s.s3])
+            .style(l.boxed(item))
+            .into()
+    });
+    let menu = container(column(list)).padding(s.s2).width(s.s8 * 4.0).style(l.raised());
+    let select = column![
+        app.label("Blend mode", &ty.label).color(l.text_secondary),
+        live,
+        app.label("open", &ty.label).font(super::style::MONO_FONT).color(l.text_muted),
+        open_btn,
+        menu,
+    ]
+    .spacing(s.s2);
+
+    let tg = |on: bool, enabled: bool, label: &'static str| {
+        let t = toggler(on).label(label).size(l.t.control.toggle_height).text_size(ty.ui.size).spacing(s.s3).style(l.toggler());
+        if enabled { t.on_toggle(|_| Message::Noop) } else { t }
+    };
+    let cb = |on: bool, enabled: bool, label: &'static str| {
+        let c = checkbox(on).label(label).size(l.t.control.checkbox_size).text_size(ty.ui.size).spacing(s.s3).style(l.checkbox());
+        if enabled { c.on_toggle(|_| Message::Noop) } else { c }
+    };
+    let switches = column![
+        tg(true, true, "Snap to pixels"),
+        tg(false, true, "Show guides"),
+        tg(false, false, "Disabled"),
+        cb(true, true, "Strip GPS on export"),
+        cb(false, true, "Keep metadata"),
+        cb(false, false, "Disabled"),
+    ]
+    .spacing(s.s4);
+
+    let tabs =
+        app.tab_bar([("Layers", true), ("History", false), ("Recipe", false)].into_iter().map(|(n, a)| (n.to_string(), a, Message::Noop)));
+    let chip = container(
+        row![app.label("Brush", &ty.ui), app.label("B · raster.tool.brush", &ty.mono).color(l.tooltip_meta())]
+            .spacing(s.s3)
+            .align_y(Alignment::Center),
+    )
+    .padding([s.s2, s.s3])
+    .style(l.tooltip());
+    let right = column![
+        container(tabs).width(s.s8 * 5.0),
+        chip,
+        app.label("Tooltips always show the shortcut and command id.", &ty.label).color(l.text_muted),
+    ]
+    .spacing(s.s4);
+
+    row![select, switches, right].spacing(s.s7).into()
+}

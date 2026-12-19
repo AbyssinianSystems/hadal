@@ -16,6 +16,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 - Environment variables:
   - `HADAL_CONFIG_DIR`: where `layout.toml` lives. The default is the OS config folder plus `Hadal`.
   - `HADAL_TOKENS`: loads a token file from disk instead of the built-in dark set.
+- `hadal --components`: the component sheet, every shared component in every state, for token review (ADR-002). Add `--shot PNG` to capture it.
   - `HADAL_ADAPTER_DIR`: where `hadal` finds the stub adapter. The default is the folder `hadal` runs from.
   - `HADAL_BIN`: the `hadal` that `tide build` starts (or `-hadal PATH`). The default is the one next to `tide`.
 
@@ -24,6 +25,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | Crate | Kind | What it holds |
 | --- | --- | --- |
 | `design-tokens` | standalone | Typed token structs loaded from TOML. Missing, unknown or malformed tokens are load errors. Has sRGB and linear helpers. |
+| `design-components` | standalone | Every shared component state (button, workflow step, number field, layer row, colour picker, select, menu, panel, toggle, checkbox, tab, tooltip) resolved from tokens to plain values. Tests: every colour is a token, every required state exists, AA contrast. Generates `docs/component-states.md` (ADR-002). |
 | `command-registry` | standalone | `CommandSpec` (id, version, kind, typed params, shortcut, menu), `Registry` (validation, defaults, dispatch), `History` (undo and redo through commands), palette filter, `Shortcut` (`Mod` = Ctrl or Cmd) |
 | `dock-layout` | standalone | Split tree of tabbed panel groups, with move and select operations, saved as TOML |
 | `gpu-canvas` | standalone | Tiled image pyramid with mips averaged in linear light, view maths, tile cache with per-frame upload budget, test patterns, benchmark path. Feature `wgpu` adds the renderer. It is on in the crate's own defaults, but the workspace entry turns defaults off, so the core gets no GPU dependency and headless mode stays GPU-free; the shell turns `wgpu` on. |
@@ -40,7 +42,7 @@ Standalone crates import no suite code, and none depends on iced.
 | Item (`plan.md`, "Shell first") | Status |
 | --- | --- |
 | Window and docking: regions, dockable panels, document tabs, saved layouts | Built. All seven regions are present. Panels dock through `pane_grid`: drag a group by its tab bar, resize splits. Document tabs sit above the canvas. `layout.save` writes the layout and it is restored on start. Moving a tab between groups works only through the `layout.move_tab` command; there is no drag for it yet. |
-| Design system: dark tokens from a text file on every shared component | Partly. Every colour, spacing, radius and type size comes from `assets/tokens/dark.toml`. The token values are still Claude Design v0, which the owner has not reviewed. The gate needs reviewed tokens. Shared components wait for component specs. Inter and JetBrains Mono are bundled (2026-12-18). |
+| Design system: dark tokens from a text file on every shared component | Built (2026-12-19), owner token review pending. Every colour, spacing, radius, type size and control size comes from `assets/tokens/dark.toml` (format 2). Every shared component in `design-system.md` resolves its states from tokens in `design-components` (ADR-002), following the canvas's component board; the shell's widgets use it, and `hadal --components` shows all of them. The token values are still Claude Design v0; the gate needs the owner's review. Inter and JetBrains Mono are bundled (2026-12-18). |
 | Command registry: typed schema and version; palette, shortcuts, menus and history read from it | Built. The palette also builds a parameter form from the command's schema. |
 | History as code: undo and redo through commands; export a session as a recipe | Built. History keeps one stack per document, and recipes are HCL. `recipe.apply` reloads a recipe, and a test shows export then reload gives the same state. |
 | Headless mode: same binary, commands from a file or local IPC | Built. File: `hadal run`. Local IPC: `hadal serve` / `hadal send` (line protocol in `abyss-hadal-core/src/ipc.rs`); `tide build` drives it, and the gate tests cover it. |
@@ -331,7 +333,14 @@ Second looks:
   Claude Design should confirm or replace them.
 - Fonts: Inter 4.1 (400, 500, 600) and JetBrains Mono 2.304 (400) are bundled in `assets/fonts` and compiled into `hadal` (OFL-1.1, see `PROVENANCE.md`). Inter is the default font. A token weight outside those (none today) would fall back to a synthesised or system face.
 - Menus are hand-built: fixed-width buttons with a dropdown overlay. iced 0.14 has no menu bar, and `pick_list` sizes itself to its longest item. Items do not grey out when they cannot run (for example Undo with an empty history); the command fails with a status message instead.
-- Active tabs show a full accent outline, not an underline: iced borders cannot draw one side only.
+- Tabs (2026-12-19): the active tab's underline is a separate 2 px bar under the label (iced borders cannot draw one side), and tab bars sit on a 1 px `border.subtle` rule, as on the canvas. Top-level menu buttons are ghost buttons held in their pressed look while open, not tabs.
+- Components (2026-12-19, ADR-002), things iced 0.14 cannot draw:
+  - Button focus ring: iced buttons take no keyboard focus, so the focus state exists in the table and on the sheet (drawn there as a wrapper) but never in the shell.
+  - Field focus glow: text inputs have no shadow, so a focused field shows the accent outline only. The sheet draws the glow as a wrapper.
+  - Toggle track: iced makes it twice its height (36 x 18), not the canvas's 32 x 18.
+- Components, values filled in where the canvas shows none (Claude Design to confirm): select hover (`border.hover`), unchecked checkbox (`surface.3`, `border.strong`), disabled checkbox and toggle (`surface.1`, `border.subtle`, `text.muted`), tab hover (`text.primary`, no fill), menu item hover (`selection.bg`, as the selected option). Checkbox radius is `radius.sm` (2 px); the canvas draws 3 px, which is off the radius scale.
+- Component tokens added in format 2 (`accent.hover`, `control.hover`, `border.hover`, `focus.glow`, `text.inverse-muted`, `[focus]`, `[control]`, `[opacity]`) come from the canvas's component board but are not in its token table. Claude Design should add them there.
+- The tint field in Properties shows the invalid state while its text is not `#RRGGBB` or `#RRGGBBAA`. Command buttons in Properties and History show a tooltip with the command title, shortcut and command id.
 - Pane drag and resize send `layout.set` with the whole layout as TOML on every resize event. It is cheap at this size; revisit if layouts grow.
 - On this Windows machine `reuse lint` 6.3 scans git-ignored folders below the root (`spikes/target`, `spikes/toolkit/slice-gpui/target`), though `git` lists them as ignored. The root `target/` is skipped. That is why it counts about 11,600 files. Not root-caused. The example writes its output to the root `out/`, which lint skips. A clean CI checkout has none of these folders.
 - The palette stays open across a command that asks for parameters: it closes, then reopens with the form.

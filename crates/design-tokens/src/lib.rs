@@ -15,7 +15,8 @@ use serde::de::{self, Deserializer};
 use std::path::Path;
 
 /// The token file format this crate reads.
-pub const FORMAT: u32 = 1;
+/// Format 2 (ADR-002) adds component tokens: hover colours, focus, control sizes, opacity.
+pub const FORMAT: u32 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -113,8 +114,23 @@ pub struct Colors {
     #[serde(rename = "border.strong")]
     pub border_strong: Rgba,
     pub accent: Rgba,
+    /// Primary button hover.
+    #[serde(rename = "accent.hover")]
+    pub accent_hover: Rgba,
     #[serde(rename = "accent.pressed")]
     pub accent_pressed: Rgba,
+    /// Secondary button hover fill.
+    #[serde(rename = "control.hover")]
+    pub control_hover: Rgba,
+    /// Secondary button hover outline.
+    #[serde(rename = "border.hover")]
+    pub border_hover: Rgba,
+    /// Glow around a focused field (translucent accent).
+    #[serde(rename = "focus.glow")]
+    pub focus_glow: Rgba,
+    /// Secondary text on an inverted surface (tooltip shortcut and command id).
+    #[serde(rename = "text.inverse-muted")]
+    pub text_inverse_muted: Rgba,
     #[serde(rename = "status.ok")]
     pub status_ok: Rgba,
     #[serde(rename = "status.warn")]
@@ -125,6 +141,38 @@ pub struct Colors {
     pub status_cached: Rgba,
     /// Dims the window behind modal overlays (command palette, dialogs).
     pub scrim: Rgba,
+}
+
+impl Colors {
+    /// Every colour token with its name in the file (`accent`, `surface.1`, ...), in file order.
+    pub fn named(&self) -> Vec<(&'static str, Rgba)> {
+        vec![
+            ("bg.app", self.bg_app),
+            ("surface.1", self.surface_1),
+            ("surface.2", self.surface_2),
+            ("surface.3", self.surface_3),
+            ("canvas.surround", self.canvas_surround),
+            ("selection.bg", self.selection_bg),
+            ("text.primary", self.text_primary),
+            ("text.secondary", self.text_secondary),
+            ("text.muted", self.text_muted),
+            ("text.on-accent", self.text_on_accent),
+            ("border.subtle", self.border_subtle),
+            ("border.strong", self.border_strong),
+            ("accent", self.accent),
+            ("accent.hover", self.accent_hover),
+            ("accent.pressed", self.accent_pressed),
+            ("control.hover", self.control_hover),
+            ("border.hover", self.border_hover),
+            ("focus.glow", self.focus_glow),
+            ("text.inverse-muted", self.text_inverse_muted),
+            ("status.ok", self.status_ok),
+            ("status.warn", self.status_warn),
+            ("status.error", self.status_error),
+            ("status.cached", self.status_cached),
+            ("scrim", self.scrim),
+        ]
+    }
 }
 
 /// space.1 to space.8.
@@ -208,6 +256,61 @@ pub struct Elevation {
     pub float: Shadow,
 }
 
+/// Keyboard focus: a ring drawn outside a control, or a glow around a field.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Focus {
+    #[serde(rename = "ring.width")]
+    pub ring_width: f32,
+    #[serde(rename = "ring.offset")]
+    pub ring_offset: f32,
+    #[serde(rename = "glow.width")]
+    pub glow_width: f32,
+}
+
+/// Fixed control sizes from the component board.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Controls {
+    #[serde(rename = "button.height")]
+    pub button_height: f32,
+    #[serde(rename = "field.height")]
+    pub field_height: f32,
+    #[serde(rename = "row.height")]
+    pub row_height: f32,
+    #[serde(rename = "tab.height")]
+    pub tab_height: f32,
+    /// Thickness of the active tab's underline.
+    #[serde(rename = "tab.indicator")]
+    pub tab_indicator: f32,
+    #[serde(rename = "toggle.width")]
+    pub toggle_width: f32,
+    #[serde(rename = "toggle.height")]
+    pub toggle_height: f32,
+    #[serde(rename = "toggle.knob")]
+    pub toggle_knob: f32,
+    #[serde(rename = "checkbox.size")]
+    pub checkbox_size: f32,
+    /// Diameter of a workflow step's status dot.
+    #[serde(rename = "step.dot")]
+    pub step_dot: f32,
+    #[serde(rename = "swatch.height")]
+    pub swatch_height: f32,
+    #[serde(rename = "picker.sv.width")]
+    pub picker_sv_width: f32,
+    #[serde(rename = "picker.sv.height")]
+    pub picker_sv_height: f32,
+    #[serde(rename = "picker.hue.width")]
+    pub picker_hue_width: f32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opacity {
+    /// A hidden layer's thumbnail.
+    pub hidden: f32,
+}
+
 /// Fixed sizes of the window regions in `design-system.md`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -233,6 +336,9 @@ pub struct Tokens {
     #[serde(rename = "type")]
     pub type_: Type,
     pub elevation: Elevation,
+    pub focus: Focus,
+    pub control: Controls,
+    pub opacity: Opacity,
     pub region: Regions,
 }
 
@@ -271,6 +377,22 @@ mod tests {
         assert_eq!(t.region.tool_rail_width, 48.0);
         assert!(t.type_.label.uppercase);
         assert_eq!(t.type_.mono.family, Family::Mono);
+        assert_eq!(t.color.focus_glow.a, 0x59);
+        assert_eq!(t.focus.ring_width, 2.0);
+        assert_eq!(t.control.button_height, 30.0);
+        assert_eq!(t.opacity.hidden, 0.4);
+    }
+
+    #[test]
+    fn named_lists_every_colour_once() {
+        let t = Tokens::parse(DARK).unwrap();
+        let named = t.color.named();
+        let table: toml::Table = toml::from_str(DARK).unwrap();
+        let keys: Vec<&String> = table["color"].as_table().unwrap().keys().collect();
+        assert_eq!(named.len(), keys.len());
+        for (name, v) in named {
+            assert_eq!(table["color"][name].as_str().map(Rgba::parse), Some(Some(v)), "{name}");
+        }
     }
 
     #[test]
@@ -291,8 +413,8 @@ mod tests {
     fn bad_colour_and_format_are_errors() {
         let src = DARK.replace("\"#5B9BFF\"", "\"#5B9BF\"");
         assert!(Tokens::parse(&src).unwrap_err().to_string().contains("#5B9BF"));
-        let src = DARK.replace("format = 1", "format = 2");
-        assert!(matches!(Tokens::parse(&src), Err(Error::Format { found: 2 })));
+        let src = DARK.replace("format = 2", "format = 1");
+        assert!(matches!(Tokens::parse(&src), Err(Error::Format { found: 1 })));
     }
 
     #[test]

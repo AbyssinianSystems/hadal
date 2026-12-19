@@ -16,6 +16,7 @@ path = "src/main.rs"
 abyss-hadal-core.workspace = true
 command-registry.workspace = true
 design-tokens.workspace = true
+design-components.workspace = true
 dock-layout.workspace = true
 iced.workspace = true
 # Headless local IPC (`hadal serve`, `hadal send`); blocking API, no tokio.

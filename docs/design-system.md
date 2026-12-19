@@ -23,7 +23,12 @@ Look: neutral dark greys, zero-chroma canvas surround, one blue accent, Inter fo
 | color.border.subtle | #2E3238 | Dividers |
 | color.border.strong | #40454D | Control outlines, raised edges |
 | color.accent | #5B9BFF | Primary action, focus ring, active tool |
+| color.accent.hover | #79AEFF | Primary button hover (component board, format 2) |
 | color.accent.pressed | #3F7FE6 | Pressed, dragging |
+| color.control.hover | #343941 | Secondary button hover fill (component board, format 2) |
+| color.border.hover | #4A5059 | Secondary button and select hover outline (component board, format 2) |
+| color.focus.glow | #5B9BFF59 | Glow around a focused field (component board, format 2) |
+| color.text.inverse-muted | #4A4F57 | Shortcut and command id in a tooltip (component board, format 2) |
 | color.status.ok | #4CC38A | Step complete, policy passed |
 | color.status.warn | #F2B84B | Waiting on a person, soft policy fail |
 | color.status.error | #F27272 | Step failed, hard policy fail |
@@ -47,6 +52,9 @@ Look: neutral dark greys, zero-chroma canvas surround, one blue accent, Inter fo
 - space.1 to space.8: 2, 4, 8, 12, 16, 24, 32, 48 px
 - radius.sm 2, radius.md 4, radius.lg 6, radius.xl 8
 - elev.0 flat; elev.1 border (border.strong); elev.2 float (surface.2, border.strong, shadow 0 8px 24px rgba(0,0,0,0.45))
+- Focus (format 2): ring 2 px, 2 px outside the control (buttons); glow 2 px of `focus.glow` around a field.
+- Control sizes (format 2, from the component board): button 30, field and select 28, layer row 36, tab 30 with a 2 px indicator, toggle 32 x 18 with a 14 knob, checkbox 16, step dot 10, picker swatch 36, SV square 150 x 120, hue strip 14.
+- opacity.hidden 0.4: a hidden layer's thumbnail.
 - Region sizes (added in Phase 0b, guesses pending Claude Design review): title bar 36, status bar 24, document tabs 32; tool rail 48 as above.
 
 The token file is `assets/tokens/dark.toml`; the names here are its keys.
@@ -75,6 +83,8 @@ Command palette: floating (elev.2) over the canvas. Each row shows the command n
 - Layer row: default, hover, selected, hidden.
 - Colour picker (compact): SV square, hue strip, swatch, hex field, gamut note.
 - Select (closed and open), toggle (on, off), checkbox, tabs, tooltip (always shows shortcut and command id).
+
+Every state above is resolved from tokens in the `design-components` crate (ADR-002). `docs/component-states.md` lists each one with its token names and text contrast; `hadal --components` draws them all. States the canvas does not show (select hover, unchecked and disabled checkbox, disabled toggle, tab hover, menu item hover) are filled in there and need Claude Design to confirm.
 
 Still to design: video editor and PDF tool reference screens, history panel, export dialog.
 

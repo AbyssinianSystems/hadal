@@ -7,6 +7,7 @@
 
 mod dock;
 mod palette;
+mod sheet;
 mod style;
 mod viewport;
 
@@ -15,7 +16,7 @@ use command_registry::{Key, Shortcut};
 use design_tokens::Tokens;
 use dock::Panes;
 use dock_layout::Layout;
-use iced::widget::{Space, button, column, container, mouse_area, pane_grid, row, scrollable, shader, stack, text, text_input};
+use iced::widget::{Space, button, column, container, mouse_area, pane_grid, row, scrollable, shader, stack, text, text_input, tooltip};
 use iced::{Alignment, Element, Length, Subscription, Task, keyboard, window};
 use palette::Palette;
 use std::path::PathBuf;
@@ -35,6 +36,9 @@ pub struct Options {
     pub shot: Option<PathBuf>,
     /// Open the 100 MP test image, replay the fixed pan and zoom path, print timings, exit.
     pub bench: bool,
+    /// Show the component sheet (every shared component in every state) instead of the shell,
+    /// for token review.
+    pub components: bool,
 }
 
 pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> {
@@ -106,6 +110,8 @@ struct App {
     bench: Option<Bench>,
     /// Background loads still running.
     loading: usize,
+    /// `--components`: draw the component sheet instead of the shell.
+    components: bool,
     /// Shared with the canvas: renderer work still owed after the last frame.
     canvas_pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -144,6 +150,7 @@ impl App {
             frames: 0,
             bench: None,
             loading: 0,
+            components: opts.components,
             canvas_pending: Default::default(),
         };
         if let Some(w) = warning {
@@ -484,6 +491,9 @@ impl App {
     // ---------- view ----------
 
     fn view(&self) -> Element<'_, Message> {
+        if self.components {
+            return sheet::view(self);
+        }
         let l = &self.look;
         let r = &l.t.region;
         let rail = container(Space::new()).width(r.tool_rail_width).height(Length::Fill).style(l.bar());
@@ -520,6 +530,45 @@ impl App {
         text(s).size(spec.size).font(self.look.font(spec))
     }
 
+    /// A row of tabs: each label over its underline (accent when active), on a divider rule.
+    fn tab_bar<'a>(&'a self, tabs: impl Iterator<Item = (String, bool, Message)>) -> Element<'a, Message> {
+        let l = &self.look;
+        // Inactive tabs keep a transparent underline of the same thickness, so labels line up.
+        let thick = l.tab_indicator(true).map(|(_, w)| w).unwrap_or(1.0);
+        let items = tabs.map(|(name, active, msg)| {
+            let (line, width) = l.tab_indicator(active).unwrap_or((iced::Color::TRANSPARENT, thick));
+            column![
+                button(self.label(name, &l.t.type_.ui)).padding([l.t.space.s2, l.t.space.s4]).style(l.tab(active)).on_press(msg),
+                container(Space::new()).width(Length::Fill).height(width).style(l.fill(line)),
+            ]
+            .width(Length::Shrink)
+            .into()
+        });
+        let divider = container(Space::new()).width(Length::Fill).height(1.0).style(l.fill(l.border_subtle));
+        column![row(items), divider].into()
+    }
+
+    /// Wraps a control that runs `id` in a tooltip: the command's title, then its shortcut and
+    /// command id (`design-system.md`: tooltips always show both).
+    fn tip<'a>(&self, content: impl Into<Element<'a, Message>>, id: &'static str) -> Element<'a, Message> {
+        let l = &self.look;
+        let ty = &l.t.type_;
+        let spec = self.shell.registry.spec(id);
+        let title = spec.map(|s| s.title).unwrap_or(id);
+        let meta = match spec.and_then(|s| s.shortcut.as_ref()) {
+            Some(sc) => format!("{} · {id}", sc.label()),
+            None => id.to_string(),
+        };
+        let chip = container(
+            row![self.label(title, &ty.ui), self.label(meta, &ty.mono).color(l.tooltip_meta())]
+                .spacing(l.t.space.s3)
+                .align_y(Alignment::Center),
+        )
+        .padding([l.t.space.s2, l.t.space.s3])
+        .style(l.tooltip());
+        tooltip(content, chip, tooltip::Position::Bottom).gap(l.t.space.s2).into()
+    }
+
     fn title_bar(&self) -> Element<'_, Message> {
         let l = &self.look;
         let ty = &l.t.type_;
@@ -528,7 +577,7 @@ impl App {
             button(self.label(*name, &ty.ui))
                 .width(menu_width(l))
                 .padding([l.t.space.s2, l.t.space.s4])
-                .style(l.tab(open))
+                .style(l.menu_button(open))
                 .on_press(Message::MenuToggle(i))
                 .into()
         });
@@ -572,7 +621,7 @@ impl App {
             )
             .width(Length::Fill)
             .padding([l.t.space.s2, l.t.space.s4])
-            .style(l.ghost())
+            .style(l.menu_item())
             .on_press(Message::MenuPick(s.id))
             .into()
         });
@@ -620,13 +669,9 @@ impl App {
             if group.tabs.len() == 1 && active == "canvas" {
                 return content;
             }
-            let tabs = row(group.tabs.iter().map(|p| {
-                let is_active = p == active;
-                button(self.label(panel_title(p), &l.t.type_.ui))
-                    .padding([l.t.space.s2, l.t.space.s4])
-                    .style(l.tab(is_active))
-                    .on_press(Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text(p.clone()))))
-                    .into()
+            let tabs = self.tab_bar(group.tabs.iter().map(|p| {
+                let msg = Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text(p.clone())));
+                (panel_title(p).to_string(), p == active, msg)
             }));
             content.title_bar(pane_grid::TitleBar::new(tabs).style(l.fill(l.bg_app)))
         })
@@ -655,17 +700,13 @@ impl App {
         let l = &self.look;
         let ty = &l.t.type_;
         let ws = &self.shell.ws;
-        let tabs = row(ws.docs.iter().enumerate().map(|(i, d)| {
-            button(self.label(d.name.clone(), &ty.ui))
-                .padding([l.t.space.s2, l.t.space.s4])
-                .style(l.tab(Some(d.id) == ws.active))
-                .on_press(Message::Run(Invocation::new("doc.select", 1).arg("index", Value::Int(i as i64))))
-                .into()
+        let tabs = self.tab_bar(ws.docs.iter().enumerate().map(|(i, d)| {
+            (d.name.clone(), Some(d.id) == ws.active, Message::Run(Invocation::new("doc.select", 1).arg("index", Value::Int(i as i64))))
         }));
         let tabs = container(tabs)
             .height(l.t.region.document_tabs_height)
             .width(Length::Fill)
-            .center_y(l.t.region.document_tabs_height)
+            .align_bottom(l.t.region.document_tabs_height)
             .style(l.fill(l.bg_app));
         let centre: Element<'_, Message> = match ws.active_doc() {
             None => column![
@@ -733,12 +774,18 @@ impl App {
                 .font(l.font(&ty.mono))
                 .padding(l.t.space.s2)
                 .width(l.t.space.s8 * 2.0)
-                .style(l.input()),
-            button(self.label("Set", &ty.ui)).padding([l.t.space.s2, l.t.space.s4]).style(l.primary()).on_press(Message::Run(set)),
-            button(self.label("Clear", &ty.ui))
-                .padding([l.t.space.s2, l.t.space.s4])
-                .style(l.ghost())
-                .on_press_maybe(d.stub.tint.map(|_| Message::Command("stub.clear_tint"))),
+                .style(l.field(design_tokens::Rgba::parse(&self.tint_draft).is_none())),
+            self.tip(
+                button(self.label("Set", &ty.ui)).padding([l.t.space.s2, l.t.space.s4]).style(l.primary()).on_press(Message::Run(set)),
+                "stub.set_tint"
+            ),
+            self.tip(
+                button(self.label("Clear", &ty.ui))
+                    .padding([l.t.space.s2, l.t.space.s4])
+                    .style(l.ghost())
+                    .on_press_maybe(d.stub.tint.map(|_| Message::Command("stub.clear_tint"))),
+                "stub.clear_tint"
+            ),
         ]
         .spacing(l.t.space.s3)
         .align_y(Alignment::Center);
@@ -746,10 +793,13 @@ impl App {
             self.label(d.name.clone(), &ty.heading).color(l.text),
             self.label(d.source.display().to_string(), &ty.mono).color(l.text_muted),
             heading("Invert"),
-            button(self.label(format!("Invert: {}", on_off(d.stub.invert)), &ty.ui))
-                .padding([l.t.space.s2, l.t.space.s4])
-                .style(l.secondary())
-                .on_press(Message::Command("stub.invert")),
+            self.tip(
+                button(self.label(format!("Invert: {}", on_off(d.stub.invert)), &ty.ui))
+                    .padding([l.t.space.s2, l.t.space.s4])
+                    .style(l.secondary())
+                    .on_press(Message::Command("stub.invert")),
+                "stub.invert"
+            ),
             heading("Tint"),
             tint_row,
         ]
@@ -763,10 +813,13 @@ impl App {
         let ty = &l.t.type_;
         let (done, undone) = self.shell.history();
         let btn = |s: &'static str, id: &'static str, enabled: bool| {
-            button(self.label(s, &ty.ui))
-                .padding([l.t.space.s2, l.t.space.s3])
-                .style(l.secondary())
-                .on_press_maybe(enabled.then_some(Message::Command(id)))
+            self.tip(
+                button(self.label(s, &ty.ui))
+                    .padding([l.t.space.s2, l.t.space.s3])
+                    .style(l.secondary())
+                    .on_press_maybe(enabled.then_some(Message::Command(id))),
+                id,
+            )
         };
         let has_doc = self.shell.ws.active.is_some();
         let actions = row![
