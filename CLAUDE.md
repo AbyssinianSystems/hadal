@@ -33,6 +33,10 @@ Source artifacts (claude.ai, owner only):
 
 The docs in this repo are the source of truth once work starts here. Update them when a decision changes: write a new ADR (superseding the old record where one exists) rather than editing a settled decision.
 
+Org repos (Abyssinian Systems, private):
+- `AbyssinianSystems/AbyssinianSystems`: org-level product catalog and Business Decision Records (BDRs). Hadal lives in `products/hadal.md`, `services/` (one file per app and shell service), `governance/product-service-ownership-matrix.md` and `bdr/BDR-007-hadal-native-creative-suite.md`. BDRs are `bdr/BDR-XXX-short-title.md`, sequential, never renumbered; new records start `Draft` and only Rihoj sets `Approved`. Conventional commits.
+- `AbyssinianSystems/Contracts`: contracts-first records for cross-system interfaces (spec, metadata, changelog, compatibility matrix, migration guide per version). Hadal has no domain today.
+
 ## Hard rules
 
 - Rust for everything: apps, shell, orchestrator, shared crates.
@@ -47,6 +51,8 @@ The docs in this repo are the source of truth once work starts here. Update them
 - Provenance: follow REUSE. Every file carries SPDX licence and copyright headers, licence texts live in `LICENSES/`, and any code copied from another project (for example from iced) is logged in `PROVENANCE.md` with upstream repo, commit, files, licence and changes. `reuse lint` runs in CI.
 - UI toolkit: iced. Accessibility (AccessKit) and wgpu upgrades come later through an iced fork, ours or an existing AccessKit fork, under GPL-3.0-or-later.
 - Targets: macOS, Windows, Linux. CI builds all three on every merge (unsigned).
+- Org sync: when a product name, app roster, repo layout or product-level posture changes here (`docs/names.md`, `docs/decisions.md`), open a matching PR in `AbyssinianSystems/AbyssinianSystems` (product doc, service entry, matrix row, BDR if the decision is org-level). Mark unconfirmed items `Unverified`. Hadal names intentionally break the `Abyss<Name>` pattern.
+- Contracts: any interface that crosses repository or product boundaries (for example the shell-to-app wire protocol once apps move to their own repos) needs an entry in `AbyssinianContracts` `docs/governance/product-scope-catalog.md` and a domain under `contracts/` before it is relied on. Ask before creating one.
 
 ## Current next step
 
