@@ -47,7 +47,7 @@ Standalone crates import no suite code, and none depends on iced.
 | Workflow orchestrator v0 | Built (2026-12-18): `tide validate`, `plan`, `build`. Sources, ordered steps per file, pause, post-processors, state with content hashes, restart on failure. See "Workflow orchestrator v0" below. Pause approval is configurable: one shared approval (default) or one per file. |
 | Engine port harness, stub adapter, conformance runner | Built (2026-12-18). Conformance passes end to end on both transports, Windows and WSL2 Linux: 32 cases pass, 2 process-only cases skip in process, 2 measured. Wired into the shell: `.hstb` documents open, edit, undo and export through the out-of-process stub engine. macOS not run. See "Port harness" below. |
 | GPU viewport: 100 MP at 60 fps, plus the linear-light colour pipeline | Built. 100 MP pan and zoom holds vsync at the median and p99 on this machine, with occasional long stalls of unknown cause (numbers below). The colour gate (filtering and blending) passes on a non-sRGB and an sRGB target, on an RTX 5060 Ti and on llvmpipe (WSL2). Pan, wheel zoom and the view menu are commands (`view.pan`, `view.zoom_at`, `view.set`, zoom in and out, fit, actual size). Owner hands-on check pending. |
-| CI on three OSes | Written, never run: `.github/workflows/ci.yml` (REUSE, fmt and clippy, tests and conformance on Linux, Windows and macOS, headless and workflow smoke, unsigned release binaries as artifacts). The repo has no remote yet. |
+| CI on three OSes | Built and green (2026-12-19): `.github/workflows/ci.yml` on `AbyssinianSystems/hadal` (private). REUSE, fmt and clippy, tests (gate tests included) and stub conformance on Linux, Windows and macOS (arm64), headless and workflow smoke, unsigned release binaries as artifacts (kept 14 days). First green run: commit `d41ccb2`, run 50450002726. |
 
 ## Formats (proposal, owner to confirm)
 
@@ -251,8 +251,14 @@ Run by hand on Windows: `hadal --open examples/stub/photo.hstb --run out/gate/gu
 
 Checks on Windows: `cargo test --workspace` 155 pass, 2 ignored; conformance 32 pass, 2 skipped, 2 measured; clippy `-D warnings` and fmt clean; `reuse lint` compliant.
 
+CI (2026-12-19, run 50450002726 on `d41ccb2`): every job passes on Linux, Windows and macOS, including the gate tests and conformance on both transports, and the unsigned builds. Fixes the first runs needed:
+- macOS: the adapter's `RLIMIT_AS` failed every spawn with `EINVAL`; the memory limit is now declared only on macOS. Two tests adjusted (no limit expected on macOS; `/var` resolves to `/private/var`). The watchdog progress test ticks every 25 ms instead of 50 ms after one flake.
+- Windows: the runner checks out with CRLF, which broke two token tests; `.gitattributes` pins LF.
+- CI runs tests with `--no-fail-fast`.
+
+Second look: the Linux artifact is about 70 MB against about 8 MB on Windows and macOS (release binaries are not stripped there). Worth `strip = true` or split debug info before anyone downloads it often.
+
 Still open for the gate (owner):
-- macOS: nothing run. CI covers it once the repo has a remote.
 - GUI hands-on check: the GUI path ran through `--run`, not clicks. Export is in the File menu, the palette and `Mod+E`, with a save dialog.
 - Token review.
 
