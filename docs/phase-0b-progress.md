@@ -223,6 +223,24 @@ Windows, RTX 5060 Ti (Vulkan, driver 610.88), release, 30 edits each, owner run 
 
 So option 1 takes the Fit fill from about four frames to just over one on the RTX box, and does not reach one. The rebuild cost grows with the edit's area, so a bigger fill or a slower CPU goes back over. Remaining options are in issue 4: rebuild mips off the UI thread (draw the stale tile meanwhile), or split the rebuild across threads inside `prepare`.
 
+#### Mip rebuild off the calling thread (issue 4 option 2, 2026-12-19)
+
+- An invalidated tile that is already resident, whose mips (or gutter neighbours' mips) were dropped by an edit, no longer rebuilds inside `prepare`. `prepare` hands a snapshot of the pyramid to one background worker and the slot keeps drawing its old pixels; a later `prepare` uploads the result. `FrameInfo::rebuilding` counts these tiles (they are included in `stale`), `FrameInfo::rebuild_ms` gives the job's wall time.
+- Snapshots are cheap: tiles are `Arc`-shared, and `write_rgba8` copies a tile a snapshot still holds (copy on write), so edits never wait for a rebuild.
+- Each tile records the generation of the last write that changed it. A rebuilt tile uploads only if no write since the snapshot touched it or the neighbours its gutter comes from; mips built in the snapshot join the live pyramid under the same rule. Otherwise the tile is marked dirty again and rebuilt.
+- One job at a time, split across all cores but one. Tiles invalidated while a job runs wait for the next.
+- New tiles (not resident) still build on the calling thread: their slot has nothing old to draw.
+- Tests: snapshot and copy on write, `unchanged_since` neighbourhood, `adopt` skipping changed mips (unit); on a GPU, a zoomed-out edit draws the old pixels while rebuilding, and a second edit during the rebuild wins, including the frame that receives the first, now stale, result. Removing either generation check fails a test.
+
+dirty_bench on lavapipe (same box), Fit 2000x2000 fill, p50 (p95, max):
+- Calling-thread upload CPU per frame: 0.01 ms (0.48, 0.54). Was 22.4 ms after option 1, 85.5 before.
+- Frame, prepare + GPU wait: 6.9 ms (13.7, 18.7). Was 29.0 / 92.0 p50.
+- Edit to new pixels on screen: 37 ms (48.9), 3 to 7 frames, old pixels drawn meanwhile.
+- Background job: 27.7 ms wall time.
+- Fit dab: frame 5.1 ms p50, new pixels after 2 frames (10.4 ms). 100% scenarios: unchanged (no mips rebuilt).
+
+Second look: the frame p95 and max on lavapipe come from the rebuild threads competing with the software rasteriser for the same 4 cores; a hardware GPU does not rasterise on the CPU. RTX numbers pending (owner run, same command). The host must keep calling `prepare` while `FrameInfo::stale > 0`; the shell does not request redraws on that yet, and nothing in the shell edits pixels yet (backlog).
+
 ## Deviations and second looks
 
 - Tokens added beyond `design-system.md`:

@@ -26,12 +26,21 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
 
 /// Prepares frames until the cache is clean, then reads back one row of red values.
 fn row(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut CanvasRenderer, pyr: &Pyramid, view: &View, y: u32) -> Vec<u8> {
-    for _ in 0..16 {
+    // A background rebuild finishes on its own time: keep preparing frames, a few seconds at most.
+    let start = std::time::Instant::now();
+    loop {
         r.prepare(device, queue, pyr, 1, view, [0.0, 0.0, 0.0, 1.0]);
         if r.last.uploads == 0 && r.last.deferred == 0 && r.last.stale == 0 {
             break;
         }
+        assert!(start.elapsed().as_secs() < 10, "never settled: {:?}", r.last);
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
+    read_row(device, queue, r, view, y)
+}
+
+/// Draws the last prepared frame and reads back one row of red values, without preparing.
+fn read_row(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut CanvasRenderer, view: &View, y: u32) -> Vec<u8> {
     let (w, h) = (view.size[0] as u32, view.size[1] as u32);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test target"),
@@ -109,4 +118,43 @@ fn edit_shows_after_invalidate_on_both_sides_of_a_seam() {
     assert!(after[33] > 200, "tile 1 shows the edit: {after:?}");
     // Two texels away on either side the image is untouched.
     assert_eq!((after[20], after[44]), (128, 128), "{after:?}");
+}
+
+/// Zoomed out, an edit's mips rebuild off the calling thread. Until they are ready the slots keep
+/// drawing the old pixels (not garbage, not a hole), and a second edit during the rebuild wins
+/// over the first: the rebuild's stale result is dropped, not uploaded.
+#[test]
+fn zoomed_out_edit_rebuilds_in_the_background() {
+    let Some((device, queue)) = gpu() else { return };
+    let (w, h) = (4096u32, 4096u32); // levels 0..=4; at 1/8 zoom level 3 draws, 2x2 tiles
+    let mut pyr = Pyramid::from_rgba8(w, h, &[128u8, 128, 128, 255].repeat((w * h) as usize));
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    let view = View { center: [2048.0, 2048.0], zoom: 0.125, size: [512.0, 512.0] };
+    let grey = row(&device, &queue, &mut r, &pyr, &view, 256);
+    assert!(grey.iter().all(|&v| v == 128), "{grey:?}");
+
+    let block = |v: u8| [v, v, v, 255].repeat(2048 * 2048);
+    pyr.write_rgba8(1024, 1024, 2048, 2048, &block(255));
+    r.invalidate(&pyr, [1024, 1024, 3072, 3072]);
+    r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+    assert!(r.last.rebuilding > 0, "mips rebuild in the background: {:?}", r.last);
+    assert_eq!(r.last.stale, r.last.rebuilding, "{:?}", r.last);
+    let meanwhile = read_row(&device, &queue, &mut r, &view, 256);
+    assert_eq!(meanwhile, grey, "old pixels while the rebuild runs");
+
+    // A second edit before the first rebuild lands.
+    pyr.write_rgba8(1024, 1024, 2048, 2048, &block(0));
+    r.invalidate(&pyr, [1024, 1024, 3072, 3072]);
+    // Give the first rebuild time to finish; the next frame then receives its result. It was
+    // built before the second edit, so it must not reach the screen even for one frame. (If the
+    // rebuild were slower than this, the check passes without testing anything; it cannot fail
+    // spuriously.)
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+    let dropped = read_row(&device, &queue, &mut r, &view, 256);
+    assert!(!dropped.contains(&255), "the first edit's rebuild is dropped, not shown: {dropped:?}");
+    let after = row(&device, &queue, &mut r, &pyr, &view, 256);
+    // Screen x 128..384 is image x 1024..3072. Away from the block's edges it is the second edit.
+    assert!(after[140..372].iter().all(|&v| v == 0), "second edit shows, first is dropped: {after:?}");
+    assert!(after[..120].iter().all(|&v| v == 128), "outside the block unchanged: {after:?}");
 }

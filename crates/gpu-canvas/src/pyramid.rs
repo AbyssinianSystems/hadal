@@ -8,7 +8,7 @@
 //! encoded bytes instead (what most viewers do) darkens fine detail: a black and white checker
 //! would average to sRGB 128 instead of the correct 188.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Tile edge in pixels.
 pub const TILE: u32 = 256;
@@ -26,13 +26,20 @@ pub struct Level {
     pub height: u32,
     pub tiles_x: u32,
     pub tiles_y: u32,
-    tiles: Vec<OnceLock<Box<[u8]>>>,
+    /// Shared so a [`Pyramid::snapshot`] costs one reference count per tile. Writes copy a tile
+    /// that a snapshot still holds (copy on write), so neither side waits for the other.
+    tiles: Vec<OnceLock<Arc<[u8]>>>,
+    /// Per tile, the [`Pyramid::generation`] of the last write that changed it (0 if never).
+    edited: Vec<u64>,
 }
 
 pub struct Pyramid {
     pub width: u32,
     pub height: u32,
     pub levels: Vec<Level>,
+    /// Counts `write_rgba8` calls. A tile built from a snapshot taken at generation `g` is still
+    /// right if [`Pyramid::unchanged_since`] says so.
+    pub generation: u64,
 }
 
 /// sRGB byte to linear light.
@@ -104,14 +111,21 @@ impl Pyramid {
         let (mut w, mut h) = (width, height);
         loop {
             let (tx, ty) = (w.div_ceil(TILE), h.div_ceil(TILE));
-            levels.push(Level { width: w, height: h, tiles_x: tx, tiles_y: ty, tiles: (0..tx * ty).map(|_| OnceLock::new()).collect() });
+            levels.push(Level {
+                width: w,
+                height: h,
+                tiles_x: tx,
+                tiles_y: ty,
+                tiles: (0..tx * ty).map(|_| OnceLock::new()).collect(),
+                edited: vec![0; (tx * ty) as usize],
+            });
             if tx == 1 && ty == 1 {
                 break;
             }
             w = w.div_ceil(2);
             h = h.div_ceil(2);
         }
-        Pyramid { width, height, levels }
+        Pyramid { width, height, levels, generation: 0 }
     }
 
     /// Level 0 from a tile generator, run in parallel. `f(tx, ty)` returns `TILE_BYTES` of
@@ -128,7 +142,7 @@ impl Pyramid {
                     for i in (t..count).step_by(threads) {
                         let tile = f(i as u32 % l0.tiles_x, i as u32 / l0.tiles_x);
                         assert_eq!(tile.len(), TILE_BYTES, "tile size");
-                        let _ = l0.tiles[i].set(tile);
+                        let _ = l0.tiles[i].set(tile.into());
                     }
                 });
             }
@@ -185,7 +199,7 @@ impl Pyramid {
         let i = (k.y * lvl.tiles_x + k.x) as usize;
         lvl.tiles[i].get_or_init(|| {
             assert!(k.level > 0, "level 0 is filled at construction");
-            self.downsample(k)
+            self.downsample(k).into()
         })
     }
 
@@ -270,10 +284,15 @@ impl Pyramid {
         if w == 0 || h == 0 {
             return;
         }
+        self.generation += 1;
+        let generation = self.generation;
         let l0 = &mut self.levels[0];
         for ty in y / TILE..=(y + h - 1) / TILE {
             for tx in x / TILE..=(x + w - 1) / TILE {
-                let tile = l0.tiles[(ty * l0.tiles_x + tx) as usize].get_mut().expect("level 0 is filled at construction");
+                let i = (ty * l0.tiles_x + tx) as usize;
+                l0.edited[i] = generation;
+                // Copies the tile first if a snapshot still shares it.
+                let tile = Arc::make_mut(l0.tiles[i].get_mut().expect("level 0 is filled at construction"));
                 // The part of the rect inside this tile, in image pixels.
                 let (cx0, cx1) = (x.max(tx * TILE), (x + w).min((tx + 1) * TILE));
                 let (cy0, cy1) = (y.max(ty * TILE), (y + h).min((ty + 1) * TILE));
@@ -290,7 +309,68 @@ impl Pyramid {
             let shift = TILE.trailing_zeros() + level as u32; // level-0 pixels per tile, as a shift
             for ty in y >> shift..=(y + h - 1) >> shift {
                 for tx in x >> shift..=(x + w - 1) >> shift {
-                    l.tiles[(ty * l.tiles_x + tx) as usize].take();
+                    let i = (ty * l.tiles_x + tx) as usize;
+                    l.tiles[i].take();
+                    l.edited[i] = generation;
+                }
+            }
+        }
+    }
+
+    /// A copy that shares every tile built so far, for building mips on another thread while
+    /// this pyramid takes more edits. Costs one reference count per built tile.
+    pub fn snapshot(&self) -> Pyramid {
+        Pyramid {
+            width: self.width,
+            height: self.height,
+            generation: self.generation,
+            levels: self
+                .levels
+                .iter()
+                .map(|l| Level {
+                    width: l.width,
+                    height: l.height,
+                    tiles_x: l.tiles_x,
+                    tiles_y: l.tiles_y,
+                    tiles: l.tiles.iter().map(|t| t.get().map(|a| OnceLock::from(a.clone())).unwrap_or_default()).collect(),
+                    edited: l.edited.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// True when [`Pyramid::tile_with_gutter`] for `k` needs no mip rebuild: the tile and its
+    /// in-image neighbours at the same level are built.
+    pub fn gutter_ready(&self, k: TileKey) -> bool {
+        let l = &self.levels[k.level as usize];
+        Self::neighbourhood(l, k).all(|i| l.tiles[i].get().is_some())
+    }
+
+    /// True when no write since generation `generation` changed the pixels that
+    /// [`Pyramid::tile_with_gutter`] returns for `k`: the tile itself or the neighbours its
+    /// one-pixel border comes from.
+    pub fn unchanged_since(&self, k: TileKey, generation: u64) -> bool {
+        let l = &self.levels[k.level as usize];
+        Self::neighbourhood(l, k).all(|i| l.edited[i] <= generation)
+    }
+
+    /// Indices of `k` and its up to eight neighbours inside the level.
+    fn neighbourhood(l: &Level, k: TileKey) -> impl Iterator<Item = usize> + '_ {
+        let (x0, x1) = (k.x.saturating_sub(1), (k.x + 1).min(l.tiles_x - 1));
+        let (y0, y1) = (k.y.saturating_sub(1), (k.y + 1).min(l.tiles_y - 1));
+        (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| (y * l.tiles_x + x) as usize))
+    }
+
+    /// Takes the mip tiles `snap` built that this pyramid lacks and no later write changed, so
+    /// they are not built twice.
+    pub fn adopt(&self, snap: &Pyramid) {
+        assert_eq!((self.width, self.height), (snap.width, snap.height), "same image");
+        for (l, s) in self.levels.iter().zip(&snap.levels).skip(1) {
+            for (i, t) in s.tiles.iter().enumerate() {
+                if let Some(t) = t.get()
+                    && l.edited[i] <= snap.generation
+                {
+                    let _ = l.tiles[i].set(t.clone());
                 }
             }
         }
@@ -627,6 +707,47 @@ mod tests {
         p.write_rgba8(200, 100, 801, 400, &[30, 200, 90, 255].repeat(801 * 400));
         p.write_rgba8(250, 250, 40, 40, &[0; 40 * 40 * 4]);
         assert_matches_reference(&p);
+    }
+
+    #[test]
+    fn snapshot_shares_tiles_and_writes_copy_on_write() {
+        let mut p = checker(1024, 1024); // 4x4 tiles, levels 0..=2
+        p.build_all_levels();
+        let snap = p.snapshot();
+        assert_eq!(snap.generation, 0);
+        p.write_rgba8(300, 300, 10, 10, &[255, 0, 0, 255].repeat(100));
+        assert_eq!(p.pixel(0, 300, 300), [255, 0, 0, 255]);
+        assert_eq!(snap.pixel(0, 300, 300), [255, 255, 255, 255], "the snapshot keeps the old pixels");
+        // The write dropped level-1 tile (0,0) and the root; the snapshot still has its copies.
+        assert!(!p.gutter_ready(TileKey { level: 1, x: 0, y: 0 }));
+        assert!(snap.gutter_ready(TileKey { level: 1, x: 0, y: 0 }));
+    }
+
+    #[test]
+    fn unchanged_since_covers_the_tile_and_its_gutter_neighbours() {
+        let mut p = checker(1024, 1024);
+        let g = p.generation;
+        p.write_rgba8(300, 300, 10, 10, &[0; 400]); // inside level-0 tile (1,1)
+        let k = |level, x, y| TileKey { level, x, y };
+        assert!(!p.unchanged_since(k(0, 1, 1), g), "the tile itself");
+        assert!(!p.unchanged_since(k(0, 2, 2), g), "a diagonal neighbour: its gutter corner");
+        assert!(p.unchanged_since(k(0, 3, 3), g), "two tiles away");
+        assert!(!p.unchanged_since(k(1, 1, 1), g), "level-1 neighbour of the dropped tile (0,0)");
+        assert!(p.unchanged_since(k(0, 1, 1), p.generation), "nothing since the write");
+    }
+
+    #[test]
+    fn adopt_takes_only_mips_no_later_write_changed() {
+        let mut p = checker(1024, 1024);
+        let snap = p.snapshot();
+        snap.build_all_levels();
+        // Level-1 tile (0,0) changes after the snapshot; (1,1) does not.
+        p.write_rgba8(10, 10, 4, 4, &[0; 64]);
+        p.adopt(&snap);
+        assert!(p.levels[1].tiles[3].get().is_some(), "level-1 (1,1) adopted");
+        assert!(p.levels[1].tiles[0].get().is_none(), "level-1 (0,0) changed since: rebuilt from live pixels instead");
+        assert!(p.levels[2].tiles[0].get().is_none(), "root changed since");
+        assert_eq!(p.pixel(1, 5, 5)[0], 0, "rebuilt from the write");
     }
 
     #[test]

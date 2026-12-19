@@ -21,6 +21,9 @@ pub struct FramePlan {
     pub quads: Vec<Quad>,
     /// Tiles to copy into slots before drawing this frame.
     pub uploads: Vec<(u32, TileKey)>,
+    /// Per entry of `uploads`: true when it refreshes an invalidated tile in the slot that
+    /// already holds it, so the old pixels can keep drawing until the new ones are ready.
+    pub in_place: Vec<bool>,
     /// Tiles wanted but over this frame's upload budget, drawn from a coarser level meanwhile.
     pub deferred: usize,
     /// How many of `uploads` re-upload an invalidated tile into the slot it already holds.
@@ -93,6 +96,11 @@ impl TileCache {
         marked
     }
 
+    /// True when `slot` holds `k`.
+    pub fn holds(&self, slot: u32, k: TileKey) -> bool {
+        self.owner.get(slot as usize).copied().flatten() == Some(k)
+    }
+
     /// Slots currently marked dirty, visible or not.
     pub fn dirty_count(&self) -> usize {
         self.dirty.iter().filter(|&&d| d).count()
@@ -113,6 +121,7 @@ impl TileCache {
             let s = self.alloc(root).expect("cache has a free slot");
             self.pinned[s as usize] = true;
             plan.uploads.push((s, root));
+            plan.in_place.push(false);
         }
 
         let level = TileCache::level_for(pyr, view.zoom);
@@ -153,6 +162,7 @@ impl TileCache {
                 if plan.uploads.len() < self.upload_budget {
                     self.dirty[s as usize] = false;
                     plan.uploads.push((s, want));
+                    plan.in_place.push(true);
                     plan.reuploads += 1;
                 } else {
                     plan.stale += 1;
@@ -170,6 +180,7 @@ impl TileCache {
                     let s = self.alloc(want);
                     if let Some(s) = s {
                         plan.uploads.push((s, want));
+                        plan.in_place.push(false);
                     }
                     s
                 }
@@ -205,8 +216,10 @@ impl TileCache {
         {
             self.dirty[s as usize] = false;
             plan.uploads.push((s, root));
+            plan.in_place.push(true);
             plan.reuploads += 1;
         }
+        debug_assert_eq!(plan.uploads.len(), plan.in_place.len());
         plan
     }
 }
@@ -287,6 +300,7 @@ mod tests {
         let plan = cache.plan(&p, &view);
         let tile = TileKey { level: 0, x: 2, y: 2 };
         assert_eq!(plan.uploads, vec![(slots[&tile], tile)], "same slot as before");
+        assert_eq!(plan.in_place, [true]);
         assert_eq!((plan.reuploads, plan.stale, plan.deferred), (1, 0, 0));
         // Nothing falls back to the root at this zoom, so it stays dirty rather than rebuilding
         // the mip chain under it.

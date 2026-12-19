@@ -7,8 +7,9 @@
 //! repeats a fixed set of edits. Each edit writes new pixels into the pyramid, calls
 //! `CanvasRenderer::invalidate`, and prepares frames until no visible tile is stale. Per edit
 //! it reports how many slots were marked and how many frames that took; per frame, the CPU cost
-//! of the uploads (gutters, premultiply, mip rebuilds, `write_texture`) and the wall time of
-//! `prepare` plus waiting for the GPU to finish, which includes the transfer.
+//! of the uploads on the calling thread (gutters, premultiply, `write_texture`, and any mip rebuild
+//! that cannot go to the background) and the wall time of `prepare` plus waiting for the GPU to
+//! finish, which includes the transfer; per background rebuild, its wall time.
 //!
 //! ```text
 //! cargo run --release -p gpu-canvas --example dirty_bench -- [--reps N]
@@ -96,8 +97,8 @@ fn main() {
             }
         }
         let [x, y, w, h] = s.rect;
-        let (mut marked, mut frames, mut upload_cpu, mut frame_ms, mut to_clean, mut edit_ms) =
-            (vec![], vec![], vec![], vec![], vec![], vec![]);
+        let (mut marked, mut frames, mut upload_cpu, mut frame_ms, mut to_clean, mut edit_ms, mut rebuild_ms) =
+            (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
         let mut reuploads = 0;
         for rep in 0..reps {
             // Alternate colours so every edit really changes the pixels.
@@ -115,6 +116,9 @@ fn main() {
                 wait();
                 frame_ms.push(t.elapsed().as_secs_f64() * 1e3);
                 upload_cpu.push(r.last.upload_cpu_ms);
+                if r.last.rebuild_ms > 0.0 {
+                    rebuild_ms.push(r.last.rebuild_ms);
+                }
                 reuploads += r.last.reuploads;
                 n += 1;
                 if r.last.stale == 0 {
@@ -133,7 +137,8 @@ fn main() {
         println!("  slots marked per edit: {}; frames to clean: {}; tiles re-uploaded: {reuploads}", counts(&marked), counts(&frames));
         for (label, v) in [
             ("edit (write_rgba8, mips dropped), not part of upload", edit_ms),
-            ("upload CPU per frame (gutter + premultiply + mip rebuild + write_texture)", upload_cpu),
+            ("upload CPU per frame, calling thread (gutter + premultiply + write_texture + sync mip rebuild)", upload_cpu),
+            ("background mip rebuild, wall time per job", rebuild_ms),
             ("frame: prepare + GPU wait", frame_ms),
             ("invalidate to last stale tile uploaded and drawn", to_clean),
         ] {

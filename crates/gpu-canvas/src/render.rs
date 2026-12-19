@@ -19,9 +19,10 @@
 //! image pixel shows as a sharp square when magnified, as in other raster editors.
 
 use crate::cache::{FramePlan, TileCache};
-use crate::pyramid::{Pyramid, TILE};
+use crate::pyramid::{Pyramid, TILE, TileKey};
 use crate::view::View;
 use bytemuck::{Pod, Zeroable};
+use std::sync::{Mutex, mpsc};
 
 const SLOT: u32 = TILE + 2;
 
@@ -91,10 +92,89 @@ pub struct FrameInfo {
     pub reuploads: usize,
     /// Visible invalidated tiles still showing old pixels, waiting for budget.
     pub stale: usize,
-    /// CPU time to build gutters and call `write_texture` for this frame's uploads, including any
-    /// mip tiles rebuilt on demand after an edit. Not GPU time.
+    /// CPU time on the calling thread to build gutters and call `write_texture` for this frame's
+    /// uploads, including any mip tiles rebuilt there (new tiles only) and the snapshot handed to
+    /// the background rebuild. Not GPU time.
     pub upload_cpu_ms: f64,
+    /// Invalidated tiles whose mips are rebuilding in the background, drawn with their old
+    /// pixels meanwhile (included in `stale`).
+    pub rebuilding: usize,
+    /// Wall time of the background rebuild whose results this frame uploaded, or 0.
+    pub rebuild_ms: f64,
 }
+
+/// A background rebuild: the tiles to rebuild, for the image `image`, from `snap`.
+struct Job {
+    image: u64,
+    snap: Pyramid,
+    tiles: Vec<(u32, TileKey)>,
+}
+
+/// A finished rebuild: premultiplied gutter tiles ready for `write_texture`.
+struct Done {
+    image: u64,
+    snap: Pyramid,
+    tiles: Vec<(u32, TileKey, Vec<u8>)>,
+    ms: f64,
+}
+
+/// One worker thread that rebuilds mips and gutters off the thread calling `prepare`. It splits
+/// each job across the other cores. It stops when the renderer drops its sender.
+struct Rebuilder {
+    jobs: mpsc::Sender<Job>,
+    /// In a mutex only so the renderer is `Sync` (iced requires it); always reached through
+    /// `&mut`, so never contended.
+    done: Mutex<mpsc::Receiver<Done>>,
+    /// The tiles of the job in flight, if any.
+    busy: Vec<(u32, TileKey)>,
+}
+
+impl Rebuilder {
+    fn spawn() -> Rebuilder {
+        let (jobs, rx) = mpsc::channel::<Job>();
+        let (tx, done) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("gpu-canvas mip rebuild".into())
+            .spawn(move || {
+                for job in rx {
+                    let t = std::time::Instant::now();
+                    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1);
+                    let snap = &job.snap;
+                    let chunk = job.tiles.len().div_ceil(threads).max(1);
+                    let tiles: Vec<_> = std::thread::scope(|s| {
+                        let parts: Vec<_> = job
+                            .tiles
+                            .chunks(chunk)
+                            .map(|part| {
+                                s.spawn(move || {
+                                    part.iter()
+                                        .map(|&(slot, k)| {
+                                            let mut px = snap.tile_with_gutter(k);
+                                            crate::pyramid::premultiply_srgb(&mut px);
+                                            (slot, k, px)
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                            })
+                            .collect();
+                        parts.into_iter().flat_map(|p| p.join().expect("rebuild thread")).collect()
+                    });
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if tx.send(Done { image: job.image, snap: job.snap, tiles, ms }).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("spawn rebuild thread");
+        Rebuilder { jobs, done: Mutex::new(done), busy: vec![] }
+    }
+}
+
+// Hosts such as iced keep the renderer in shared state.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<CanvasRenderer>();
+};
 
 pub struct CanvasRenderer {
     atlas: wgpu::Texture,
@@ -120,6 +200,8 @@ pub struct CanvasRenderer {
     /// Nearest sampling at 100% zoom and above ([`sharp_pixels`]). On by default; off forces
     /// bilinear at every zoom (the colour gate uses this to test GPU filtering).
     pub sharp: bool,
+    /// Started on the first rebuild that needs it.
+    rebuilder: Option<Rebuilder>,
 }
 
 impl CanvasRenderer {
@@ -259,6 +341,7 @@ impl CanvasRenderer {
             encode,
             last: FrameInfo::default(),
             sharp: true,
+            rebuilder: None,
         }
     }
 
@@ -276,8 +359,14 @@ impl CanvasRenderer {
             self.image = Some(image_id);
         }
         self.ensure_target(device, w, h);
+        let t = std::time::Instant::now();
+        let finished = self.finish_rebuild(queue, pyr, image_id);
         let plan = self.cache.plan(pyr, view);
-        self.upload(queue, pyr, &plan);
+        self.upload(queue, pyr, image_id, &plan);
+        self.last.uploads += finished.0;
+        self.last.reuploads += finished.0;
+        self.last.rebuild_ms = finished.1;
+        self.last.upload_cpu_ms = t.elapsed().as_secs_f64() * 1000.0;
 
         let instances: Vec<Instance> = plan
             .quads
@@ -331,8 +420,6 @@ impl CanvasRenderer {
         queue.submit([encoder.finish()]);
         self.last.quads = instances.len();
         self.last.deferred = plan.deferred;
-        self.last.reuploads = plan.reuploads;
-        self.last.stale = plan.stale;
     }
 
     /// Marks every resident tile whose pixels change when level-0 pixels in `rect` change
@@ -389,25 +476,80 @@ impl CanvasRenderer {
         self.target = Some((tex, bind));
     }
 
-    fn upload(&mut self, queue: &wgpu::Queue, pyr: &Pyramid, plan: &FramePlan) {
-        let t = std::time::Instant::now();
-        for &(slot, key) in &plan.uploads {
+    /// Uploads a finished background rebuild, if one is ready. A tile whose slot changed hands or
+    /// whose pixels were written again since the snapshot is marked dirty again instead. Returns
+    /// the tiles uploaded and the rebuild's wall time.
+    fn finish_rebuild(&mut self, queue: &wgpu::Queue, pyr: &Pyramid, image_id: u64) -> (usize, f64) {
+        let Some(rb) = &mut self.rebuilder else { return (0, 0.0) };
+        let Ok(done) = rb.done.get_mut().expect("not poisoned").try_recv() else { return (0, 0.0) };
+        rb.busy.clear();
+        if done.image != image_id {
+            return (0, 0.0);
+        }
+        pyr.adopt(&done.snap);
+        let mut n = 0;
+        for (slot, k, px) in done.tiles {
+            if !self.cache.holds(slot, k) {
+                continue;
+            }
+            if pyr.unchanged_since(k, done.snap.generation) {
+                self.write_slot(queue, slot, &px);
+                n += 1;
+            } else {
+                self.cache.invalidate(&[k]);
+            }
+        }
+        (n, done.ms)
+    }
+
+    /// Copies a planned frame's tiles into their slots. An in-place refresh whose mips are not
+    /// built goes to the background rebuild instead, and its slot keeps drawing the old pixels;
+    /// a new tile is built here, since its slot has nothing to draw yet.
+    fn upload(&mut self, queue: &wgpu::Queue, pyr: &Pyramid, image_id: u64, plan: &FramePlan) {
+        let mut background = vec![];
+        let mut waiting = 0;
+        let mut uploaded = 0;
+        for (&(slot, key), &in_place) in plan.uploads.iter().zip(&plan.in_place) {
+            if in_place && !pyr.gutter_ready(key) {
+                let rb = self.rebuilder.get_or_insert_with(Rebuilder::spawn);
+                if rb.busy.is_empty() {
+                    background.push((slot, key));
+                } else {
+                    // One rebuild at a time: try again next frame.
+                    self.cache.invalidate(&[key]);
+                    waiting += 1;
+                }
+                continue;
+            }
             let mut px = pyr.tile_with_gutter(key);
             crate::pyramid::premultiply_srgb(&mut px);
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.atlas,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x: slot % self.per_row * SLOT, y: slot / self.per_row * SLOT, z: 0 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &px,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SLOT * 4), rows_per_image: Some(SLOT) },
-                wgpu::Extent3d { width: SLOT, height: SLOT, depth_or_array_layers: 1 },
-            );
+            self.write_slot(queue, slot, &px);
+            uploaded += 1;
         }
-        self.last.uploads = plan.uploads.len();
-        self.last.upload_cpu_ms = t.elapsed().as_secs_f64() * 1000.0;
+        if !background.is_empty() {
+            let rb = self.rebuilder.as_mut().expect("started above");
+            rb.busy = background.clone();
+            rb.jobs.send(Job { image: image_id, snap: pyr.snapshot(), tiles: background }).expect("rebuild thread");
+        }
+        let rebuilding = self.rebuilder.as_ref().map_or(0, |rb| rb.busy.len());
+        self.last.uploads = uploaded;
+        self.last.reuploads = plan.reuploads.saturating_sub(plan.uploads.len() - uploaded);
+        self.last.rebuilding = rebuilding;
+        self.last.stale = plan.stale + waiting + rebuilding;
+    }
+
+    fn write_slot(&self, queue: &wgpu::Queue, slot: u32, px: &[u8]) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.atlas,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: slot % self.per_row * SLOT, y: slot / self.per_row * SLOT, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            px,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SLOT * 4), rows_per_image: Some(SLOT) },
+            wgpu::Extent3d { width: SLOT, height: SLOT, depth_or_array_layers: 1 },
+        );
     }
 }
 
