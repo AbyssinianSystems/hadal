@@ -11,13 +11,15 @@
 use super::SpawnSpec;
 use std::io;
 use std::ptr;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
@@ -38,9 +40,46 @@ impl Guard {
     }
 }
 
+/// How long dropping a [`Guard`] waits for the job's processes to finish exiting.
+const EXIT_WAIT: Duration = Duration::from_secs(2);
+
+impl Guard {
+    /// Processes in the job that have not finished exiting; `None` if the query fails.
+    fn active_processes(&self) -> Option<u32> {
+        // SAFETY: plain-old-data struct, filled by the query below.
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `job` is valid until drop; buffer of the exact size for this information class.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.job,
+                JobObjectBasicAccountingInformation,
+                (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(info.ActiveProcesses)
+    }
+}
+
 impl Drop for Guard {
     fn drop(&mut self) {
-        // SAFETY: closed exactly once; kill-on-close terminates the job's processes.
+        // Termination is asynchronous: the direct child can be reaped while a grandchild is
+        // still exiting and holding handles, among them its working dir, which is the
+        // adapter's temp dir. Removing that dir then fails. So terminate the job and wait,
+        // bounded, until no process in it is left before closing the handle.
+        self.kill();
+        let until = Instant::now() + EXIT_WAIT;
+        let mut nap = Duration::from_millis(1);
+        while self.active_processes().is_some_and(|n| n > 0) {
+            if Instant::now() >= until {
+                eprintln!("port-harness: adapter job still has processes after {EXIT_WAIT:?}; closing it anyway");
+                break;
+            }
+            std::thread::sleep(nap);
+            nap = (nap * 2).min(Duration::from_millis(20));
+        }
+        // SAFETY: closed exactly once; kill-on-close covers anything still in the job.
         unsafe { CloseHandle(self.job) };
     }
 }

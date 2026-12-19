@@ -949,6 +949,20 @@ mod tests {
 
     struct T;
 
+    // Timing headroom. Fake adapters are plain threads that compete for the CPU with every
+    // other test on a shared CI runner, and hosted macOS and Windows runners have been seen
+    // to leave a thread unscheduled for well over 150 ms. So every span that makes the host
+    // declare the adapter lost is far longer than any stall seen; the tests that prove a span
+    // fires pay its full length once. Waits for state use conditions, not sleeps.
+    /// `Work` deadline.
+    const DEADLINE: Duration = Duration::from_secs(1);
+    /// `Batch` watchdog.
+    const WATCHDOG: Duration = Duration::from_secs(1);
+    /// Missed pongs before the adapter counts as lost: 25 x 20 ms = 500 ms of silence.
+    const PING_MISSES: u32 = 25;
+    /// Upper bound for a condition that should hold within milliseconds.
+    const PATIENCE: Duration = Duration::from_secs(10);
+
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     enum Req {
         Work { n: u64, idem: bool },
@@ -972,8 +986,8 @@ mod tests {
         }
         fn liveness(req: &Req) -> Liveness {
             match req {
-                Req::Work { .. } => Liveness::Deadline(Duration::from_millis(150)),
-                Req::Batch { .. } => Liveness::Watchdog(Duration::from_millis(150)),
+                Req::Work { .. } => Liveness::Deadline(DEADLINE),
+                Req::Batch { .. } => Liveness::Watchdog(WATCHDOG),
                 Req::Restore { .. } => Liveness::Deadline(Duration::from_secs(1)),
             }
         }
@@ -1071,7 +1085,7 @@ mod tests {
     }
 
     fn health() -> HealthConfig {
-        HealthConfig { ping_every: Duration::from_millis(20), ping_misses: 3, handshake_timeout: Duration::from_millis(500) }
+        HealthConfig { ping_every: Duration::from_millis(20), ping_misses: PING_MISSES, handshake_timeout: Duration::from_secs(5) }
     }
 
     fn policy(attempts: u32) -> RestartPolicy {
@@ -1089,7 +1103,7 @@ mod tests {
 
     async fn wait_state(c: &Client<T>, s: AdapterState) {
         let mut rx = c.state();
-        tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|x| *x == s))
+        tokio::time::timeout(PATIENCE, rx.wait_for(|x| *x == s))
             .await
             .unwrap_or_else(|_| panic!("state {s:?} not reached; now {:?}", *c.state().borrow()))
             .unwrap();
@@ -1197,10 +1211,12 @@ mod tests {
 
     #[tokio::test]
     async fn handshake_timeout_and_early_close_are_adapter_lost() {
+        // A short handshake timeout is safe here: the adapter never says Hello.
+        let short = HealthConfig { handshake_timeout: Duration::from_millis(300), ..health() };
         let t = Instant::now();
-        let r = start(fake(|_, l| silent(l)), policy(3), None).await;
+        let r = start_with(fake(|_, l| silent(l)), None, policy(3), short, None).await;
         assert!(matches!(r, Err(PortError::AdapterLost(ref m)) if m.contains("no Hello")), "{:?}", r.err());
-        assert!(t.elapsed() >= Duration::from_millis(500));
+        assert!(t.elapsed() >= Duration::from_millis(300));
         let r = start(fake(|_, l| drop(l)), policy(3), None).await;
         assert!(matches!(r, Err(PortError::AdapterLost(ref m)) if m.contains("before Hello")), "{:?}", r.err());
         let r = start(
@@ -1230,13 +1246,13 @@ mod tests {
         .await
         .unwrap();
         let mut states = c.state();
-        // 3 misses at 20 ms: lost after about 60 ms.
-        tokio::time::timeout(Duration::from_secs(2), states.wait_for(|s| *s != AdapterState::Ready)).await.unwrap().unwrap();
+        // PING_MISSES misses at 20 ms: lost after about 500 ms.
+        tokio::time::timeout(PATIENCE, states.wait_for(|s| *s != AdapterState::Ready)).await.unwrap().unwrap();
         wait_state(&c, AdapterState::Ready).await;
         assert_eq!(c.restarts(), 1);
         assert_eq!(c.call(work(5, false), opts()).await, Ok(10));
-        // The new adapter answers pings: no further restarts.
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // The new adapter answers pings: no further restarts over several ping intervals.
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(c.restarts(), 1);
     }
 
@@ -1283,7 +1299,7 @@ mod tests {
         let t = Instant::now();
         let r = c.call(work(3, false), opts()).await;
         assert!(matches!(r, Err(PortError::AdapterLost(ref m)) if m.contains("deadline")), "{r:?}");
-        assert!(t.elapsed() >= Duration::from_millis(150) && t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        assert!(t.elapsed() >= DEADLINE && t.elapsed() < DEADLINE + PATIENCE, "{:?}", t.elapsed());
         wait_state(&c, AdapterState::Ready).await;
         assert_eq!(c.restarts(), 1);
         assert_eq!(c.call(work(3, false), opts()).await, Ok(6));
@@ -1337,15 +1353,17 @@ mod tests {
                 send_hello(&mut l, good_hello());
                 serve(l, |tx, f| {
                     if let Frame::Request { id, rev, body: Req::Batch { n }, .. } = f {
-                        // 400 ms of work, progress every 25 ms: longer than the 150 ms watchdog,
-                        // with 6x headroom per tick for slow CI runners (50 ms ticks flaked on
-                        // macOS).
+                        // Work for 1.5 x the watchdog, progress every 25 ms. A tick has 40x
+                        // headroom against the watchdog: with 150 ms (6x) a stalled runner
+                        // thread still missed it on macOS.
                         let tx = tx.clone();
                         std::thread::spawn(move || {
-                            for i in 0..16 {
-                                std::thread::sleep(Duration::from_millis(25));
+                            let tick = Duration::from_millis(25);
+                            let ticks = (WATCHDOG.as_millis() * 3 / 2 / tick.as_millis()) as u64;
+                            for i in 0..ticks {
+                                std::thread::sleep(tick);
                                 if n > 0 {
-                                    let _ = tx.send(Frame::Event { id, event: Event::Progress { done: i, total: 16 } });
+                                    let _ = tx.send(Frame::Event { id, event: Event::Progress { done: i, total: ticks } });
                                 }
                             }
                             let _ = tx.send(Frame::Event { id, event: Event::Port("done".into()) });
@@ -1373,7 +1391,7 @@ mod tests {
                 Event::Port(s) => port.push(s),
             }
         }
-        assert_eq!((progress, port), (16, vec!["done".to_string()]));
+        assert_eq!((progress, port), (60, vec!["done".to_string()]));
         // Same work with no progress events: the watchdog fires.
         let r = c.call(Req::Batch { n: 0 }, opts()).await;
         assert!(matches!(r, Err(PortError::AdapterLost(ref m)) if m.contains("no progress")), "{r:?}");
@@ -1404,8 +1422,8 @@ mod tests {
         assert_eq!(c.restarts(), 2);
         let r = c.call(work(1, false), opts()).await;
         assert!(matches!(r, Err(PortError::AdapterLost(ref m)) if m.contains("restarts exhausted")), "{r:?}");
-        // Shutdown after the end returns at once.
-        tokio::time::timeout(Duration::from_secs(1), c.shutdown(Duration::from_secs(5))).await.unwrap();
+        // Shutdown after the end returns at once, not after the 60 s grace.
+        tokio::time::timeout(PATIENCE, c.shutdown(Duration::from_secs(60))).await.unwrap();
     }
 
     #[tokio::test]
@@ -1430,11 +1448,15 @@ mod tests {
                 serve(l, |tx, f| if matches!(f, Frame::Request { body: Req::Work { n: 0, .. }, .. }) { false } else { answer(tx, f) });
             })
         };
-        let p = RestartPolicy { window: Duration::from_millis(150), ..policy(1) };
+        // The window must outlast a restart and a call on a slow runner, or the third loss
+        // below lands outside it and the attempt is granted again.
+        let window = Duration::from_secs(1);
+        let p = RestartPolicy { window, ..policy(1) };
         let c = start(crashy(), p, None).await.unwrap();
         assert!(c.call(work(0, false), opts()).await.is_err());
         wait_state(&c, AdapterState::Ready).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // The loss was before Ready, so sleeping a full window is enough.
+        tokio::time::sleep(window).await;
         // Quiet for longer than the window: allowed one more restart.
         assert!(c.call(work(0, false), opts()).await.is_err());
         wait_state(&c, AdapterState::Ready).await;
@@ -1505,8 +1527,7 @@ mod tests {
         .unwrap();
         let (id, fut) = c.start_call(work(1, false), opts());
         let call = tokio::spawn(fut);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(*c.state().borrow(), AdapterState::Busy);
+        wait_state(&c, AdapterState::Busy).await;
         c.cancel(id);
         assert_eq!(call.await.unwrap(), Err(PortError::Cancelled));
         assert_eq!(seen_rx.recv().await, Some(id));
@@ -1540,8 +1561,8 @@ mod tests {
         .unwrap();
         assert_eq!(c.call(work(1, false), opts()).await, Ok(2));
         let t = Instant::now();
-        c.shutdown(Duration::from_secs(5)).await;
-        assert!(t.elapsed() < Duration::from_secs(1), "did not notice the adapter exit");
+        c.shutdown(Duration::from_secs(60)).await;
+        assert!(t.elapsed() < PATIENCE, "did not notice the adapter exit; waited out the grace");
         assert_eq!(*c.state().borrow(), AdapterState::Stopped);
         assert_eq!(*log.lock().unwrap(), ["shutdown"]);
         let r = c.call(work(1, false), opts()).await;

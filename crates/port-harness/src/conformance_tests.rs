@@ -213,10 +213,12 @@ async fn env_carries_the_transport_under_test() {
 
 #[tokio::test]
 async fn elapsed_is_recorded() {
-    let cases = vec![case("sleeps", Behave::Sleep(Duration::from_millis(40))), case("quick", Behave::Pass)];
+    // The gap leaves room for a stalled runner: "quick" only has to finish faster than the sleep.
+    let nap = Duration::from_millis(150);
+    let cases = vec![case("sleeps", Behave::Sleep(nap)), case("quick", Behave::Pass)];
     let r = run_fake(&cases, &[Transport::Process], Ok(vec![]), &AtomicU32::new(0)).await;
-    assert!(r.cases[0].elapsed >= Duration::from_millis(40), "{:?}", r.cases[0].elapsed);
-    assert!(r.cases[1].elapsed < Duration::from_millis(40), "{:?}", r.cases[1].elapsed);
+    assert!(r.cases[0].elapsed >= nap, "{:?}", r.cases[0].elapsed);
+    assert!(r.cases[1].elapsed < nap, "{:?}", r.cases[1].elapsed);
 }
 
 #[test]

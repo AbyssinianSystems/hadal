@@ -308,6 +308,7 @@ Checks on Windows: `cargo test --workspace` 155 pass, 2 ignored; conformance 32 
 
 CI (2026-12-19, run 50450002726 on `d41ccb2`): every job passes on Linux, Windows and macOS, including the gate tests and conformance on both transports, and the unsigned builds. Fixes the first runs needed:
 - macOS: the adapter's `RLIMIT_AS` failed every spawn with `EINVAL`; the memory limit is now declared only on macOS. Two tests adjusted (no limit expected on macOS; `/var` resolves to `/private/var`). The watchdog progress test ticks every 25 ms instead of 50 ms after one flake.
+- Later flakes (2026-12-19): the 25 ms tick still missed the 150 ms watchdog once on macOS, so the supervisor tests now give every loss span wide headroom (deadline and watchdog 1 s, 25 missed pings, 5 s handshake) and wait on conditions instead of fixed sleeps. On Windows `child_dies_when_job_handle_closes` caught a real leak, not a flake: the job's grandchild (`ping`) was still exiting with the temp dir as its working dir when the dir was removed, so removal failed silently. Dropping the job guard now terminates the job and waits (up to 2 s) for it to empty, and temp dir removal retries briefly on Windows and logs if it still fails.
 - Windows: the runner checks out with CRLF, which broke two token tests; `.gitattributes` pins LF.
 - CI runs tests with `--no-fail-fast`.
 

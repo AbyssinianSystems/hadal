@@ -354,7 +354,8 @@ async fn ping_while_worker_blocked() {
             Frame::Pong { seq } => assert_eq!(seq, 42),
             other => panic!("{mode:?}: expected Pong, got {other:?}"),
         }
-        assert!(t.elapsed() < Duration::from_secs(1), "{mode:?}: pong took {:?}", t.elapsed());
+        // The worker is held until opened below, so any bound proves the pong did not wait for it.
+        assert!(t.elapsed() < Duration::from_secs(4), "{mode:?}: pong took {:?}", t.elapsed());
         ctl.open.store(true, Ordering::SeqCst);
         assert_eq!(reply(&mut link).await, (1, Ok(0)));
         shutdown(link, served).await;
@@ -468,7 +469,7 @@ async fn shutdown_drains() {
         if !matches!(mode, Mode::InProcess) {
             continue;
         }
-        let end = tokio::time::timeout(Duration::from_secs(1), link.rx.recv()).await;
+        let end = tokio::time::timeout(Duration::from_secs(5), link.rx.recv()).await;
         assert!(matches!(end, Ok(None | Some(Err(_)))), "{mode:?}: link still open after serve returned: {end:?}");
     }
 }

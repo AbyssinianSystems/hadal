@@ -90,7 +90,23 @@ struct TempDir(PathBuf);
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // Windows: a file still open in an exiting process, or held by a virus scanner, makes
+        // removal fail for a moment. Retry briefly, then say so instead of leaking silently.
+        let mut nap = std::time::Duration::from_millis(10);
+        for attempt in 0.. {
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+                Err(e) if !cfg!(windows) || attempt == 5 => {
+                    eprintln!("port-harness: could not remove adapter temp dir {}: {e}", self.0.display());
+                    return;
+                }
+                Err(_) => {
+                    std::thread::sleep(nap);
+                    nap *= 2;
+                }
+            }
+        }
     }
 }
 
@@ -212,11 +228,12 @@ mod tests {
         // Still running after a moment: it was resumed, not left suspended or killed.
         assert!(tokio::time::timeout(Duration::from_millis(300), sp.child.wait()).await.is_err());
         let Spawned { mut child, guard, temp_dir, .. } = sp;
-        drop(guard); // closes the job handle: kill-on-close
-        // Kill-on-close ends the process (exit code 0), well before ping's 29 s.
-        let t = std::time::Instant::now();
-        tokio::time::timeout(Duration::from_secs(3), child.wait()).await.expect("child outlived its job").unwrap();
-        assert!(t.elapsed() < Duration::from_secs(3));
+        drop(guard); // terminates the job, waits for it to empty, closes the handle
+        // Kill-on-close ends the process well before ping's 29 s. The bound is generous for
+        // slow runners and still far below 29 s.
+        tokio::time::timeout(Duration::from_secs(15), child.wait()).await.expect("child outlived its job").unwrap();
+        // Dropping the guard waited for ping too, so nothing holds the temp dir any more
+        // (ping's working dir held it open once and the dir leaked).
         drop(temp_dir);
         assert!(!temp.exists());
     }
