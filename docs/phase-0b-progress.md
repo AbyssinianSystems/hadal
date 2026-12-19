@@ -133,6 +133,7 @@ Known limits:
 - Pool on macOS uses `shm_open` names, which leak until reboot if the host crashes; untested. Windows uses named sections freed with their last handle; Linux uses an anonymous memfd opened through `/proc/<pid>/fd`.
 - Over a socket, the adapter's stream closes only when its process exits (named pipes cannot half-close while the reader thread holds them). `adapter_main` exits right after draining.
 - In-process adapters cannot be killed: a hung handler keeps its thread.
+- macOS: the memory limit is declared only. `RLIMIT_AS` is not enforced there, and setting it to 512 MB failed every adapter spawn with `EINVAL` on the first CI run (arm64 processes reserve more address space than that at start). A real memory cap on macOS needs another mechanism (for example a watchdog on the adapter's resident size).
 - Linux parent-death signal untested; clippy not run on Linux (no clippy component for 1.100.1 in WSL).
 - The adapter reads a whole stub file before checking its size limit.
 

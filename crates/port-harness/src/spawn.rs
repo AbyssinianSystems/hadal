@@ -148,6 +148,10 @@ pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
     if spec.processes > 0 {
         eprintln!("port-harness: adapter {}: process limit {} is declared only on Unix", spec.label, spec.processes);
     }
+    #[cfg(target_os = "macos")]
+    if spec.memory_mb > 0 {
+        eprintln!("port-harness: adapter {}: memory limit {} MB is declared only on macOS", spec.label, spec.memory_mb);
+    }
     Ok(Spawned { child, pid, temp_dir, guard })
 }
 
