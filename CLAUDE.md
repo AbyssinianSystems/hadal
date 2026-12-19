@@ -15,7 +15,8 @@ Status: Phase 0a spikes run on Windows and WSL2 (results in `docs/phase-0a-resul
 ## Where things are
 
 - `docs/plan.md`: the full plan: constraints, architecture, roster, phases, gates.
-- `docs/decisions.md`: settled and open decisions, with reasons.
+- `adr/`: Architecture Decision Records, one file per decision (`ADR-XXX-short-title.md`), per the Abyssinian Systems ADR/BDR practice. Every new decision gets one; rules in `adr/README.md`.
+- `docs/decisions.md`: decisions settled before 2026-12-19 (frozen table, rows only marked superseded) and the open questions list.
 - `docs/workflow-language.md`: the automation and as-code design, HCL workflow syntax, state model.
 - `docs/design-system.md`: dark tokens, window regions, shared component states.
 - `docs/names.md`: the single list of product names, why each was chosen, and trademark check status.
@@ -30,7 +31,7 @@ Source artifacts (claude.ai, owner only):
 - Design canvas (tokens, shell regions, components): https://claude.ai/artifact/A7fgWfnXtjte3je6nreoak
 - Research sheet (Adobe vs open source, pros and cons): https://claude.ai/artifact/6aiBmj753s4F9BfCAd2yZz
 
-The docs in this repo are the source of truth once work starts here. Update them when a decision changes.
+The docs in this repo are the source of truth once work starts here. Update them when a decision changes: write a new ADR (superseding the old record where one exists) rather than editing a settled decision.
 
 ## Hard rules
 

@@ -21,7 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Same toolchain as development. Bump deliberately, in one commit with any fixes it needs.
+  # Same toolchain as development: must match rust-toolchain.toml. Bump both deliberately, in one
+  # commit with any fixes the new version needs.
   RUST_TOOLCHAIN: "1.100.1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"

@@ -1,6 +1,6 @@
 # Backlog
 
-Work that is agreed but not scheduled. Each item says when to come back to it. Move an item into `decisions.md` once it is settled, or into a phase plan once it is scheduled.
+Work that is agreed but not scheduled. Each item says when to come back to it. Record an item as an ADR in `adr/` once it is settled, or into a phase plan once it is scheduled.
 
 ## Workflows
 

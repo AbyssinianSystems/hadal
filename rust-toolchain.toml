@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Pins the Rust toolchain for local builds. Must match RUST_TOOLCHAIN in .github/workflows/ci.yml;
+# bump both in one commit with any fixes the new version needs.
+
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

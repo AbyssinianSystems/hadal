@@ -1,0 +1,14 @@
+# Architecture Decision Records
+
+Hadal's decisions, one file each, following the Abyssinian Systems ADR/BDR practice (`AbyssinianSystems/AbyssinianSystems` README, "BDR Rules" and "Decision Hygiene"), laid out like Bastion and AbyssLedger (`adr/ADR-XXX-short-title.md`). Business decisions for the whole label go to BDRs in that repo; cross-repo interfaces go to `AbyssinianSystems/Contracts`.
+
+Rules:
+- File name: `ADR-XXX-short-title.md`, `XXX` zero-padded and sequential. Never renumber.
+- Status: `Draft`, `Approved`, `Superseded`, `Deprecated`.
+- Each record has: status, decision date, owners and approvers, context, decision, consequences and tradeoffs, open questions, related records.
+- A superseded record names the record that replaces it, and the replacement names what it supersedes.
+- Every new decision gets an ADR. Decisions settled before 2026-12-19 stay as rows in `docs/decisions.md`; that table is frozen except for marking a row superseded and pointing to the ADR that replaced it. Open questions stay in `docs/decisions.md`, "Open", until settled by an ADR.
+
+| ADR | Title | Status |
+| --- | --- | --- |
+| [ADR-001](ADR-001-repo-per-app.md) | One repo per app; shell and services stay in hadal | Approved |

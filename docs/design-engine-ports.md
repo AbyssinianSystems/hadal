@@ -165,7 +165,7 @@ Proposed pass/fail numbers. All budgets are p99 on all three OSes on the referen
 In-process exception: "out of process by default" implies one. Proposed criteria, for the owner to accept or change:
 - Only for an interaction class that misses its budget out of process after shared memory, coalescing and batching are in place, and
 - only with the same port trait and an in-process transport, so it stays swappable, and
-- the crash-isolation loss is written down in `decisions.md`.
+- the crash-isolation loss is written down in an ADR (`adr/`).
 
 Likely first candidate: real-time audio monitoring. At 48 kHz a 128-sample buffer is 2.7 ms. A process hop per block risks missed deadlines, especially under Windows scheduling. Default plan without an exception: the real-time audio callback stays in the app and plays from a ring buffer the adapter renders ahead into. Live effect monitoring with an adapter in the path is where this may break.
 
@@ -219,7 +219,7 @@ Wire format options:
 | Protobuf (prost) | Field-level evolution, language-neutral | Codegen step, second type system to keep in step |
 | Cap'n Proto | Zero-copy reads | Heavier API; bulk data already goes through shared memory, so the win is small |
 
-Proposal: Rust types with serde and a compact codec for 0.1, guarded by the version handshake. Host and adapters build from one workspace, so version skew is unlikely, but a stale adapter binary left in a build folder is not. A positional codec decodes a mismatched message silently into wrong values, so every connection opens with a fixed preamble before any serde message: magic bytes, wire protocol version, and a hash of the port's message schema generated at build time. Mismatch closes the connection with a clear error. Revisit the codec if adapters are ever built outside the repo.
+Proposal: Rust types with serde and a compact codec for 0.1, guarded by the version handshake. Host and adapters build from one workspace, so version skew is unlikely, but a stale adapter binary left in a build folder is not. A positional codec decodes a mismatched message silently into wrong values, so every connection opens with a fixed preamble before any serde message: magic bytes, wire protocol version, and a hash of the port's message schema generated at build time. Mismatch closes the connection with a clear error. Revisit the codec if adapters are ever built outside the repo. Settled in `adr/ADR-001-repo-per-app.md`: adapters stay in hadal; the first adapter built outside it moves that port's wire format into `AbyssinianSystems/Contracts` and onto protobuf.
 
 Crate candidates for the spike to compare, not choices:
 - Transport: `interprocess` (sockets and named pipes), Servo's `ipc-channel` (channels plus shared memory, built for a multi-process browser), plain `tokio` local sockets.

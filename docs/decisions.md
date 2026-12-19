@@ -1,5 +1,7 @@
 # Decisions
 
+Decisions settled up to 2026-12-18. From 2026-12-19 every decision is a per-file ADR in `adr/` (see `adr/README.md`). This table is frozen: rows change only to mark them superseded by an ADR. Open questions below stay here until an ADR settles them.
+
 ## Settled
 
 | Date | Decision | Reason |
@@ -32,7 +34,7 @@
 | 2026-12-17 | iced accessibility and wgpu upgrades handled later through an iced fork (ours or an existing AccessKit fork) | iced 0.14 has no AccessKit and is pinned to wgpu 27 |
 | 2026-12-17 | Imported code tracked with REUSE: SPDX headers, LICENSES/, PROVENANCE.md, `reuse lint` in CI | Clear provenance for MIT code taken from iced and others |
 | 2026-12-17 | Viewport colour pipeline (linear-light filtering) moves into Phase 0b | Spike 1 found iced and Slint filtering in gamma space |
-| 2026-12-18 | Suite crates prefixed `abyss-hadal-`; one git repo at the root | Owner's choice; spike crates' empty nested repos removed |
+| 2026-12-18 | Suite crates prefixed `abyss-hadal-`; one git repo at the root (repo part superseded 2026-12-19 by [ADR-001](../adr/ADR-001-repo-per-app.md)) | Owner's choice; spike crates' empty nested repos removed |
 | 2026-12-18 | In-process engine exceptions allowed only under the `design-engine-ports.md` 3.6 criteria: the class misses its budget out of process after shared memory, coalescing and batching; same port trait with an in-process transport; the crash-isolation loss recorded here | Owner accepted the proposal. Likely first case: live audio monitoring |
 | 2026-12-18 | Adapter sandbox for 0.1: enforce granted paths only, scrubbed environment, per-adapter temp dir, memory and process limits; network and out-of-grant folder access declared and logged, not blocked. Per-OS sandboxes later, each with a spike | Owner accepted `design-engine-ports.md` 3.8 |
 | 2026-12-18 | Pixel tiles are host-owned in shared memory; adapters write copy-on-write into fresh tiles and committed tiles are mapped read-only in the adapter. The pool needs a budget and disk eviction | Owner accepted `design-engine-ports.md` 3.4: crash safety for painted work over memory cost |

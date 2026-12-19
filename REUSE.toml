@@ -4,7 +4,7 @@ version = 1
 
 # Documentation.
 [[annotations]]
-path = ["docs/**", "CLAUDE.md", "PROVENANCE.md"]
+path = ["docs/**", "adr/**", "CLAUDE.md", "PROVENANCE.md"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Abyssinian Systems"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
