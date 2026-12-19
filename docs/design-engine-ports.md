@@ -1,6 +1,6 @@
 # Design: engine ports and out-of-process IPC
 
-Status: proposed, 2026-12-13. Nothing here is settled until the owner accepts it and Phase 0a spike 2 confirms the numbers. Settled items move to `decisions.md` then.
+Status: proposed, 2026-12-13. Owner decisions 1 to 4 of section 8 taken 2026-12-18 (all as proposed) and recorded in `decisions.md`. Decision 5 (painted strokes in the recipe) is still open. Other parts settle when built and measured.
 
 Scope: the shared port harness (transport, buffers, lifecycle, conformance) plus one worked port (raster, the hardest live-preview case). The other eight ports follow the same pattern and get their own specs in their app's handoff packet.
 
@@ -324,6 +324,8 @@ Exit: every 3.6 row marked "Spike 2" met, or a named in-process exception propos
 - Remote or farm rendering is wanted: the control plane can run over TCP, the data plane cannot; needs a different bulk transport.
 
 ## 8. Decisions only the owner can make
+
+Answered 2026-12-18: 1 to 4 accepted as proposed (see `decisions.md`). 5 is open.
 
 1. In-process exceptions: allowed at all, and with the criteria in 3.6?
 2. Sandbox level for 0.1: the declared-vs-enforced split in 3.8, or stricter?

@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What a port is: names, versions, message types and per-request policy.
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::fmt::Debug;
+use std::time::Duration;
+
+/// Semver for ports. The host rejects an adapter whose major differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+/// Priority lane (3.3). Interactive jumps the adapter's queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Lane {
+    Interactive,
+    Background,
+    Batch,
+}
+
+/// How the host decides an operation is stuck (3.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Liveness {
+    /// Lost if no reply within this time.
+    Deadline(Duration),
+    /// Batch work: lost if no progress event within this interval.
+    Watchdog(Duration),
+}
+
+/// A port: implemented once per domain, on a marker type, in `abyss-hadal-port-<domain>`.
+pub trait PortDescriptor: Send + Sync + 'static {
+    const NAME: &'static str;
+    const VERSION: Version;
+    /// Hash of the message schema source, so a stale adapter binary is refused before any frame
+    /// is decoded. Use `fnv1a64(include_str!("messages.rs").as_bytes())`.
+    const SCHEMA_HASH: u64;
+
+    type Request: Serialize + DeserializeOwned + Clone + Debug + Send + Sync + 'static;
+    type Reply: Serialize + DeserializeOwned + Clone + Debug + Send + Sync + 'static;
+    /// Port-specific one-way events (besides progress).
+    type Event: Serialize + DeserializeOwned + Clone + Debug + Send + Sync + 'static;
+
+    fn lane(req: &Self::Request) -> Lane;
+    fn liveness(req: &Self::Request) -> Liveness;
+    /// Safe to retry once after a restart.
+    fn idempotent(req: &Self::Request) -> bool;
+    /// Requests with the same key supersede queued ones (slider previews). `None`: never.
+    fn coalesce_key(req: &Self::Request) -> Option<u64>;
+}
+
+/// FNV-1a, 64 bit. `const`, so a schema hash is computed at build time.
+pub const fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    h
+}

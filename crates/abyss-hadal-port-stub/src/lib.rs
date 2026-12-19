@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The shell 0.1 stub port (`design-engine-ports.md` 3.13). It touches both planes: control
+//! messages with desired-state sync, and tiles through the shared pool.
+
+mod client;
+pub mod messages;
+
+pub use client::{StubClient, StubDoc};
+pub use messages::*;
+
+use port_harness::{Lane, PortDescriptor, Version, descriptor::Liveness, fnv1a64};
+use std::time::Duration;
+
+/// Marker type for the stub port.
+pub struct Stub;
+
+impl PortDescriptor for Stub {
+    const NAME: &'static str = "stub";
+    const VERSION: Version = Version { major: 1, minor: 0, patch: 0 };
+    const SCHEMA_HASH: u64 = fnv1a64(include_str!("messages.rs").as_bytes());
+
+    type Request = Request;
+    type Reply = Reply;
+    type Event = StubEvent;
+
+    fn lane(req: &Request) -> Lane {
+        match req {
+            Request::Export { .. } => Lane::Batch,
+            Request::Debug(DebugOp::Sleep { .. }) => Lane::Background,
+            _ => Lane::Interactive,
+        }
+    }
+
+    fn liveness(req: &Request) -> Liveness {
+        match req {
+            Request::Export { .. } | Request::Debug(DebugOp::Sleep { .. }) => Liveness::Watchdog(Duration::from_secs(1)),
+            Request::Debug(DebugOp::HangWorker { .. } | DebugOp::HangProcess) => Liveness::Deadline(Duration::from_millis(500)),
+            Request::Open { .. } | Request::SetState { .. } => Liveness::Deadline(Duration::from_secs(5)),
+            _ => Liveness::Deadline(Duration::from_secs(2)),
+        }
+    }
+
+    fn idempotent(req: &Request) -> bool {
+        !matches!(req, Request::Debug(_) | Request::Export { .. })
+    }
+
+    fn coalesce_key(_req: &Request) -> Option<u64> {
+        None
+    }
+}

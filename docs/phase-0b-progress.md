@@ -37,7 +37,7 @@ Standalone crates import no suite code, and none depends on iced.
 | History as code: undo and redo through commands; export a session as a recipe | Built. History keeps one stack per document, and recipes are HCL. `recipe.apply` reloads a recipe, and a test shows export then reload gives the same state. |
 | Headless mode: same binary, commands from a file or local IPC | File: built. Local IPC: not started; it comes with the port harness. |
 | Workflow orchestrator v0 | Not started |
-| Engine port harness, stub adapter, conformance runner | Not started. Waits on the owner decisions in `design-engine-ports.md` section 8. |
+| Engine port harness, stub adapter, conformance runner | In progress. Owner decisions 1 to 4 taken (`decisions.md`). A compiling skeleton fixes the contracts (`crates/port-harness`, `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance`); five parallel sessions fill it in (see below). |
 | GPU viewport: 100 MP at 60 fps, plus the linear-light colour pipeline | Built. 100 MP pan and zoom holds vsync at the median and p99 on this machine, with occasional long stalls of unknown cause (numbers below). The colour gate (filtering and blending) passes on a non-sRGB and an sRGB target, on an RTX 5060 Ti and on llvmpipe (WSL2). Pan, wheel zoom and the view menu are commands (`view.pan`, `view.zoom_at`, `view.set`, zoom in and out, fit, actual size). Owner hands-on check pending. |
 | CI on three OSes | Not started. The repo has no remote yet. |
 
@@ -89,6 +89,20 @@ Not verified by the agent (owner hands-on):
 - How it feels.
 
 WSL2 (Ubuntu, Rust 1.100.1): `cargo test --workspace` passes (25 tests), and `hadal run examples/stub/edit.hcl` completes with `DISPLAY` and `WAYLAND_DISPLAY` unset, so headless mode needs no window system. No macOS run, no bare-metal Linux run, no GUI run on Linux.
+
+## Port harness slices (2026-12-18)
+
+Skeleton first: every public type and signature exists and compiles; bodies are `todo!("slice N")`. Each slice owns its files and runs in its own worktree:
+
+| Slice | Owns |
+| --- | --- |
+| 1 Transport and adapter runtime | `port-harness/src/{wire.rs (encode, decode), link.rs (socket parts), adapter.rs}` |
+| 2 Supervisor (tokio) | `port-harness/src/{supervisor.rs, manifest.rs}` |
+| 3 Data plane | `port-harness/src/pool.rs` (plus private platform modules) |
+| 4 Stub port and adapter | `abyss-hadal-port-stub/src/client.rs`, `abyss-hadal-adapter-stub/` |
+| 5 Conformance | `port-harness/src/conformance.rs`, `abyss-hadal-port-stub-conformance/` |
+
+After the slices: merge, run the conformance suite end to end on both transports, then wire the shell's stub documents through the adapter.
 
 ## GPU viewport (2026-12-18)
 
