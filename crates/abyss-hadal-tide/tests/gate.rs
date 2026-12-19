@@ -217,6 +217,12 @@ fn finished_and_waiting_files_close_and_exports_stay_matched() {
     let o = tide(&["build", "w.tide.hcl"], &reference.0);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(text(&o).matches(" closed").count(), 3, "{}", text(&o));
+    // No pause: files run one at a time, so each file's lines come together, in input order.
+    let order: Vec<&str> =
+        text(&o).lines().filter_map(|l| ["a", "b", "c"].into_iter().find(|n| l.contains(&format!(" {n}.hstb")))).collect();
+    let mut grouped = order.clone();
+    grouped.dedup();
+    assert_eq!(grouped, ["a", "b", "c"], "{}", text(&o));
     let want = |n: &str| std::fs::read(reference.0.join(format!("out/{n}.hstb"))).unwrap();
 
     let pause = r##"

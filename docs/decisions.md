@@ -40,6 +40,7 @@
 | 2026-12-18 | Viewport pixels in Phase 0b: built-in test images (`doc.new_test`) plus PNG decoding inside the shell core, marked temporary | Owner's choice ("both"). File decoding belongs behind an engine port; the PNG path goes when the stub adapter lands |
 | 2026-12-18 | Pauses in per-file runs: configurable per pause, `approval = "shared"` (default: one approval continues every file) or `"per_file"` (each file approved on its own; approved files continue and export, the rest wait) | Owner's choice. Shared suits a batch reviewed as a set; per file suits files that need their own sign-off |
 | 2026-12-18 | Copyright holder in SPDX headers: Abyssinian Systems; docs (`docs/`, `CLAUDE.md`, `PROVENANCE.md`) under CC-BY-SA-4.0, code stays GPL-3.0-or-later | Owner's choice. The label is not a registered business, so who holds the rights in law is a question for the attorney review |
+| 2026-12-19 | `tide build` runs a build with no pause file by file: one document open at a time, each recorded and closed before the next opens. Builds with pauses keep running segment by segment | Owner approved. Peak memory stays flat with batch size; output and state unchanged; log lines group per file |
 
 ## Open
 
