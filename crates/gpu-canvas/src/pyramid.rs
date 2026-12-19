@@ -216,25 +216,36 @@ impl Pyramid {
     /// The tile plus a one-pixel border taken from its neighbours (or the nearest edge pixel at
     /// the image edge), `(TILE + 2)^2` pixels. The border lets the GPU filter across tile seams
     /// exactly as it would inside one texture.
+    ///
+    /// In-image rows of the tile are copied whole; only the border and pixels past the image
+    /// edge go through [`Pyramid::pixel`]. Same bytes as the per-pixel version kept in the tests.
     pub fn tile_with_gutter(&self, k: TileKey) -> Vec<u8> {
         let side = (TILE + 2) as usize;
         let mut out = vec![0u8; side * side * 4];
         let inner = self.tile(k);
         let (ox, oy) = (k.x as i64 * TILE as i64, k.y as i64 * TILE as i64);
         let l = &self.levels[k.level as usize];
+        // In-image pixels of this tile per row and column.
+        let cols = (l.width as i64 - ox).clamp(0, TILE as i64) as usize;
+        let rows = (l.height as i64 - oy).clamp(0, TILE as i64) as usize;
+        let put = |out: &mut [u8], gx: usize, gy: usize, px: [u8; 4]| {
+            let o = (gy * side + gx) * 4;
+            out[o..o + 4].copy_from_slice(&px);
+        };
         for gy in 0..side {
-            for gx in 0..side {
-                let (x, y) = (gx as i64 - 1, gy as i64 - 1);
-                let inside_tile = (0..TILE as i64).contains(&x) && (0..TILE as i64).contains(&y);
-                let inside_image = ox + x < l.width as i64 && oy + y < l.height as i64;
-                let px = if inside_tile && inside_image {
-                    let i = ((y as u32 * TILE + x as u32) * 4) as usize;
-                    [inner[i], inner[i + 1], inner[i + 2], inner[i + 3]]
-                } else {
-                    self.pixel(k.level, ox + x, oy + y)
-                };
-                let o = (gy * side + gx) * 4;
-                out[o..o + 4].copy_from_slice(&px);
+            let y = gy as i64 - 1;
+            if (0..rows as i64).contains(&y) {
+                let src = y as usize * TILE as usize * 4;
+                let dst = (gy * side + 1) * 4;
+                out[dst..dst + cols * 4].copy_from_slice(&inner[src..src + cols * 4]);
+                put(&mut out, 0, gy, self.pixel(k.level, ox - 1, oy + y));
+                for gx in cols + 1..side {
+                    put(&mut out, gx, gy, self.pixel(k.level, ox + gx as i64 - 1, oy + y));
+                }
+            } else {
+                for gx in 0..side {
+                    put(&mut out, gx, gy, self.pixel(k.level, ox + gx as i64 - 1, oy + y));
+                }
             }
         }
         out
@@ -344,6 +355,55 @@ impl Pyramid {
     pub fn gutter_ready(&self, k: TileKey) -> bool {
         let l = &self.levels[k.level as usize];
         Self::neighbourhood(l, k).all(|i| l.tiles[i].get().is_some())
+    }
+
+    /// Builds every mip tile that [`Pyramid::tile_with_gutter`] needs for each of `keys`, so
+    /// that [`Pyramid::gutter_ready`] holds for them afterwards. Works level by level from the
+    /// finest, building only the missing tiles under `keys`, each level split across `threads`
+    /// threads (one call on the calling thread when `threads` is 1). For a fresh image and the
+    /// root tile this is the whole pyramid.
+    pub fn build_gutters(&self, keys: &[TileKey], threads: usize) {
+        let Some(top) = keys.iter().map(|k| k.level as usize).max() else { return };
+        let mut need: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); top + 1];
+        for &k in keys {
+            let l = &self.levels[k.level as usize];
+            need[k.level as usize].extend(Self::neighbourhood(l, k).filter(|&i| l.tiles[i].get().is_none()));
+        }
+        for level in (2..=top).rev() {
+            let (l, below) = (&self.levels[level], &self.levels[level - 1]);
+            let children: Vec<usize> = need[level]
+                .iter()
+                .flat_map(|&i| {
+                    let (x, y) = (i as u32 % l.tiles_x, i as u32 / l.tiles_x);
+                    (y * 2..(y * 2 + 2).min(below.tiles_y))
+                        .flat_map(move |cy| (x * 2..(x * 2 + 2).min(below.tiles_x)).map(move |cx| (cy * below.tiles_x + cx) as usize))
+                })
+                .filter(|&i| below.tiles[i].get().is_none())
+                .collect();
+            need[level - 1].extend(children);
+        }
+        for (level, set) in need.iter().enumerate().skip(1) {
+            let tiles_x = self.levels[level].tiles_x;
+            let todo: Vec<usize> = set.iter().copied().collect();
+            if todo.is_empty() {
+                continue;
+            }
+            let build = |part: &[usize]| {
+                for &i in part {
+                    self.tile(TileKey { level: level as u8, x: i as u32 % tiles_x, y: i as u32 / tiles_x });
+                }
+            };
+            let chunk = todo.len().div_ceil(threads.max(1));
+            if chunk >= todo.len() {
+                build(&todo);
+            } else {
+                std::thread::scope(|s| {
+                    for part in todo.chunks(chunk) {
+                        s.spawn(move || build(part));
+                    }
+                });
+            }
+        }
     }
 
     /// True when no write since generation `generation` changed the pixels that
@@ -707,6 +767,55 @@ mod tests {
         p.write_rgba8(200, 100, 801, 400, &[30, 200, 90, 255].repeat(801 * 400));
         p.write_rgba8(250, 250, 40, 40, &[0; 40 * 40 * 4]);
         assert_matches_reference(&p);
+    }
+
+    /// The per-pixel `tile_with_gutter` it replaced.
+    fn gutter_reference(p: &Pyramid, k: TileKey) -> Vec<u8> {
+        let side = (TILE + 2) as usize;
+        let mut out = vec![0u8; side * side * 4];
+        let (ox, oy) = (k.x as i64 * TILE as i64, k.y as i64 * TILE as i64);
+        for gy in 0..side {
+            for gx in 0..side {
+                let px = p.pixel(k.level, ox + gx as i64 - 1, oy + gy as i64 - 1);
+                let o = (gy * side + gx) * 4;
+                out[o..o + 4].copy_from_slice(&px);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn gutter_matches_per_pixel_reference() {
+        // Odd sizes: partial tiles on the right and bottom edges at every level, and a level
+        // narrower than one tile.
+        for p in [noise(1001, 613, 7, |a| a), noise(300, 1030, 8, |_| 255), noise(257, 257, 9, |a| a)] {
+            for (level, l) in p.levels.iter().enumerate() {
+                for y in 0..l.tiles_y {
+                    for x in 0..l.tiles_x {
+                        let k = TileKey { level: level as u8, x, y };
+                        assert!(p.tile_with_gutter(k) == gutter_reference(&p, k), "{k:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn build_gutters_builds_only_what_the_keys_need() {
+        let p = noise(2560, 2560, 10, |_| 255); // 10x10 tiles; levels 0..=4
+        let k2 = TileKey { level: 2, x: 0, y: 0 };
+        assert!(!p.gutter_ready(k2));
+        p.build_gutters(&[k2], 3);
+        assert!(p.gutter_ready(k2));
+        // k2 and its neighbours (2,0),(0,1)... at level 2 cover level-1 tiles 0..4 in x and y.
+        let built = |level: usize| p.levels[level].tiles.iter().filter(|t| t.get().is_some()).count();
+        assert_eq!(built(2), 4, "k2 and its three in-image neighbours");
+        assert_eq!(built(1), 16, "the children of those four");
+        assert_eq!(built(3), 0, "nothing above the keys");
+        let root = TileKey { level: p.coarsest(), x: 0, y: 0 };
+        p.build_gutters(&[root], 1);
+        assert!(p.gutter_ready(root));
+        assert!(p.levels.iter().skip(1).all(|l| l.tiles.iter().all(|t| t.get().is_some())), "the root needs every mip");
     }
 
     #[test]

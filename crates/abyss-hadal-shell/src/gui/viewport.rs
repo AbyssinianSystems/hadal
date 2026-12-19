@@ -11,10 +11,20 @@ use abyss_hadal_core::{Image, Invocation, Value, View};
 use gpu_canvas::render::{CanvasRenderer, FrameInfo};
 use iced::widget::shader;
 use iced::{Rectangle, mouse};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// One `prepare` call, for `--bench`: when it started, how long it took on the render thread,
+/// and the renderer's numbers.
+#[derive(Clone, Copy, Debug)]
+pub struct Prepared {
+    pub at: std::time::Instant,
+    pub ms: f64,
+    pub info: FrameInfo,
+}
+
 /// Per-frame renderer numbers, shared with the app for `--bench`.
-pub type FrameLog = Arc<Mutex<Vec<FrameInfo>>>;
+pub type FrameLog = Arc<Mutex<Vec<Prepared>>>;
 
 pub struct Canvas {
     pub image: Image,
@@ -23,12 +33,20 @@ pub struct Canvas {
     /// Linear RGBA.
     pub surround: [f64; 4],
     pub log: Option<FrameLog>,
+    /// Work the renderer still owes after its last frame: tiles waiting on mips, invalidated
+    /// tiles not yet re-uploaded, tiles over the upload budget. Written by `prepare`, read here
+    /// to keep frames coming until it reaches zero, so a still window still receives tiles that
+    /// finish building in the background.
+    pub pending: Arc<AtomicUsize>,
 }
 
 #[derive(Default)]
 pub struct State {
     drag: Option<iced::Point>,
     size: Option<[f32; 2]>,
+    /// Image and view of the last frame seen, to ask for one more frame after a change (the
+    /// frame that shows the change sets `pending`).
+    seen: Option<(u64, View)>,
 }
 
 fn run(id: &str, args: &[(&str, f64)]) -> Message {
@@ -44,6 +62,12 @@ impl shader::Program<Message> for Canvas {
         if state.size != Some(size) {
             state.size = Some(size);
             return Some(shader::Action::publish(Message::CanvasSize(size)));
+        }
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(_)) = event {
+            let now = (self.image.id, self.view);
+            let changed = state.seen != Some(now);
+            state.seen = Some(now);
+            return (changed || self.pending.load(Ordering::Relaxed) > 0).then(shader::Action::request_redraw);
         }
         let iced::Event::Mouse(ev) = event else { return None };
         match ev {
@@ -84,7 +108,7 @@ impl shader::Program<Message> for Canvas {
     fn draw(&self, _state: &State, _cursor: mouse::Cursor, bounds: Rectangle) -> Primitive {
         // The document's view was computed for the last reported size; use the drawn size.
         let view = View { size: [bounds.width as f64, bounds.height as f64], ..self.view };
-        Primitive { image: self.image.clone(), view, surround: self.surround, log: self.log.clone() }
+        Primitive { image: self.image.clone(), view, surround: self.surround, log: self.log.clone(), pending: self.pending.clone() }
     }
 }
 
@@ -93,6 +117,7 @@ pub struct Primitive {
     view: View,
     surround: [f64; 4],
     log: Option<FrameLog>,
+    pending: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for Primitive {
@@ -116,10 +141,13 @@ impl shader::Primitive for Primitive {
         // The renderer works in physical pixels; iced sets the pass viewport to these bounds.
         let scale = viewport.scale_factor() as f64;
         let view = self.view.scaled(scale);
+        let at = std::time::Instant::now();
         p.0.prepare(device, queue, &self.image.pyramid, self.image.id, &view, self.surround);
         p.0.set_origin(queue, [(bounds.x as f64 * scale) as f32, (bounds.y as f64 * scale) as f32]);
+        let last = p.0.last;
+        self.pending.store(last.unbuilt + last.stale + last.deferred, Ordering::Relaxed);
         if let Some(log) = &self.log {
-            log.lock().unwrap().push(p.0.last);
+            log.lock().unwrap().push(Prepared { at, ms: at.elapsed().as_secs_f64() * 1000.0, info: p.0.last });
         }
     }
 

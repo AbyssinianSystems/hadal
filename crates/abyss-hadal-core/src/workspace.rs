@@ -38,7 +38,7 @@ impl Zoom {
     }
 }
 
-/// A document's pixels. Shared with the renderer; mips build in the background.
+/// A document's pixels. Shared with the renderer, which builds mips as it needs them.
 #[derive(Clone)]
 pub struct Image {
     /// Unique per image for the life of the process; the renderer keys its tile cache on it.
@@ -47,22 +47,14 @@ pub struct Image {
 }
 
 impl Image {
-    /// Wraps `pyramid` and starts building its mip levels on a background thread, so the first
-    /// zoomed-out frame does not stall the UI. The renderer builds any tile it needs sooner.
+    /// Wraps `pyramid`. Mips are not built here: the renderer builds the ones it needs on its
+    /// background worker, so a headless run builds none and the GUI builds each tile once.
     pub fn new(id: u64, pyramid: Pyramid) -> Image {
         Image::from_arc(id, Arc::new(pyramid))
     }
 
     /// As [`Image::new`], for pixels already shared (a background load hands them over this way).
     pub fn from_arc(id: u64, pyramid: Arc<Pyramid>) -> Image {
-        let p = pyramid.clone();
-        std::thread::spawn(move || {
-            let t = std::time::Instant::now();
-            p.build_all_levels();
-            if std::env::var_os("HADAL_DEBUG_MIPS").is_some() {
-                eprintln!("mips built in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
-            }
-        });
         Image { id, pyramid }
     }
 

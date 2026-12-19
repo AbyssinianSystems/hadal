@@ -46,7 +46,7 @@ Standalone crates import no suite code, and none depends on iced.
 | Headless mode: same binary, commands from a file or local IPC | Built. File: `hadal run`. Local IPC: `hadal serve` / `hadal send` (line protocol in `abyss-hadal-core/src/ipc.rs`); `tide build` drives it, and the gate tests cover it. |
 | Workflow orchestrator v0 | Built (2026-12-18): `tide validate`, `plan`, `build`. Sources, ordered steps per file, pause, post-processors, state with content hashes, restart on failure. See "Workflow orchestrator v0" below. Pause approval is configurable: one shared approval (default) or one per file. |
 | Engine port harness, stub adapter, conformance runner | Built (2026-12-18). Conformance passes end to end on both transports, Windows and WSL2 Linux: 32 cases pass, 2 process-only cases skip in process, 2 measured. Wired into the shell: `.hstb` documents open, edit, undo and export through the out-of-process stub engine. macOS not run. See "Port harness" below. |
-| GPU viewport: 100 MP at 60 fps, plus the linear-light colour pipeline | Built. 100 MP pan and zoom holds vsync at the median and p99 on this machine, with occasional long stalls of unknown cause (numbers below). The colour gate (filtering and blending) passes on a non-sRGB and an sRGB target, on an RTX 5060 Ti and on llvmpipe (WSL2). Pan, wheel zoom and the view menu are commands (`view.pan`, `view.zoom_at`, `view.set`, zoom in and out, fit, actual size). Owner hands-on check pending. |
+| GPU viewport: 100 MP at 60 fps, plus the linear-light colour pipeline | Built. 100 MP pan and zoom holds vsync at the median and p99 on this machine, with occasional long stalls (numbers below). The first-frames stalls were the render thread building mips; fixed 2026-12-19, with a headless `pan_bench` and stall attribution in `hadal --bench`. RTX run 2 passes the proposed line (owner to confirm the line; "Pan and zoom without mip stalls"). The colour gate (filtering and blending) passes on a non-sRGB and an sRGB target, on an RTX 5060 Ti and on llvmpipe (WSL2). Pan, wheel zoom and the view menu are commands (`view.pan`, `view.zoom_at`, `view.set`, zoom in and out, fit, actual size). Owner hands-on check pending. |
 | CI on three OSes | Built and green (2026-12-19): `.github/workflows/ci.yml` on `AbyssinianSystems/hadal` (private). REUSE, fmt and clippy, tests (gate tests included) and stub conformance on Linux, Windows and macOS (arm64), headless and workflow smoke, unsigned release binaries as artifacts (kept 14 days). First green run: commit `d41ccb2`, run 50450002726. |
 
 ## Formats (proposal, owner to confirm)
@@ -167,7 +167,7 @@ Benchmark (`hadal --bench`, release, Windows, RTX 5060 Ti, 20 logical CPUs, vsyn
 - Tile uploads: 459 tiles over 64 frames, at most 32 a frame (the budget), at most 56 tiles waiting on a coarser fallback. The CPU cost of building gutters, premultiplying and calling `write_texture` is p50 0.5 to 1.2 ms and max 3.5 to 12.9 ms per uploading frame. These are cold first uploads, measured on the CPU side only, not GPU transfer time and not dirty re-uploads after an edit. Dirty re-uploads now have their own bench (see "Dirty-tile invalidation" below).
 - The 100 MP level 0 builds in about 45 ms here; mips build on a background thread in about 100 ms.
 
-Not measured: vsync-off headroom, scale factors other than 1, macOS, Linux GUI.
+Not measured: scale factors other than 1, macOS, Linux GUI. Vsync-off headroom: `pan_bench` (2026-12-19), RTX numbers in "RTX run 2".
 
 ### Dirty-tile invalidation (2026-12-19)
 
@@ -229,7 +229,7 @@ So option 1 takes the Fit fill from about four frames to just over one on the RT
 - Snapshots are cheap: tiles are `Arc`-shared, and `write_rgba8` copies a tile a snapshot still holds (copy on write), so edits never wait for a rebuild.
 - Each tile records the generation of the last write that changed it. A rebuilt tile uploads only if no write since the snapshot touched it or the neighbours its gutter comes from; mips built in the snapshot join the live pyramid under the same rule. Otherwise the tile is marked dirty again and rebuilt.
 - One job at a time, split across all cores but one. Tiles invalidated while a job runs wait for the next.
-- New tiles (not resident) still build on the calling thread: their slot has nothing old to draw.
+- New tiles (not resident) still build on the calling thread: their slot has nothing old to draw. (Superseded below: they now wait for their mips off the calling thread.)
 - Tests: snapshot and copy on write, `unchanged_since` neighbourhood, `adopt` skipping changed mips (unit); on a GPU, a zoomed-out edit draws the old pixels while rebuilding, and a second edit during the rebuild wins, including the frame that receives the first, now stale, result. Removing either generation check fails a test.
 
 dirty_bench on lavapipe (same box), Fit 2000x2000 fill, p50 (p95, max):
@@ -240,6 +240,86 @@ dirty_bench on lavapipe (same box), Fit 2000x2000 fill, p50 (p95, max):
 - Fit dab: frame 5.1 ms p50, new pixels after 2 frames (10.4 ms). 100% scenarios: unchanged (no mips rebuilt).
 
 Second look: the frame p95 and max on lavapipe come from the rebuild threads competing with the software rasteriser for the same 4 cores; a hardware GPU does not rasterise on the CPU. RTX numbers pending (owner run, same command). The host must keep calling `prepare` while `FrameInfo::stale > 0`; the shell does not request redraws on that yet, and nothing in the shell edits pixels yet (backlog).
+
+### Pan and zoom without mip stalls (2026-12-19)
+
+What was left on "100 MP at 60 fps": the windowed bench held vsync at p50 and p99 but had long stalls of unknown cause, and it measures at vsync, so it shows neither headroom nor which side of the frame a stall came from.
+
+New headless bench, the renderer alone on the same 900-frame path (no window, no vsync, each run cold):
+
+```text
+cargo run --release -p gpu-canvas --example pan_bench -- --runs 5
+cargo run --release -p gpu-canvas --example pan_bench -- --runs 5 --size 3840x2160
+```
+
+Options: `--mips renderer|background|prebuilt` (default renderer: only the renderer builds mips, as in the shell; background adds a `build_all_levels` thread from frame 0, the shell's old behaviour; prebuilt is the control with no mip work during frames), `--budget TILES` (uploads per frame), `--frame-ms MS` (budget and pacing period), `--no-pace`. Frames start on a 60 Hz clock unless `--no-pace`, so mip builds and detail lag play out in real time. Per run it prints `prepare` on the calling thread, `prepare` plus a GPU wait (an upper bound: it serialises CPU and GPU), upload CPU, frames over the budget, half and twice it with their uploads and level, the first frame with pixels, and detail lag (frames drawn from coarser fallbacks).
+
+What it found (lavapipe, 4 CPUs): frame 0 took 350 to 660 ms. The first zoomed-out frame wanted the root tile, and `prepare` built its whole mip chain (every mip of the image) on the calling thread, racing the shell's background build. This matches the frame-3 stalls in the RTX `hadal --bench` runs (72 to 1,464 ms). Separately, the renderer's first use (pipelines, atlas) costs 100 to 260 ms on lavapipe; the bench now pays it before frame 0, and in the shell it lands in the first interval.
+
+Changes:
+- The plan gives a slot only to tiles whose mips exist (`Pyramid::gutter_ready`). Others go in `FramePlan::unbuilt`, draw from a coarser resident tile or not at all, and build on the renderer's background worker (`Pyramid::build_gutters`: only the missing tiles under them, level by level, split across cores). `FrameInfo::unbuilt` counts them. Nothing builds a mip on the calling thread any more. A fresh image at Fit shows the surround for a few frames, then the image.
+- `tile_with_gutter` copies in-image rows whole instead of pixel by pixel (same bytes; a test compares with the per-pixel version), and an upload frame's gutters build across cores. A 32-tile upload frame: about 4.5 to 2.4 ms on the 4-CPU box.
+- The canvas asks iced for another frame while the renderer reports owed work (`unbuilt + stale + deferred`), and once after any image or view change. Without it, a still window kept showing only the surround after opening the 100 MP image (checked under Xvfb, screenshot after 6 s with no input); with it the image appears. This also closes the backlog item "Redraw while tiles are stale".
+- `hadal --bench` now prints, per interval over 25 ms, the longest `prepare` that started inside it, and labels it renderer (over half a frame), outside (`prepare` was quick: GPU, toolkit, present, compositor or OS), or startup (the first interval). It also counts window focus changes, so a run that was not quiet says so, and prints `prepare` stats and prepares waiting on mips.
+- Tests: plan leaves unbuilt tiles without a slot and uploads them once built; `build_gutters` builds only what the keys need, and everything for the root; gutter matches the per-pixel reference; on a GPU, a fresh image's first zoomed-out frame uploads nothing and draws the surround, then settles to the image. Removing the readiness check fails that test (the first `prepare` takes 470 ms on lavapipe). The colour gate builds its mips first (it checks pixels, not timing).
+
+pan_bench, lavapipe (4 CPUs, software rasteriser, smoke only), 1920x1080, mips in the background, 3 cold runs, before / after:
+- Frame 0, prepare + GPU wait: 351 to 665 ms / 10 to 28 ms.
+- prepare + GPU wait over all frames: max 665 ms / 26 ms; p99 19 to 20 / 15.7 ms; p50 5.2 to 6.5 ms either way (lavapipe rasterising on the CPU).
+- Upload CPU per uploading frame: p95 9.2 to 14.6 ms / 5.2 ms.
+- First frame with pixels: frame 0 to 5 (up to 37 ms), depending on whether the background mips beat the renderer's first use.
+- 3840x2160: p50 25 ms, rasteriser-bound on lavapipe; needs real hardware.
+
+Owner run on the RTX box (Windows, release, quiet machine: nothing else open, no typing):
+```text
+cargo run --release -p gpu-canvas --example pan_bench -- --runs 5
+cargo run --release -p gpu-canvas --example pan_bench -- --runs 5 --size 3840x2160
+cargo run --release -p abyss-hadal-shell --bin hadal -- --bench
+```
+The third, three times. Proposed pass line for the item (owner to confirm): on the RTX box, `pan_bench` 1080p has no frame over 16.7 ms after frame 0, and `hadal --bench` on a quiet run has frame interval p99 under 1.5 frames with no slow frame labelled renderer.
+
+#### RTX run 1 (owner, 2026-12-19, PR 12 head c15cb95)
+
+Windows, RTX 5060 Ti (Vulkan, driver 610.88), 20 logical CPUs, release. This version of `pan_bench` ran frames back to back (no pacing) with a second mip builder from frame 0.
+
+- `pan_bench` 1080p, 5 runs: prepare + GPU wait p50 0.16, p95 0.65, p99 2.89, max 21.17 ms. One frame over 16.7 ms (run 2, frame 68: 21.2 ms, 20.2 ms of it in `prepare`, 32 uploads at level 2), three over half. Upload CPU per uploading frame p50 0.34, p95 2.52 ms. Misses the proposed pass line by that one frame.
+- `pan_bench` 4K, 5 runs: p50 0.31, p95 1.95, p99 3.59, max 18.08 ms. One frame over 16.7 ms (run 2, frame 23: 18.1 ms, 17.0 in `prepare`, 32 uploads at level 1), eleven over half, all 32-upload frames at frames 23 to 27.
+- `hadal --bench`, one run, not quiet (focus gained at frame 0): interval p50 16.68, p95 17.17, p99 18.18, max 70.66 ms. The one slow frame (381, 71 ms) had a 0.2 ms `prepare`, so it came from outside the renderer. `prepare` p50 0.21, max 3.85 ms. No prepare waited on mips. Compared with the earlier runs (p99 19.0 to 22.1, frame-3 stalls up to 1,464 ms), the first-frames stall is gone.
+
+Reading it:
+- Every slow `pan_bench` frame was a 32-tile upload frame in the first tens of milliseconds after the mips landed, never during the steady pan. The same uploads cost 0.3 to 2.5 ms elsewhere in the run. At that moment two mip builders (the core's `build_all_levels` and the renderer's worker) had just been using every core, with the upload's gutter threads on top. Likely cause: CPU oversubscription, not the upload work itself. Not proven; the `--mips prebuilt` control below tests it.
+- The "detail lag" of up to 1,250 ms was a bench bug: it converted frames to time at 60 fps, but the frames ran unpaced at about 0.27 ms each. The real stretch was about 20 ms.
+
+Changes after run 1:
+- The core no longer builds mips when an image is created (`Image::from_arc`); the renderer's worker builds the tiles it needs, once. Headless runs build none. Removes the duplicate build (was in `docs/backlog.md`).
+- `pan_bench` paces frames at 60 Hz, times detail lag and the first frame with pixels on the frames' own clock, and gains `--mips renderer` (new default, matches the shell) and `--no-pace`.
+
+Lavapipe after these changes (2 runs each, paced): `renderer` first pixels at frame 10 (167 ms, which is lavapipe's mip build time while it also rasterises), longest detail-lag stretch 183 ms; `background` and `prebuilt` first pixels at frame 0. Max frame 17 to 18 ms in all three modes (lavapipe rasterising).
+
+RTX run 2, same quiet-machine rules:
+```text
+cargo run --release -p gpu-canvas --example pan_bench -- --runs 5
+cargo run --release -p gpu-canvas --example pan_bench -- --runs 5 --mips prebuilt
+cargo run --release -p gpu-canvas --example pan_bench -- --runs 5 --size 3840x2160
+cargo run --release -p abyss-hadal-shell --bin hadal -- --bench
+```
+If the default run still shows a 32-upload frame over 16.7 ms and `prebuilt` does not, the cause is mip work competing for cores (next step: cap the worker below the core count). If both show it, it is the upload itself (next step: a time-based upload budget).
+
+#### RTX run 2 (owner, 2026-12-19, PR 12 head 2ba3ab2)
+
+Same box. `pan_bench` paced at 60 Hz, mips built by the renderer only unless noted.
+
+- 1080p, 5 runs: prepare + GPU wait p50 0.95, p95 4.57, p99 7.43, max 13.55 ms. 0 frames over 16.7 ms, 31 over half. First pixels at frame 2 or 3 (34 to 51 ms). Longest detail-lag stretch 67 ms (4 frames).
+- 1080p `--mips prebuilt`, 5 runs: p50 0.94, p95 4.70, p99 7.53, max 13.93 ms. 0 over 16.7 ms, 31 over half. Same shape as the default, so with one mip builder the build no longer shows in frame times.
+- 4K, 5 runs: p50 1.89, p95 5.74, p99 8.30, max 15.15 ms. 0 over 16.7 ms, 44 over half, mostly frames 838 to 866 (zooming back out, 16 to 32 uploads). Longest detail-lag stretch 234 ms (14 frames) in that zoom-out.
+- `hadal --bench`, one run: interval p50 16.70, p95 19.76, p99 21.34, max 21.89 ms; no interval over 25 ms; `prepare` p50 0.21, max 4.61 ms; first pixels at prepare 5. The one focus change was the window gaining focus at frame 0 as it opened; the bench no longer counts that (it counts later changes), so this run was quiet.
+
+Against the proposed pass line: passes. `pan_bench` 1080p has no frame over 16.7 ms (max 13.55), and `hadal --bench` p99 is 21.34 ms, under 1.5 frames (25 ms), with no slow frame labelled renderer. The line itself is still the owner's to confirm.
+
+Second looks:
+- `hadal --bench` p95 and p99 (19.8, 21.3 ms) were higher than run 1 (17.2, 18.2). Five more owner runs on the same build (before the focus fix, so each still printed "not from a quiet run" for the frame-0 focus gain): p50 about 16.7, p95 about 17.25, p99 18.16, 17.90, 18.04, 18.09 and 17.68 ms; `prepare` max 4.70 ms; no slow frame labelled renderer. So the 21.34 ms run was noise, and all six runs pass the line.
+- Two hitches outside `prepare` in those five runs: 62 ms (run 1, frame 698) and 417 ms (run 5, frame 280, `prepare` 0.7 ms, 6 uploads). Same size as the unexplained mid-path stalls in the first RTX runs (250 to 417 ms). In the backlog.
+- The 32-upload frames are still the slowest renderer frames (up to 5 ms of `prepare` at 4K). Fine at 60 Hz; a 120 Hz panel (8.3 ms) would need the time-based upload budget in `docs/backlog.md`.
 
 ## Deviations and second looks
 
@@ -260,8 +340,8 @@ Second look: the frame p95 and max on lavapipe come from the rebuild threads com
   - Background loads: the GUI calls `Shell::run_deferred`. `file.open` on a PNG and `doc.new_test` then queue their pixel work (decode, level-0 build) as a `Load` instead of doing it; the GUI runs each on its own thread and hands the result to `Shell::finish_load`, which adds the document and makes it active. The document appears only with its pixels, so no command ever sees a half-loaded one. The status bar shows "Loading NAME", plus a running count while loads are in flight. These are the first commands that complete after they return. `Shell::run`, `hadal run`, `--run`, recipes, IPC and `--bench` stay synchronous, so a file's next command always sees the document. Second looks: a failed decode reports in the status bar later, not as the command's error; a load cannot be cancelled, and closing the window mid-load drops it; two quick opens finish in whichever order their decodes do.
   - `Workspace::viewport` (canvas size) is set by the GUI directly, not through a command: it follows the window and is not a user action. Headless runs use 1280x800, so `view.zoom_in` from Fit and `view.zoom_at` anchors give the same result in a file as in a window of that size.
   - View commands are kind View, so they stay out of history and recipes. A drag sends one `view.pan` per mouse move.
-  - Tile uploads run on the render thread inside `prepare`, up to 32 tiles a frame. The worst seen is 10.9 ms of CPU, within a 16.7 ms frame but not by much on a slower machine. A lower budget or a worker that builds gutters ahead would fix it.
-  - Long frame stalls, see the benchmark notes: cause unknown.
+  - Tile uploads run on the render thread inside `prepare`, up to 32 tiles a frame. The worst seen is 10.9 ms of CPU, within a 16.7 ms frame but not by much on a slower machine. Gutters now build across cores (see "Pan and zoom without mip stalls"); a time-based budget is in the backlog if the RTX run still shows it.
+  - Long frame stalls: the first-frames ones were the render thread building every mip for the root tile; fixed (see "Pan and zoom without mip stalls"). Mid-path ones: `hadal --bench` now says per slow frame whether `prepare` explains it; a quiet-machine run decides.
   - `--shot` and `--bench` open a window that takes focus (iced 0.14 has no "open without focus" setting). Capture runs ignore the keyboard, so stray typing cannot change a capture, but the keystrokes are lost to the window.
   - Sampling is bilinear below 100% and nearest at 100% and above (owner request, 2026-12-19; see the viewport notes). Above 100% the pixels stay square.
   - Fit scales the image to fill the canvas with a 5% margin, so small images are enlarged past 100% (the chart shows at 109%). Many editors cap Fit at 100%. Owner call.

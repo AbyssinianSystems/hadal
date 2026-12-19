@@ -93,20 +93,25 @@ pub struct FrameInfo {
     /// Visible invalidated tiles still showing old pixels, waiting for budget.
     pub stale: usize,
     /// CPU time on the calling thread to build gutters and call `write_texture` for this frame's
-    /// uploads, including any mip tiles rebuilt there (new tiles only) and the snapshot handed to
-    /// the background rebuild. Not GPU time.
+    /// uploads, plus the snapshot handed to the background rebuild. No mips build here: tiles
+    /// whose mips are missing build in the background (`unbuilt`, `rebuilding`). Not GPU time.
     pub upload_cpu_ms: f64,
     /// Invalidated tiles whose mips are rebuilding in the background, drawn with their old
     /// pixels meanwhile (included in `stale`).
     pub rebuilding: usize,
     /// Wall time of the background rebuild whose results this frame uploaded, or 0.
     pub rebuild_ms: f64,
+    /// Wanted tiles (visible, or the root) whose mips are not built yet. They build in the
+    /// background; meanwhile coarser resident tiles stand in, or nothing for a fresh image.
+    pub unbuilt: usize,
 }
 
-/// A background rebuild: the tiles to rebuild, for the image `image`, from `snap`.
+/// A background rebuild, for the image `image`, from `snap`: `warm` are tiles to build mips for
+/// (no slot yet), `tiles` are resident tiles to rebuild and premultiply for their slots.
 struct Job {
     image: u64,
     snap: Pyramid,
+    warm: Vec<TileKey>,
     tiles: Vec<(u32, TileKey)>,
 }
 
@@ -125,8 +130,10 @@ struct Rebuilder {
     /// In a mutex only so the renderer is `Sync` (iced requires it); always reached through
     /// `&mut`, so never contended.
     done: Mutex<mpsc::Receiver<Done>>,
-    /// The tiles of the job in flight, if any.
+    /// The slot tiles of the job in flight, if any.
     busy: Vec<(u32, TileKey)>,
+    /// A job is in flight (it may have only `warm` tiles).
+    in_flight: bool,
 }
 
 impl Rebuilder {
@@ -140,6 +147,7 @@ impl Rebuilder {
                     let t = std::time::Instant::now();
                     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1);
                     let snap = &job.snap;
+                    snap.build_gutters(&job.warm, threads);
                     let chunk = job.tiles.len().div_ceil(threads).max(1);
                     let tiles: Vec<_> = std::thread::scope(|s| {
                         let parts: Vec<_> = job
@@ -166,7 +174,7 @@ impl Rebuilder {
                 }
             })
             .expect("spawn rebuild thread");
-        Rebuilder { jobs, done: Mutex::new(done), busy: vec![] }
+        Rebuilder { jobs, done: Mutex::new(done), busy: vec![], in_flight: false }
     }
 }
 
@@ -483,6 +491,7 @@ impl CanvasRenderer {
         let Some(rb) = &mut self.rebuilder else { return (0, 0.0) };
         let Ok(done) = rb.done.get_mut().expect("not poisoned").try_recv() else { return (0, 0.0) };
         rb.busy.clear();
+        rb.in_flight = false;
         if done.image != image_id {
             return (0, 0.0);
         }
@@ -503,16 +512,17 @@ impl CanvasRenderer {
     }
 
     /// Copies a planned frame's tiles into their slots. An in-place refresh whose mips are not
-    /// built goes to the background rebuild instead, and its slot keeps drawing the old pixels;
-    /// a new tile is built here, since its slot has nothing to draw yet.
+    /// built goes to the background rebuild instead, and its slot keeps drawing the old pixels.
+    /// New tiles are planned only once their mips exist; the plan's `unbuilt` tiles join the
+    /// background job, so nothing here builds a mip.
     fn upload(&mut self, queue: &wgpu::Queue, pyr: &Pyramid, image_id: u64, plan: &FramePlan) {
         let mut background = vec![];
         let mut waiting = 0;
-        let mut uploaded = 0;
+        let mut ready = vec![];
         for (&(slot, key), &in_place) in plan.uploads.iter().zip(&plan.in_place) {
             if in_place && !pyr.gutter_ready(key) {
                 let rb = self.rebuilder.get_or_insert_with(Rebuilder::spawn);
-                if rb.busy.is_empty() {
+                if !rb.in_flight {
                     background.push((slot, key));
                 } else {
                     // One rebuild at a time: try again next frame.
@@ -521,16 +531,21 @@ impl CanvasRenderer {
                 }
                 continue;
             }
-            let mut px = pyr.tile_with_gutter(key);
-            crate::pyramid::premultiply_srgb(&mut px);
+            ready.push((slot, key));
+        }
+        let uploaded = ready.len();
+        for (slot, px) in gutter_tiles(pyr, &ready) {
             self.write_slot(queue, slot, &px);
-            uploaded += 1;
         }
-        if !background.is_empty() {
-            let rb = self.rebuilder.as_mut().expect("started above");
+        // Wanted tiles with no mips yet build in the same job, so no frame waits on a mip chain.
+        let warm = if self.rebuilder.as_ref().is_some_and(|rb| rb.in_flight) { vec![] } else { plan.unbuilt.clone() };
+        if !background.is_empty() || !warm.is_empty() {
+            let rb = self.rebuilder.get_or_insert_with(Rebuilder::spawn);
             rb.busy = background.clone();
-            rb.jobs.send(Job { image: image_id, snap: pyr.snapshot(), tiles: background }).expect("rebuild thread");
+            rb.in_flight = true;
+            rb.jobs.send(Job { image: image_id, snap: pyr.snapshot(), warm, tiles: background }).expect("rebuild thread");
         }
+        self.last.unbuilt = plan.unbuilt.len();
         let rebuilding = self.rebuilder.as_ref().map_or(0, |rb| rb.busy.len());
         self.last.uploads = uploaded;
         self.last.reuploads = plan.reuploads.saturating_sub(plan.uploads.len() - uploaded);
@@ -551,6 +566,27 @@ impl CanvasRenderer {
             wgpu::Extent3d { width: SLOT, height: SLOT, depth_or_array_layers: 1 },
         );
     }
+}
+
+/// Gutter pixels, premultiplied, for tiles whose mips are built, split across the cores when
+/// there are enough tiles to pay for the threads. Full 32-tile upload frames were the slowest
+/// frames of a cold pan once mips stopped blocking (`pan_bench`).
+fn gutter_tiles(pyr: &Pyramid, tiles: &[(u32, TileKey)]) -> Vec<(u32, Vec<u8>)> {
+    let one = |&(slot, k): &(u32, TileKey)| {
+        let mut px = pyr.tile_with_gutter(k);
+        crate::pyramid::premultiply_srgb(&mut px);
+        (slot, px)
+    };
+    // About 0.1 to 0.3 ms a tile: below 4 tiles a thread costs more than it saves.
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(tiles.len() / 4).max(1);
+    if threads == 1 {
+        return tiles.iter().map(one).collect();
+    }
+    let chunk = tiles.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        let parts: Vec<_> = tiles.chunks(chunk).map(|part| s.spawn(move || part.iter().map(one).collect::<Vec<_>>())).collect();
+        parts.into_iter().flat_map(|p| p.join().expect("gutter thread")).collect()
+    })
 }
 
 #[cfg(test)]

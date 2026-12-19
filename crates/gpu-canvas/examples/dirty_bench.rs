@@ -137,7 +137,7 @@ fn main() {
         println!("  slots marked per edit: {}; frames to clean: {}; tiles re-uploaded: {reuploads}", counts(&marked), counts(&frames));
         for (label, v) in [
             ("edit (write_rgba8, mips dropped), not part of upload", edit_ms),
-            ("upload CPU per frame, calling thread (gutter + premultiply + write_texture + sync mip rebuild)", upload_cpu),
+            ("upload CPU per frame, calling thread (gutter + premultiply + write_texture)", upload_cpu),
             ("background mip rebuild, wall time per job", rebuild_ms),
             ("frame: prepare + GPU wait", frame_ms),
             ("invalidate to last stale tile uploaded and drawn", to_clean),

@@ -81,6 +81,8 @@ pub enum Message {
     Palette(palette::Msg),
     TintDraft(String),
     Frame(std::time::Instant),
+    /// The window gained (true) or lost focus; `--bench` records it.
+    Focus(bool),
     Shot(window::Screenshot),
     /// The canvas widget's size in logical pixels (window state, not a command).
     CanvasSize([f32; 2]),
@@ -104,6 +106,8 @@ struct App {
     bench: Option<Bench>,
     /// Background loads still running.
     loading: usize,
+    /// Shared with the canvas: renderer work still owed after the last frame.
+    canvas_pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// `--bench` state: frame intervals, the cost of each `view.set` through the shell, and the
@@ -111,7 +115,12 @@ struct App {
 struct Bench {
     frame: u32,
     last: Option<std::time::Instant>,
+    /// Per interval, the instant it ended.
+    ends: Vec<std::time::Instant>,
     intervals: Vec<f64>,
+    /// Focus changes during the run: frame number and gained (true) or lost. Taking focus as the
+    /// window opens is not recorded.
+    focus: Vec<(u32, bool)>,
     command_ms: Vec<f64>,
     log: viewport::FrameLog,
     started: std::time::Instant,
@@ -135,6 +144,7 @@ impl App {
             frames: 0,
             bench: None,
             loading: 0,
+            canvas_pending: Default::default(),
         };
         if let Some(w) = warning {
             app.set_status(w, true);
@@ -150,7 +160,9 @@ impl App {
             app.bench = Some(Bench {
                 frame: 0,
                 last: None,
+                ends: vec![],
                 intervals: vec![],
+                focus: vec![],
                 command_ms: vec![],
                 log: Default::default(),
                 started: std::time::Instant::now(),
@@ -314,6 +326,16 @@ impl App {
                 }
                 Task::none()
             }
+            Message::Focus(gained) => {
+                // The window taking focus as it opens (before the first frame) is startup, not
+                // interference.
+                if let Some(b) = &mut self.bench
+                    && !(gained && b.frame == 0 && b.focus.is_empty())
+                {
+                    b.focus.push((b.frame, gained));
+                }
+                Task::none()
+            }
             Message::Frame(at) => {
                 if self.bench.is_some() {
                     return self.bench_frame(at);
@@ -346,6 +368,7 @@ impl App {
         let b = self.bench.as_mut().unwrap();
         if let Some(last) = b.last {
             b.intervals.push((at - last).as_secs_f64() * 1000.0);
+            b.ends.push(at);
         }
         b.last = Some(at);
         if b.frame == bench::FRAMES {
@@ -355,29 +378,72 @@ impl App {
                 None => println!("{name}: no samples"),
             };
             println!("bench: {} frames in {:.1} s, canvas {}x{} logical px", b.frame, b.started.elapsed().as_secs_f64(), vp[0], vp[1]);
-            // Renderer log entries line up with frames only roughly (one per prepare), so the upload
-            // count is a hint of what a slow frame was doing, not proof.
+            // Attribute each slow interval: the render-thread `prepare` calls that started inside
+            // it, by timestamp. A slow interval whose prepares were quick spent its time outside
+            // `prepare`: GPU work, the toolkit, present, the compositor or the OS. The first interval also covers
+            // creating the renderer's pipelines and atlas, which happens outside `prepare`.
+            let budget = 1000.0 / 60.0;
+            let (mut in_renderer, mut outside) = (0, 0);
             let slow: Vec<String> = b
                 .intervals
                 .iter()
+                .zip(&b.ends)
                 .enumerate()
-                .filter(|(_, ms)| **ms > 25.0)
-                .map(|(i, ms)| {
-                    let up: usize = log.iter().skip(i.saturating_sub(1)).take(3).map(|f| f.uploads).sum();
-                    format!("{}:{:.0}ms/{}up", i + 1, ms, up)
+                .filter(|(_, (ms, _))| **ms > 25.0)
+                .map(|(i, (ms, end))| {
+                    let start = *end - std::time::Duration::from_secs_f64(ms / 1000.0);
+                    let inside: Vec<&viewport::Prepared> = log.iter().filter(|f| f.at >= start && f.at < *end).collect();
+                    let prep = inside.iter().map(|f| f.ms).fold(0.0, f64::max);
+                    let up: usize = inside.iter().map(|f| f.info.uploads).sum();
+                    let renderer = prep > budget / 2.0;
+                    let place = match (i, renderer) {
+                        (0, _) => "startup",
+                        (_, true) => "renderer",
+                        (_, false) => "outside",
+                    };
+                    match place {
+                        "renderer" => in_renderer += 1,
+                        "outside" => outside += 1,
+                        _ => {}
+                    }
+                    format!("{}:{:.0}ms/prep {:.1}ms/{}up/{place}", i + 1, ms, prep, up)
                 })
                 .collect();
-            println!("frames over 25 ms (frame:ms/uploads near it): {}", if slow.is_empty() { "none".into() } else { slow.join(" ") });
+            println!(
+                "frames over 25 ms (frame:interval/longest prepare inside it/uploads/where): {}",
+                if slow.is_empty() { "none".into() } else { slow.join(" ") }
+            );
+            println!(
+                "slow frames after the first: {in_renderer} with a prepare over {:.1} ms (renderer), {outside} without (outside prepare: GPU, toolkit, present, compositor, OS)",
+                budget / 2.0
+            );
+            let focus: Vec<String> = b.focus.iter().map(|(f, gained)| format!("{f}:{}", if *gained { "gained" } else { "lost" })).collect();
+            println!(
+                "focus changes during the run: {} {}",
+                focus.len(),
+                if focus.is_empty() {
+                    "(quiet run)".into()
+                } else {
+                    format!("(frame:change {}; numbers are not from a quiet run)", focus.join(" "))
+                }
+            );
+            p("prepare on the render thread", log.iter().map(|f| f.ms).collect());
+            let first = log.iter().position(|f| f.info.quads > 0);
+            println!(
+                "first prepare with pixels: {}; prepares with tiles waiting on mips: {}",
+                first.map(|i| i.to_string()).unwrap_or_else(|| "none".into()),
+                log.iter().filter(|f| f.info.unbuilt > 0).count()
+            );
             p("frame interval", std::mem::take(&mut b.intervals));
             p("view.set through Shell::run", std::mem::take(&mut b.command_ms));
-            let with_uploads: Vec<f64> = log.iter().filter(|f| f.uploads > 0).map(|f| f.upload_cpu_ms).collect();
+            let with_uploads: Vec<f64> = log.iter().filter(|f| f.info.uploads > 0).map(|f| f.info.upload_cpu_ms).collect();
             println!(
                 "tile uploads: {} tiles over {} of {} frames, at most {} in one frame, at most {} deferred",
-                log.iter().map(|f| f.uploads).sum::<usize>(),
+                log.iter().map(|f| f.info.uploads).sum::<usize>(),
                 with_uploads.len(),
                 log.len(),
-                log.iter().map(|f| f.uploads).max().unwrap_or(0),
-                log.iter().map(|f| f.deferred).max().unwrap_or(0)
+                log.iter().map(|f| f.info.uploads).max().unwrap_or(0),
+                log.iter().map(|f| f.info.deferred).max().unwrap_or(0)
             );
             p("upload CPU ms (gutter + write_texture) per uploading frame", with_uploads);
             return iced::exit();
@@ -407,6 +473,9 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         if self.capturing() {
+            if self.bench.is_some() {
+                return Subscription::batch([window::frames().map(Message::Frame), iced::event::listen_with(focus_change)]);
+            }
             return window::frames().map(Message::Frame);
         }
         Subscription::batch([keyboard::listen().map(Message::Key), iced::event::listen_with(nav_key)])
@@ -620,8 +689,12 @@ impl App {
                 let [r, g, b, a] = l.t.color.canvas_surround.linear_f32();
                 let surround = [r as f64, g as f64, b as f64, a as f64];
                 let log = self.bench.as_ref().map(|b| b.log.clone());
-                return column![tabs, shader(viewport::Canvas { image, view, surround, log }).width(Length::Fill).height(Length::Fill)]
-                    .into();
+                let pending = self.canvas_pending.clone();
+                return column![
+                    tabs,
+                    shader(viewport::Canvas { image, view, surround, log, pending }).width(Length::Fill).height(Length::Fill)
+                ]
+                .into();
             }
             Some(d) => column![
                 self.label(d.name.clone(), &ty.title).color(l.text),
@@ -764,6 +837,14 @@ fn spawn_load(load: Load) -> Task<Message> {
 }
 
 /// listener sees navigation keys whatever their capture status.
+fn focus_change(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
+        iced::Event::Window(window::Event::Unfocused) => Some(Message::Focus(false)),
+        _ => None,
+    }
+}
+
 fn nav_key(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
     use keyboard::key::Named;
     match event {

@@ -30,6 +30,11 @@ pub struct FramePlan {
     pub reuploads: usize,
     /// Visible invalidated tiles over this frame's budget, drawn with their old pixels meanwhile.
     pub stale: usize,
+    /// Wanted tiles (visible, or the root) whose mips are not built yet
+    /// ([`Pyramid::gutter_ready`] is false). They get no slot and no upload this frame, so no
+    /// frame waits on a mip chain: they draw from a coarser resident tile, or not at all, until
+    /// the renderer has built them off the calling thread. Visible ones count in `deferred`.
+    pub unbuilt: Vec<TileKey>,
 }
 
 /// GPU slot cache: which tile lives in which slot, least recently used evicted first.
@@ -115,13 +120,19 @@ impl TileCache {
     pub fn plan(&mut self, pyr: &Pyramid, view: &View) -> FramePlan {
         self.frame += 1;
         let mut plan = FramePlan::default();
-        // The coarsest tile stays resident so there is always something to draw.
+        // The coarsest tile stays resident so there is always something to draw, once its mips
+        // exist. For a fresh image that is the whole pyramid; until then frames draw what is
+        // resident, possibly nothing, rather than wait for it.
         let root = TileKey { level: pyr.coarsest(), x: 0, y: 0 };
         if !self.map.contains_key(&root) {
-            let s = self.alloc(root).expect("cache has a free slot");
-            self.pinned[s as usize] = true;
-            plan.uploads.push((s, root));
-            plan.in_place.push(false);
+            if pyr.gutter_ready(root) {
+                let s = self.alloc(root).expect("cache has a free slot");
+                self.pinned[s as usize] = true;
+                plan.uploads.push((s, root));
+                plan.in_place.push(false);
+            } else {
+                plan.unbuilt.push(root);
+            }
         }
 
         let level = TileCache::level_for(pyr, view.zoom);
@@ -176,6 +187,11 @@ impl TileCache {
             let rect = [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
             let slot = match self.map.get(&want).copied() {
                 Some(s) => Some(s),
+                None if !pyr.gutter_ready(want) => {
+                    plan.unbuilt.push(want);
+                    plan.deferred += 1;
+                    None
+                }
                 None if plan.uploads.len() < self.upload_budget => {
                     let s = self.alloc(want);
                     if let Some(s) = s {
@@ -228,8 +244,35 @@ impl TileCache {
 mod tests {
     use super::*;
 
+    /// With every mip built, as the plan only uploads tiles whose mips exist.
     fn flat(w: u32, h: u32) -> Pyramid {
-        Pyramid::from_rgba8(w, h, &vec![128u8; (w * h * 4) as usize])
+        let p = Pyramid::from_rgba8(w, h, &vec![128u8; (w * h * 4) as usize]);
+        p.build_all_levels();
+        p
+    }
+
+    #[test]
+    fn tiles_without_mips_wait_instead_of_building() {
+        let p = Pyramid::from_rgba8(3000, 2000, &vec![128u8; 3000 * 2000 * 4]);
+        let mut cache = TileCache::new(256, 64);
+        let root = TileKey { level: p.coarsest(), x: 0, y: 0 };
+        // Zoomed out to level 2: nothing built above level 0.
+        let view = View { center: [1500.0, 1000.0], zoom: 0.25, size: [1920.0, 1080.0] };
+        let plan = cache.plan(&p, &view);
+        assert!(plan.uploads.is_empty(), "no slot for a tile whose mips are missing");
+        assert!(plan.quads.is_empty(), "nothing resident to fall back to yet");
+        assert!(plan.unbuilt.contains(&root));
+        assert_eq!(plan.deferred, plan.unbuilt.len() - 1, "every visible tile waits; the root is not visible");
+        assert!(plan.unbuilt.iter().all(|k| !p.gutter_ready(*k)));
+        // Level 0 needs no mips: at 100% tiles upload at once, root aside.
+        let plan = cache.plan(&p, &View { zoom: 1.0, ..view });
+        assert!(!plan.uploads.is_empty());
+        assert_eq!(plan.unbuilt, [root]);
+        // Once built, the waiting tiles upload as usual.
+        p.build_gutters(&cache.plan(&p, &view).unbuilt, 2);
+        let plan = cache.plan(&p, &view);
+        assert!(plan.unbuilt.is_empty());
+        assert!(plan.uploads.iter().any(|&(_, k)| k == root));
     }
 
     #[test]

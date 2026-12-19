@@ -46,17 +46,20 @@ fn render(gpu: &Gpu, format: wgpu::TextureFormat, view: View) -> Vec<[u8; 4]> {
 /// filtering in linear light, so it renders with `sharp` off except where it checks that switch.
 fn render_with(gpu: &Gpu, format: wgpu::TextureFormat, view: View, sharp: bool) -> Vec<[u8; 4]> {
     let pyr = colour_chart();
+    // The renderer builds missing mips off the calling thread and draws without them meanwhile;
+    // the gate checks pixels, not timing, so build them first.
+    pyr.build_all_levels();
     let mut r = CanvasRenderer::new(&gpu.device, format);
     r.sharp = sharp;
     let s = srgb_to_linear(SURROUND as f32 / 255.0) as f64;
     // Repeat until every wanted tile is resident, as frames would.
     for _ in 0..16 {
         r.prepare(&gpu.device, &gpu.queue, &pyr, 1, &view, [s, s, s, 1.0]);
-        if r.last.deferred == 0 && r.last.uploads == 0 {
+        if r.last.deferred == 0 && r.last.uploads == 0 && r.last.unbuilt == 0 {
             break;
         }
     }
-    assert_eq!(r.last.deferred, 0);
+    assert_eq!((r.last.deferred, r.last.unbuilt), (0, 0));
     let (w, h) = (view.size[0] as u32, view.size[1] as u32);
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test target"),

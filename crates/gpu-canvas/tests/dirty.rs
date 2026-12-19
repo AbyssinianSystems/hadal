@@ -3,7 +3,8 @@
 
 //! Dirty-tile invalidation on a real GPU: an edit shows only after `invalidate`, and an edit in a
 //! tile's first column also refreshes the neighbour's gutter, so bilinear filtering across the
-//! seam sees the new pixels from both sides.
+//! seam sees the new pixels from both sides. Missing mips (a fresh image, an edit zoomed out)
+//! build off the calling thread while frames keep drawing.
 //!
 //! With no GPU adapter the test prints SKIPPED and passes, unless `HADAL_REQUIRE_GPU=1`.
 
@@ -26,11 +27,12 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
 
 /// Prepares frames until the cache is clean, then reads back one row of red values.
 fn row(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut CanvasRenderer, pyr: &Pyramid, view: &View, y: u32) -> Vec<u8> {
-    // A background rebuild finishes on its own time: keep preparing frames, a few seconds at most.
+    // Background builds (missing mips, edited mips) finish on their own time: keep preparing
+    // frames, a few seconds at most.
     let start = std::time::Instant::now();
     loop {
         r.prepare(device, queue, pyr, 1, view, [0.0, 0.0, 0.0, 1.0]);
-        if r.last.uploads == 0 && r.last.deferred == 0 && r.last.stale == 0 {
+        if r.last.uploads == 0 && r.last.deferred == 0 && r.last.stale == 0 && r.last.unbuilt == 0 {
             break;
         }
         assert!(start.elapsed().as_secs() < 10, "never settled: {:?}", r.last);
@@ -157,4 +159,23 @@ fn zoomed_out_edit_rebuilds_in_the_background() {
     // Screen x 128..384 is image x 1024..3072. Away from the block's edges it is the second edit.
     assert!(after[140..372].iter().all(|&v| v == 0), "second edit shows, first is dropped: {after:?}");
     assert!(after[..120].iter().all(|&v| v == 128), "outside the block unchanged: {after:?}");
+}
+
+/// A fresh image has no mips. Zoomed out, the first frame neither builds them on the calling
+/// thread nor waits for them: it draws the surround and hands the build to the background. The
+/// image shows once the mips land.
+#[test]
+fn fresh_image_draws_without_waiting_for_mips() {
+    let Some((device, queue)) = gpu() else { return };
+    let (w, h) = (4096u32, 4096u32);
+    let pyr = Pyramid::from_rgba8(w, h, &[200u8, 200, 200, 255].repeat((w * h) as usize));
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    let view = View { center: [2048.0, 2048.0], zoom: 0.125, size: [512.0, 512.0] };
+    r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+    assert!(r.last.unbuilt > 0, "visible tiles and the root wait on mips: {:?}", r.last);
+    assert_eq!((r.last.uploads, r.last.quads), (0, 0), "no mip built here, nothing to draw yet: {:?}", r.last);
+    let first = read_row(&device, &queue, &mut r, &view, 256);
+    assert!(first.iter().all(|&v| v == 0), "surround only: {first:?}");
+    let settled = row(&device, &queue, &mut r, &pyr, &view, 256);
+    assert!(settled.iter().all(|&v| v == 200), "{settled:?}");
 }
