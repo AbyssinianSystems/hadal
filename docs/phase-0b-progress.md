@@ -191,7 +191,7 @@ Not measured: vsync-off headroom, scale factors other than 1, macOS, Linux GUI.
   - Tile uploads run on the render thread inside `prepare`, up to 32 tiles a frame. The worst seen is 10.9 ms of CPU, within a 16.7 ms frame but not by much on a slower machine. A lower budget or a worker that builds gutters ahead would fix it.
   - Long frame stalls, see the benchmark notes: cause unknown.
   - `--shot` and `--bench` open a window that takes focus (iced 0.14 has no "open without focus" setting). Capture runs ignore the keyboard, so stray typing cannot change a capture, but the keystrokes are lost to the window.
-  - The image is drawn with bilinear filtering only. Above 100% the pixels blur rather than staying square; photo apps usually switch to nearest-neighbour when zoomed in. Owner call.
+  - Sampling is bilinear below 100% and nearest at 100% and above (owner request, 2026-12-19; see the viewport notes). Above 100% the pixels stay square.
   - Fit scales the image to fill the canvas with a 5% margin, so small images are enlarged past 100% (the chart shows at 109%). Many editors cap Fit at 100%. Owner call.
   - The canvas has no checkerboard behind transparent pixels yet; transparent areas show the surround.
 - Suite crates use the `abyss-hadal-` prefix, which the owner chose. The standalone crates (`design-tokens`, `command-registry`, `dock-layout`) have neutral names, because they are meant to be publishable. Confirm.
@@ -257,7 +257,7 @@ CI (2026-12-19, run 50450002726 on `d41ccb2`): every job passes on Linux, Window
 - Windows: the runner checks out with CRLF, which broke two token tests; `.gitattributes` pins LF.
 - CI runs tests with `--no-fail-fast`.
 
-Second look: the Linux artifact is about 70 MB against about 8 MB on Windows and macOS (release binaries are not stripped there). Worth `strip = true` or split debug info before anyone downloads it often.
+Second look: the Linux artifact was about 70 MB against about 8 MB on Windows and macOS, because `debug = 1` embeds DWARF in Linux binaries. The CI build now sets `CARGO_PROFILE_RELEASE_STRIP=debuginfo`: DWARF goes, symbols stay, so backtraces still name functions but lose line numbers. Locally `tide` went from 45 MB to 4.3 MB. Local release builds keep `debug = 1`.
 
 Still open for the gate (owner):
 - GUI hands-on check: the GUI path ran through `--run`, not clicks. Export is in the File menu, the palette and `Mod+E`, with a save dialog.
@@ -266,5 +266,5 @@ Still open for the gate (owner):
 Second looks:
 - PNG decoding still lives in the core (`image_io.rs`). The 2026-12-18 decision says it goes when the stub adapter lands; it stays until a real raster port replaces it, because the GPU viewport check uses it. Owner call.
 - Tide state keys inputs by absolute path, so moving the project reruns everything. Fine for v0.
-- `tide build` keeps every input of a build open in one shell at once. Large batches would need closing finished files.
+- `tide build` closes each file once it is done with the run: after its post-processors, or when it starts waiting at a per-file pause. Files still running stay open, so a batch holds every input open until the first one reaches its post-processors. A large batch with no pauses could run file by file instead.
 - The headless smoke in CI runs the example workflow, which writes to `out/` in the checkout.

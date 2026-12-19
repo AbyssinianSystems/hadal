@@ -13,6 +13,10 @@
 //!
 //! Approvals come from `-approve` and are remembered in state. Post-processors run per file at
 //! the end; each finished file is recorded in state at once.
+//!
+//! A file closes as soon as it is done with this run: after its post-processors, or when it
+//! starts waiting at a per-file pause. Files still running stay open, so a batch holds every
+//! input until the first of them reaches its post-processors.
 
 use crate::plan::{Approval, BuildPlan, InputPlan, Plan, PostPlan, StepPlan};
 use crate::state::{OutputState, State, sha256_file};
@@ -186,6 +190,28 @@ fn post(server: &mut Server, index: usize, input: &InputPlan, out: &mut impl Wri
     Ok(outputs)
 }
 
+/// Which inputs still have a document tab. Inputs open in order, so input `i`'s tab is the
+/// number of open inputs before it.
+struct Tabs(Vec<bool>);
+
+impl Tabs {
+    fn tab(&self, i: usize) -> usize {
+        debug_assert!(self.0[i], "input {i} is closed");
+        self.0[..i].iter().filter(|&&o| o).count()
+    }
+
+    /// Closes input `i`'s document.
+    fn close(&mut self, server: &mut Server, i: usize, input: &Path, out: &mut impl Write) -> Result<(), String> {
+        let tab = self.tab(i);
+        server
+            .run(&[inv("doc.select", [("index".to_string(), Arg::Int(tab as i64))]), Invocation::new("file.close", 1)])
+            .map_err(|e| format!("{}: close: {e}", input.display()))?;
+        self.0[i] = false;
+        let _ = writeln!(out, "  - {:<24} closed", name(input));
+        Ok(())
+    }
+}
+
 fn name(p: &Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
@@ -237,9 +263,9 @@ fn build_one(
         return Ok(Outcome::Done);
     }
     let mut server = Server::start(&opts.hadal, base)?;
-    // Inputs open in order, so input i is document tab i. `active[i]` turns false once input i
-    // waits at a per-file pause.
+    // `active[i]` turns false once input i waits at a per-file pause.
     let mut active = vec![true; run.len()];
+    let mut tabs = Tabs(vec![true; run.len()]);
     let mut waiting: Option<Outcome> = None;
     for seg in 0..=b.pauses.len() {
         if seg > 0 {
@@ -278,6 +304,7 @@ fn build_one(
                             );
                             active[i] = false;
                             files.push(input.path.clone());
+                            tabs.close(&mut server, i, &input.path, out)?;
                         }
                     }
                     if !files.is_empty() && waiting.is_none() {
@@ -295,7 +322,7 @@ fn build_one(
             let first = if seg == 0 {
                 inv("file.open", [text("path", input.path.display().to_string())])
             } else {
-                inv("doc.select", [("index".to_string(), Arg::Int(i as i64))])
+                inv("doc.select", [("index".to_string(), Arg::Int(tabs.tab(i) as i64))])
             };
             server.run(&[first]).map_err(|e| format!("{}: {e}", input.path.display()))?;
             for step in input.steps.iter().filter(|s| s.segment == seg) {
@@ -309,9 +336,10 @@ fn build_one(
         }
         // A file whose post-processing fails stays out of state, so it reruns next time.
         state.forget(&b.name, &input.path);
-        let outputs = post(&mut server, i, input, out)?;
+        let outputs = post(&mut server, tabs.tab(i), input, out)?;
         state.record(&b.name, &input.path, &input.key, outputs);
         state.save(state_path)?;
+        tabs.close(&mut server, i, &input.path, out)?;
     }
     state.save(state_path)?;
     Ok(waiting.unwrap_or(Outcome::Done))

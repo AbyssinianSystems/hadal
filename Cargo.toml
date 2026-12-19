@@ -42,4 +42,5 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 rfd = "0.15"
 
 [profile.release]
+# Line tables for backtraces and profiling. CI strips them from the artifact (ci.yml, build job).
 debug = 1

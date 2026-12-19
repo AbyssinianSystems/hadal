@@ -97,7 +97,12 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
+      # Local release builds keep line tables (`debug = 1`). The artifact drops DWARF but keeps
+      # symbols, so backtraces still name functions: on Linux the debug info is embedded and made
+      # the binaries about 10x larger. Windows (.pdb) and macOS (.o files) never shipped it.
       - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
       - name: Stage binaries
         shell: bash
         run: |

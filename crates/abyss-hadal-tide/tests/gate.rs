@@ -202,3 +202,42 @@ fn a_per_file_pause_lets_approved_files_through_one_at_a_time() {
     assert!(t.contains("a.hstb") && t.contains("cached"), "{t}");
     assert!(d.0.join("out/b.hstb").exists());
 }
+
+/// Files close once they are done, so tab indices shift under the build. Three inputs, the middle
+/// one approved first: the waiting files close at the pause, each export closes its file, and
+/// every export still matches a build with no pause, so no step or export hit the wrong tab.
+#[test]
+fn finished_and_waiting_files_close_and_exports_stay_matched() {
+    let three = |name: &str, wf: &str| {
+        let d = setup(name, wf);
+        stub_file(&d.0.join("in/c.hstb"), 33, 21, 90);
+        d
+    };
+    let reference = three("close-ref", &workflow(""));
+    let o = tide(&["build", "w.tide.hcl"], &reference.0);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(text(&o).matches(" closed").count(), 3, "{}", text(&o));
+    let want = |n: &str| std::fs::read(reference.0.join(format!("out/{n}.hstb"))).unwrap();
+
+    let pause = r##"
+  pause "review" {
+    message  = "look at each inverted file"
+    approval = "per_file"
+  }
+"##;
+    let d = three("close", &workflow(pause));
+    let o = tide(&["build", "w.tide.hcl", "-approve", "review=b.hstb"], &d.0);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    let t = text(&o);
+    for n in ["a", "b", "c"] {
+        assert!(t.contains(&format!("- {n}.hstb")), "{n} closed:\n{t}");
+    }
+    assert_eq!(std::fs::read(d.0.join("out/b.hstb")).unwrap(), want("b"));
+    assert!(!d.0.join("out/a.hstb").exists() && !d.0.join("out/c.hstb").exists());
+
+    let o = tide(&["build", "w.tide.hcl", "-approve", "review=a.hstb", "-approve", "review=c.hstb"], &d.0);
+    assert!(o.status.success(), "{}", text(&o));
+    for n in ["a", "b", "c"] {
+        assert_eq!(std::fs::read(d.0.join(format!("out/{n}.hstb"))).unwrap(), want(n), "{n}");
+    }
+}
