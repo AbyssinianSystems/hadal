@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Test manifest for the stub adapter: reports port major 2 so the host must reject it.
+format = 1
+id = "hadal.adapter.stub"
+adapter = "hadal-adapter-stub"
+port = "stub"
+port_version = "1.0.0"
+engine = "stub"
+engine_licence = "GPL-3.0-or-later"
+program = "hadal-adapter-stub"
+args = ["--fake-major", "2"]
+
+[limits]
+memory_mb = 512
+processes = 1
+
+[declared]
+network = false
+folders = []

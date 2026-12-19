@@ -26,7 +26,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | Crate | Version | Licence | Used by |
 | --- | --- | --- | --- |
 | serde | 1 | MIT OR Apache-2.0 | all |
-| toml | 0.9 | MIT OR Apache-2.0 | design-tokens, dock-layout |
+| toml | 0.9 | MIT OR Apache-2.0 | design-tokens, dock-layout, port-harness (manifests), stub conformance |
 | thiserror | 2 | MIT OR Apache-2.0 | all |
 | hcl-rs | 0.20 | MIT OR Apache-2.0 | abyss-hadal-core (recipes, command files) |
 | iced | 0.14 | MIT | abyss-hadal-shell |
@@ -36,10 +36,15 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | wgpu | 27 | MIT OR Apache-2.0 | gpu-canvas (feature `wgpu`), abyss-hadal-shell. Pinned to the major iced 0.14 uses. |
 | bytemuck | 1 | Zlib OR Apache-2.0 OR MIT | gpu-canvas (feature `wgpu`) |
 | pollster | 0.4 | Apache-2.0 OR MIT | gpu-canvas tests only |
+| tokio | 1 | MIT | port-harness (host supervisor), stub port client, conformance |
+| interprocess | 2 | 0BSD OR Apache-2.0 | port-harness (local sockets: named pipes on Windows, Unix domain sockets elsewhere) |
+| postcard | 1 | MIT OR Apache-2.0 | port-harness (wire format) |
+| libc | 0.2 | MIT OR Apache-2.0 | port-harness (Unix: shared memory, rlimits, parent-death signal, parent watch); abyss-hadal-adapter-stub (Unix: `SIGSTOP` debug op) |
+| windows-sys | 0.61 | MIT OR Apache-2.0 | port-harness (Windows: file mappings, job objects, ToolHelp, parent watch). The stub adapter declares `NtSuspendProcess` (ntdll) itself for its hang debug op. |
 
 ### Transitive licences (root workspace, `cargo metadata`, 2026-12-18)
 
-About 450 packages (rechecked after the viewport slice for GPL-3.0 licences and crates with no declared licence: none). By declared licence expression:
+About 475 packages (rechecked after the port harness for GPL-3.0 licences and crates with no declared licence: none). By declared licence expression:
 - Permissive, most of the tree: MIT, Apache-2.0, or a choice between them (with Zlib, 0BSD, BSD-2-Clause, BSD-3-Clause or BSL-1.0 as extra options in some).
 - Single permissive licences: Zlib (`foldhash`, `slotmap`, `zlib-rs`), BSD-3-Clause (`tiny-skia`, `tiny-skia-path`), BSD-2-Clause (`arrayref`), ISC (`libloading`), BSL-1.0 (`clipboard-win`, `error-code`), CC0-1.0 (`hexf-parse`).
 - Unicode-3.0 (ICU data crates), Apache-2.0 alone (14 crates), `Apache-2.0 WITH LLVM-exception` options (`rustix`, `linux-raw-sys`, `wasip2`, `wit-bindgen`).

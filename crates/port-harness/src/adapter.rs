@@ -14,11 +14,15 @@
 //!
 //! Slice 1.
 
-use crate::descriptor::PortDescriptor;
+use crate::descriptor::{Lane, PortDescriptor};
 use crate::error::PortError;
 use crate::link::AdapterLink;
 use crate::pool::AdapterPool;
-use crate::wire::{Hello, RequestId, Revision};
+use crate::wire::{Event, Frame, Hello, RequestId, Revision, WIRE_VERSION};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 /// The port-specific part of an adapter.
 pub trait Handler<P: PortDescriptor>: Send + Sync + 'static {
@@ -36,29 +40,302 @@ pub struct RequestCtx<'a, P: PortDescriptor> {
     /// The shared pool, if the host sent one in `Accept`.
     pub pool: Option<&'a AdapterPool>,
     pub(crate) _inner: std::marker::PhantomData<&'a P>,
+    cancel: Arc<AtomicBool>,
+    tx: UnboundedSender<Frame<P>>,
 }
 
 impl<P: PortDescriptor> RequestCtx<'_, P> {
+    /// True once the host sent `Cancel` for this request, a newer request superseded it, or
+    /// the link to the host broke.
     pub fn cancelled(&self) -> bool {
-        todo!("slice 1: adapter runtime")
+        self.cancel.load(Ordering::Acquire)
     }
 
+    /// Reports progress. Batch work must call this within its watchdog interval (3.2).
     pub fn progress(&self, done: u64, total: u64) {
-        let _ = (done, total);
-        todo!("slice 1: adapter runtime")
+        let _ = self.tx.send(Frame::Event { id: self.id, event: Event::Progress { done, total } });
     }
 
     pub fn event(&self, event: P::Event) {
-        let _ = event;
-        todo!("slice 1: adapter runtime")
+        let _ = self.tx.send(Frame::Event { id: self.id, event: Event::Port(event) });
+    }
+}
+
+struct Queued<P: PortDescriptor> {
+    id: RequestId,
+    rev: Option<Revision>,
+    body: P::Request,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Shared between the reader thread and the workers, under one mutex.
+struct State<P: PortDescriptor> {
+    /// One queue per lane, in priority order: interactive, background, batch.
+    lanes: [VecDeque<Queued<P>>; 3],
+    /// Cancel flags of every queued or running request.
+    flags: HashMap<RequestId, Arc<AtomicBool>>,
+    shutdown: bool,
+    /// The link broke: workers stop taking work.
+    lost: Option<String>,
+}
+
+struct Shared<P: PortDescriptor> {
+    state: Mutex<State<P>>,
+    wake: Condvar,
+}
+
+impl<P: PortDescriptor> Shared<P> {
+    fn lock(&self) -> MutexGuard<'_, State<P>> {
+        // A panicking handler poisons nothing we rely on: the state stays consistent between
+        // statements, so keep going with it.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn lane_index(lane: Lane) -> usize {
+    match lane {
+        Lane::Interactive => 0,
+        Lane::Background => 1,
+        Lane::Batch => 2,
     }
 }
 
 /// Serves `link` until `Shutdown` or the link closes. Sends `Hello` first, waits for `Accept`
 /// (opening the pool it names) or `Reject` (returns the reason as `Err`).
+///
+/// `Ok(())` after `Shutdown` once queued and running requests have replied; `Err` if the
+/// link broke. Requests that arrive while draining are answered `Cancelled`.
 pub fn serve<P: PortDescriptor, H: Handler<P>>(link: AdapterLink<P>, handler: H) -> Result<(), String> {
-    let _ = (link, handler);
-    todo!("slice 1: adapter runtime")
+    let AdapterLink { tx, mut rx } = link;
+    let mut hello = handler.hello();
+    hello.wire_version = WIRE_VERSION;
+    hello.pid = std::process::id();
+    let workers = hello.max_concurrency.max(1) as usize;
+    tx.send(Frame::Hello(hello)).map_err(|_| "link closed before Hello".to_string())?;
+
+    let pool = loop {
+        match rx.blocking_recv() {
+            Some(Ok(Frame::Accept { pool })) => break pool,
+            Some(Ok(Frame::Reject { reason })) => return Err(reason),
+            Some(Ok(Frame::Ping { seq })) => {
+                let _ = tx.send(Frame::Pong { seq });
+            }
+            Some(Ok(Frame::Shutdown)) => return Ok(()),
+            Some(Ok(other)) => return Err(format!("expected Accept or Reject, got {}", frame_kind(&other))),
+            Some(Err(e)) => return Err(format!("link lost during handshake: {e}")),
+            None => return Err("link closed during handshake".into()),
+        }
+    };
+    let pool = match pool {
+        Some(spec) => Some(AdapterPool::open(&spec).map_err(|e| format!("opening the shared pool: {e}"))?),
+        None => None,
+    };
+
+    let shared = Arc::new(Shared::<P> {
+        state: Mutex::new(State { lanes: Default::default(), flags: HashMap::new(), shutdown: false, lost: None }),
+        wake: Condvar::new(),
+    });
+
+    // The reader is detached, not scoped: after the workers drain it may still be blocked in
+    // `blocking_recv`, and it ends by itself when the link closes. Its sender sits in a slot
+    // that is emptied when `serve` returns, so the outgoing channel closes then (letting the
+    // writer finish and the host see the link end) even while the reader is still blocked.
+    let reader_tx = Arc::new(ReaderTx(Mutex::new(Some(tx.clone()))));
+    {
+        let shared = shared.clone();
+        let tx = reader_tx.clone();
+        std::thread::Builder::new()
+            .name("port-adapter-read".into())
+            .spawn(move || reader::<P>(&mut rx, &tx, &shared))
+            .map_err(|e| format!("spawning the reader thread: {e}"))?;
+    }
+
+    let handler = &handler;
+    let pool = pool.as_ref();
+    let result = std::thread::scope(|scope| {
+        for n in 0..workers {
+            let shared = &*shared;
+            let tx = tx.clone();
+            std::thread::Builder::new()
+                .name(format!("port-adapter-work-{n}"))
+                .spawn_scoped(scope, move || worker::<P, H>(handler, pool, shared, &tx))
+                .map_err(|e| {
+                    // Let the workers already started finish so the scope can end.
+                    lose(shared, String::new());
+                    format!("spawning worker {n}: {e}")
+                })?;
+        }
+        Ok::<(), String>(())
+    });
+    reader_tx.close();
+    result?;
+
+    match shared.lock().lost.take() {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
+}
+
+fn frame_kind<P: PortDescriptor>(f: &Frame<P>) -> &'static str {
+    match f {
+        Frame::Hello(_) => "Hello",
+        Frame::Accept { .. } => "Accept",
+        Frame::Reject { .. } => "Reject",
+        Frame::Ping { .. } => "Ping",
+        Frame::Pong { .. } => "Pong",
+        Frame::Request { .. } => "Request",
+        Frame::Reply { .. } => "Reply",
+        Frame::Event { .. } => "Event",
+        Frame::Cancel { .. } => "Cancel",
+        Frame::Shutdown => "Shutdown",
+        Frame::Unknown { .. } => "Unknown",
+    }
+}
+
+/// The reader's handle on the outgoing channel; see `serve`.
+struct ReaderTx<P: PortDescriptor>(Mutex<Option<UnboundedSender<Frame<P>>>>);
+
+impl<P: PortDescriptor> ReaderTx<P> {
+    fn send(&self, f: Frame<P>) -> Result<(), ()> {
+        match &*self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(tx) => tx.send(f).map_err(|_| ()),
+            None => Err(()),
+        }
+    }
+
+    fn close(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+fn reader<P: PortDescriptor>(rx: &mut UnboundedReceiver<Result<Frame<P>, crate::LinkError>>, tx: &ReaderTx<P>, shared: &Shared<P>) {
+    let cancelled = |id, rev| Frame::Reply { id, rev, result: Err(PortError::Cancelled) };
+    loop {
+        let frame = match rx.blocking_recv() {
+            Some(Ok(f)) => f,
+            Some(Err(e)) => return lose(shared, format!("link lost: {e}")),
+            None => return lose(shared, "link closed".into()),
+        };
+        match frame {
+            // Answered here, never queued, so a worker stuck in engine code cannot stop it.
+            Frame::Ping { seq } => {
+                let _ = tx.send(Frame::Pong { seq });
+            }
+            Frame::Request { id, lane, rev, body } => {
+                let mut st = shared.lock();
+                if st.shutdown {
+                    drop(st);
+                    let _ = tx.send(cancelled(id, rev));
+                    continue;
+                }
+                // Coalescing: a newer request with the same key supersedes queued (not running)
+                // ones, in any lane.
+                if let Some(key) = P::coalesce_key(&body) {
+                    let mut dropped = Vec::new();
+                    for q in st.lanes.iter_mut() {
+                        q.retain(|r| {
+                            let same = P::coalesce_key(&r.body) == Some(key);
+                            if same {
+                                dropped.push((r.id, r.rev));
+                            }
+                            !same
+                        });
+                    }
+                    for (old, old_rev) in dropped {
+                        st.flags.remove(&old);
+                        let _ = tx.send(cancelled(old, old_rev));
+                    }
+                }
+                let cancel = Arc::new(AtomicBool::new(false));
+                st.flags.insert(id, cancel.clone());
+                st.lanes[lane_index(lane)].push_back(Queued { id, rev, body, cancel });
+                drop(st);
+                shared.wake.notify_one();
+            }
+            Frame::Cancel { id } => {
+                // Queued: dropped and answered `Cancelled` now. Running: the handler sees the
+                // flag. Unknown or finished: nothing to do.
+                let mut st = shared.lock();
+                let mut was_queued = None;
+                for q in st.lanes.iter_mut() {
+                    if let Some(i) = q.iter().position(|r| r.id == id) {
+                        was_queued = q.remove(i);
+                        break;
+                    }
+                }
+                match was_queued {
+                    Some(r) => {
+                        st.flags.remove(&id);
+                        drop(st);
+                        let _ = tx.send(cancelled(r.id, r.rev));
+                    }
+                    None => {
+                        if let Some(flag) = st.flags.get(&id) {
+                            flag.store(true, Ordering::Release);
+                        }
+                    }
+                }
+            }
+            Frame::Unknown { id } => {
+                let _ = tx.send(Frame::Reply { id, rev: None, result: Err(PortError::InvalidRequest("unknown frame".into())) });
+            }
+            Frame::Shutdown => {
+                shared.lock().shutdown = true;
+                shared.wake.notify_all();
+                // Keep reading: pings are still answered while the workers drain.
+            }
+            other => eprintln!("port-harness: adapter ignored an unexpected {} frame", frame_kind(&other)),
+        }
+    }
+}
+
+fn lose<P: PortDescriptor>(shared: &Shared<P>, why: String) {
+    let mut st = shared.lock();
+    for flag in st.flags.values() {
+        flag.store(true, Ordering::Release);
+    }
+    for q in st.lanes.iter_mut() {
+        q.clear();
+    }
+    if !st.shutdown {
+        st.lost = Some(why);
+    }
+    st.shutdown = true;
+    drop(st);
+    shared.wake.notify_all();
+}
+
+fn worker<P: PortDescriptor, H: Handler<P>>(handler: &H, pool: Option<&AdapterPool>, shared: &Shared<P>, tx: &UnboundedSender<Frame<P>>) {
+    loop {
+        let job = {
+            let mut st = shared.lock();
+            loop {
+                if let Some(job) = st.lanes.iter_mut().find_map(|q| q.pop_front()) {
+                    break job;
+                }
+                if st.shutdown {
+                    return;
+                }
+                st = shared.wake.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let Queued { id, rev, body, cancel } = job;
+        let result = if cancel.load(Ordering::Acquire) {
+            Err(PortError::Cancelled)
+        } else {
+            let ctx = RequestCtx { id, rev, pool, _inner: std::marker::PhantomData, cancel, tx: tx.clone() };
+            // A panic in engine glue is an engine error for this request, not a dead adapter.
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.handle(body, &ctx))) {
+                Ok(r) => r,
+                Err(p) => {
+                    let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned());
+                    Err(PortError::EngineError(format!("handler panicked: {}", msg.unwrap_or_default())))
+                }
+            }
+        };
+        shared.lock().flags.remove(&id);
+        let _ = tx.send(Frame::Reply { id, rev, result });
+    }
 }
 
 /// Command line every adapter binary accepts: `--socket NAME --parent PID`, then anything
@@ -71,9 +348,39 @@ pub struct AdapterArgs {
 }
 
 impl AdapterArgs {
+    /// Parses the arguments after the program name. `--socket` and `--parent` may appear
+    /// anywhere, as `--flag VALUE` or `--flag=VALUE`; everything else is kept in order in
+    /// `extra`. `--parent 0` turns the parent watch off (manual runs).
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<AdapterArgs, String> {
-        let _ = args.into_iter();
-        todo!("slice 1: adapter runtime")
+        let mut socket = None;
+        let mut parent = None;
+        let mut extra = Vec::new();
+        let mut it = args.into_iter();
+        while let Some(a) = it.next() {
+            let (flag, inline) = match a.split_once('=') {
+                Some((f, v)) if f == "--socket" || f == "--parent" => (f.to_string(), Some(v.to_string())),
+                _ => (a.clone(), None),
+            };
+            let slot = match flag.as_str() {
+                "--socket" => &mut socket,
+                "--parent" => &mut parent,
+                _ => {
+                    extra.push(a);
+                    continue;
+                }
+            };
+            let value = match inline {
+                Some(v) => v,
+                None => it.next().ok_or_else(|| format!("{flag} needs a value"))?,
+            };
+            if slot.replace(value).is_some() {
+                return Err(format!("{flag} given twice"));
+            }
+        }
+        let socket = socket.ok_or("missing --socket NAME")?;
+        let parent = parent.ok_or("missing --parent PID")?;
+        let parent = parent.parse::<u32>().map_err(|e| format!("--parent {parent:?}: {e}"))?;
+        Ok(AdapterArgs { socket, parent, extra })
     }
 
     pub fn to_args(&self) -> Vec<String> {
@@ -83,9 +390,93 @@ impl AdapterArgs {
     }
 }
 
+/// Exit code when the args are wrong.
+const EXIT_USAGE: u8 = 2;
+/// Exit code when the host process died.
+const EXIT_ORPHANED: i32 = 3;
+
 /// `main` for an adapter binary: parse args, build the handler from them, connect, serve.
 /// Returns the process exit code.
 pub fn adapter_main<P: PortDescriptor, H: Handler<P>>(make: impl FnOnce(&AdapterArgs) -> H) -> std::process::ExitCode {
-    let _ = make;
-    todo!("slice 1: adapter runtime")
+    use std::process::ExitCode;
+    let args = match AdapterArgs::parse(std::env::args().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{}: {e}\nusage: --socket NAME --parent PID [ARGS...]", P::NAME);
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    if args.parent != 0
+        && let Err(e) = watch_parent(args.parent)
+    {
+        eprintln!("{}: {e}", P::NAME);
+        std::process::exit(EXIT_ORPHANED);
+    }
+    let handler = make(&args);
+    let (link, writer) = match crate::link::connect_joinable::<P>(&args.socket) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{}: {e}", P::NAME);
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = serve(link, handler);
+    // Every `tx` clone is gone with `serve`; wait for the writer to put the last replies on
+    // the socket before the process exits.
+    let _ = writer.join();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}: {e}", P::NAME);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Exits the process when `parent` dies. Windows: waits on a process handle (no polling, no
+/// pid reuse race). Unix: polls `getppid` every 500 ms; reparenting means the parent died.
+fn watch_parent(parent: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        // SAFETY: plain Win32 calls; the handle is owned by the watch thread and closed there.
+        let h: HANDLE = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, parent) };
+        if h.is_null() {
+            return Err(format!("parent process {parent} is gone"));
+        }
+        let h = h as usize;
+        std::thread::Builder::new()
+            .name("port-adapter-parent".into())
+            .spawn(move || {
+                let h = h as HANDLE;
+                // SAFETY: `h` is a valid process handle opened above.
+                unsafe {
+                    WaitForSingleObject(h, INFINITE);
+                    CloseHandle(h);
+                }
+                std::process::exit(EXIT_ORPHANED);
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: getppid has no preconditions.
+        if unsafe { libc::getppid() } as u32 != parent {
+            return Err(format!("parent process {parent} is gone"));
+        }
+        std::thread::Builder::new()
+            .name("port-adapter-parent".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    // SAFETY: as above.
+                    if unsafe { libc::getppid() } as u32 != parent {
+                        std::process::exit(EXIT_ORPHANED);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }

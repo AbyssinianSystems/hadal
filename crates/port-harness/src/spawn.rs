@@ -1,0 +1,275 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Starting an adapter process under the 0.1 sandbox (design 3.2, 3.8).
+//!
+//! Enforced: scrubbed environment ([`KEPT_ENV`] plus the temp dir variables), working dir a
+//! fresh per-adapter temp dir, memory and process limits. Windows: a job object with
+//! kill-on-close, process memory and active process limits; the child starts suspended and is
+//! resumed only once it is in the job. Linux: `PR_SET_PDEATHSIG(SIGKILL)` and `RLIMIT_AS`.
+//! Other Unix: `RLIMIT_AS` only (macOS adapters watch the parent pid themselves).
+//! Declared only: network and folders, logged once at spawn.
+//!
+//! Slice 2. Private to the supervisor.
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[cfg(windows)]
+#[path = "spawn_windows.rs"]
+mod platform;
+
+#[cfg(unix)]
+#[path = "spawn_unix.rs"]
+mod platform;
+
+/// Environment variables passed through from the host, if set. Everything else is dropped.
+/// The temp dir variables (`TEMP`, `TMP` on Windows, `TMPDIR` on Unix) are set to the
+/// adapter's own temp dir.
+#[cfg(windows)]
+pub(crate) const KEPT_ENV: &[&str] = &[
+    // Needed by Windows itself: Winsock, crypto and many system DLLs fail without them.
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    // Debugging aids for Rust adapters, no secrets.
+    "RUST_BACKTRACE",
+    "RUST_LOG",
+];
+#[cfg(unix)]
+pub(crate) const KEPT_ENV: &[&str] = &["RUST_BACKTRACE", "RUST_LOG"];
+
+/// Everything needed to start one adapter process.
+#[derive(Clone, Debug)]
+pub(crate) struct SpawnSpec {
+    /// For log lines and the temp dir name, e.g. the manifest id.
+    pub label: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// 0: no limit.
+    pub memory_mb: u64,
+    /// 0: no limit. Windows only; Unix has no per-process-tree rlimit (`RLIMIT_NPROC` counts
+    /// the whole user), so there it is logged, not enforced.
+    pub processes: u32,
+    pub declared_network: bool,
+    pub declared_folders: Vec<String>,
+}
+
+/// A running adapter process. Dropping it kills the process (job close on Windows,
+/// `kill_on_drop` elsewhere) and removes its temp dir.
+pub(crate) struct Spawned {
+    pub child: tokio::process::Child,
+    pid: u32,
+    // Fields drop in order: `guard` (closing the job) before `temp_dir` is removed.
+    guard: platform::Guard,
+    temp_dir: TempDir,
+}
+
+impl Spawned {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    #[allow(dead_code)]
+    pub fn temp_dir(&self) -> &Path {
+        &self.temp_dir.0
+    }
+
+    /// Kills the process (and on Windows everything in its job), then reaps it.
+    pub async fn kill(&mut self) {
+        self.guard.kill();
+        let _ = self.child.start_kill();
+        let _ = self.child.wait().await;
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn make_temp_dir(label: &str) -> io::Result<TempDir> {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let safe: String = label.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    let dir = std::env::temp_dir().join(format!("hadal-{}-{safe}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&dir)?;
+    Ok(TempDir(dir))
+}
+
+/// The scrubbed environment for a child whose temp dir is `temp`.
+pub(crate) fn scrubbed_env(temp: &Path) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = KEPT_ENV.iter().filter_map(|k| std::env::var_os(k).map(|v| (OsString::from(k), v))).collect();
+    #[cfg(windows)]
+    for k in ["TEMP", "TMP"] {
+        env.push((k.into(), temp.as_os_str().to_owned()));
+    }
+    #[cfg(unix)]
+    env.push(("TMPDIR".into(), temp.as_os_str().to_owned()));
+    env
+}
+
+/// The command with environment, working dir, stdio and the pre-spawn parts of the sandbox
+/// (rlimits and parent-death signal on Unix). The job object is applied in [`spawn`].
+pub(crate) fn build_command(spec: &SpawnSpec, temp: &Path) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(&spec.program);
+    cmd.args(&spec.args)
+        .env_clear()
+        .envs(scrubbed_env(temp))
+        .current_dir(temp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true);
+    platform::configure(&mut cmd, spec);
+    cmd
+}
+
+/// Starts the adapter inside its sandbox. Logs the declared (not enforced) access once.
+pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
+    let temp_dir = make_temp_dir(&spec.label)?;
+    let mut cmd = build_command(spec, &temp_dir.0);
+    let (child, guard) = platform::spawn(&mut cmd, spec)?;
+    let pid = child.id().unwrap_or(0);
+    eprintln!(
+        "port-harness: started adapter {} pid {pid}: memory {} MB, processes {}; declared (not enforced in 0.1): network {}, folders [{}]",
+        spec.label,
+        spec.memory_mb,
+        spec.processes,
+        spec.declared_network,
+        spec.declared_folders.join(", ")
+    );
+    #[cfg(unix)]
+    if spec.processes > 0 {
+        eprintln!("port-harness: adapter {}: process limit {} is declared only on Unix", spec.label, spec.processes);
+    }
+    Ok(Spawned { child, pid, temp_dir, guard })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Sleeps about 30 s through a second process. Full path: the scrubbed env has no PATH.
+    #[cfg(windows)]
+    const PING: &str = r"%SystemRoot%\System32\PING.EXE -n 30 127.0.0.1 >nul";
+
+    #[cfg(windows)]
+    fn spec(program: &str, args: &[&str], processes: u32) -> SpawnSpec {
+        SpawnSpec {
+            label: "test".into(),
+            program: program.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            memory_mb: 256,
+            processes,
+            declared_network: false,
+            declared_folders: vec![],
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn env_is_scrubbed_and_cwd_is_temp_dir() {
+        let s = spec("cmd.exe", &["/d", "/c", "set & cd"], 0);
+        let temp = make_temp_dir("envtest").unwrap();
+        let out = build_command(&s, &temp.0).stdout(Stdio::piped()).output().await.unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let names: Vec<String> =
+            text.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k.to_ascii_uppercase())).filter(|k| !k.is_empty()).collect();
+        // cmd adds a few of its own (PROMPT, PATHEXT, COMSPEC); nothing from the host leaks.
+        let allowed = ["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "RUST_BACKTRACE", "RUST_LOG", "TEMP", "TMP", "PROMPT", "PATHEXT", "COMSPEC"];
+        for n in &names {
+            assert!(allowed.contains(&n.as_str()), "unexpected variable {n} in child env:\n{text}");
+        }
+        assert!(names.contains(&"SYSTEMROOT".to_string()));
+        assert!(!names.contains(&"PATH".to_string()));
+        assert!(!names.contains(&"USERPROFILE".to_string()));
+        assert!(text.contains(&format!("TEMP={}", temp.0.display())), "{text}");
+        assert!(text.trim_end().ends_with(&temp.0.display().to_string()), "cwd not the temp dir:\n{text}");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn child_dies_when_job_handle_closes() {
+        // Two processes: cmd and ping. The child sleeps about 30 s unless the job kills it.
+        let s = spec("cmd.exe", &["/d", "/c", PING], 4);
+        let mut sp = spawn(&s).unwrap();
+        let temp = sp.temp_dir().to_path_buf();
+        assert!(temp.is_dir());
+        assert!(platform::in_job(&sp.guard, &sp.child));
+        let limits = platform::limits(&sp.guard);
+        assert_eq!(limits, (256 * 1024 * 1024, 4, true));
+        // Still running after a moment: it was resumed, not left suspended or killed.
+        assert!(tokio::time::timeout(Duration::from_millis(300), sp.child.wait()).await.is_err());
+        let Spawned { mut child, guard, temp_dir, .. } = sp;
+        drop(guard); // closes the job handle: kill-on-close
+        // Kill-on-close ends the process (exit code 0), well before ping's 29 s.
+        let t = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(3), child.wait()).await.expect("child outlived its job").unwrap();
+        assert!(t.elapsed() < Duration::from_secs(3));
+        drop(temp_dir);
+        assert!(!temp.exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn process_limit_is_enforced() {
+        // With a limit of 1, cmd cannot start ping, so it fails at once instead of sleeping.
+        let s = spec("cmd.exe", &["/d", "/c", PING], 1);
+        let mut sp = spawn(&s).unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(5), sp.child.wait()).await.expect("ping ran despite the limit").unwrap();
+        assert!(!status.success());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn env_rlimit_and_cwd_on_unix() {
+        let s = SpawnSpec {
+            label: "test".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "ulimit -v; env; pwd".into()],
+            memory_mb: 256,
+            processes: 1,
+            declared_network: true,
+            declared_folders: vec!["/tmp".into()],
+        };
+        let temp = make_temp_dir("envtest").unwrap();
+        let out = build_command(&s, &temp.0).stdout(Stdio::piped()).output().await.unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let mut lines = text.lines();
+        assert_eq!(lines.next().unwrap().trim(), (256 * 1024).to_string(), "{text}");
+        assert!(text.contains(&format!("TMPDIR={}", temp.0.display())), "{text}");
+        for l in text.lines().filter(|l| l.contains('=')) {
+            let k = l.split_once('=').unwrap().0;
+            assert!(["TMPDIR", "RUST_BACKTRACE", "RUST_LOG", "PWD", "SHLVL", "_", "OLDPWD"].contains(&k), "unexpected {k}:\n{text}");
+        }
+        assert_eq!(text.lines().last().unwrap(), temp.0.display().to_string());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_and_kill_on_unix() {
+        let s = SpawnSpec {
+            label: "test".into(),
+            program: "/bin/sleep".into(),
+            args: vec!["30".into()],
+            memory_mb: 64,
+            processes: 1,
+            declared_network: false,
+            declared_folders: vec![],
+        };
+        let mut sp = spawn(&s).unwrap();
+        assert!(sp.pid() > 0);
+        let temp = sp.temp_dir().to_path_buf();
+        assert!(tokio::time::timeout(Duration::from_millis(200), sp.child.wait()).await.is_err());
+        tokio::time::timeout(Duration::from_secs(3), sp.kill()).await.unwrap();
+        drop(sp);
+        assert!(!temp.exists());
+    }
+}

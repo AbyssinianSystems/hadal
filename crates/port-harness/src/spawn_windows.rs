@@ -1,0 +1,160 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Windows sandbox: a job object per adapter with kill-on-close, a per-process memory limit and
+//! an active process limit. The child is created suspended, put in the job, then resumed, so
+//! it cannot start anything outside the job first. The job handle is not inheritable and lives
+//! only in the host: when the host exits or crashes, the OS closes it and kills the adapter.
+//!
+//! Slice 2.
+
+use super::SpawnSpec;
+use std::io;
+use std::ptr;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject,
+};
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+/// Owns the job handle. Dropping it closes the handle, which kills every process in the job.
+pub(crate) struct Guard {
+    job: HANDLE,
+}
+
+// SAFETY: a job handle is a kernel handle value; it may be used and closed from any thread.
+unsafe impl Send for Guard {}
+unsafe impl Sync for Guard {}
+
+impl Guard {
+    pub fn kill(&self) {
+        // SAFETY: `job` is a valid job handle owned by this guard until drop.
+        unsafe { TerminateJobObject(self.job, 1) };
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        // SAFETY: closed exactly once; kill-on-close terminates the job's processes.
+        unsafe { CloseHandle(self.job) };
+    }
+}
+
+/// No console window for console adapters started from a GUI host.
+pub(crate) fn configure(cmd: &mut tokio::process::Command, _spec: &SpawnSpec) {
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+fn job_for(spec: &SpawnSpec) -> io::Result<Guard> {
+    // SAFETY: null attributes (handle not inheritable) and no name.
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let guard = Guard { job };
+    // SAFETY: plain-old-data struct; all-zero is a valid "no limits" value.
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if spec.memory_mb > 0 {
+        info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        info.ProcessMemoryLimit = usize::try_from(spec.memory_mb.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
+    }
+    if spec.processes > 0 {
+        info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        info.BasicLimitInformation.ActiveProcessLimit = spec.processes;
+    }
+    // SAFETY: `info` is the struct this information class expects, with its exact size.
+    let ok = unsafe {
+        SetInformationJobObject(
+            guard.job,
+            JobObjectExtendedLimitInformation,
+            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(guard)
+}
+
+/// Resumes every thread of `pid` (a process created suspended has just its main thread).
+fn resume_process(pid: u32) -> io::Result<()> {
+    // SAFETY: snapshot of all threads; closed below.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let mut resumed = 0;
+    let mut entry = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..unsafe { std::mem::zeroed() } };
+    // SAFETY: `entry.dwSize` is set as the API requires; `snap` is valid.
+    let mut more = unsafe { Thread32First(snap, &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: thread id from the snapshot; handle closed right after use.
+            let t = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if !t.is_null() {
+                unsafe {
+                    if ResumeThread(t) != u32::MAX {
+                        resumed += 1;
+                    }
+                    CloseHandle(t);
+                }
+            }
+        }
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(snap, &mut entry) } != 0;
+    }
+    // SAFETY: closed once.
+    unsafe { CloseHandle(snap) };
+    if resumed == 0 { Err(io::Error::other(format!("no thread of process {pid} could be resumed"))) } else { Ok(()) }
+}
+
+pub(crate) fn spawn(cmd: &mut tokio::process::Command, spec: &SpawnSpec) -> io::Result<(tokio::process::Child, Guard)> {
+    let guard = job_for(spec)?;
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    // On any error below, dropping `child` (kill_on_drop) and `guard` (kill-on-close) kills it.
+    let child = cmd.spawn()?;
+    let handle = child.raw_handle().ok_or_else(|| io::Error::other("child has no process handle"))?;
+    let pid = child.id().ok_or_else(|| io::Error::other("child has no pid"))?;
+    // SAFETY: both handles are valid; the process is suspended and not yet in any job of ours.
+    if unsafe { AssignProcessToJobObject(guard.job, handle as HANDLE) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    resume_process(pid)?;
+    Ok((child, guard))
+}
+
+#[cfg(test)]
+pub(crate) fn in_job(guard: &Guard, child: &tokio::process::Child) -> bool {
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    let mut r = 0;
+    // SAFETY: valid handles; `r` is a BOOL out parameter.
+    unsafe { IsProcessInJob(child.raw_handle().unwrap() as HANDLE, guard.job, &mut r) };
+    r != 0
+}
+
+/// `(process memory limit in bytes, active process limit, kill on close)`.
+#[cfg(test)]
+pub(crate) fn limits(guard: &Guard) -> (usize, u32, bool) {
+    use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: buffer of the exact size for this information class.
+    let ok = unsafe {
+        QueryInformationJobObject(
+            guard.job,
+            JobObjectExtendedLimitInformation,
+            (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ptr::null_mut(),
+        )
+    };
+    assert_ne!(ok, 0);
+    let b = info.BasicLimitInformation;
+    (info.ProcessMemoryLimit, b.ActiveProcessLimit, b.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0)
+}

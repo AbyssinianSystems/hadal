@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Unix sandbox, applied between fork and exec: `RLIMIT_AS` from the manifest's memory limit,
+//! and on Linux `PR_SET_PDEATHSIG(SIGKILL)` so the adapter dies with the host. The process
+//! limit is declared only: `RLIMIT_NPROC` counts every process of the user, not this tree.
+//!
+//! Caveat: Linux sends the parent-death signal when the *thread* that forked exits. The
+//! supervisor spawns from tokio worker threads, which live as long as the runtime; do not
+//! spawn adapters from `spawn_blocking` threads, which are reaped when idle.
+//!
+//! Slice 2.
+
+use super::SpawnSpec;
+use std::io;
+
+/// Nothing to clean up beyond the child itself (`kill_on_drop`).
+pub(crate) struct Guard;
+
+impl Guard {
+    pub fn kill(&self) {}
+}
+
+pub(crate) fn configure(cmd: &mut tokio::process::Command, spec: &SpawnSpec) {
+    let memory = spec.memory_mb.saturating_mul(1024 * 1024);
+    #[cfg(target_os = "linux")]
+    // SAFETY: getpid is async-signal-safe and called before fork.
+    let host = unsafe { libc::getpid() };
+    let hook = move || -> io::Result<()> {
+        // Runs in the forked child before exec: only async-signal-safe calls.
+        #[cfg(target_os = "linux")]
+        // SAFETY: prctl, getppid and setrlimit are async-signal-safe.
+        unsafe {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // The host may have died between fork and prctl.
+            if libc::getppid() != host {
+                libc::_exit(1);
+            }
+        }
+        if memory > 0 {
+            let lim = libc::rlimit { rlim_cur: memory as libc::rlim_t, rlim_max: memory as libc::rlim_t };
+            // SAFETY: valid pointer to a local struct.
+            if unsafe { libc::setrlimit(libc::RLIMIT_AS, &lim) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    };
+    // SAFETY: the hook only makes async-signal-safe calls and allocates nothing.
+    unsafe { cmd.pre_exec(hook) };
+}
+
+pub(crate) fn spawn(cmd: &mut tokio::process::Command, _spec: &SpawnSpec) -> io::Result<(tokio::process::Child, Guard)> {
+    Ok((cmd.spawn()?, Guard))
+}

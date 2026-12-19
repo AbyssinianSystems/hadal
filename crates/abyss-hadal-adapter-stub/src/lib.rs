@@ -5,39 +5,323 @@
 //! (`Launch::InProcess`, conformance baseline). Slice 4.
 //!
 //! - Pixels: stub files (`HSTB` header); a malformed file is `EngineError`.
-//! - Render: invert, then multiply by the tint, per tile into the write lease.
+//! - Render: invert, then multiply by the tint in linear light, per tile into the write lease.
 //! - Debug ops only with `--debug-ops`; `--fake-major N` reports port major N (rejection test).
+//! - The decoded pixels and state per document are a rebuildable cache (design 2.1): after a
+//!   restart the host's `SetState` re-reads the source.
+//!
+//! Do not enable debug ops in process: `CrashNow` and `HangProcess` act on the whole process,
+//! which in process is the host.
 
-use abyss_hadal_port_stub::{Reply, Request, Stub};
-use port_harness::PortError;
+mod file;
+mod hang;
+mod render;
+#[cfg(test)]
+mod tests;
+
+use abyss_hadal_port_stub::{DebugOp, Reply, Request, Stub, StubState, TILE_BYTES, apply_delta, tile_grid};
 use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
+use port_harness::fnv1a64;
+use port_harness::pool::{Access, Lease};
 use port_harness::wire::Hello;
+use port_harness::{PortDescriptor, PortError, Version};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// The manifests shipped with the adapter and the `args` each one passes. The adapter reports
+/// the hash of the one whose `args` match its own extra arguments (the harness passes no
+/// manifest path), so the supervisor's comparison with the file it read holds byte for byte.
+const MANIFESTS: &[(&[&str], &[u8])] = &[
+    (&[], include_bytes!("../stub.toml")),
+    (&["--debug-ops"], include_bytes!("../stub-debug.toml")),
+    (&["--fake-major", "2"], include_bytes!("../stub-fake-major.toml")),
+];
+
+pub const MANIFEST_ID: &str = "hadal.adapter.stub";
+
+/// Granularity of the cancellable sleeps (export, `DebugOp::Sleep`).
+const CHUNK_MS: u32 = 50;
+
+/// The `fnv1a64` of the bundled manifest whose `args` equal `extra`; the plain `stub.toml`
+/// when none matches.
+pub fn manifest_hash_for(extra: &[String]) -> u64 {
+    let bytes = MANIFESTS
+        .iter()
+        .find(|(args, _)| args.len() == extra.len() && args.iter().zip(extra).all(|(a, b)| a == b))
+        .map_or(MANIFESTS[0].1, |(_, bytes)| bytes);
+    fnv1a64(bytes)
+}
+
+#[derive(Clone)]
+struct Doc {
+    source: String,
+    width: u32,
+    height: u32,
+    rgba: Arc<Vec<u8>>,
+    state: StubState,
+}
 
 pub struct StubEngine {
     pub debug_ops: bool,
     pub fake_major: Option<u32>,
+    manifest_hash: u64,
+    docs: Mutex<HashMap<u64, Doc>>,
+    next_doc: AtomicU64,
 }
 
 impl StubEngine {
+    /// For in-process use and tests. `manifest_hash` is the plain `stub.toml`'s.
+    pub fn new(debug_ops: bool, fake_major: Option<u32>) -> StubEngine {
+        StubEngine { debug_ops, fake_major, manifest_hash: manifest_hash_for(&[]), docs: Mutex::default(), next_doc: AtomicU64::new(1) }
+    }
+
+    /// Reads `--debug-ops` and `--fake-major N` from the manifest's extra arguments. Unknown
+    /// arguments are reported on stderr and ignored.
     pub fn from_args(args: &AdapterArgs) -> StubEngine {
-        let _ = args;
-        todo!("slice 4: stub adapter")
+        let mut debug_ops = false;
+        let mut fake_major = None;
+        let mut it = args.extra.iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--debug-ops" => debug_ops = true,
+                "--fake-major" => match it.next().map(|n| n.parse::<u32>()) {
+                    Some(Ok(n)) => fake_major = Some(n),
+                    _ => eprintln!("hadal-adapter-stub: --fake-major needs a number; ignored"),
+                },
+                other => eprintln!("hadal-adapter-stub: unknown argument {other:?}; ignored"),
+            }
+        }
+        StubEngine { manifest_hash: manifest_hash_for(&args.extra), ..StubEngine::new(debug_ops, fake_major) }
+    }
+
+    fn docs(&self) -> MutexGuard<'_, HashMap<u64, Doc>> {
+        // A panic in another worker cannot leave a half-written entry (inserts are whole), so a
+        // poisoned lock is still usable.
+        self.docs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn load(path: &str) -> Result<file::Image, PortError> {
+        let bytes = std::fs::read(path).map_err(|e| PortError::EngineError(format!("cannot read {path}: {e}")))?;
+        file::parse(&bytes).map_err(|e| match e {
+            file::ParseError::Malformed(m) => PortError::EngineError(format!("{path}: {m}")),
+            file::ParseError::TooLarge(m) => PortError::ResourceLimit(format!("{path}: {m}")),
+        })
+    }
+
+    fn insert(&self, doc: u64, source: String, image: file::Image, state: StubState) {
+        let file::Image { width, height, rgba } = image;
+        self.docs().insert(doc, Doc { source, width, height, rgba: Arc::new(rgba), state });
+        // Doc ids restored after a restart must not be handed out again by `Open`.
+        self.next_doc.fetch_max(doc + 1, Ordering::Relaxed);
+    }
+
+    /// `doc`, cloned out (pixels are shared) so rendering runs without the lock.
+    fn snapshot(&self, doc: u64) -> Result<Doc, PortError> {
+        self.docs().get(&doc).cloned().ok_or_else(|| unknown_doc(doc))
+    }
+
+    /// The request logic, against [`Ctx`] so tests can drive it without the harness runtime.
+    fn run(&self, req: Request, ctx: &dyn Ctx) -> Result<Reply, PortError> {
+        match req {
+            Request::Open { path } => {
+                let image = Self::load(&path)?;
+                let (width, height) = (image.width, image.height);
+                let doc = self.next_doc.fetch_add(1, Ordering::Relaxed);
+                self.insert(doc, path, image, StubState::default());
+                Ok(Reply::Opened { doc, width, height })
+            }
+            Request::SetState { doc, source, state } => {
+                {
+                    let mut docs = self.docs();
+                    if let Some(d) = docs.get_mut(&doc).filter(|d| d.source == source) {
+                        d.state = state;
+                        return Ok(Reply::Done);
+                    }
+                }
+                // Unknown doc (adapter restarted) or a different source: rebuild the cache.
+                let image = Self::load(&source)?;
+                self.insert(doc, source, image, state);
+                Ok(Reply::Done)
+            }
+            Request::ApplyDelta { doc, delta } => {
+                let mut docs = self.docs();
+                let d = docs.get_mut(&doc).ok_or_else(|| unknown_doc(doc))?;
+                apply_delta(&mut d.state, &delta);
+                Ok(Reply::Done)
+            }
+            Request::RenderTile { doc, tx, ty, out } => {
+                if out.access != Access::Write {
+                    return Err(PortError::InvalidRequest(format!("render target {out:?} is not a write lease")));
+                }
+                let Doc { width, height, rgba, state, .. } = self.snapshot(doc)?;
+                let (cols, rows) = tile_grid(width, height);
+                if tx >= cols || ty >= rows {
+                    return Err(PortError::InvalidRequest(format!("tile ({tx}, {ty}) outside the {cols}x{rows} grid of doc {doc}")));
+                }
+                let luts = render::Luts::new(&state);
+                ctx.with_write(out, &mut |buf| {
+                    if (buf.len() as u64) < TILE_BYTES {
+                        return Err(PortError::InvalidRequest(format!("lease {out:?} is {} bytes, a tile needs {TILE_BYTES}", buf.len())));
+                    }
+                    render::render_tile(&rgba, width, height, &luts, tx, ty, buf);
+                    Ok(())
+                })?;
+                Ok(Reply::Rendered { out })
+            }
+            Request::Export { doc, path, sleep_ms } => {
+                let Doc { width, height, rgba, state, .. } = self.snapshot(doc)?;
+                let pixels = render::render_image(&rgba, &render::Luts::new(&state));
+                let bytes = file::encode(width, height, &pixels);
+                sleep_in_chunks(ctx, sleep_ms)?;
+                if ctx.cancelled() {
+                    return Err(PortError::Cancelled);
+                }
+                write_atomically(std::path::Path::new(&path), &bytes)
+                    .map_err(|e| PortError::EngineError(format!("cannot write {path}: {e}")))?;
+                if sleep_ms > 0 {
+                    ctx.progress(sleep_ms as u64, sleep_ms as u64);
+                }
+                Ok(Reply::Exported { bytes: bytes.len() as u64 })
+            }
+            Request::Close { doc } => {
+                self.docs().remove(&doc);
+                Ok(Reply::Done)
+            }
+            Request::Debug(op) => {
+                if !self.debug_ops {
+                    return Err(PortError::Unsupported("debug ops (start the adapter with --debug-ops)".into()));
+                }
+                match op {
+                    DebugOp::CrashNow => std::process::abort(),
+                    DebugOp::HangWorker { ms } => {
+                        std::thread::sleep(Duration::from_millis(ms as u64));
+                        Ok(Reply::Done)
+                    }
+                    DebugOp::HangProcess => hang::suspend_process(),
+                    DebugOp::WriteToReadLease { lease } => {
+                        ctx.write_through_read_lease(lease)?;
+                        Err(PortError::EngineError("write through a read lease did not fault".into()))
+                    }
+                    DebugOp::Sleep { ms } => {
+                        sleep_in_chunks(ctx, ms)?;
+                        Ok(Reply::Done)
+                    }
+                }
+            }
+        }
     }
 }
 
 impl Handler<Stub> for StubEngine {
     fn hello(&self) -> Hello {
-        todo!("slice 4: stub adapter")
+        let version = env!("CARGO_PKG_VERSION").to_string();
+        let mut capabilities = vec!["stub.render".to_string(), "stub.export".to_string()];
+        if self.debug_ops {
+            capabilities.push("debug.ops".into());
+        }
+        let port_version = match self.fake_major {
+            Some(major) => Version { major, ..Stub::VERSION },
+            None => Stub::VERSION,
+        };
+        Hello {
+            // Filled in by the runtime.
+            wire_version: 0,
+            port: Stub::NAME.into(),
+            port_version,
+            adapter: "hadal-adapter-stub".into(),
+            adapter_version: version.clone(),
+            engine: "stub".into(),
+            engine_version: version,
+            engine_licence: "GPL-3.0-or-later".into(),
+            capabilities,
+            max_concurrency: 2,
+            manifest_id: MANIFEST_ID.into(),
+            manifest_hash: self.manifest_hash,
+            // Filled in by the runtime.
+            pid: 0,
+        }
     }
 
     fn handle(&self, req: Request, ctx: &RequestCtx<'_, Stub>) -> Result<Reply, PortError> {
-        let _ = (req, ctx);
-        todo!("slice 4: stub adapter")
+        self.run(req, ctx)
     }
 }
 
-/// Writes a stub file (for fixtures and tests).
+/// What the request logic needs from the runtime. Implemented by the harness's `RequestCtx`
+/// and by a fake in the tests.
+trait Ctx {
+    fn cancelled(&self) -> bool;
+    fn progress(&self, done: u64, total: u64);
+    /// Runs `f` on the writable bytes of a write lease.
+    fn with_write(&self, lease: Lease, f: &mut dyn FnMut(&mut [u8]) -> Result<(), PortError>) -> Result<(), PortError>;
+    fn write_through_read_lease(&self, lease: Lease) -> Result<(), PortError>;
+}
+
+impl Ctx for RequestCtx<'_, Stub> {
+    fn cancelled(&self) -> bool {
+        RequestCtx::cancelled(self)
+    }
+
+    fn progress(&self, done: u64, total: u64) {
+        RequestCtx::progress(self, done, total)
+    }
+
+    fn with_write(&self, lease: Lease, f: &mut dyn FnMut(&mut [u8]) -> Result<(), PortError>) -> Result<(), PortError> {
+        f(self.pool.ok_or_else(no_pool)?.write(lease)?)
+    }
+
+    fn write_through_read_lease(&self, lease: Lease) -> Result<(), PortError> {
+        self.pool.ok_or_else(no_pool)?.debug_write_through_read_lease(lease);
+        Ok(())
+    }
+}
+
+fn no_pool() -> PortError {
+    PortError::InvalidRequest("no shared pool: the host sent none in Accept".into())
+}
+
+fn unknown_doc(doc: u64) -> PortError {
+    PortError::InvalidRequest(format!("unknown doc {doc} (not opened, closed, or not restored after a restart)"))
+}
+
+/// Sleeps `ms` in [`CHUNK_MS`] steps, reporting progress in milliseconds and stopping with
+/// `Cancelled` as soon as the host cancels.
+fn sleep_in_chunks(ctx: &dyn Ctx, ms: u32) -> Result<(), PortError> {
+    let mut done = 0;
+    while done < ms {
+        if ctx.cancelled() {
+            return Err(PortError::Cancelled);
+        }
+        let step = CHUNK_MS.min(ms - done);
+        std::thread::sleep(Duration::from_millis(step as u64));
+        done += step;
+        ctx.progress(done as u64, ms as u64);
+    }
+    Ok(())
+}
+
+/// Writes next to `path`, then renames over it, so a crash or cancel never leaves half a file.
+fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".partial");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Writes a stub file (for fixtures and tests). `InvalidInput` if `rgba` is not
+/// `width*height*4` bytes.
 pub fn write_stub_file(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
-    let _ = (path, width, height, rgba);
-    todo!("slice 4: stub adapter")
+    let want = file::pixel_bytes(width, height);
+    if rgba.len() as u128 != want {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} pixel bytes for a {width}x{height} stub file (needs {want})", rgba.len()),
+        ));
+    }
+    std::fs::write(path, file::encode(width, height, rgba))
 }

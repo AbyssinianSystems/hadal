@@ -124,14 +124,27 @@ pub fn check_preamble<P: PortDescriptor>(got: &[u8; PREAMBLE_LEN]) -> Result<(),
     Ok(())
 }
 
+/// Largest frame body accepted from a socket. Pixels go through the pool, so control frames stay
+/// small; this only stops a corrupt length prefix from allocating gigabytes.
+pub const MAX_FRAME: usize = 16 * 1024 * 1024;
+
 /// One frame to bytes: u32 LE length, then postcard. Slice 1.
 pub fn encode<P: PortDescriptor>(frame: &Frame<P>) -> Result<Vec<u8>, String> {
-    let _ = frame;
-    todo!("slice 1: transport")
+    let mut out = postcard::to_extend(frame, vec![0u8; 4]).map_err(|e| e.to_string())?;
+    let n = out.len() - 4;
+    if n > MAX_FRAME {
+        return Err(format!("frame of {n} bytes exceeds the {MAX_FRAME} byte limit"));
+    }
+    out[..4].copy_from_slice(&(n as u32).to_le_bytes());
+    Ok(out)
 }
 
-/// The postcard body of one frame (length prefix already stripped). Slice 1.
+/// The postcard body of one frame (length prefix already stripped). Trailing bytes are an
+/// error: a body must hold exactly one frame. Slice 1.
 pub fn decode<P: PortDescriptor>(body: &[u8]) -> Result<Frame<P>, String> {
-    let _ = body;
-    todo!("slice 1: transport")
+    let (frame, rest) = postcard::take_from_bytes(body).map_err(|e| e.to_string())?;
+    if !rest.is_empty() {
+        return Err(format!("{} trailing bytes after frame", rest.len()));
+    }
+    Ok(frame)
 }

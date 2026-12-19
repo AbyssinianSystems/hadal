@@ -23,6 +23,7 @@ name = "abyss-hadal-adapter-stub"
 version = "0.1.0"
 dependencies = [
  "abyss-hadal-port-stub",
+ "libc",
  "port-harness",
 ]
 
@@ -56,6 +57,7 @@ dependencies = [
  "abyss-hadal-port-stub",
  "port-harness",
  "tokio",
+ "toml",
 ]
 
 [[package]]

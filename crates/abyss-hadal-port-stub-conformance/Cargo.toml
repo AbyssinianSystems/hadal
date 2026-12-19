@@ -13,3 +13,4 @@ port-harness.workspace = true
 abyss-hadal-port-stub.workspace = true
 abyss-hadal-adapter-stub = { path = "../abyss-hadal-adapter-stub" }
 tokio.workspace = true
+toml.workspace = true

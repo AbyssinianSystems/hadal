@@ -37,7 +37,7 @@ Standalone crates import no suite code, and none depends on iced.
 | History as code: undo and redo through commands; export a session as a recipe | Built. History keeps one stack per document, and recipes are HCL. `recipe.apply` reloads a recipe, and a test shows export then reload gives the same state. |
 | Headless mode: same binary, commands from a file or local IPC | File: built. Local IPC: not started; it comes with the port harness. |
 | Workflow orchestrator v0 | Not started |
-| Engine port harness, stub adapter, conformance runner | In progress. Owner decisions 1 to 4 taken (`decisions.md`). A compiling skeleton fixes the contracts (`crates/port-harness`, `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance`); five parallel sessions fill it in (see below). |
+| Engine port harness, stub adapter, conformance runner | Built (2026-12-18). Conformance passes end to end on both transports, Windows and WSL2 Linux: 32 cases pass, 2 process-only cases skip in process, 2 measured. Not yet wired into the shell; macOS not run. See "Port harness" below. |
 | GPU viewport: 100 MP at 60 fps, plus the linear-light colour pipeline | Built. 100 MP pan and zoom holds vsync at the median and p99 on this machine, with occasional long stalls of unknown cause (numbers below). The colour gate (filtering and blending) passes on a non-sRGB and an sRGB target, on an RTX 5060 Ti and on llvmpipe (WSL2). Pan, wheel zoom and the view menu are commands (`view.pan`, `view.zoom_at`, `view.set`, zoom in and out, fit, actual size). Owner hands-on check pending. |
 | CI on three OSes | Not started. The repo has no remote yet. |
 
@@ -90,19 +90,45 @@ Not verified by the agent (owner hands-on):
 
 WSL2 (Ubuntu, Rust 1.100.1): `cargo test --workspace` passes (25 tests), and `hadal run examples/stub/edit.hcl` completes with `DISPLAY` and `WAYLAND_DISPLAY` unset, so headless mode needs no window system. No macOS run, no bare-metal Linux run, no GUI run on Linux.
 
-## Port harness slices (2026-12-18)
+## Port harness (2026-12-18)
 
-Skeleton first: every public type and signature exists and compiles; bodies are `todo!("slice N")`. Each slice owns its files and runs in its own worktree:
+Built as a skeleton (commit `455add4`) plus five parallel slices, merged and integrated here.
 
-| Slice | Owns |
+| Slice | Files |
 | --- | --- |
-| 1 Transport and adapter runtime | `port-harness/src/{wire.rs (encode, decode), link.rs (socket parts), adapter.rs}` |
-| 2 Supervisor (tokio) | `port-harness/src/{supervisor.rs, manifest.rs}` |
-| 3 Data plane | `port-harness/src/pool.rs` (plus private platform modules) |
-| 4 Stub port and adapter | `abyss-hadal-port-stub/src/client.rs`, `abyss-hadal-adapter-stub/` |
-| 5 Conformance | `port-harness/src/conformance.rs`, `abyss-hadal-port-stub-conformance/` |
+| 1 Transport and adapter runtime | `port-harness/src/{wire,link,adapter}.rs` |
+| 2 Supervisor (tokio) | `port-harness/src/{supervisor,manifest,spawn,spawn_windows,spawn_unix}.rs` |
+| 3 Data plane | `port-harness/src/{pool,pool_windows,pool_unix}.rs` |
+| 4 Stub port and adapter | `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub` |
+| 5 Conformance | `port-harness/src/conformance*.rs`, `abyss-hadal-port-stub-conformance` |
 
-After the slices: merge, run the conformance suite end to end on both transports, then wire the shell's stub documents through the adapter.
+Run the end-to-end suite: `cargo test -p abyss-hadal-port-stub-conformance --test conformance -- --ignored --nocapture` (it builds the adapter binary; set `HADAL_ADAPTER_STUB_BIN` to skip that).
+
+Numbers (debug build, conformance perf case, 1,000 small round trips):
+
+| | p50 | p99 |
+| --- | --- | --- |
+| Windows, out of process | 91 µs | 169 µs |
+| Windows, in process | 48 µs | 130 µs |
+| WSL2, out of process | 168 µs | 349 µs |
+| WSL2, in process | 132 µs | 303 µs |
+
+Release-build socket pings from slice 1: Windows p50 38.6 µs, p99 160.7 µs (spike 2 measured p99 22.8 µs on a quiet machine; these ran while other builds were compiling).
+
+Fixed at integration:
+- Slices 4 and 5 disagreed on test manifests: the adapter reports the hash of its bundled manifest, conformance re-serialised its own. Conformance now copies `stub-debug.toml` and `stub-fake-major.toml` byte for byte. Manifests name the program without an extension; `LoadedManifest::program_path` adds `.exe` on Windows.
+- Adapter shutdown waited out the host's whole grace period (2 s) on both transports: the detached reader thread kept a sender, so the outgoing channel never closed. The reader's sender is now dropped when `serve` returns. Shutdown is about 1 ms; the suite went from 75 s to 9 s.
+- A stub file whose header claims more pixels than it holds is `EngineError` (malformed), not `ResourceLimit`.
+- `StubClient::attach` added for clients started elsewhere (conformance).
+
+Known limits:
+- Pool on macOS uses `shm_open` names, which leak until reboot if the host crashes; untested. Windows uses named sections freed with their last handle; Linux uses an anonymous memfd opened through `/proc/<pid>/fd`.
+- Over a socket, the adapter's stream closes only when its process exits (named pipes cannot half-close while the reader thread holds them). `adapter_main` exits right after draining.
+- In-process adapters cannot be killed: a hung handler keeps its thread.
+- Linux parent-death signal untested; clippy not run on Linux (no clippy component for 1.100.1 in WSL).
+- The adapter reads a whole stub file before checking its size limit.
+
+Next: wire the shell's stub documents through `StubClient` (open, one command, export: the 0.1 gate item).
 
 ## GPU viewport (2026-12-18)
 
