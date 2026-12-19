@@ -50,7 +50,11 @@ impl Image {
     /// Wraps `pyramid` and starts building its mip levels on a background thread, so the first
     /// zoomed-out frame does not stall the UI. The renderer builds any tile it needs sooner.
     pub fn new(id: u64, pyramid: Pyramid) -> Image {
-        let pyramid = Arc::new(pyramid);
+        Image::from_arc(id, Arc::new(pyramid))
+    }
+
+    /// As [`Image::new`], for pixels already shared (a background load hands them over this way).
+    pub fn from_arc(id: u64, pyramid: Arc<Pyramid>) -> Image {
         let p = pyramid.clone();
         std::thread::spawn(move || {
             let t = std::time::Instant::now();
@@ -142,6 +146,47 @@ pub struct Workspace {
     /// Canvas size in logical pixels. The GUI keeps it current; headless runs use the default.
     /// Not a command: it follows the window, it is not a user action.
     pub viewport: [f64; 2],
+    /// Set by `Shell::run_deferred` while its command runs: slow pixel work is queued in
+    /// `pending` instead of done in the handler.
+    pub(crate) defer_loads: bool,
+    pub(crate) pending: Vec<Load>,
+}
+
+/// Pixel work a command queued instead of doing (`Shell::run_deferred`). Run it anywhere with
+/// [`Load::run`], then hand the result to `Shell::finish_load` on the thread that owns the shell.
+pub struct Load {
+    /// What is loading, for a status line: the document's name.
+    pub name: String,
+    pub(crate) source: PathBuf,
+    pub(crate) job: Box<dyn FnOnce() -> Result<Pyramid, String> + Send>,
+}
+
+impl Load {
+    /// Does the slow part (decode, level-0 build). Blocks; call off the UI thread.
+    pub fn run(self) -> Result<Loaded, String> {
+        let pyramid = (self.job)()?;
+        Ok(Loaded { name: self.name, source: self.source, pyramid: Arc::new(pyramid) })
+    }
+}
+
+impl std::fmt::Debug for Load {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Load {{ {} }}", self.source.display())
+    }
+}
+
+/// A finished [`Load`]: a document ready to add. Cheap to clone (the pixels are shared).
+#[derive(Clone)]
+pub struct Loaded {
+    pub name: String,
+    pub(crate) source: PathBuf,
+    pub(crate) pyramid: Arc<Pyramid>,
+}
+
+impl std::fmt::Debug for Loaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Loaded {{ {}, {}x{} }}", self.source.display(), self.pyramid.width, self.pyramid.height)
+    }
 }
 
 impl Workspace {
@@ -155,6 +200,8 @@ impl Workspace {
             palette_open: false,
             quit_requested: false,
             viewport: Workspace::DEFAULT_VIEWPORT,
+            defer_loads: false,
+            pending: vec![],
         }
     }
 
@@ -162,7 +209,7 @@ impl Workspace {
 
     /// Adds a document named after its source and makes it active.
     pub fn add(&mut self, source: PathBuf) -> DocId {
-        let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| source.display().to_string());
+        let name = name_of(&source);
         self.add_named(source, name)
     }
 
@@ -196,6 +243,11 @@ impl Workspace {
     pub fn active_doc_mut(&mut self) -> Option<&mut Document> {
         self.active.and_then(|id| self.doc_mut(id))
     }
+}
+
+/// A document's name from its source: the file name.
+pub(crate) fn name_of(source: &std::path::Path) -> String {
+    source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| source.display().to_string())
 }
 
 /// Canvas left; properties above history and layers on the right.

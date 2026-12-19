@@ -5,7 +5,7 @@
 //! new version instead.
 
 use crate::image_io;
-use crate::workspace::{DocId, Image, Workspace, Zoom, default_layout};
+use crate::workspace::{DocId, Image, Load, Workspace, Zoom, default_layout, name_of};
 use command_registry::{Args, CommandSpec, Effect, Kind, ParamKind, ParamSpec, Registry, Value};
 use design_tokens::Rgba;
 use dock_layout::Layout;
@@ -68,6 +68,25 @@ fn open_image(ws: &mut Workspace, id: DocId, pyramid: gpu_canvas::Pyramid) {
     }
 }
 
+/// Adds a document whose pixels come from `job`: now, or queued for a background thread when
+/// the shell runs this command deferred (`Shell::run_deferred`). Either way the document appears
+/// only with its pixels, so no command ever sees a half-loaded one.
+fn load(
+    ws: &mut Workspace,
+    source: PathBuf,
+    name: String,
+    job: impl FnOnce() -> Result<gpu_canvas::Pyramid, String> + Send + 'static,
+) -> Result<Effect<Workspace>, String> {
+    if ws.defer_loads {
+        ws.pending.push(Load { name, source, job: Box::new(job) });
+    } else {
+        let pyramid = job()?;
+        let id = ws.add_named(source, name);
+        open_image(ws, id, pyramid);
+    }
+    Ok(Effect::Done)
+}
+
 fn path_arg(a: &Args, name: &str) -> PathBuf {
     PathBuf::from(a.text(name))
 }
@@ -84,13 +103,13 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
         }
         // Absolute, so a recipe names its source the same way from any working folder.
         let abs = std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        // Stub files get their pixels from the stub engine (`engine.rs`) after this returns.
         // TEMPORARY: PNG pixels decoded in the shell until a raster engine exists.
-        let pixels = if image_io::is_png(&abs) { Some(image_io::decode_png(&abs)?) } else { None };
-        let id = ws.add(abs);
-        if let Some(px) = pixels {
-            open_image(ws, id, px);
+        if image_io::is_png(&abs) {
+            let (src, name) = (abs.clone(), name_of(&abs));
+            return load(ws, src, name, move || image_io::decode_png(&abs));
         }
+        // Stub files get their pixels from the stub engine (`engine.rs`) after this returns.
+        ws.add(abs);
         Ok(Effect::Done)
     });
     r.register(
@@ -107,14 +126,12 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
             .param(ParamSpec::optional("pattern", ParamKind::Text, Value::Text("chart".into()), "chart or large"))
             .help("chart: the colour test chart, 1024x768. large: the 100-megapixel stress image (slow to build)"),
         |ws, a| {
-            let (pyramid, name) = match a.text("pattern") {
-                "chart" => (gpu_canvas::patterns::colour_chart(), "Colour chart"),
-                "large" => (gpu_canvas::patterns::large(), "Large 100 MP"),
+            let (build, name): (fn() -> gpu_canvas::Pyramid, _) = match a.text("pattern") {
+                "chart" => (gpu_canvas::patterns::colour_chart, "Colour chart"),
+                "large" => (gpu_canvas::patterns::large, "Large 100 MP"),
                 other => return Err(format!("unknown pattern {other:?}: use chart or large")),
             };
-            let id = ws.add_named(PathBuf::from(format!("test:{}", a.text("pattern"))), name.into());
-            open_image(ws, id, pyramid);
-            Ok(Effect::Done)
+            load(ws, PathBuf::from(format!("test:{}", a.text("pattern"))), name.into(), move || Ok(build()))
         },
     );
     r.register(CommandSpec::new("file.close", 1, "Close document", App).menu("File").shortcut("Mod+W"), |ws, _| {

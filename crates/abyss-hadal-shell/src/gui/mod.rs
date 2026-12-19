@@ -10,7 +10,7 @@ mod palette;
 mod style;
 mod viewport;
 
-use abyss_hadal_core::{Config, Invocation, ParamKind, Shell, Value, View};
+use abyss_hadal_core::{Config, Invocation, Load, Loaded, ParamKind, Shell, Value, View};
 use command_registry::{Key, Shortcut};
 use design_tokens::Tokens;
 use dock::Panes;
@@ -84,6 +84,8 @@ pub enum Message {
     Shot(window::Screenshot),
     /// The canvas widget's size in logical pixels (window state, not a command).
     CanvasSize([f32; 2]),
+    /// A background load a command started has finished (`Shell::run_deferred`).
+    Loaded(Result<Loaded, String>),
 }
 
 struct App {
@@ -100,6 +102,8 @@ struct App {
     shot: Option<PathBuf>,
     frames: u32,
     bench: Option<Bench>,
+    /// Background loads still running.
+    loading: usize,
 }
 
 /// `--bench` state: frame intervals, the cost of each `view.set` through the shell, and the
@@ -130,6 +134,7 @@ impl App {
             shot: opts.shot,
             frames: 0,
             bench: None,
+            loading: 0,
         };
         if let Some(w) = warning {
             app.set_status(w, true);
@@ -137,7 +142,10 @@ impl App {
         let mut tasks = vec![];
         if opts.bench {
             let t = std::time::Instant::now();
-            tasks.push(app.run(Invocation::new("doc.new_test", 1).arg("pattern", Value::Text("large".into()))));
+            // Synchronous on purpose: the bench times level 0 and needs the image from frame 0.
+            if let Err(e) = app.shell.run(&Invocation::new("doc.new_test", 1).arg("pattern", Value::Text("large".into()))) {
+                app.set_status(e.to_string(), true);
+            }
             eprintln!("bench: 100 MP level 0 built in {:.0} ms (mips continue in the background)", t.elapsed().as_secs_f64() * 1000.0);
             app.bench = Some(Bench {
                 frame: 0,
@@ -174,20 +182,27 @@ impl App {
     /// The one path to the shell. Everything the GUI does that changes state passes here.
     fn run(&mut self, inv: Invocation) -> Task<Message> {
         let was_open = self.shell.ws.palette_open;
-        match self.shell.run(&inv) {
-            Ok(msg) if !inv.id.starts_with("palette.") => self.set_status(msg, false),
-            Ok(_) => {}
+        let mut loads = vec![];
+        match self.shell.run_deferred(&inv) {
+            Ok((msg, l)) => {
+                loads = l;
+                if !inv.id.starts_with("palette.") {
+                    self.set_status(msg, false);
+                }
+            }
             Err(e) => self.set_status(e.to_string(), true),
         }
         self.sync_layout();
         if self.shell.ws.quit_requested {
             return iced::exit();
         }
+        self.loading += loads.len();
+        let mut tasks: Vec<Task<Message>> = loads.into_iter().map(spawn_load).collect();
         if self.shell.ws.palette_open && !was_open {
             self.palette = Palette::default();
-            return iced::widget::operation::focus(palette::INPUT_ID);
+            tasks.push(iced::widget::operation::focus(palette::INPUT_ID));
         }
-        Task::none()
+        Task::batch(tasks)
     }
 
     /// Rebuilds the pane grid when a command changed the layout model.
@@ -291,9 +306,21 @@ impl App {
                 self.shell.ws.viewport = [w as f64, h as f64];
                 Task::none()
             }
+            Message::Loaded(r) => {
+                self.loading = self.loading.saturating_sub(1);
+                match self.shell.finish_load(r) {
+                    Ok(msg) => self.set_status(msg, false),
+                    Err(e) => self.set_status(e.to_string(), true),
+                }
+                Task::none()
+            }
             Message::Frame(at) => {
                 if self.bench.is_some() {
                     return self.bench_frame(at);
+                }
+                // `--shot` waits for `--open` to finish loading.
+                if self.loading > 0 {
+                    return Task::none();
                 }
                 self.frames += 1;
                 if self.frames == 20 && self.shot.is_some() {
@@ -492,16 +519,20 @@ impl App {
         let doc = self.shell.ws.active_doc();
         let zoom = doc.map(|d| d.zoom_label(self.shell.ws.viewport)).unwrap_or_else(|| "-".into());
         let cell = |s: String| self.label(s, &ty.mono).color(l.text_secondary);
-        let bar = row![
-            cell(zoom),
-            cell("sRGB".into()),
-            self.label("No workflow running", &ty.ui).color(l.text_muted),
-            Space::new().width(Length::Fill),
-            self.label(self.status.clone(), &ty.ui).color(if self.status_error { l.error } else { l.text_secondary }),
-        ]
-        .spacing(l.t.space.s5)
-        .align_y(Alignment::Center)
-        .padding([0.0, l.t.space.s4]);
+        let mut bar = row![cell(zoom), cell("sRGB".into()), self.label("No workflow running", &ty.ui).color(l.text_muted)];
+        // Stays up while loads run, even after another command replaces the status text.
+        if self.loading > 0 {
+            bar = bar.push(
+                self.label(format!("Loading {} file{}", self.loading, if self.loading == 1 { "" } else { "s" }), &ty.ui)
+                    .color(l.text_secondary),
+            );
+        }
+        let bar = bar
+            .push(Space::new().width(Length::Fill))
+            .push(self.label(self.status.clone(), &ty.ui).color(if self.status_error { l.error } else { l.text_secondary }))
+            .spacing(l.t.space.s5)
+            .align_y(Alignment::Center)
+            .padding([0.0, l.t.space.s4]);
         container(bar).height(l.t.region.status_bar_height).width(Length::Fill).center_y(l.t.region.status_bar_height).style(l.bar()).into()
     }
 
@@ -718,6 +749,20 @@ fn menu_x(l: &Look, i: usize) -> f32 {
 const NAV_KEYS: &[&str] = &["escape", "arrowup", "arrowdown"];
 
 /// A focused text field captures Escape, so the palette would need two presses to close. This
+/// Runs a deferred load on its own thread and reports back as [`Message::Loaded`]. A plain
+/// thread, not the async executor: decoding is blocking CPU work.
+fn spawn_load(load: Load) -> Task<Message> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    let name = load.name.clone();
+    let spawned = std::thread::Builder::new().name("hadal-load".into()).spawn(move || {
+        let _ = tx.send(load.run());
+    });
+    if let Err(e) = spawned {
+        return Task::done(Message::Loaded(Err(format!("{name}: cannot start load thread: {e}"))));
+    }
+    Task::perform(rx, move |r| Message::Loaded(r.unwrap_or_else(|_| Err(format!("{name}: load failed (thread panicked)")))))
+}
+
 /// listener sees navigation keys whatever their capture status.
 fn nav_key(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
     use keyboard::key::Named;

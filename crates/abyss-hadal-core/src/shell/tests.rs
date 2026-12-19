@@ -214,6 +214,60 @@ fn png_files_open_with_pixels() {
     assert_eq!(img.pyramid.pixel(0, 1, 0), [0, 0, 255, 255]);
 }
 
+#[test]
+fn deferred_open_adds_the_document_only_when_its_load_finishes() {
+    let d = TempDir::new("deferred");
+    let p = d.0.join("two.png");
+    let mut enc = png::Encoder::new(std::fs::File::create(&p).unwrap(), 2, 1);
+    enc.set_color(png::ColorType::Rgb);
+    enc.write_header().unwrap().write_image_data(&[255, 0, 0, 0, 0, 255]).unwrap();
+    let (mut s, _) = Shell::new(Config::default());
+    let (msg, loads) = s.run_deferred(&with("file.open", "path", p.to_str().unwrap())).unwrap();
+    assert_eq!(msg, "Loading two.png");
+    assert_eq!(loads.len(), 1);
+    assert!(s.ws.docs.is_empty(), "no half-loaded document");
+    // The load runs on another thread, as the GUI does it.
+    let loaded = std::thread::spawn(move || loads.into_iter().next().unwrap().run()).join().unwrap();
+    assert_eq!(s.finish_load(loaded).unwrap(), "Opened two.png");
+    let doc = s.ws.active_doc().unwrap();
+    assert_eq!(doc.name, "two.png");
+    assert_eq!(doc.image.as_ref().unwrap().pyramid.pixel(0, 1, 0), [0, 0, 255, 255]);
+    // The synchronous path is unchanged and queues nothing.
+    s.run(&with("file.open", "path", p.to_str().unwrap())).unwrap();
+    assert_eq!(s.ws.docs.len(), 2);
+    assert!(s.ws.pending.is_empty());
+}
+
+#[test]
+fn deferred_load_errors_report_at_finish_and_add_nothing() {
+    let d = TempDir::new("deferred-bad");
+    let p = d.0.join("bad.png");
+    std::fs::write(&p, b"not a png").unwrap();
+    let (mut s, _) = Shell::new(Config::default());
+    let (_, loads) = s.run_deferred(&with("file.open", "path", p.to_str().unwrap())).unwrap();
+    let r = loads.into_iter().next().unwrap().run();
+    assert!(matches!(s.finish_load(r), Err(CommandError::Failed(_))));
+    assert!(s.ws.docs.is_empty());
+    // Bad arguments still fail at once, with nothing queued.
+    assert!(s.run_deferred(&with("doc.new_test", "pattern", "nope")).is_err());
+    assert!(s.ws.pending.is_empty());
+}
+
+#[test]
+fn deferred_commands_without_pixel_work_complete_at_once() {
+    let d = TempDir::new("deferred-stub");
+    let src = d.0.join("in.raw");
+    std::fs::write(&src, b"stub").unwrap();
+    let (mut s, _) = Shell::new(Config::default());
+    let (msg, loads) = s.run_deferred(&with("file.open", "path", src.to_str().unwrap())).unwrap();
+    assert_eq!(msg, "Open file");
+    assert!(loads.is_empty());
+    assert_eq!(s.ws.docs.len(), 1);
+    let (_, loads) = s.run_deferred(&with("doc.new_test", "pattern", "chart")).unwrap();
+    assert_eq!(loads.len(), 1);
+    assert_eq!(s.ws.docs.len(), 1);
+}
+
 // ---- stub engine (in process here; out of process in the shell's gate test) ----
 
 fn engine_shell() -> Shell {

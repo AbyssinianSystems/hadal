@@ -6,7 +6,7 @@
 use crate::commands::{self, SHELL_BUILTINS};
 use crate::engine::{Engine, EngineLaunch};
 use crate::recipe;
-use crate::workspace::{DocId, Workspace, default_layout};
+use crate::workspace::{DocId, Image, Load, Loaded, Workspace, default_layout};
 use command_registry::{CommandError, History, HistoryEntry, Invocation, Kind, ParamKind, Registry, Value};
 use dock_layout::Layout;
 use std::collections::BTreeMap;
@@ -50,6 +50,38 @@ impl Shell {
     /// Runs one command. Returns a short line for a status bar or log.
     pub fn run(&mut self, inv: &Invocation) -> Result<String, CommandError> {
         self.run_from(inv, None)
+    }
+
+    /// Runs one command, but queues slow pixel work (PNG decode, test image level 0) instead of
+    /// doing it: the GUI path, so a large file does not freeze the window. The command returns
+    /// at once; the document it opens does not exist yet. Run each returned [`Load`] off this
+    /// thread, then pass its result to [`Shell::finish_load`].
+    ///
+    /// The only commands that complete late are the ones that add a document with pixels
+    /// (`file.open` on a PNG, `doc.new_test`). [`Shell::run`], command files, recipes and IPC
+    /// stay synchronous, so a script's next command always sees the document.
+    pub fn run_deferred(&mut self, inv: &Invocation) -> Result<(String, Vec<Load>), CommandError> {
+        self.ws.defer_loads = true;
+        let r = self.run_from(inv, None);
+        self.ws.defer_loads = false;
+        let loads = std::mem::take(&mut self.ws.pending);
+        let msg = r?;
+        Ok(match loads.as_slice() {
+            [] => (msg, loads),
+            [l] => (format!("Loading {}", l.name), loads),
+            many => (format!("Loading {} documents", many.len()), loads),
+        })
+    }
+
+    /// Adds the document a deferred command loaded and makes it active, as the synchronous
+    /// command would have. A failed load (an unreadable PNG) reports its error here.
+    pub fn finish_load(&mut self, loaded: Result<Loaded, String>) -> Result<String, CommandError> {
+        let Loaded { name, source, pyramid } = loaded.map_err(CommandError::Failed)?;
+        let id = self.ws.add_named(source, name.clone());
+        let image = Image::from_arc(self.ws.next_image_id(), pyramid);
+        self.ws.doc_mut(id).expect("just added").image = Some(image);
+        self.engine.sync(&mut self.ws).map_err(CommandError::Failed)?;
+        Ok(format!("Opened {name}"))
     }
 
     /// Runs `inv`, then brings the engine to the new desired state (opens, edits, undo, redo,
