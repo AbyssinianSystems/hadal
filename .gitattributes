@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# LF in every checkout, whatever core.autocrlf says. Tests edit token and manifest text with
+# "\n" patterns, and adapter manifests are hashed byte for byte, so CRLF checkouts (the
+# Windows CI runner's default) must not rewrite them.
+* text=auto eol=lf
+*.hstb binary
+*.ttf binary
+*.png binary
+*.zip binary

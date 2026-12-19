@@ -68,7 +68,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
       - name: Unit and gate tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Stub port conformance, both transports
         run: cargo test -p abyss-hadal-port-stub-conformance --test conformance --locked -- --ignored --nocapture
       - name: Headless smoke (no window system)
