@@ -230,6 +230,7 @@ build "invert_and_tint" {
 - Steps hold the same `command` blocks as command files and recipes, or `recipe = "file.hcl"`. `on_failure { restart { attempts = N } }` retries a step.
 - Expressions: `var.*`, `input.{path,dir,name,stem,ext}`, `file()`. `-var name=value` overrides defaults.
 - `tide plan` prints `+` to run, `=` cached, `||` pause, `>` post-processor. `tide build` starts one `hadal serve` per build, sends each step over local IPC, exports, and records the result.
+- `-no-cache` (plan and build) runs every input even when state says it is cached, so a build rewrites its exports for a byte-for-byte check. Pause approvals in state still count.
 - State: `<workflow>.tidestate.toml` next to the workflow (git-ignored), or `-state PATH`. Per input: a key (SHA-256 of the input bytes, the step commands and the post-processors) and each output with its SHA-256. An input is cached when its key matches and every output is unchanged on disk. Approved pauses are kept there too. A failed input is not recorded, so it reruns.
 - Pauses: every file runs the steps before the pause, then (owner decision, `decisions.md`):
   - `approval = "shared"` (default): the build stops (exit 3) until `-approve NAME`; one approval continues every file.

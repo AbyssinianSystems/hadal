@@ -5,9 +5,12 @@
 //!
 //! ```text
 //! tide validate FILE [-var NAME=VALUE]...
-//! tide plan FILE [-var NAME=VALUE]... [-state PATH]
-//! tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH]
+//! tide plan FILE [-var NAME=VALUE]... [-state PATH] [-no-cache]
+//! tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-no-cache]
 //! ```
+//!
+//! `-no-cache` runs every input even when state says it is cached, so a build rewrites its
+//! exports (for a byte-for-byte check). Pause approvals in state still count.
 //!
 //! `build` finds `hadal` from `-hadal`, then `HADAL_BIN`, then next to `tide`. Exit codes: 0 done,
 //! 1 error, 2 usage, 3 waiting at a pause.
@@ -19,7 +22,7 @@ use std::process::ExitCode;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  tide validate FILE [-var NAME=VALUE]...\n  tide plan FILE [-var NAME=VALUE]... [-state PATH]\n  tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH]"
+        "usage:\n  tide validate FILE [-var NAME=VALUE]...\n  tide plan FILE [-var NAME=VALUE]... [-state PATH] [-no-cache]\n  tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-no-cache]"
     );
     ExitCode::from(2)
 }
@@ -44,8 +47,13 @@ fn main() -> ExitCode {
         return usage();
     }
     let (mut vars, mut approve, mut state_path, mut hadal) = (BTreeMap::new(), BTreeSet::new(), None, None);
+    let mut no_cache = false;
     let mut rest = args[2..].iter();
     while let Some(a) = rest.next() {
+        if a == "-no-cache" && verb != "validate" {
+            no_cache = true;
+            continue;
+        }
         let Some(v) = rest.next() else { return usage() };
         match a.as_str() {
             "-var" => match v.split_once('=') {
@@ -68,10 +76,13 @@ fn main() -> ExitCode {
         Ok(s) => s,
         Err(e) => return fail(&[e]),
     };
-    let plan = match load(&file, &vars, &state) {
+    let mut plan = match load(&file, &vars, &state) {
         Ok(p) => p,
         Err(errs) => return fail(&errs),
     };
+    if no_cache {
+        plan.ignore_cache();
+    }
     match verb.as_str() {
         "validate" => {
             let inputs: usize = plan.builds.iter().map(|b| b.inputs.len()).sum();

@@ -466,6 +466,14 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
 }
 
 impl Plan {
+    /// Marks every input to run, whatever state says (`-no-cache`). Pause approvals in state
+    /// still count.
+    pub fn ignore_cache(&mut self) {
+        for i in self.builds.iter_mut().flat_map(|b| b.inputs.iter_mut()) {
+            i.cached = false;
+        }
+    }
+
     /// The plan as text, Terraform style: `+` runs, `=` cached, `||` pause, `>` post-processor.
     pub fn render(&self, state: &State) -> String {
         let mut out = String::new();

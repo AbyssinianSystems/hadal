@@ -109,6 +109,15 @@ command "file.export" {{
     // Nothing changed: the next build is all cached and starts no shell.
     let o = tide(&["build", "w.tide.hcl"], &d.0);
     assert!(o.status.success() && text(&o).matches("cached").count() == 2, "{}", text(&o));
+
+    // `-no-cache`: state still matches, but both inputs run and export the same bytes again.
+    let before = std::fs::read(d.0.join("out/a.hstb")).unwrap();
+    let o = tide(&["plan", "w.tide.hcl", "-no-cache"], &d.0);
+    assert!(o.status.success() && text(&o).contains("2 to run, 0 cached"), "{}", text(&o));
+    let o = tide(&["build", "w.tide.hcl", "-no-cache"], &d.0);
+    let t = text(&o);
+    assert!(o.status.success() && t.matches("export ->").count() == 2 && !t.contains(" cached"), "{t}");
+    assert_eq!(std::fs::read(d.0.join("out/a.hstb")).unwrap(), before);
 }
 
 #[test]
