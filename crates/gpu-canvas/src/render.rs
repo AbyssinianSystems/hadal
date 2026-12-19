@@ -87,7 +87,12 @@ pub struct FrameInfo {
     pub quads: usize,
     pub uploads: usize,
     pub deferred: usize,
-    /// CPU time to build gutters and call `write_texture` for this frame's uploads. Not GPU time.
+    /// Uploads that refreshed an invalidated tile in place (included in `uploads`).
+    pub reuploads: usize,
+    /// Visible invalidated tiles still showing old pixels, waiting for budget.
+    pub stale: usize,
+    /// CPU time to build gutters and call `write_texture` for this frame's uploads, including any
+    /// mip tiles rebuilt on demand after an edit. Not GPU time.
     pub upload_cpu_ms: f64,
 }
 
@@ -326,6 +331,19 @@ impl CanvasRenderer {
         queue.submit([encoder.finish()]);
         self.last.quads = instances.len();
         self.last.deferred = plan.deferred;
+        self.last.reuploads = plan.reuploads;
+        self.last.stale = plan.stale;
+    }
+
+    /// Marks every resident tile whose pixels change when level-0 pixels in `rect` change
+    /// (`[x0, y0, x1, y1]`, end exclusive): the tiles under it at every level, plus neighbours
+    /// whose one-pixel gutter it reaches. The next `prepare` calls re-upload the visible ones
+    /// into their own slots, within the same per-frame upload budget as new tiles and ahead of
+    /// them; until then they draw with their old pixels. `pyr` must be the pyramid of the image
+    /// last passed to `prepare`, already holding the new pixels. Returns how many slots were
+    /// marked.
+    pub fn invalidate(&mut self, pyr: &Pyramid, rect: [u32; 4]) -> usize {
+        self.cache.invalidate(&pyr.dirty_tiles(rect))
     }
 
     /// Where `draw` places the canvas inside the caller's target, in physical pixels.

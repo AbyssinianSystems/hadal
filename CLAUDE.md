@@ -52,6 +52,6 @@ The docs in this repo are the source of truth once work starts here. Update them
 Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). All buildable 0.1 items are built; the automated gate test (`crates/abyss-hadal-tide/tests/gate.rs`) passes on Windows and WSL2. CI is green on Linux, Windows and macOS (`AbyssinianSystems/hadal`, private). What remains for the gate is owner work: the GUI hands-on check and token review. Inter and JetBrains Mono are bundled; pause approval is configurable (shared by default, or per file). Status per item in `docs/phase-0b-progress.md`, "0.1 gate".
 
 Still open from Phase 0a:
-- macOS and bare-metal Linux runs of spikes 1 and 2, and the wgpu dirty-tile upload measurement.
+- macOS and bare-metal Linux runs of spikes 1 and 2, and the macOS run of the dirty-tile bench (`gpu-canvas` example `dirty_bench`; Windows RTX numbers are in `docs/phase-0b-progress.md`).
 
 Claude Design is working in parallel on token structure, window regions and component specs (see `docs/design-system.md`). Shared UI components wait for those specs.

@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Dirty-tile invalidation on a real GPU: an edit shows only after `invalidate`, and an edit in a
+//! tile's first column also refreshes the neighbour's gutter, so bilinear filtering across the
+//! seam sees the new pixels from both sides.
+//!
+//! With no GPU adapter the test prints SKIPPED and passes, unless `HADAL_REQUIRE_GPU=1`.
+
+use gpu_canvas::render::CanvasRenderer;
+use gpu_canvas::{Pyramid, View};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
+        Ok(a) => Some(pollster::block_on(a.request_device(&wgpu::DeviceDescriptor::default())).expect("device")),
+        Err(e) => {
+            assert!(std::env::var("HADAL_REQUIRE_GPU").as_deref() != Ok("1"), "no GPU adapter: {e}");
+            eprintln!("SKIPPED: no GPU adapter ({e}); dirty-tile upload is unverified on this machine");
+            None
+        }
+    }
+}
+
+/// Prepares frames until the cache is clean, then reads back one row of red values.
+fn row(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut CanvasRenderer, pyr: &Pyramid, view: &View, y: u32) -> Vec<u8> {
+    for _ in 0..16 {
+        r.prepare(device, queue, pyr, 1, view, [0.0, 0.0, 0.0, 1.0]);
+        if r.last.uploads == 0 && r.last.deferred == 0 && r.last.stale == 0 {
+            break;
+        }
+    }
+    let (w, h) = (view.size[0] as u32, view.size[1] as u32);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test target"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let stride = (w * 4).div_ceil(256) * 256;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: (stride * h) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    r.set_origin(queue, [0.0, 0.0]);
+    let tv = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("test pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &tv,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::RED), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        r.draw(&mut pass);
+    }
+    enc.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(h) },
+        },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    queue.submit([enc.finish()]);
+    readback.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("poll");
+    let data = readback.slice(..).get_mapped_range();
+    (0..w).map(|x| data[(y * stride + x * 4) as usize]).collect()
+}
+
+#[test]
+fn edit_shows_after_invalidate_on_both_sides_of_a_seam() {
+    let Some((device, queue)) = gpu() else { return };
+    let (w, h) = (512u32, 256u32); // two tiles side by side
+    let mut pyr = Pyramid::from_rgba8(w, h, &[128u8, 128, 128, 255].repeat((w * h) as usize));
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    r.sharp = false; // bilinear at every zoom, so the gutter is sampled
+    // 4x zoom on the seam at x = 256: screen x 0..64 is image x 248..264.
+    let view = View { center: [256.0, 128.0], zoom: 4.0, size: [64.0, 64.0] };
+    let before = row(&device, &queue, &mut r, &pyr, &view, 32);
+    assert!(before.iter().all(|&v| v == 128), "flat grey to start: {before:?}");
+
+    // Paint image column 256 white: tile 1's first column and tile 0's right gutter.
+    pyr.write_rgba8(256, 0, 1, h, &[255u8; 4].repeat(h as usize));
+    let unseen = row(&device, &queue, &mut r, &pyr, &view, 32);
+    assert_eq!(unseen, before, "without invalidate the resident tiles keep their old pixels");
+
+    assert_eq!(r.invalidate(&pyr, [256, 0, 257, h]), 3, "tiles 0 and 1 and the level-1 root");
+    let after = row(&device, &queue, &mut r, &pyr, &view, 32);
+    // Screen x 31 is image x 255.875, the last half-texel of tile 0: bilinear takes 0.375 of the
+    // gutter texel (image x 256). If tile 0's gutter were stale this would stay 128.
+    assert!(after[31] > 150, "tile 0 sees the edit through its gutter: {after:?}");
+    // Screen x 33 (image x 256.375) is inside tile 1, mostly the white column.
+    assert!(after[33] > 200, "tile 1 shows the edit: {after:?}");
+    // Two texels away on either side the image is untouched.
+    assert_eq!((after[20], after[44]), (128, 128), "{after:?}");
+}

@@ -164,10 +164,41 @@ Benchmark (`hadal --bench`, release, Windows, RTX 5060 Ti, 20 logical CPUs, vsyn
 - Phase 0a iced slice, same path: p99 19.9 to 20.0, max 30.5 to 32.6. The extra linear pass costs nothing visible at the median.
 - Long stalls: max per run was 22, 26, 27, 29, 29, 72, 77, 250, 405, 417 and 1,464 ms (frame 3 in two runs, else mid-path at frames 140, 391, 392 and 531). The ones checked had no tile uploads nearby, and the mip build had finished (about 100 ms). Cause unknown. These runs opened windows while the owner was typing elsewhere, so focus changes may explain some; a run on a quiet machine is needed before calling the 60 fps item passed.
 - `view.set` through `Shell::run`, once per frame: p50 0.01 ms, max 0.10 ms.
-- Tile uploads: 459 tiles over 64 frames, at most 32 a frame (the budget), at most 56 tiles waiting on a coarser fallback. The CPU cost of building gutters, premultiplying and calling `write_texture` is p50 0.5 to 1.2 ms and max 3.5 to 12.9 ms per uploading frame. These are cold first uploads, measured on the CPU side only, not GPU transfer time and not dirty re-uploads after an edit. There is no invalidate path yet, and with gutters an edit at a tile edge also dirties the neighbouring tiles. The Phase 0a dirty-tile item stays open.
+- Tile uploads: 459 tiles over 64 frames, at most 32 a frame (the budget), at most 56 tiles waiting on a coarser fallback. The CPU cost of building gutters, premultiplying and calling `write_texture` is p50 0.5 to 1.2 ms and max 3.5 to 12.9 ms per uploading frame. These are cold first uploads, measured on the CPU side only, not GPU transfer time and not dirty re-uploads after an edit. Dirty re-uploads now have their own bench (see "Dirty-tile invalidation" below).
 - The 100 MP level 0 builds in about 45 ms here; mips build on a background thread in about 100 ms.
 
 Not measured: vsync-off headroom, scale factors other than 1, macOS, Linux GUI.
+
+### Dirty-tile invalidation (2026-12-19)
+
+- `Pyramid::dirty_tiles(rect)`: every tile, at every level, whose uploaded pixels change when level-0 pixels in `rect` change. Per level the rect is scaled down (rounding out) and grown by one pixel, because each slot carries a one-pixel gutter from its neighbours: an edit in a tile's first or last column or row also dirties the neighbour, and a corner pixel dirties three neighbours.
+- `CanvasRenderer::invalidate(pyr, rect)` marks the resident ones dirty. They keep drawing their old pixels until `prepare` re-uploads them into the same slot. Visible dirty tiles go first, ahead of new tiles, inside the same 32-tile budget; the rest show as `FrameInfo::stale` and wait. Off-screen dirty tiles wait until visible.
+- The dirty root re-uploads only on frames that may fall back to it. Rebuilding it rebuilds every mip between it and level 0 (about 14 ms on the box below), which a brush at 100% should not pay per dab.
+- `Pyramid::write_rgba8` writes level-0 pixels and drops the mip tiles above them, so they rebuild on next use. It takes `&mut self`; the shell holds pyramids in an `Arc`, and nothing in the shell edits pixels yet, so it is not wired there.
+- Tests: tile marking (inside a tile, both sides of a seam, corners, mips, clipping) and cache behaviour in unit tests; `crates/gpu-canvas/tests/dirty.rs` renders on a GPU and checks that an edit in tile 1's first column shows only after `invalidate`, and shows on tile 0's side of the seam through its gutter. Removing the one-pixel growth fails it.
+
+Bench, headless, no window: `cargo run --release -p gpu-canvas --example dirty_bench -- --reps 30`. 100 MP image, 1920x1080 offscreen; per scenario it repeats an edit and prepares frames until nothing visible is stale. It reports slots marked, frames to clean, upload CPU per frame (gutter, premultiply, mip rebuild, `write_texture`), and `prepare` plus a wait for the GPU, which includes the transfer.
+
+Windows, RTX 5060 Ti (Vulkan, driver 610.88), release, 30 edits each, owner run 2026-12-19. p50 upload CPU per frame / p50 prepare + GPU wait (p99 of the latter in brackets):
+- 100%, 32 px dab inside a tile (1 tile): 0.15 / 2.82 ms (3.56), one frame.
+- 100%, 32 px dab on a tile corner (4 tiles): 0.56 / 3.35 ms (4.45), one frame.
+- 100%, 1024x16 stroke (5 tiles): 0.69 / 3.47 ms (4.01), one frame.
+- 100%, fill the visible area (45 tiles): 3.26 / 6.70 ms (8.47) per frame, two frames (budget 32), 12.6 ms p50 to clean (p99 14.0).
+- Fit (level 3), 32 px dab: 5.34 / 8.10 ms (9.68), one frame.
+- Fit, 2000x2000 fill: 57.8 / 60.8 ms (69.4) in one frame.
+
+So at 100% every edit, up to a full-viewport fill, re-uploads inside one 16.7 ms frame with room to spare, and a brush dab costs well under 1 ms of CPU. At Fit, a dab fits a frame but a large fill stalls for about 60 ms: the mip rebuild below.
+
+Smoke numbers (lavapipe, Vulkan software rasteriser, 4 CPUs in a cloud container, 10 edits each). p50 upload CPU per frame / p50 prepare + GPU wait:
+- 100%, 32 px dab inside a tile (1 tile): 0.29 / 6.3 ms, one frame.
+- 100%, 32 px dab on a tile corner (4 tiles): 0.98 / 7.2 ms, one frame.
+- 100%, 1024x16 stroke (5 tiles): 1.24 / 7.4 ms, one frame.
+- 100%, fill the visible area (45 tiles): 8.6 / 17.1 ms per frame, two frames (budget 32), 29.8 ms to clean.
+- Fit (level 3), 32 px dab: 8.2 / 14.3 ms. Fit, 2000x2000 fill: 101 / 109 ms in one frame.
+
+Second look: at zoomed-out views the cost is the mip rebuild, not the upload. `downsample` takes about 2.4 ms per tile on the cloud box (roughly 40% less on the RTX box) and runs on the calling thread inside `prepare`, so a large edit at Fit stalls a frame for 60 ms (RTX box) to 100 ms (cloud). Faster downsampling or rebuilding mips off the UI thread (drawing the stale tile meanwhile) would fix it. The ~6 ms floor in the frame column is lavapipe rasterising 1920x1080, not uploads.
+
+Windows numbers are in. The Phase 0a dirty-tile item stays open for the macOS run (same command).
 
 ## Deviations and second looks
 

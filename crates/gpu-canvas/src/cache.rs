@@ -23,6 +23,10 @@ pub struct FramePlan {
     pub uploads: Vec<(u32, TileKey)>,
     /// Tiles wanted but over this frame's upload budget, drawn from a coarser level meanwhile.
     pub deferred: usize,
+    /// How many of `uploads` re-upload an invalidated tile into the slot it already holds.
+    pub reuploads: usize,
+    /// Visible invalidated tiles over this frame's budget, drawn with their old pixels meanwhile.
+    pub stale: usize,
 }
 
 /// GPU slot cache: which tile lives in which slot, least recently used evicted first.
@@ -32,6 +36,8 @@ pub struct TileCache {
     owner: Vec<Option<TileKey>>,
     last_used: Vec<u64>,
     pinned: Vec<bool>,
+    /// Resident but invalidated: re-upload before trusting the slot's pixels.
+    dirty: Vec<bool>,
     frame: u64,
     pub upload_budget: usize,
 }
@@ -44,6 +50,7 @@ impl TileCache {
             owner: vec![None; slots as usize],
             last_used: vec![0; slots as usize],
             pinned: vec![false; slots as usize],
+            dirty: vec![false; slots as usize],
             frame: 0,
             upload_budget,
         }
@@ -63,9 +70,32 @@ impl TileCache {
             self.map.remove(&old);
         }
         self.owner[slot as usize] = Some(k);
+        self.dirty[slot as usize] = false;
         self.map.insert(k, slot);
         self.last_used[slot as usize] = self.frame;
         Some(slot)
+    }
+
+    /// Marks resident tiles among `keys` as dirty, e.g. from [`Pyramid::dirty_tiles`]. They stay
+    /// drawn with their old pixels until `plan` re-uploads them into the same slot, which it does
+    /// for visible tiles first, within the frame's upload budget. Tiles not resident need
+    /// nothing: they load fresh when next wanted. Returns how many slots were marked.
+    pub fn invalidate(&mut self, keys: &[TileKey]) -> usize {
+        let mut marked = 0;
+        for k in keys {
+            if let Some(&s) = self.map.get(k)
+                && !self.dirty[s as usize]
+            {
+                self.dirty[s as usize] = true;
+                marked += 1;
+            }
+        }
+        marked
+    }
+
+    /// Slots currently marked dirty, visible or not.
+    pub fn dirty_count(&self) -> usize {
+        self.dirty.iter().filter(|&&d| d).count()
     }
 
     /// The pyramid level to draw at `zoom`: the finest level at or below screen resolution.
@@ -97,51 +127,85 @@ impl TileCache {
         let x1 = ((br[0] / tile_img).ceil().max(0.0) as u32).min(lvl.tiles_x);
         let y1 = ((br[1] / tile_img).ceil().max(0.0) as u32).min(lvl.tiles_y);
 
+        // Visible tiles with their area in image pixels, clipped to the image.
+        let mut visible = vec![];
         for ty in y0..y1 {
             for tx in x0..x1 {
-                // The tile's area in image pixels, clipped to the image.
                 let r = [
                     tx as f64 * tile_img,
                     ty as f64 * tile_img,
                     ((tx + 1) as f64 * tile_img).min(img_w),
                     ((ty + 1) as f64 * tile_img).min(img_h),
                 ];
-                if r[2] <= r[0] || r[3] <= r[1] {
-                    continue;
+                if r[2] > r[0] && r[3] > r[1] {
+                    visible.push((TileKey { level, x: tx, y: ty }, r));
                 }
-                let a = view.image_to_screen([r[0], r[1]]);
-                let b = view.image_to_screen([r[2], r[3]]);
-                let rect = [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
-                let want = TileKey { level, x: tx, y: ty };
-                let slot = match self.map.get(&want).copied() {
-                    Some(s) => Some(s),
-                    None if plan.uploads.len() < self.upload_budget => {
-                        let s = self.alloc(want);
-                        if let Some(s) = s {
-                            plan.uploads.push((s, want));
-                        }
-                        s
-                    }
-                    None => {
-                        plan.deferred += 1;
-                        None
-                    }
-                };
-                // The wanted tile, or else the nearest resident ancestor.
-                let mut k = want;
-                let mut found = slot;
-                while found.is_none() && k.level < pyr.coarsest() {
-                    k = TileKey { level: k.level + 1, x: k.x / 2, y: k.y / 2 };
-                    found = self.map.get(&k).copied();
-                }
-                let Some(s) = found else { continue };
-                self.last_used[s as usize] = self.frame;
-                // Texel coordinates of `r` inside tile `k`.
-                let ks = (1u64 << k.level) as f64;
-                let (ox, oy) = (k.x as f64 * TILE as f64 * ks, k.y as f64 * TILE as f64 * ks);
-                let uv = [((r[0] - ox) / ks) as f32, ((r[1] - oy) / ks) as f32, ((r[2] - ox) / ks) as f32, ((r[3] - oy) / ks) as f32];
-                plan.quads.push(Quad { rect, slot: s, uv });
             }
+        }
+
+        // Invalidated tiles on screen first: they show wrong pixels, while a missing tile only
+        // shows a coarser version of the right ones. Touching every visible resident slot here
+        // also keeps `alloc` below from evicting one that this frame draws or re-uploads.
+        for &(want, _) in &visible {
+            let Some(s) = self.map.get(&want).copied() else { continue };
+            self.last_used[s as usize] = self.frame;
+            if self.dirty[s as usize] {
+                if plan.uploads.len() < self.upload_budget {
+                    self.dirty[s as usize] = false;
+                    plan.uploads.push((s, want));
+                    plan.reuploads += 1;
+                } else {
+                    plan.stale += 1;
+                }
+            }
+        }
+
+        for (want, r) in visible {
+            let a = view.image_to_screen([r[0], r[1]]);
+            let b = view.image_to_screen([r[2], r[3]]);
+            let rect = [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
+            let slot = match self.map.get(&want).copied() {
+                Some(s) => Some(s),
+                None if plan.uploads.len() < self.upload_budget => {
+                    let s = self.alloc(want);
+                    if let Some(s) = s {
+                        plan.uploads.push((s, want));
+                    }
+                    s
+                }
+                None => {
+                    plan.deferred += 1;
+                    None
+                }
+            };
+            // The wanted tile, or else the nearest resident ancestor.
+            let mut k = want;
+            let mut found = slot;
+            while found.is_none() && k.level < pyr.coarsest() {
+                k = TileKey { level: k.level + 1, x: k.x / 2, y: k.y / 2 };
+                found = self.map.get(&k).copied();
+            }
+            let Some(s) = found else { continue };
+            self.last_used[s as usize] = self.frame;
+            // Texel coordinates of `r` inside tile `k`.
+            let ks = (1u64 << k.level) as f64;
+            let (ox, oy) = (k.x as f64 * TILE as f64 * ks, k.y as f64 * TILE as f64 * ks);
+            let uv = [((r[0] - ox) / ks) as f32, ((r[1] - oy) / ks) as f32, ((r[2] - ox) / ks) as f32, ((r[3] - oy) / ks) as f32];
+            plan.quads.push(Quad { rect, slot: s, uv });
+        }
+
+        // A dirty root re-uploads only when this frame may draw it as a fallback (it is handled
+        // above when it is the drawn level). Rebuilding it after an edit rebuilds every mip
+        // between it and level 0, which costs far more than the level-0 tiles themselves, so a
+        // brush at 100% should not pay for it every dab. Like the root's first upload, this sits
+        // outside the budget.
+        if plan.deferred > 0
+            && let Some(s) = self.map.get(&root).copied()
+            && self.dirty[s as usize]
+        {
+            self.dirty[s as usize] = false;
+            plan.uploads.push((s, root));
+            plan.reuploads += 1;
         }
         plan
     }
@@ -195,5 +259,99 @@ mod tests {
         let q = plan.quads.iter().find(|q| q.rect[0] <= 1.0 && q.rect[1] <= 1.0 && q.rect[2] > 100.0).unwrap();
         // Tile (2,2) at level 0 is image 512..768, which is texels 128..192 of the level-2 root.
         assert_eq!(q.uv, [128.0, 128.0, 192.0, 192.0]);
+    }
+
+    /// Plans frames until nothing is left to upload, returning the slot of each resident key.
+    fn settle(cache: &mut TileCache, p: &Pyramid, view: &View) -> HashMap<TileKey, u32> {
+        for _ in 0..64 {
+            let plan = cache.plan(p, view);
+            if plan.uploads.is_empty() && plan.deferred == 0 && plan.stale == 0 {
+                return cache.map.clone();
+            }
+        }
+        panic!("never settled");
+    }
+
+    #[test]
+    fn invalidate_reuploads_resident_tiles_into_the_same_slots() {
+        let p = flat(1024, 1024); // levels 0..=2, root is level 2
+        let mut cache = TileCache::new(64, 32);
+        let view = View { center: [640.0, 640.0], zoom: 1.0, size: [256.0, 256.0] }; // tile (2,2) only
+        let slots = settle(&mut cache, &p, &view);
+        let dirty = p.dirty_tiles([600, 600, 610, 610]);
+        assert_eq!(dirty.len(), 3, "one tile per level");
+        // Level 1's tile is not resident, so only tile (2,2) and the root are marked.
+        assert_eq!(cache.invalidate(&dirty), 2);
+        assert_eq!(cache.invalidate(&dirty), 0, "already marked");
+        assert_eq!(cache.dirty_count(), 2);
+        let plan = cache.plan(&p, &view);
+        let tile = TileKey { level: 0, x: 2, y: 2 };
+        assert_eq!(plan.uploads, vec![(slots[&tile], tile)], "same slot as before");
+        assert_eq!((plan.reuploads, plan.stale, plan.deferred), (1, 0, 0));
+        // Nothing falls back to the root at this zoom, so it stays dirty rather than rebuilding
+        // the mip chain under it.
+        assert_eq!(cache.dirty_count(), 1);
+        assert!(cache.plan(&p, &view).uploads.is_empty(), "nothing visible left to upload");
+        // Zoomed out to the root's level, it re-uploads into its pinned slot.
+        let root = TileKey { level: 2, x: 0, y: 0 };
+        let plan = cache.plan(&p, &View::fit([1024.0, 1024.0], [256.0, 256.0]));
+        assert_eq!(plan.uploads, vec![(slots[&root], root)]);
+        assert_eq!(cache.dirty_count(), 0);
+    }
+
+    #[test]
+    fn dirty_tiles_over_budget_stay_drawn_until_reuploaded() {
+        let p = flat(1024, 1024);
+        let mut cache = TileCache::new(64, 4);
+        let view = View { center: [512.0, 512.0], zoom: 1.0, size: [1024.0, 1024.0] }; // 16 tiles
+        settle(&mut cache, &p, &view);
+        assert_eq!(cache.invalidate(&p.dirty_tiles([0, 0, 1024, 1024])), 17, "16 visible tiles and the root");
+        let plan = cache.plan(&p, &view);
+        assert_eq!(plan.uploads.len(), 4, "within the budget");
+        assert_eq!((plan.reuploads, plan.stale), (4, 12));
+        assert_eq!(plan.quads.len(), 16, "stale tiles are still drawn: no holes, no fallback");
+        let mut frames = 1;
+        while cache.plan(&p, &view).stale > 0 {
+            frames += 1;
+        }
+        // 16 at 4 a frame: frames 1 to 3 leave some stale, frame 4 clears the last.
+        assert_eq!(frames, 3);
+        assert_eq!(cache.dirty_count(), 1, "only the root, which nothing needed");
+    }
+
+    #[test]
+    fn dirty_tiles_take_the_budget_before_new_tiles() {
+        let p = flat(2048, 1024);
+        let mut cache = TileCache::new(64, 4);
+        let left = View { center: [512.0, 512.0], zoom: 1.0, size: [1024.0, 1024.0] };
+        settle(&mut cache, &p, &left);
+        // Shift right by one tile column: 4 new tiles come into view, 12 stay resident.
+        let shifted = View { center: [768.0, 512.0], ..left };
+        cache.invalidate(&p.dirty_tiles([700, 0, 701, 1024])); // column 2, plus the mips above
+        let plan = cache.plan(&p, &shifted);
+        // Column 2's four dirty tiles take the whole budget; the new column waits.
+        assert_eq!(plan.deferred, 4, "new column waits, drawn from a coarser level");
+        assert_eq!(plan.stale, 0);
+        // The new column falls back to the root, so the dirty root re-uploads too, outside the
+        // budget like its first upload.
+        assert_eq!((plan.uploads.len(), plan.reuploads), (5, 5));
+    }
+
+    #[test]
+    fn offscreen_dirty_tiles_wait_until_visible() {
+        let p = flat(2048, 256);
+        let mut cache = TileCache::new(64, 32);
+        let left = View { center: [128.0, 128.0], zoom: 1.0, size: [256.0, 256.0] };
+        let right = View { center: [1920.0, 128.0], ..left };
+        let slots = settle(&mut cache, &p, &left);
+        settle(&mut cache, &p, &right);
+        let tile = TileKey { level: 0, x: 0, y: 0 };
+        assert_eq!(cache.invalidate(&[tile]), 1);
+        let plan = cache.plan(&p, &right);
+        assert!(plan.uploads.is_empty(), "off screen: no upload yet");
+        assert_eq!(cache.dirty_count(), 1);
+        let plan = cache.plan(&p, &left);
+        assert_eq!(plan.uploads, vec![(slots[&tile], tile)]);
+        assert_eq!(plan.reuploads, 1);
     }
 }

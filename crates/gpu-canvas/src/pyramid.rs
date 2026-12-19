@@ -208,6 +208,76 @@ impl Pyramid {
         out
     }
 
+    /// Every tile, at every level, whose uploaded pixels change when level-0 pixels in `rect`
+    /// change. `rect` is `[x0, y0, x1, y1]` in level-0 pixels, end exclusive, clipped to the
+    /// image.
+    ///
+    /// At each level the rect is scaled down (rounding outwards) and grown by one pixel, because
+    /// each atlas slot carries a one-pixel gutter copied from its neighbours: an edit in the
+    /// first or last column or row of a tile also changes the neighbouring tile's gutter. Pixels
+    /// past the image edge repeat the edge pixel, but those sit in the same tile, so clipping to
+    /// the level size is enough.
+    pub fn dirty_tiles(&self, rect: [u32; 4]) -> Vec<TileKey> {
+        let x1 = rect[2].min(self.width);
+        let y1 = rect[3].min(self.height);
+        if rect[0] >= x1 || rect[1] >= y1 {
+            return vec![];
+        }
+        let mut out = vec![];
+        for (level, l) in self.levels.iter().enumerate() {
+            let s = 1u64 << level;
+            let scale_down = |v: u32| (v as u64 / s) as u32;
+            let scale_up = |v: u32| (v as u64).div_ceil(s) as u32;
+            let gx0 = scale_down(rect[0]).saturating_sub(1);
+            let gy0 = scale_down(rect[1]).saturating_sub(1);
+            let gx1 = (scale_up(x1) + 1).min(l.width);
+            let gy1 = (scale_up(y1) + 1).min(l.height);
+            for y in gy0 / TILE..=(gy1 - 1) / TILE {
+                for x in gx0 / TILE..=(gx1 - 1) / TILE {
+                    out.push(TileKey { level: level as u8, x, y });
+                }
+            }
+        }
+        out
+    }
+
+    /// Overwrites level-0 pixels at `(x, y)` with a `w` x `h` block of RGBA8 (straight alpha,
+    /// rows top to bottom, no padding), and drops the mip tiles above it so they rebuild on next
+    /// use. Pair it with the renderer's `invalidate` so resident tiles re-upload.
+    ///
+    /// Takes `&mut self`: a pyramid shared behind an `Arc` needs exclusive access first.
+    pub fn write_rgba8(&mut self, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
+        assert_eq!(rgba.len(), w as usize * h as usize * 4, "buffer size");
+        assert!(x + w <= self.width && y + h <= self.height, "rect inside the image");
+        if w == 0 || h == 0 {
+            return;
+        }
+        let l0 = &mut self.levels[0];
+        for ty in y / TILE..=(y + h - 1) / TILE {
+            for tx in x / TILE..=(x + w - 1) / TILE {
+                let tile = l0.tiles[(ty * l0.tiles_x + tx) as usize].get_mut().expect("level 0 is filled at construction");
+                // The part of the rect inside this tile, in image pixels.
+                let (cx0, cx1) = (x.max(tx * TILE), (x + w).min((tx + 1) * TILE));
+                let (cy0, cy1) = (y.max(ty * TILE), (y + h).min((ty + 1) * TILE));
+                let n = (cx1 - cx0) as usize * 4;
+                for gy in cy0..cy1 {
+                    let src = ((gy - y) as usize * w as usize + (cx0 - x) as usize) * 4;
+                    let dst = (((gy - ty * TILE) * TILE + (cx0 - tx * TILE)) * 4) as usize;
+                    tile[dst..dst + n].copy_from_slice(&rgba[src..src + n]);
+                }
+            }
+        }
+        for level in 1..self.levels.len() {
+            let l = &mut self.levels[level];
+            let shift = TILE.trailing_zeros() + level as u32; // level-0 pixels per tile, as a shift
+            for ty in y >> shift..=(y + h - 1) >> shift {
+                for tx in x >> shift..=(x + w - 1) >> shift {
+                    l.tiles[(ty * l.tiles_x + tx) as usize].take();
+                }
+            }
+        }
+    }
+
     fn downsample(&self, k: TileKey) -> Box<[u8]> {
         let below = &self.levels[k.level as usize - 1];
         let dec = decode_lut();
@@ -302,6 +372,71 @@ mod tests {
         premultiply_srgb(&mut px);
         // 128/255 of linear white is linear 0.502, sRGB 188 (not 128 as in gamma).
         assert_eq!(px, [188, 188, 188, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
+    }
+
+    fn keys(p: &Pyramid, rect: [u32; 4], level: u8) -> Vec<(u32, u32)> {
+        let mut v: Vec<(u32, u32)> = p.dirty_tiles(rect).into_iter().filter(|k| k.level == level).map(|k| (k.x, k.y)).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn dirty_rect_inside_one_tile_marks_only_that_tile() {
+        let p = checker(1024, 1024); // 4x4 tiles, levels 0..=2
+        assert_eq!(keys(&p, [300, 300, 340, 340], 0), [(1, 1)]);
+        // One tile per coarser level too: level 1 is 2x2 tiles, level 2 is the root.
+        assert_eq!(keys(&p, [300, 300, 340, 340], 1), [(0, 0)]);
+        assert_eq!(keys(&p, [300, 300, 340, 340], 2), [(0, 0)]);
+        assert_eq!(p.dirty_tiles([300, 300, 340, 340]).len(), 3);
+    }
+
+    #[test]
+    fn dirty_rect_on_a_tile_edge_marks_the_gutter_neighbour() {
+        let p = checker(1024, 1024);
+        // Last column of tile 1 (x = 511) is the left gutter of tile 2.
+        assert_eq!(keys(&p, [511, 300, 512, 301], 0), [(1, 1), (2, 1)]);
+        // First column of tile 2 (x = 512) is the right gutter of tile 1.
+        assert_eq!(keys(&p, [512, 300, 513, 301], 0), [(1, 1), (2, 1)]);
+        // One pixel in, the neighbour is untouched.
+        assert_eq!(keys(&p, [513, 300, 514, 301], 0), [(2, 1)]);
+        assert_eq!(keys(&p, [510, 300, 511, 301], 0), [(1, 1)]);
+        // A tile's corner pixel also reaches the three tiles diagonal and beside it.
+        assert_eq!(keys(&p, [256, 256, 257, 257], 0), [(0, 0), (0, 1), (1, 0), (1, 1)]);
+    }
+
+    #[test]
+    fn dirty_rect_gutter_reaches_mip_neighbours() {
+        let p = checker(1024, 1024);
+        // Level-0 x 510..514 is level-1 x 255..257: both sides of the level-1 tile seam at 256.
+        assert_eq!(keys(&p, [510, 10, 514, 11], 1), [(0, 0), (1, 0)]);
+        // Level-0 x 500..502 is level-1 x 250..251, grown to 249..252: one level-1 tile.
+        assert_eq!(keys(&p, [500, 10, 502, 11], 1), [(0, 0)]);
+    }
+
+    #[test]
+    fn dirty_rect_is_clipped_to_the_image() {
+        let p = checker(600, 300); // 3x2 tiles at level 0
+        assert_eq!(keys(&p, [590, 290, 9000, 9000], 0), [(2, 1)]);
+        assert!(p.dirty_tiles([600, 0, 700, 10]).is_empty(), "wholly outside");
+        assert!(p.dirty_tiles([10, 10, 10, 20]).is_empty(), "empty");
+        // The whole image marks every tile at every level.
+        let all: usize = p.levels.iter().map(|l| (l.tiles_x * l.tiles_y) as usize).sum();
+        assert_eq!(p.dirty_tiles([0, 0, 600, 300]).len(), all);
+    }
+
+    #[test]
+    fn write_updates_level_0_and_rebuilds_mips() {
+        let mut p = checker(600, 300);
+        assert_eq!(p.pixel(1, 150, 10), [188, 188, 188, 255]);
+        // Paint a 40x20 white block across the seam between tiles 0 and 1.
+        p.write_rgba8(240, 0, 40, 20, &[255; 40 * 20 * 4]);
+        assert_eq!(p.pixel(0, 240, 0), [255, 255, 255, 255]);
+        assert_eq!(p.pixel(0, 279, 19), [255, 255, 255, 255]);
+        assert_eq!(p.pixel(0, 280, 0)[0], 255 * ((280 % 2 == 0) as u8), "outside the block is unchanged");
+        // Level 1 under the block is all white now; elsewhere it is still the 188 average.
+        assert_eq!(p.pixel(1, 125, 5), [255, 255, 255, 255]);
+        assert_eq!(p.pixel(1, 200, 100), [188, 188, 188, 255]);
+        assert_eq!(p.pixel(2, 62, 2), [255, 255, 255, 255], "level 2 rebuilt too");
     }
 
     #[test]
