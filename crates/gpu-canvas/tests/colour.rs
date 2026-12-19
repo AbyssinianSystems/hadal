@@ -39,8 +39,15 @@ fn gpu() -> Option<Gpu> {
 
 /// Renders `view` (physical pixels) into a fresh target of `format` and returns RGBA8 rows.
 fn render(gpu: &Gpu, format: wgpu::TextureFormat, view: View) -> Vec<[u8; 4]> {
+    render_with(gpu, format, view, false)
+}
+
+/// `sharp`: the renderer's nearest sampling at 100% and above. The gate checks GPU bilinear
+/// filtering in linear light, so it renders with `sharp` off except where it checks that switch.
+fn render_with(gpu: &Gpu, format: wgpu::TextureFormat, view: View, sharp: bool) -> Vec<[u8; 4]> {
     let pyr = colour_chart();
     let mut r = CanvasRenderer::new(&gpu.device, format);
+    r.sharp = sharp;
     let s = srgb_to_linear(SURROUND as f32 / 255.0) as f64;
     // Repeat until every wanted tile is resident, as frames would.
     for _ in 0..16 {
@@ -166,6 +173,11 @@ fn colour_gate() {
         let px = render(&gpu, format, v);
         let c = px[128 * 256 + 127];
         assert!(close(c, [188, 188, 188], 1), "{format:?}: half-pixel edge reads {c:?}; 188 is linear, 128 would be gamma");
+
+        // 2b. Sharp pixels: the same sample with nearest sampling on is one texel, not a blend.
+        let v = View { center: [384.5, 128.0], zoom: 1.0, size: [256.0, 256.0] };
+        let c = render_with(&gpu, format, v, true)[128 * 256 + 127];
+        assert!(close(c, [0; 3], 0) || close(c, [255; 3], 0), "{format:?}: sharp half-pixel edge reads {c:?}, want 0 or 255");
 
         // 3. Blending. White at alpha 128 over the surround, and a half-pixel sample of an
         //    opaque to transparent edge, both mixed in linear light with no dark fringe.

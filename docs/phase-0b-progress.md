@@ -147,10 +147,11 @@ How colour works (`crates/gpu-canvas/src/render.rs`):
 3. Tiles composite (premultiplied blending) over the surround colour in an `Rgba16Float` canvas-sized target, in linear light. `prepare` renders this pass and submits it itself.
 4. `draw` copies that target 1:1 into iced's pass. It encodes to sRGB in the shader when the surface is not sRGB (iced's default), and leaves the encode to the hardware when it is.
 5. Each atlas slot holds the tile plus a one-pixel border from its neighbours, so filtering across tile seams matches filtering inside one texture.
+6. Sampling is bilinear below 100% zoom and nearest at 100% and above (2026-12-19, owner request), so each image pixel shows as a sharp square when magnified. `CanvasRenderer::sharp` switches it off.
 
 Colour gate (`crates/gpu-canvas/tests/colour.rs`) checks, on both target kinds:
 - A 1 px black and white checker at 50% reads 188, not 128. This only checks the CPU mip, because 50% uses mip level 1 exactly.
-- A black and white edge sampled halfway between texels reads 188. This checks the GPU filter.
+- A black and white edge sampled halfway between texels reads 188. This checks the GPU filter, so the gate renders with nearest sampling off. With it on, the same sample reads pure black or white.
 - Blending: white at alpha 128 over the surround reads 190 (a gamma blend gives about 150), and an opaque to transparent edge sampled halfway reads 190. The first version of the renderer (straight alpha) read 140 there, a dark fringe; premultiplying at upload fixed it.
 - Every pixel at 1x (sub-pixel offset), 2.5x and 3x (across tile seams) is within 2 levels of a CPU reference computed in linear light, including the translucent regions. The worst seen is 2 on the RTX: near the top edge at image (255.8, 2.2), beside the x = 256 tile seam, and at the top-left corner. llvmpipe stays within 1. Within tolerance, but the seam case is worth a second look if banding ever shows there.
 - The surround is exactly #2C2C2C, and the flat patches are within 1 level.

@@ -14,6 +14,9 @@
 //!
 //! Each atlas slot holds a tile plus a one-pixel border from its neighbours, so filtering across
 //! tile seams matches filtering inside one texture.
+//!
+//! Sampling: bilinear below 100% zoom, nearest at 100% and above ([`sharp_pixels`]), so each
+//! image pixel shows as a sharp square when magnified, as in other raster editors.
 
 use crate::cache::{FramePlan, TileCache};
 use crate::pyramid::{Pyramid, TILE};
@@ -21,6 +24,12 @@ use crate::view::View;
 use bytemuck::{Pod, Zeroable};
 
 const SLOT: u32 = TILE + 2;
+
+/// True when the canvas samples with nearest filtering: at `zoom` (screen pixels per image
+/// pixel) of 1.0 and above. Below that the pyramid level plus bilinear filtering applies.
+pub fn sharp_pixels(zoom: f64) -> bool {
+    zoom >= 1.0
+}
 const INTERMEDIATE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 const TILE_SHADER: &str = r#"
@@ -88,7 +97,8 @@ pub struct CanvasRenderer {
     atlas_px: u32,
     pub cache: TileCache,
     tile_pipeline: wgpu::RenderPipeline,
-    tile_bind: wgpu::BindGroup,
+    /// Tile bind groups: bilinear sampler, then nearest sampler.
+    tile_bind: [wgpu::BindGroup; 2],
     tile_uniform: wgpu::Buffer,
     instances: wgpu::Buffer,
     capacity: usize,
@@ -102,6 +112,9 @@ pub struct CanvasRenderer {
     /// 1.0 when `draw` must encode to sRGB in the shader (non-sRGB target).
     encode: f32,
     pub last: FrameInfo,
+    /// Nearest sampling at 100% zoom and above ([`sharp_pixels`]). On by default; off forces
+    /// bilinear at every zoom (the colour gate uses this to test GPU filtering).
+    pub sharp: bool,
 }
 
 impl CanvasRenderer {
@@ -120,12 +133,16 @@ impl CanvasRenderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("canvas sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
+        let sampler = |label, filter| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some(label),
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            })
+        };
+        let samplers =
+            [sampler("canvas sampler linear", wgpu::FilterMode::Linear), sampler("canvas sampler nearest", wgpu::FilterMode::Nearest)];
         let uniform = |label| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -158,14 +175,16 @@ impl CanvasRenderer {
             entries: &[entry(0, wgpu::ShaderStages::FRAGMENT, uniform_ty), entry(1, wgpu::ShaderStages::FRAGMENT, tex_ty(false))],
         });
         let atlas_view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
-        let tile_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("canvas tile bind"),
-            layout: &tile_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: tile_uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
-            ],
+        let tile_bind = samplers.map(|sampler| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("canvas tile bind"),
+                layout: &tile_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: tile_uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                ],
+            })
         });
 
         let pipeline = |label, src: &str, layout: &wgpu::BindGroupLayout, buffers: &[wgpu::VertexBufferLayout], format, blend| {
@@ -234,6 +253,7 @@ impl CanvasRenderer {
             image: None,
             encode,
             last: FrameInfo::default(),
+            sharp: true,
         }
     }
 
@@ -298,7 +318,7 @@ impl CanvasRenderer {
             });
             if !instances.is_empty() {
                 pass.set_pipeline(&self.tile_pipeline);
-                pass.set_bind_group(0, &self.tile_bind, &[]);
+                pass.set_bind_group(0, &self.tile_bind[usize::from(self.sharp && sharp_pixels(view.zoom))], &[]);
                 pass.set_vertex_buffer(0, self.instances.slice(..));
                 pass.draw(0..6, 0..instances.len() as u32);
             }
@@ -370,5 +390,18 @@ impl CanvasRenderer {
         }
         self.last.uploads = plan.uploads.len();
         self.last.upload_cpu_ms = t.elapsed().as_secs_f64() * 1000.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sharp_pixels;
+
+    #[test]
+    fn nearest_from_100_percent_up() {
+        assert!(!sharp_pixels(0.5));
+        assert!(!sharp_pixels(0.999));
+        assert!(sharp_pixels(1.0));
+        assert!(sharp_pixels(8.0));
     }
 }

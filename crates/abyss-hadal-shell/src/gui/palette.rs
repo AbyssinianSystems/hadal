@@ -54,8 +54,14 @@ impl Form {
         let mut inv = Invocation::new(self.id, self.version);
         for (p, d) in self.params.iter().zip(&self.drafts) {
             let d = d.trim();
-            if d.is_empty() && p.default.is_some() {
-                continue;
+            if d.is_empty() {
+                if p.default.is_some() {
+                    continue;
+                }
+                return Err(match p.kind {
+                    ParamKind::Color => format!("{} is required: enter a colour such as #FF8800", p.name),
+                    _ => format!("{} is required", p.name),
+                });
             }
             let v = match p.kind {
                 ParamKind::Bool => Value::Bool(d.parse().map_err(|_| format!("{}: enter true or false", p.name))?),
@@ -246,4 +252,27 @@ fn form_view<'a>(app: &'a App, f: &'a Form) -> Element<'a, Message> {
         button(app.label("Run", &ty.ui)).padding([l.t.space.s2, l.t.space.s5]).style(l.primary()).on_press(Message::Palette(Msg::Submit)),
     ])
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(kind: ParamKind, draft: &str) -> Form {
+        Form {
+            id: "t.cmd",
+            version: 1,
+            title: "T",
+            params: vec![ParamSpec::required("color", kind, "")],
+            drafts: vec![draft.into()],
+            error: None,
+        }
+    }
+
+    #[test]
+    fn empty_required_field_says_required() {
+        assert_eq!(form(ParamKind::Color, "  ").invocation().unwrap_err(), "color is required: enter a colour such as #FF8800");
+        assert_eq!(form(ParamKind::Text, "").invocation().unwrap_err(), "color is required");
+        assert!(form(ParamKind::Color, "#FF8800").invocation().is_ok());
+    }
 }
