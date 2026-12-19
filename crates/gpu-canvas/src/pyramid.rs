@@ -41,10 +41,14 @@ fn decode_lut() -> &'static [f32; 256] {
     LUT.get_or_init(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0)))
 }
 
-/// Linear light, quantised to 16 bits, to the nearest sRGB byte.
-fn encode_lut() -> &'static [u8] {
-    static LUT: OnceLock<Box<[u8]>> = OnceLock::new();
-    LUT.get_or_init(|| (0..=u16::MAX).map(|i| (linear_to_srgb(i as f32 / u16::MAX as f32) * 255.0).round() as u8).collect())
+/// Linear light, quantised to 16 bits, to the nearest sRGB byte. A fixed-size array, so indexing
+/// with a `u16` needs no bounds check.
+fn encode_lut() -> &'static [u8; 1 << 16] {
+    static LUT: OnceLock<Box<[u8; 1 << 16]>> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let v: Vec<u8> = (0..=u16::MAX).map(|i| (linear_to_srgb(i as f32 / u16::MAX as f32) * 255.0).round() as u8).collect();
+        v.into_boxed_slice().try_into().expect("65536 entries")
+    })
 }
 
 pub fn srgb_to_linear(v: f32) -> f32 {
@@ -75,7 +79,21 @@ pub fn premultiply_srgb(px: &mut [u8]) {
 }
 
 fn encode(linear: f32) -> u8 {
-    encode_lut()[(linear.clamp(0.0, 1.0) * u16::MAX as f32).round() as usize]
+    encode_with(encode_lut(), linear)
+}
+
+#[inline(always)]
+fn encode_with(lut: &[u8; 1 << 16], linear: f32) -> u8 {
+    lut[round_u16(linear.clamp(0.0, 1.0) * u16::MAX as f32) as usize]
+}
+
+/// `v.round() as u16` for `v` in `0.0..=65535.0`, without the `roundf` call that `f32::round`
+/// becomes on baseline x86-64 (no SSE4.1). Exact: the f32 widens to f64 exactly, adding 0.5 in
+/// f64 is exact at this range, and truncation equals floor for non-negative values, so this is
+/// round half away from zero, the same as `f32::round`.
+#[inline(always)]
+fn round_u16(v: f32) -> u16 {
+    (v as f64 + 0.5) as u16
 }
 
 impl Pyramid {
@@ -278,7 +296,85 @@ impl Pyramid {
         }
     }
 
+    /// Builds a mip tile from the up to four tiles below it.
+    ///
+    /// Image edges are worked out once per source tile, not per pixel: a source tile wholly
+    /// inside the image takes the plain 2x2 loop, and only a tile on the right or bottom edge
+    /// takes the loop that counts in-image pixels. A source tile whose pixels are all opaque
+    /// skips the alpha weighting. Every path does the same float operations in the same order
+    /// as `downsample_reference`, so the output is identical byte for byte.
     fn downsample(&self, k: TileKey) -> Box<[u8]> {
+        let below = &self.levels[k.level as usize - 1];
+        let dec = decode_lut();
+        let enc = encode_lut();
+        let mut out = vec![0u8; TILE_BYTES].into_boxed_slice();
+        const ROW: usize = TILE as usize * 4;
+        const HALF: usize = TILE as usize / 2;
+        for qy in 0..2u32 {
+            for qx in 0..2u32 {
+                let (sx, sy) = (k.x * 2 + qx, k.y * 2 + qy);
+                if sx >= below.tiles_x || sy >= below.tiles_y {
+                    continue;
+                }
+                let src = self.tile(TileKey { level: k.level - 1, x: sx, y: sy });
+                // In-image pixels of this source tile.
+                let vw = (below.width - sx * TILE).min(TILE) as usize;
+                let vh = (below.height - sy * TILE).min(TILE) as usize;
+                let (ox, oy) = (qx as usize * HALF, qy as usize * HALF);
+                if vw == TILE as usize && vh == TILE as usize {
+                    let opaque = src.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+                    for y in 0..HALF {
+                        let r0 = &src[2 * y * ROW..][..ROW];
+                        let r1 = &src[(2 * y + 1) * ROW..][..ROW];
+                        let o = &mut out[((oy + y) * TILE as usize + ox) * 4..][..HALF * 4];
+                        let quads = r0.as_chunks::<8>().0.iter().zip(r1.as_chunks::<8>().0).zip(o.as_chunks_mut::<4>().0);
+                        if opaque {
+                            for ((a, b), d) in quads {
+                                // Alpha is 1.0 for all four: x * 1.0 is exact, the sum is 4.0,
+                                // and / 4.0 is exact, so this matches the weighted path.
+                                for c in 0..3 {
+                                    let s = 0.0 + dec[a[c] as usize] + dec[a[4 + c] as usize] + dec[b[c] as usize] + dec[b[4 + c] as usize];
+                                    d[c] = encode_with(enc, s / 4.0);
+                                }
+                                d[3] = 255;
+                            }
+                        } else {
+                            for ((a, b), d) in quads {
+                                weighted(dec, enc, &[&a[..4], &a[4..], &b[..4], &b[4..]], d);
+                            }
+                        }
+                    }
+                } else {
+                    // Right or bottom edge: only in-image pixels count, so odd-sized edges stay
+                    // opaque.
+                    for y in 0..vh.div_ceil(2) {
+                        let rows = if 2 * y + 1 < vh { 2 } else { 1 };
+                        for x in 0..vw.div_ceil(2) {
+                            let cols = if 2 * x + 1 < vw { 2 } else { 1 };
+                            let mut px: [&[u8]; 4] = [&[]; 4];
+                            let mut n = 0;
+                            // Same order as the reference: (0,0), (1,0), (0,1), (1,1).
+                            for dy in 0..rows {
+                                for dx in 0..cols {
+                                    let si = ((2 * y + dy) * TILE as usize + 2 * x + dx) * 4;
+                                    px[n] = &src[si..si + 4];
+                                    n += 1;
+                                }
+                            }
+                            let di = ((oy + y) * TILE as usize + ox + x) * 4;
+                            weighted(dec, enc, &px[..n], (&mut out[di..di + 4]).try_into().unwrap());
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The original per-pixel `downsample`, kept as the reference the fast one must match byte
+    /// for byte.
+    #[cfg(test)]
+    fn downsample_reference(&self, k: TileKey) -> Box<[u8]> {
         let below = &self.levels[k.level as usize - 1];
         let dec = decode_lut();
         let mut out = vec![0u8; TILE_BYTES].into_boxed_slice();
@@ -311,7 +407,7 @@ impl Pyramid {
                         let di = (((qy * TILE / 2 + y) * TILE + qx * TILE / 2 + x) * 4) as usize;
                         if alpha > 0.0 {
                             for c in 0..3 {
-                                out[di + c] = encode(rgb[c] / alpha);
+                                out[di + c] = encode_lut()[((rgb[c] / alpha).clamp(0.0, 1.0) * u16::MAX as f32).round() as usize];
                             }
                         }
                         if n > 0.0 {
@@ -322,6 +418,29 @@ impl Pyramid {
             }
         }
         out
+    }
+}
+
+/// One mip pixel from up to four straight-alpha sRGB pixels: the alpha-weighted mean in linear
+/// light, and the mean alpha. Same operations, in the same order, as `downsample_reference`.
+#[inline(always)]
+fn weighted(dec: &[f32; 256], enc: &[u8; 1 << 16], px: &[&[u8]], d: &mut [u8; 4]) {
+    let mut rgb = [0f32; 3];
+    let mut alpha = 0f32;
+    for p in px {
+        let a = p[3] as f32 / 255.0;
+        for c in 0..3 {
+            rgb[c] += dec[p[c] as usize] * a;
+        }
+        alpha += a;
+    }
+    if alpha > 0.0 {
+        for c in 0..3 {
+            d[c] = encode_with(enc, rgb[c] / alpha);
+        }
+    }
+    if !px.is_empty() {
+        d[3] = round_u16(alpha / px.len() as f32 * 255.0) as u8;
     }
 }
 
@@ -437,6 +556,97 @@ mod tests {
         assert_eq!(p.pixel(1, 125, 5), [255, 255, 255, 255]);
         assert_eq!(p.pixel(1, 200, 100), [188, 188, 188, 255]);
         assert_eq!(p.pixel(2, 62, 2), [255, 255, 255, 255], "level 2 rebuilt too");
+    }
+
+    /// Noise from a fixed seed. `alpha` picks each pixel's alpha from a random byte.
+    fn noise(w: u32, h: u32, seed: u64, alpha: impl Fn(u8) -> u8) -> Pyramid {
+        let mut st = seed;
+        let mut next = || {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            st as u8
+        };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for p in px.as_chunks_mut::<4>().0 {
+            *p = [next(), next(), next(), alpha(next())];
+        }
+        Pyramid::from_rgba8(w, h, &px)
+    }
+
+    /// Every mip tile from the fast `downsample` equals the reference, byte for byte.
+    fn assert_matches_reference(p: &Pyramid) {
+        for level in 1..p.levels.len() {
+            let l = &p.levels[level];
+            for y in 0..l.tiles_y {
+                for x in 0..l.tiles_x {
+                    let k = TileKey { level: level as u8, x, y };
+                    let (fast, slow) = (p.downsample(k), p.downsample_reference(k));
+                    if let Some(i) = fast.iter().zip(slow.iter()).position(|(a, b)| a != b) {
+                        let px = i / 4;
+                        panic!(
+                            "{k:?} differs at pixel ({}, {}): fast {:?}, reference {:?}",
+                            px % TILE as usize,
+                            px / TILE as usize,
+                            &fast[px * 4..px * 4 + 4],
+                            &slow[px * 4..px * 4 + 4]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn downsample_matches_reference_opaque() {
+        // Odd sizes put partial tiles on the right and bottom edges at every level.
+        assert_matches_reference(&noise(1001, 613, 1, |_| 255));
+        assert_matches_reference(&noise(512, 512, 2, |_| 255));
+    }
+
+    #[test]
+    fn downsample_matches_reference_with_alpha() {
+        // Any alpha, including 0 and 255.
+        assert_matches_reference(&noise(1001, 613, 3, |a| a));
+        // Mostly opaque with some transparent and partial pixels, so one non-opaque pixel
+        // sends a whole tile down the weighted path.
+        assert_matches_reference(&noise(777, 1030, 4, |a| match a {
+            0..8 => 0,
+            8..16 => a * 16,
+            _ => 255,
+        }));
+        // Fully transparent.
+        assert_matches_reference(&noise(600, 300, 5, |_| 0));
+    }
+
+    #[test]
+    fn downsample_matches_reference_after_writes() {
+        let mut p = noise(1001, 613, 6, |a| a);
+        p.build_all_levels();
+        // An opaque block across tile seams and an edge, then a transparent one.
+        p.write_rgba8(200, 100, 801, 400, &[30, 200, 90, 255].repeat(801 * 400));
+        p.write_rgba8(250, 250, 40, 40, &[0; 40 * 40 * 4]);
+        assert_matches_reference(&p);
+    }
+
+    #[test]
+    fn round_u16_matches_f32_round_at_every_half() {
+        // The only places two roundings can disagree are next to n + 0.5. Check a few ulps
+        // either side of each one, plus the ends of the range.
+        for n in 0..u16::MAX {
+            let half = n as f32 + 0.5;
+            let mut v = half;
+            for _ in 0..4 {
+                v = v.next_down();
+            }
+            for _ in 0..9 {
+                assert_eq!(round_u16(v), v.round() as u16, "{v}");
+                v = v.next_up();
+            }
+        }
+        for v in [0.0, f32::MIN_POSITIVE, 0.49999997, 65534.996, 65535.0] {
+            assert_eq!(round_u16(v), v.round() as u16, "{v}");
+        }
     }
 
     #[test]

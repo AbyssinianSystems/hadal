@@ -196,9 +196,32 @@ Smoke numbers (lavapipe, Vulkan software rasteriser, 4 CPUs in a cloud container
 - 100%, fill the visible area (45 tiles): 8.6 / 17.1 ms per frame, two frames (budget 32), 29.8 ms to clean.
 - Fit (level 3), 32 px dab: 8.2 / 14.3 ms. Fit, 2000x2000 fill: 101 / 109 ms in one frame.
 
-Second look: at zoomed-out views the cost is the mip rebuild, not the upload. `downsample` takes about 2.4 ms per tile on the cloud box (roughly 40% less on the RTX box) and runs on the calling thread inside `prepare`, so a large edit at Fit stalls a frame for 60 ms (RTX box) to 100 ms (cloud). Faster downsampling or rebuilding mips off the UI thread (drawing the stale tile meanwhile) would fix it. The ~6 ms floor in the frame column is lavapipe rasterising 1920x1080, not uploads.
+Second look: at zoomed-out views the cost is the mip rebuild, not the upload. `downsample` took about 2.4 ms per tile on the cloud box (roughly 40% less on the RTX box) and runs on the calling thread inside `prepare`, so a large edit at Fit stalled a frame for 60 ms (RTX box) to 100 ms (cloud). The ~6 ms floor in the frame column is lavapipe rasterising 1920x1080, not uploads.
 
 Windows numbers are in. The Phase 0a dirty-tile item stays open for the macOS run (same command).
+
+#### Faster `downsample` (issue 4 part 2, 2026-12-19)
+
+- Image edges are worked out once per source tile, not per pixel: interior tiles take a plain 2x2 loop over row slices (no per-pixel bounds or edge checks), and only right and bottom edge tiles count in-image pixels.
+- A source tile whose pixels are all opaque skips the alpha weighting.
+- `f32::round` is a `roundf` call on baseline x86-64; encoding now rounds through f64 with the same result (round half away from zero), and the encode LUT is a fixed-size array so the lookup has no bounds check.
+- Output is byte-identical: the old function is kept as `downsample_reference` (test only), and tests compare every mip tile of noise images (opaque, any alpha, mostly opaque, transparent, odd sizes, after writes) against it. Two deliberate mutations (an off-by-a-hair divide, a wrong edge count) both fail them.
+
+Per tile, single thread, same cloud box: 2.14 to 0.45 ms opaque, 2.11 to 0.73 ms with alpha.
+
+dirty_bench on lavapipe (same box as above, 30 edits each), p50 upload CPU per frame / p50 prepare + GPU wait, before and after:
+- Fit, 2000x2000 fill (38 mip tiles rebuilt): 85.5 / 92.0 ms before, 22.4 / 29.0 ms after (p99 25.1 / 31.4). Still one frame, still over 16.7 ms.
+- Fit, 32 px dab: 6.9 / 12.0 ms before, 1.7 / 6.3 ms after.
+- 100% scenarios: unchanged within noise (they rebuild no mips).
+
+Not under a frame on lavapipe: 38 tiles at 0.45 ms is about 17 ms of rebuild alone, before uploads.
+
+Windows, RTX 5060 Ti (Vulkan, driver 610.88), release, 30 edits each, owner run 2026-12-19 on this branch. p50 upload CPU / p50 prepare + GPU wait (p99 of the latter in brackets), before and after:
+- Fit, 2000x2000 fill: 57.8 / 60.8 ms (69.4) before, 14.5 / 17.6 ms (20.1) after. One frame, just over 16.7 ms.
+- Fit, 32 px dab: 5.34 / 8.10 ms (9.68) before, 1.31 / 4.21 ms (5.49) after.
+- 100% scenarios: unchanged within noise.
+
+So option 1 takes the Fit fill from about four frames to just over one on the RTX box, and does not reach one. The rebuild cost grows with the edit's area, so a bigger fill or a slower CPU goes back over. Remaining options are in issue 4: rebuild mips off the UI thread (draw the stale tile meanwhile), or split the rebuild across threads inside `prepare`.
 
 ## Deviations and second looks
 
