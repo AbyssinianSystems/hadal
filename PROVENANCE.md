@@ -6,6 +6,19 @@ Code copied or adapted from other projects. One entry per import: upstream repo,
 
 None yet.
 
+## Bundled assets
+
+Unmodified files from upstream releases, compiled into `hadal` (`abyss-hadal-shell/src/gui/style.rs`). Licence text in `LICENSES/OFL-1.1.txt`; REUSE annotations in `REUSE.toml`.
+
+| Files | Upstream | Release | Licence | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `assets/fonts/Inter-Regular.ttf` | https://github.com/rsms/inter, `Inter-4.1.zip`, `extras/ttf/` | v4.1 (zip SHA-256 `9883fdd4a49d4fb6...`) | OFL-1.1 | `40d692fce188e447...` |
+| `assets/fonts/Inter-Medium.ttf` | same | v4.1 | OFL-1.1 | `97ad806f526e4154...` |
+| `assets/fonts/Inter-SemiBold.ttf` | same | v4.1 | OFL-1.1 | `78a843fade9d4612...` |
+| `assets/fonts/JetBrainsMono-Regular.ttf` | https://github.com/JetBrains/JetBrainsMono, `JetBrainsMono-2.304.zip`, `fonts/ttf/` | v2.304 (zip SHA-256 `6f6376c6ed2960ea...`) | OFL-1.1 | `a0bf60ef0f83c5ed...` |
+
+OFL-1.1 lets the fonts be bundled with GPL software; the fonts stay under OFL and are not relicensed. Only the weights the token file uses are included (Inter 400, 500, 600; JetBrains Mono 400).
+
 ## Internal reuse from the Phase 0a spikes
 
 Spike code is the owner's own GPL-3.0-or-later code; listed so the origin is traceable.
@@ -18,6 +31,9 @@ Spike code is the owner's own GPL-3.0-or-later code; listed so the origin is tra
 | `crates/gpu-canvas/src/{pyramid,view,cache,bench,patterns}.rs` | `spikes/toolkit/canvas-core/src/lib.rs` | Split into modules. Mips average in linear light with alpha weighting (the spike averaged sRGB bytes); tiles are premultiplied at upload. Tiles carry a one-pixel gutter. Quads are clipped to the image and use texel UVs. Added image loading from RGBA8 and the colour chart. |
 | `crates/gpu-canvas/src/render.rs` | `spikes/toolkit/canvas-render/renderer.rs` | Rewritten around a linear float intermediate and a blit pass that encodes to the target format. The atlas is always sRGB. The wgpu 30/31 cfgs are dropped (wgpu 27 only). The unsafe byte cast is replaced by bytemuck. |
 | `crates/abyss-hadal-shell/src/gui/viewport.rs` | `spikes/toolkit/slice-iced/src/main.rs` (`CanvasProgram`) | Input publishes `view.pan` and `view.zoom_at` commands instead of local messages. |
+| `crates/abyss-hadal-tide/src/expr.rs` | `spikes/hcl-workflow/src/expr.rs` | Unchanged apart from formatting; `Value::type_name` made public |
+| `crates/abyss-hadal-tide/src/{model,parse}.rs` | `spikes/hcl-workflow/src/{model,parse}.rs` | Steps hold `command` blocks (id, version, arguments) or a `recipe`; `policy` blocks refused for v0 |
+| `crates/abyss-hadal-tide/src/plan.rs` | `spikes/hcl-workflow/src/plan.rs` | Expanded per input file, with content-hash keys, typed command arguments and path normalisation |
 
 ## Dependencies
 
@@ -26,9 +42,11 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | Crate | Version | Licence | Used by |
 | --- | --- | --- | --- |
 | serde | 1 | MIT OR Apache-2.0 | all |
-| toml | 0.9 | MIT OR Apache-2.0 | design-tokens, dock-layout, port-harness (manifests), stub conformance |
+| toml | 0.9 | MIT OR Apache-2.0 | design-tokens, dock-layout, port-harness (manifests), stub conformance, abyss-hadal-tide (state) |
 | thiserror | 2 | MIT OR Apache-2.0 | all |
-| hcl-rs | 0.20 | MIT OR Apache-2.0 | abyss-hadal-core (recipes, command files) |
+| hcl-rs | 0.20 | MIT OR Apache-2.0 | abyss-hadal-core (recipes, command files), abyss-hadal-tide (workflow files) |
+| globset | 0.4 | Unlicense OR MIT | abyss-hadal-tide (source globs). Use it under MIT. |
+| sha2 | 0.10 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes) |
 | iced | 0.14 | MIT | abyss-hadal-shell |
 | dirs | 6 | MIT OR Apache-2.0 | abyss-hadal-shell |
 | rfd | 0.15 | MIT | abyss-hadal-shell (file dialogs) |
@@ -44,7 +62,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 
 ### Transitive licences (root workspace, `cargo metadata`, 2026-12-18)
 
-About 475 packages (rechecked after the port harness for GPL-3.0 licences and crates with no declared licence: none). By declared licence expression:
+About 488 packages (rechecked after tide for GPL-3.0 licences and crates with no declared licence: none). Tide added globset, sha2 and their dependencies: MIT, `MIT OR Apache-2.0`, or `Unlicense OR MIT` (`globset`, `aho-corasick`). By declared licence expression:
 - Permissive, most of the tree: MIT, Apache-2.0, or a choice between them (with Zlib, 0BSD, BSD-2-Clause, BSD-3-Clause or BSL-1.0 as extra options in some).
 - Single permissive licences: Zlib (`foldhash`, `slotmap`, `zlib-rs`), BSD-3-Clause (`tiny-skia`, `tiny-skia-path`), BSD-2-Clause (`arrayref`), ISC (`libloading`), BSL-1.0 (`clipboard-win`, `error-code`), CC0-1.0 (`hexf-parse`).
 - Unicode-3.0 (ICU data crates), Apache-2.0 alone (14 crates), `Apache-2.0 WITH LLVM-exception` options (`rustix`, `linux-raw-sys`, `wasip2`, `wit-bindgen`).

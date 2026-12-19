@@ -50,7 +50,8 @@ build "portrait_batch" {
   }
 
   pause "review" {
-    message = "Approve the retouched set in the asset browser"
+    message  = "Approve the retouched set in the asset browser"
+    approval = "shared"   # default; "per_file" asks for one approval per file
   }
 
   step "generative" "background" {

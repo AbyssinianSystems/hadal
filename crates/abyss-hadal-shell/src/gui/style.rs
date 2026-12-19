@@ -7,6 +7,18 @@ use design_tokens::{Family, Rgba, Tokens, TypeSpec};
 use iced::widget::{button, container, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme, Vector, font};
 
+pub const UI_FONT: Font = Font::with_name("Inter");
+pub const MONO_FONT: Font = Font::with_name("JetBrains Mono");
+
+/// Bundled font files, compiled into the binary (OFL-1.1, `assets/fonts`). Only the weights the
+/// token file uses: Inter 400, 500 and 600; JetBrains Mono 400.
+pub const FONTS: &[&[u8]] = &[
+    include_bytes!("../../../../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../../../../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../../../../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../../../../assets/fonts/JetBrainsMono-Regular.ttf"),
+];
+
 pub fn color(c: Rgba) -> Color {
     let [r, g, b, a] = c.srgb_f32();
     Color { r, g, b, a }
@@ -79,12 +91,12 @@ impl Look {
         )
     }
 
-    /// Font for a type token. Inter and JetBrains Mono are not bundled yet: the UI family maps
-    /// to iced's default sans and mono to its default monospace, at the token's weight.
+    /// Font for a type token: the UI family is Inter, mono is JetBrains Mono (both bundled, see
+    /// [`FONTS`]), at the token's weight.
     pub fn font(&self, spec: &TypeSpec) -> Font {
         let base = match spec.family {
-            Family::Ui => Font::DEFAULT,
-            Family::Mono => Font::MONOSPACE,
+            Family::Ui => UI_FONT,
+            Family::Mono => MONO_FONT,
         };
         let weight = match spec.weight {
             0..=349 => font::Weight::Light,

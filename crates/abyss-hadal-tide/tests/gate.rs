@@ -1,0 +1,204 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Shell 0.1 gate, automated part (`docs/plan.md`, "Shell first"): a stub app opens a file, runs
+//! a command and exports, from a command file (`hadal run`, the path the GUI's `--run` and
+//! palette take: `Shell::run`) and from a workflow file (`tide build` driving `hadal serve` over
+//! local IPC), with the stub engine out of process. Both exports must be the same bytes.
+//!
+//! Runs real processes: `tide`, `hadal` and `hadal-adapter-stub`.
+
+mod common;
+
+use common::{TempDir, hadal, stub_file};
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn tide(args: &[&str], dir: &Path) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tide"));
+    c.args(args).current_dir(dir);
+    if args.first() == Some(&"build") {
+        c.arg("-hadal").arg(hadal());
+    }
+    c.output().expect("run tide")
+}
+
+fn text(o: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+const STEPS: &str = r##"
+  step "stub" "invert" {
+    command "stub.invert" {
+      version = 1
+    }
+  }
+  step "stub" "tint" {
+    command "stub.set_tint" {
+      version = 1
+      color   = "#ff8800"
+    }
+  }
+"##;
+
+fn workflow(extra_before_post: &str) -> String {
+    format!(
+        r##"
+source "folder" "in" {{
+  path = "in"
+  glob = "*.hstb"
+}}
+build "gate" {{
+  sources = ["source.folder.in"]
+{STEPS}
+{extra_before_post}
+  post-processor "export" {{
+    path = "out/${{input.stem}}.hstb"
+  }}
+}}
+"##
+    )
+}
+
+fn setup(name: &str, wf: &str) -> TempDir {
+    let d = TempDir::new(name);
+    std::fs::create_dir_all(d.0.join("in")).unwrap();
+    stub_file(&d.0.join("in/a.hstb"), 70, 9, 0);
+    stub_file(&d.0.join("in/b.hstb"), 5, 66, 40);
+    std::fs::write(d.0.join("w.tide.hcl"), wf).unwrap();
+    d
+}
+
+#[test]
+fn a_workflow_and_a_command_file_export_the_same_bytes() {
+    let d = setup("gate", &workflow(""));
+    let o = tide(&["build", "w.tide.hcl"], &d.0);
+    assert!(o.status.success(), "{}", text(&o));
+
+    for name in ["a", "b"] {
+        let cmds = format!(
+            r##"
+command "file.open" {{
+  version = 1
+  path    = "in/{name}.hstb"
+}}
+command "stub.invert" {{
+  version = 1
+}}
+command "stub.set_tint" {{
+  version = 1
+  color   = "#ff8800"
+}}
+command "file.export" {{
+  version = 1
+  path    = "direct/{name}.hstb"
+}}
+"##
+        );
+        std::fs::write(d.0.join(format!("{name}.hcl")), cmds).unwrap();
+        let o = Command::new(hadal()).args(["run", &format!("{name}.hcl")]).current_dir(&d.0).output().unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+        let via_workflow = std::fs::read(d.0.join(format!("out/{name}.hstb"))).unwrap();
+        let via_commands = std::fs::read(d.0.join(format!("direct/{name}.hstb"))).unwrap();
+        let input = std::fs::read(d.0.join(format!("in/{name}.hstb"))).unwrap();
+        assert_eq!(via_workflow, via_commands, "{name}: same commands, same bytes");
+        assert_eq!(via_workflow.len(), input.len());
+        assert_ne!(via_workflow, input, "{name}: the edits changed the pixels");
+    }
+
+    // Nothing changed: the next build is all cached and starts no shell.
+    let o = tide(&["build", "w.tide.hcl"], &d.0);
+    assert!(o.status.success() && text(&o).matches("cached").count() == 2, "{}", text(&o));
+}
+
+#[test]
+fn a_pause_waits_until_approved_then_continues() {
+    let pause = r##"
+  pause "review" {
+    message = "look at the inverted set"
+  }
+  step "stub" "untint" {
+    command "stub.clear_tint" {
+      version = 1
+    }
+  }
+"##;
+    let d = setup("pause", &workflow(pause));
+    let o = tide(&["build", "w.tide.hcl"], &d.0);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("waiting: run again with -approve review"), "{}", text(&o));
+    assert!(!d.0.join("out/a.hstb").exists(), "nothing exports before the pause is approved");
+
+    let o = tide(&["plan", "w.tide.hcl"], &d.0);
+    assert!(text(&o).contains("|| pause review: look at the inverted set"), "{}", text(&o));
+
+    let o = tide(&["build", "w.tide.hcl", "-approve", "review"], &d.0);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("|| pause review: approved"), "{}", text(&o));
+    assert!(d.0.join("out/a.hstb").exists() && d.0.join("out/b.hstb").exists());
+    // The approval is remembered.
+    let o = tide(&["plan", "w.tide.hcl"], &d.0);
+    assert!(text(&o).contains("pause review (approved)"), "{}", text(&o));
+}
+
+#[test]
+fn a_failing_step_restarts_then_fails_and_records_nothing() {
+    let bad = r##"
+  step "stub" "broken" {
+    command "stub.no_such_command" {
+      version = 1
+    }
+    on_failure {
+      restart {
+        attempts = 1
+      }
+    }
+  }
+"##;
+    let d = setup("fail", &workflow(bad));
+    let o = tide(&["build", "w.tide.hcl"], &d.0);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let t = text(&o);
+    assert!(t.contains("restart 1 of 1") && t.contains("unknown command `stub.no_such_command`"), "{t}");
+    assert!(!d.0.join("out").exists());
+    let state = std::fs::read_to_string(d.0.join("w.tidestate.toml")).unwrap();
+    assert!(!state.contains("key ="), "a failed file is not recorded:\n{state}");
+}
+
+#[test]
+fn a_per_file_pause_lets_approved_files_through_one_at_a_time() {
+    let pause = r##"
+  pause "review" {
+    message  = "look at each inverted file"
+    approval = "per_file"
+  }
+"##;
+    let d = setup("perfile", &workflow(pause));
+    let o = tide(&["build", "w.tide.hcl"], &d.0);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    let t = text(&o);
+    assert!(t.contains("waiting: -approve review=a.hstb") && t.contains("waiting: -approve review=b.hstb"), "{t}");
+    assert!(t.contains("(2 file(s))"), "{t}");
+    assert!(!d.0.join("out").exists());
+
+    let o = tide(&["plan", "w.tide.hcl"], &d.0);
+    assert!(text(&o).contains("one approval per file: 0 of 2 approved"), "{}", text(&o));
+
+    // Approve one file: it exports, the other keeps waiting.
+    let o = tide(&["build", "w.tide.hcl", "-approve", "review=a.hstb"], &d.0);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(d.0.join("out/a.hstb").exists() && !d.0.join("out/b.hstb").exists());
+    assert!(text(&o).contains("(1 file(s))"), "{}", text(&o));
+
+    // An unknown file is an error, not a silent no-op.
+    let o = tide(&["build", "w.tide.hcl", "-approve", "review=nope.hstb"], &d.0);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("no input `nope.hstb`"), "{}", text(&o));
+
+    // Approve the other: a is cached, b exports, the build is done.
+    let o = tide(&["build", "w.tide.hcl", "-approve", "review=b.hstb"], &d.0);
+    assert!(o.status.success(), "{}", text(&o));
+    let t = text(&o);
+    assert!(t.contains("a.hstb") && t.contains("cached"), "{t}");
+    assert!(d.0.join("out/b.hstb").exists());
+}

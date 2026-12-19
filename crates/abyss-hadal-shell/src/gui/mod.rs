@@ -40,7 +40,11 @@ pub struct Options {
 pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> {
     let look = Look::new(tokens);
     let theme = look.theme();
-    iced::application(move || App::boot(config.clone(), look.clone(), opts.clone()), App::update, App::view)
+    let app = iced::application(move || App::boot(config.clone(), look.clone(), opts.clone()), App::update, App::view);
+    style::FONTS
+        .iter()
+        .fold(app, |app, f| app.font(*f))
+        .default_font(style::UI_FONT)
         .title("Hadal")
         .subscription(App::subscription)
         .theme(move |_: &App| theme.clone())
@@ -50,7 +54,7 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
 }
 
 /// Commands whose path parameter names a file to write, so the GUI shows a save dialog.
-const SAVE_DIALOG: &[&str] = &["history.export_recipe"];
+const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export"];
 
 const MENUS: &[&str] = &["File", "Edit", "Image", "View", "Window"];
 
@@ -757,11 +761,12 @@ fn file_dialog(id: &'static str, save: bool) -> Task<Message> {
     let mut d = rfd::AsyncFileDialog::new();
     if id.contains("recipe") {
         d = d.add_filter("Recipe", &["hcl"]);
+    } else if id == "file.export" {
+        d = d.add_filter("Stub file", &[abyss_hadal_core::STUB_EXT]);
     }
+    let name = if id == "file.export" { "export.hstb" } else { "history.recipe.hcl" };
     if save {
-        Task::perform(d.set_file_name("history.recipe.hcl").save_file(), move |h| {
-            Message::PathChosen(id, h.map(|h| h.path().to_path_buf()))
-        })
+        Task::perform(d.set_file_name(name).save_file(), move |h| Message::PathChosen(id, h.map(|h| h.path().to_path_buf())))
     } else {
         Task::perform(d.pick_file(), move |h| Message::PathChosen(id, h.map(|h| h.path().to_path_buf())))
     }

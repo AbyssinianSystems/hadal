@@ -18,6 +18,8 @@ command-registry.workspace = true
 design-tokens.workspace = true
 dock-layout.workspace = true
 iced.workspace = true
+# Headless local IPC (`hadal serve`, `hadal send`); blocking API, no tokio.
+interprocess.workspace = true
 dirs.workspace = true
 rfd.workspace = true
 png.workspace = true

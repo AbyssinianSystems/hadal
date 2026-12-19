@@ -3,3 +3,5 @@
 target/
 *.png.tmp
 /out/
+# Tide build state is local, like a Terraform state file.
+*.tidestate.toml

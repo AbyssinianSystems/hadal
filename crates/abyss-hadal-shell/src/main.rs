@@ -6,27 +6,56 @@
 //! ```text
 //! hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench]   GUI
 //! hadal run FILE                                                    headless: run a command file
+//! hadal serve [NAME]                                                headless: run commands sent over local IPC
+//! hadal send [--to NAME] FILE                                       send a command file (`-`: stdin) to `hadal serve`
 //! hadal commands                                                    list every command
 //! ```
 //!
 //! The headless paths return before any window or GPU code runs, so they work with no display.
 //!
 //! Environment: `HADAL_CONFIG_DIR` overrides where the layout file lives; `HADAL_TOKENS` loads a
-//! token file from disk instead of the built-in dark set.
+//! token file from disk instead of the built-in dark set; `HADAL_ADAPTER_DIR` is where the stub
+//! adapter binary (`hadal-adapter-stub`) lives, by default next to `hadal`.
 
 mod gui;
 mod headless;
+mod ipc;
 
-use abyss_hadal_core::Config;
+use abyss_hadal_core::{Config, EngineLaunch};
 use design_tokens::Tokens;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const BUILTIN_TOKENS: &str = include_str!("../../../assets/tokens/dark.toml");
 
+/// The stub adapter's manifest, copied byte for byte next to the adapter binary: the adapter
+/// reports this file's hash in its handshake and the supervisor checks it.
+const STUB_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-stub/stub.toml");
+const STUB_MANIFEST_NAME: &str = "hadal-adapter-stub.toml";
+
 fn config() -> Config {
     let dir = std::env::var_os("HADAL_CONFIG_DIR").map(PathBuf::from).or_else(|| dirs::config_dir().map(|d| d.join("Hadal")));
-    Config { layout_path: dir.map(|d| d.join("layout.toml")) }
+    Config { layout_path: dir.map(|d| d.join("layout.toml")), engine: engine() }
+}
+
+/// Out-of-process stub engine from the adapter folder. Problems are reported when a stub file
+/// is opened, not at start, so the shell runs without an adapter for everything else.
+fn engine() -> EngineLaunch {
+    let dir = match std::env::var_os("HADAL_ADAPTER_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => match std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
+            Some(d) => d,
+            None => return EngineLaunch::Off,
+        },
+    };
+    let manifest = dir.join(STUB_MANIFEST_NAME);
+    if std::fs::read(&manifest).ok().as_deref() != Some(STUB_MANIFEST)
+        && let Err(e) = std::fs::write(&manifest, STUB_MANIFEST)
+    {
+        eprintln!("warning: cannot write {}: {e}; stub files will not open", manifest.display());
+        return EngineLaunch::Off;
+    }
+    EngineLaunch::Manifest(manifest)
 }
 
 fn tokens() -> Result<Tokens, String> {
@@ -38,7 +67,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench]\n  hadal run FILE\n  hadal commands"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench]\n  hadal run FILE\n  hadal serve [NAME]\n  hadal send [--to NAME] FILE\n  hadal commands"
     );
     ExitCode::from(2)
 }
@@ -51,6 +80,16 @@ fn main() -> ExitCode {
             _ => usage(),
         },
         Some("commands") if args.len() == 1 => headless::list(config()),
+        Some("serve") => match &args[1..] {
+            [] => ipc::serve(config(), ipc::DEFAULT_NAME),
+            [n] => ipc::serve(config(), n),
+            _ => usage(),
+        },
+        Some("send") => match &args[1..] {
+            [f] => ipc::send(ipc::DEFAULT_NAME, f),
+            [to, n, f] if to == "--to" => ipc::send(n, f),
+            _ => usage(),
+        },
         Some("-h" | "--help") => {
             let _ = usage();
             ExitCode::SUCCESS

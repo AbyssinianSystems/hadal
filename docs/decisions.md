@@ -38,11 +38,11 @@
 | 2026-12-18 | Pixel tiles are host-owned in shared memory; adapters write copy-on-write into fresh tiles and committed tiles are mapped read-only in the adapter. The pool needs a budget and disk eviction | Owner accepted `design-engine-ports.md` 3.4: crash safety for painted work over memory cost |
 | 2026-12-18 | Wire format for 0.1: Rust types, serde, compact binary codec; every connection opens with magic bytes, protocol version and a build-time schema hash, and a mismatch closes it with a clear error | Owner accepted `design-engine-ports.md` 3.10. Revisit if adapters are ever built outside the repo |
 | 2026-12-18 | Viewport pixels in Phase 0b: built-in test images (`doc.new_test`) plus PNG decoding inside the shell core, marked temporary | Owner's choice ("both"). File decoding belongs behind an engine port; the PNG path goes when the stub adapter lands |
+| 2026-12-18 | Pauses in per-file runs: configurable per pause, `approval = "shared"` (default: one approval continues every file) or `"per_file"` (each file approved on its own; approved files continue and export, the rest wait) | Owner's choice. Shared suits a batch reviewed as a set; per file suits files that need their own sign-off |
 | 2026-12-18 | Copyright holder in SPDX headers: Abyssinian Systems; docs (`docs/`, `CLAUDE.md`, `PROVENANCE.md`) under CC-BY-SA-4.0, code stays GPL-3.0-or-later | Owner's choice. The label is not a registered business, so who holds the rights in law is a question for the attorney review |
 
 ## Open
 
-- [ ] Pause semantics in per-file runs: one shared review (spike 3 assumption) or one review per file.
 - [ ] Build capacity: who builds besides Claude Code, hours per week. Sets dates.
 - [ ] File formats: own project formats, or open standards (OpenRaster, SVG, OpenTimelineIO, PDF).
 - [ ] Name checks: domains, registries and trademarks for Hadal and each app name before going public.

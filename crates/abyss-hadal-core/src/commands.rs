@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 /// Commands whose work needs the shell (history, files of commands); their registry handler is
 /// never called. See `Shell::run`.
-pub(crate) const SHELL_BUILTINS: &[&str] = &["history.undo", "history.redo", "history.export_recipe", "recipe.apply"];
+pub(crate) const SHELL_BUILTINS: &[&str] = &["history.undo", "history.redo", "history.export_recipe", "recipe.apply", "file.export"];
 
 fn no_doc() -> String {
     "no open document".into()
@@ -84,7 +84,8 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
         }
         // Absolute, so a recipe names its source the same way from any working folder.
         let abs = std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        // TEMPORARY: PNG pixels decoded in the shell until the stub adapter exists.
+        // Stub files get their pixels from the stub engine (`engine.rs`) after this returns.
+        // TEMPORARY: PNG pixels decoded in the shell until a raster engine exists.
         let pixels = if image_io::is_png(&abs) { Some(image_io::decode_png(&abs)?) } else { None };
         let id = ws.add(abs);
         if let Some(px) = pixels {
@@ -92,6 +93,14 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
         }
         Ok(Effect::Done)
     });
+    r.register(
+        CommandSpec::new("file.export", 1, "Export", App)
+            .menu("File")
+            .shortcut("Mod+E")
+            .param(path("File to write"))
+            .help("Writes the active stub document, with its edits applied, as a stub file (.hstb) through the stub engine"),
+        |_, _| unreachable_builtin(),
+    );
     r.register(
         CommandSpec::new("doc.new_test", 1, "New test image", App)
             .menu("File")

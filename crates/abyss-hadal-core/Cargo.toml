@@ -16,5 +16,15 @@ hcl-rs.workspace = true
 thiserror.workspace = true
 # CPU half only: no wgpu in the core.
 gpu-canvas.workspace = true
+# The stub port: host client and supervisor. Never the adapter (it runs out of process).
+port-harness.workspace = true
+abyss-hadal-port-stub.workspace = true
+tokio.workspace = true
+# Local IPC to a headless shell (`ipc.rs`); blocking API.
+interprocess.workspace = true
 # TEMPORARY, see src/image_io.rs.
 png.workspace = true
+
+[dev-dependencies]
+# In-process stub engine for tests only (design-engine-ports.md 3.6 testing exception).
+abyss-hadal-adapter-stub.workspace = true

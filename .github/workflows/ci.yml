@@ -1,0 +1,115 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Shell 0.1 CI (docs/plan.md, "Builds"): on every merge to main and every pull request, check,
+# test and build unsigned binaries on Linux, Windows and macOS. Nothing here signs, packages or
+# publishes; the artifacts are for internal feasibility testing only.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Same toolchain as development. Bump deliberately, in one commit with any fixes it needs.
+  RUST_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The GPU colour gate skips when the runner has no adapter (most hosted runners); it fails
+  # only with HADAL_REQUIRE_GPU=1, which is not set here.
+
+jobs:
+  reuse:
+    name: REUSE licensing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: fsfe/reuse-action@v5
+
+  lint:
+    name: fmt and clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux GUI build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit and gate tests
+        run: cargo test --workspace --locked
+      - name: Stub port conformance, both transports
+        run: cargo test -p abyss-hadal-port-stub-conformance --test conformance --locked -- --ignored --nocapture
+      - name: Headless smoke (no window system)
+        shell: bash
+        run: |
+          cargo build --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide
+          env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/hadal run examples/stub/edit.hcl
+          ./target/debug/tide plan examples/workflows/stub.tide.hcl
+          ./target/debug/tide build examples/workflows/stub.tide.hcl
+
+  build:
+    name: unsigned build (${{ matrix.os }})
+    needs: [lint, test]
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide
+      - name: Stage binaries
+        shell: bash
+        run: |
+          mkdir -p dist
+          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
+          for b in hadal hadal-adapter-stub tide; do cp "target/release/$b$ext" dist/; done
+          cp crates/abyss-hadal-adapter-stub/stub.toml dist/hadal-adapter-stub.toml
+          cp -r examples dist/
+          cp LICENSES/GPL-3.0-or-later.txt dist/
+          printf 'Hadal shell 0.1, %s, commit %s. Unsigned internal build: not for distribution.\n' "$RUNNER_OS" "$GITHUB_SHA" > dist/README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hadal-0.1-${{ runner.os }}-${{ github.sha }}
+          path: dist
+          retention-days: 14

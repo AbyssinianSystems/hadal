@@ -10,7 +10,7 @@ Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a 
 
 Names (working, pending trademark checks): suite Hadal; apps Cuttle (raster), Lantern (photo/RAW), Seal (PDF), Ammonite (vector), Current (video), Sonar (audio), Strata (layout), Reef (UI design), Drift (motion), Medusa (2D animation), Octo (3D texture), Diatom (material graph), Trench (3D staging); services Harbor (asset browser) and Tide (workflow engine, `tide plan` / `tide build`). Do not use "AbyssForge": it is a separate existing project.
 
-Status: Phase 0a spikes run on Windows and WSL2 (results in `docs/phase-0a-results.md`); macOS and bare-metal Linux runs still missing. Toolkit chosen: iced. Licence: GPL-3.0-or-later. Phase 0b (shell 0.1 on iced) in progress: first slice built (tokens, command registry, history and recipes, headless command files, iced window with regions, docking, palette, menus) the GPU viewport slice (`gpu-canvas`, linear-light colour gate) and the engine port harness (`port-harness`, stub port, adapter and conformance); progress in `docs/phase-0b-progress.md`.
+Status: Phase 0a spikes run on Windows and WSL2 (results in `docs/phase-0a-results.md`); macOS and bare-metal Linux runs still missing. Toolkit chosen: iced. Licence: GPL-3.0-or-later. Phase 0b (shell 0.1 on iced) in progress: first slice built (tokens, command registry, history and recipes, headless command files, iced window with regions, docking, palette, menus) the GPU viewport slice (`gpu-canvas`, linear-light colour gate), the engine port harness (`port-harness`, stub port, adapter and conformance), stub documents through the out-of-process engine with `file.export`, headless local IPC (`hadal serve` / `hadal send`), workflow orchestrator v0 (`tide`) and a CI workflow (not yet run: no remote); progress in `docs/phase-0b-progress.md`.
 
 ## Where things are
 
@@ -48,10 +48,9 @@ The docs in this repo are the source of truth once work starts here. Update them
 
 ## Current next step
 
-Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). GPU viewport slice built (owner hands-on check pending). Port harness built: stub port conformance passes on both transports, Windows and Linux. Next: wire the shell's stub documents through the stub adapter, workflow orchestrator v0 and CI. Status per item in `docs/phase-0b-progress.md`.
+Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). All buildable 0.1 items are built; the automated gate test (`crates/abyss-hadal-tide/tests/gate.rs`) passes on Windows and WSL2. What remains for the gate is owner work: a remote so CI runs (macOS included), the GUI hands-on check and token review. Inter and JetBrains Mono are bundled; pause approval is configurable (shared by default, or per file). Status per item in `docs/phase-0b-progress.md`, "0.1 gate".
 
 Still open from Phase 0a:
 - macOS and bare-metal Linux runs of spikes 1 and 2, and the wgpu dirty-tile upload measurement.
-- Owner decision: pause semantics in per-file runs (`docs/decisions.md`).
 
 Claude Design is working in parallel on token structure, window regions and component specs (see `docs/design-system.md`). Shared UI components wait for those specs.

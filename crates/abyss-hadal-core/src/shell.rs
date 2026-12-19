@@ -4,6 +4,7 @@
 //! The one entry point for commands.
 
 use crate::commands::{self, SHELL_BUILTINS};
+use crate::engine::{Engine, EngineLaunch};
 use crate::recipe;
 use crate::workspace::{DocId, Workspace, default_layout};
 use command_registry::{CommandError, History, HistoryEntry, Invocation, Kind, ParamKind, Registry, Value};
@@ -15,12 +16,15 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     /// The user's saved layout: loaded at start if present, written by `layout.save`.
     pub layout_path: Option<PathBuf>,
+    /// How to start the stub engine for `.hstb` documents.
+    pub engine: EngineLaunch,
 }
 
 pub struct Shell {
     pub registry: Registry<Workspace>,
     pub ws: Workspace,
     histories: BTreeMap<DocId, History<Workspace>>,
+    engine: Engine,
 }
 
 impl Shell {
@@ -40,7 +44,7 @@ impl Shell {
             _ => (default_layout(), None),
         };
         let ws = Workspace::new(layout, config.layout_path);
-        (Shell { registry, ws, histories: BTreeMap::new() }, warning)
+        (Shell { registry, ws, histories: BTreeMap::new(), engine: Engine::new(config.engine) }, warning)
     }
 
     /// Runs one command. Returns a short line for a status bar or log.
@@ -48,8 +52,19 @@ impl Shell {
         self.run_from(inv, None)
     }
 
-    /// Runs `inv`, resolving relative path parameters against `base` (a command file's folder).
+    /// Runs `inv`, then brings the engine to the new desired state (opens, edits, undo, redo,
+    /// closes all land there). Relative path parameters resolve against `base` (a command
+    /// file's folder).
     fn run_from(&mut self, inv: &Invocation, base: Option<&Path>) -> Result<String, CommandError> {
+        let msg = self.run_command(inv, base)?;
+        self.engine.sync(&mut self.ws).map_err(CommandError::Failed)?;
+        // A document the engine refused is gone again; drop its history too.
+        let ws = &self.ws;
+        self.histories.retain(|id, _| ws.doc(*id).is_some());
+        Ok(msg)
+    }
+
+    fn run_command(&mut self, inv: &Invocation, base: Option<&Path>) -> Result<String, CommandError> {
         let inv = &self.resolve_paths(inv, base);
         let (spec, args) = self.registry.validate(inv)?;
         let (id, kind, title) = (spec.id, spec.kind, spec.title);
@@ -91,6 +106,12 @@ impl Shell {
                 std::fs::write(&path, text).map_err(|e| CommandError::Failed(format!("{}: {e}", path.display())))?;
                 Ok(format!("Exported {} edits to {}", edits.len(), path.display()))
             }
+            "file.export" => {
+                let path = PathBuf::from(args.text("path"));
+                let doc = self.ws.active.ok_or_else(|| CommandError::Failed("no open document".into()))?;
+                let bytes = self.engine.export(&mut self.ws, doc, &path).map_err(CommandError::Failed)?;
+                Ok(format!("Exported {} ({bytes} bytes)", path.display()))
+            }
             "recipe.apply" => {
                 let path = PathBuf::from(args.text("path"));
                 let file = read_command_file(&path)?;
@@ -121,11 +142,17 @@ impl Shell {
     /// Runs every command in a file, in order, stopping at the first failure. Relative paths in
     /// the file resolve against the file's folder.
     pub fn run_file(&mut self, path: &Path) -> Result<Vec<String>, String> {
-        let file = read_command_file(path).map_err(|e| e.to_string())?;
-        let dir = path.parent().map(Path::to_path_buf);
+        let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.run_text(&src, path.parent()).map_err(|e| e.replace("<input>", &path.display().to_string()))
+    }
+
+    /// Runs command-file text (the same HCL grammar), in order, stopping at the first failure.
+    /// Relative paths resolve against `base`. Returns one log line per command.
+    pub fn run_text(&mut self, src: &str, base: Option<&Path>) -> Result<Vec<String>, String> {
+        let file = recipe::parse(src).map_err(|e| format!("<input>:\n{e}"))?;
         let mut log = vec![];
         for (i, inv) in file.commands.iter().enumerate() {
-            match self.run_from(inv, dir.as_deref()) {
+            match self.run_from(inv, base) {
                 Ok(msg) => log.push(format!("ok   {} v{}: {msg}", inv.id, inv.version)),
                 Err(e) => {
                     log.push(format!("FAIL {} v{}: {e}", inv.id, inv.version));
@@ -134,6 +161,16 @@ impl Shell {
             }
         }
         Ok(log)
+    }
+
+    /// Stub engine restarts so far.
+    pub fn engine_restarts(&self) -> u32 {
+        self.engine.restarts()
+    }
+
+    /// The stub adapter's process id, once started out of process.
+    pub fn engine_pid(&self) -> Option<u32> {
+        self.engine.pid()
     }
 
     /// The active document's history: applied edits oldest first, then undone ones in redo order.

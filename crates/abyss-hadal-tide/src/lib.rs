@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Tide, the workflow orchestrator v0 (`docs/workflow-language.md`, "v0 scope"): HCL workflow
+//! files with sources, ordered steps run per file, one pause type, post-processors, plan and
+//! build, state with content hashes, restart on failure. Steps are the shell's own commands,
+//! sent to a headless shell (`hadal serve`) over local IPC.
+//!
+//! Parsing, expressions and planning started from the Phase 0a spike (`spikes/hcl-workflow`).
+
+pub mod apply;
+pub mod expr;
+pub mod model;
+pub mod parse;
+pub mod plan;
+pub mod state;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Loads, validates and plans a workflow file. Every error, not just the first.
+pub fn load(file: &Path, vars: &BTreeMap<String, String>, state: &state::State) -> Result<plan::Plan, Vec<String>> {
+    let src = std::fs::read_to_string(file).map_err(|e| vec![format!("{}: {e}", file.display())])?;
+    let wf = parse::parse_workflow(&src)?;
+    let errs = plan::validate(&wf);
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    let vars = plan::resolve_vars(&wf, vars)?;
+    let base = std::path::absolute(file).ok().and_then(|p| p.parent().map(plan::normalize)).unwrap_or_else(|| PathBuf::from("."));
+    plan::plan(&wf, vars, &base, state)
+}
+
+/// Default state file: `<workflow without .hcl / .tide.hcl>.tidestate.toml` beside it.
+pub fn default_state_path(file: &Path) -> PathBuf {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = name.strip_suffix(".hcl").unwrap_or(&name);
+    let stem = stem.strip_suffix(".tide").unwrap_or(stem);
+    file.with_file_name(format!("{stem}.tidestate.toml"))
+}

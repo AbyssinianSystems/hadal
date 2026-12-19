@@ -7,12 +7,17 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 - `cargo run -p abyss-hadal-shell --bin hadal`: GUI.
 - `cargo run -p abyss-hadal-shell --bin hadal -- run examples/stub/edit.hcl`: headless. Runs a command file with no window and prints one line per command plus each document's state.
 - `cargo run -p abyss-hadal-shell --bin hadal -- commands`: lists every command with its id, version, kind, shortcut and parameters.
+- `hadal serve [NAME]`: headless shell on a local socket (named pipe on Windows, Unix socket elsewhere; default name `hadal-shell`). `hadal send [--to NAME] FILE` sends a command file (`-` for stdin) and prints the log; exit 1 if a command failed. `app.quit` stops the server.
+- `tide validate|plan|build FILE`: the workflow orchestrator (`crates/abyss-hadal-tide`). Example: `cargo build -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide`, then `./target/debug/tide plan examples/workflows/stub.tide.hcl` and `... build ...`. See "Workflow orchestrator v0" below.
+- Stub files (`.hstb`) open through the out-of-process stub engine; `file.export` (File menu, `Mod+E`) writes one. Build `abyss-hadal-adapter-stub` first: `hadal` looks for `hadal-adapter-stub` next to itself (or in `HADAL_ADAPTER_DIR`) and writes its manifest there on start.
 - GUI flags: `--open FILE`, `--run FILE` (the same command file, run inside the GUI), `--palette QUERY`, `--menu NAME`, `--shot PNG` (in-app screenshot, then exit), `--bench` (100 MP pan and zoom path, prints timings, then exits; use a release build).
 - Pixels: `doc.new_test` (palette or command file; `pattern = "chart"` or `"large"`) or open a PNG. Drag with the left button to pan, wheel to zoom.
 - Colour gate: `cargo test -p gpu-canvas --test colour -- --nocapture`. Set `HADAL_REQUIRE_GPU=1` to fail instead of skip when no GPU adapter exists.
 - Environment variables:
   - `HADAL_CONFIG_DIR`: where `layout.toml` lives. The default is the OS config folder plus `Hadal`.
   - `HADAL_TOKENS`: loads a token file from disk instead of the built-in dark set.
+  - `HADAL_ADAPTER_DIR`: where `hadal` finds the stub adapter. The default is the folder `hadal` runs from.
+  - `HADAL_BIN`: the `hadal` that `tide build` starts (or `-hadal PATH`). The default is the one next to `tide`.
 
 ## Crates
 
@@ -24,6 +29,9 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | `gpu-canvas` | standalone | Tiled image pyramid with mips averaged in linear light, view maths, tile cache with per-frame upload budget, test patterns, benchmark path. Feature `wgpu` adds the renderer. It is on in the crate's own defaults, but the workspace entry turns defaults off, so the core gets no GPU dependency and headless mode stays GPU-free; the shell turns `wgpu` on. |
 | `abyss-hadal-core` | suite | Workspace state, the shell's command set, HCL command files and recipes, `Shell::run` (the single entry point). No UI toolkit dependency. |
 | `abyss-hadal-shell` | suite, binary `hadal` | iced GUI and headless front end. The GUI turns every action into an `Invocation` for `Shell::run`. |
+| `port-harness` | standalone | Engine port harness: wire format, supervisor, adapter runtime, tile pool, conformance runner |
+| `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance` | suite | The stub port, its adapter (binary `hadal-adapter-stub`) and its conformance suite |
+| `abyss-hadal-tide` | suite, binary `tide` | Workflow orchestrator v0: parse, plan and build HCL workflows against `hadal serve` |
 
 Standalone crates import no suite code, and none depends on iced.
 
@@ -32,14 +40,14 @@ Standalone crates import no suite code, and none depends on iced.
 | Item (`plan.md`, "Shell first") | Status |
 | --- | --- |
 | Window and docking: regions, dockable panels, document tabs, saved layouts | Built. All seven regions are present. Panels dock through `pane_grid`: drag a group by its tab bar, resize splits. Document tabs sit above the canvas. `layout.save` writes the layout and it is restored on start. Moving a tab between groups works only through the `layout.move_tab` command; there is no drag for it yet. |
-| Design system: dark tokens from a text file on every shared component | Partly. Every colour, spacing, radius and type size comes from `assets/tokens/dark.toml`. The token values are still Claude Design v0, which the owner has not reviewed. The gate needs reviewed tokens. Shared components wait for component specs. Inter and JetBrains Mono are not bundled; see below. |
+| Design system: dark tokens from a text file on every shared component | Partly. Every colour, spacing, radius and type size comes from `assets/tokens/dark.toml`. The token values are still Claude Design v0, which the owner has not reviewed. The gate needs reviewed tokens. Shared components wait for component specs. Inter and JetBrains Mono are bundled (2026-12-18). |
 | Command registry: typed schema and version; palette, shortcuts, menus and history read from it | Built. The palette also builds a parameter form from the command's schema. |
 | History as code: undo and redo through commands; export a session as a recipe | Built. History keeps one stack per document, and recipes are HCL. `recipe.apply` reloads a recipe, and a test shows export then reload gives the same state. |
-| Headless mode: same binary, commands from a file or local IPC | File: built. Local IPC: not started; it comes with the port harness. |
-| Workflow orchestrator v0 | Not started |
-| Engine port harness, stub adapter, conformance runner | Built (2026-12-18). Conformance passes end to end on both transports, Windows and WSL2 Linux: 32 cases pass, 2 process-only cases skip in process, 2 measured. Not yet wired into the shell; macOS not run. See "Port harness" below. |
+| Headless mode: same binary, commands from a file or local IPC | Built. File: `hadal run`. Local IPC: `hadal serve` / `hadal send` (line protocol in `abyss-hadal-core/src/ipc.rs`); `tide build` drives it, and the gate tests cover it. |
+| Workflow orchestrator v0 | Built (2026-12-18): `tide validate`, `plan`, `build`. Sources, ordered steps per file, pause, post-processors, state with content hashes, restart on failure. See "Workflow orchestrator v0" below. Pause approval is configurable: one shared approval (default) or one per file. |
+| Engine port harness, stub adapter, conformance runner | Built (2026-12-18). Conformance passes end to end on both transports, Windows and WSL2 Linux: 32 cases pass, 2 process-only cases skip in process, 2 measured. Wired into the shell: `.hstb` documents open, edit, undo and export through the out-of-process stub engine. macOS not run. See "Port harness" below. |
 | GPU viewport: 100 MP at 60 fps, plus the linear-light colour pipeline | Built. 100 MP pan and zoom holds vsync at the median and p99 on this machine, with occasional long stalls of unknown cause (numbers below). The colour gate (filtering and blending) passes on a non-sRGB and an sRGB target, on an RTX 5060 Ti and on llvmpipe (WSL2). Pan, wheel zoom and the view menu are commands (`view.pan`, `view.zoom_at`, `view.set`, zoom in and out, fit, actual size). Owner hands-on check pending. |
-| CI on three OSes | Not started. The repo has no remote yet. |
+| CI on three OSes | Written, never run: `.github/workflows/ci.yml` (REUSE, fmt and clippy, tests and conformance on Linux, Windows and macOS, headless and workflow smoke, unsigned release binaries as artifacts). The repo has no remote yet. |
 
 ## Formats (proposal, owner to confirm)
 
@@ -48,7 +56,7 @@ Command files and recipes share one HCL grammar (`crates/abyss-hadal-core/src/re
 ```hcl
 recipe {
   format = 1
-  source = "C:\\path\\photo.raw"
+  source = "C:\\path\\photo.hstb"
 }
 
 command "stub.set_tint" {
@@ -128,7 +136,7 @@ Known limits:
 - Linux parent-death signal untested; clippy not run on Linux (no clippy component for 1.100.1 in WSL).
 - The adapter reads a whole stub file before checking its size limit.
 
-Next: wire the shell's stub documents through `StubClient` (open, one command, export: the 0.1 gate item).
+Wired into the shell (see "Stub documents" below).
 
 ## GPU viewport (2026-12-18)
 
@@ -167,7 +175,7 @@ Not measured: vsync-off headroom, scale factors other than 1, macOS, Linux GUI.
   - `elevation.float` written as tokens.
 
   Claude Design should confirm or replace them.
-- Fonts: the UI uses iced's default sans and mono at the token weights. Bundling Inter and JetBrains Mono (both OFL-1.1) means adding the font files and recording their licence.
+- Fonts: Inter 4.1 (400, 500, 600) and JetBrains Mono 2.304 (400) are bundled in `assets/fonts` and compiled into `hadal` (OFL-1.1, see `PROVENANCE.md`). Inter is the default font. A token weight outside those (none today) would fall back to a synthesised or system face.
 - Menus are hand-built: fixed-width buttons with a dropdown overlay. iced 0.14 has no menu bar, and `pick_list` sizes itself to its longest item. Items do not grey out when they cannot run (for example Undo with an empty history); the command fails with a status message instead.
 - Active tabs show a full accent outline, not an underline: iced borders cannot draw one side only.
 - Pane drag and resize send `layout.set` with the whole layout as TOML on every resize event. It is cheap at this size; revisit if layouts grow.
@@ -185,3 +193,70 @@ Not measured: vsync-off headroom, scale factors other than 1, macOS, Linux GUI.
   - Fit scales the image to fill the canvas with a 5% margin, so small images are enlarged past 100% (the chart shows at 109%). Many editors cap Fit at 100%. Owner call.
   - The canvas has no checkerboard behind transparent pixels yet; transparent areas show the surround.
 - Suite crates use the `abyss-hadal-` prefix, which the owner chose. The standalone crates (`design-tokens`, `command-registry`, `dock-layout`) have neutral names, because they are meant to be publishable. Confirm.
+
+## Stub documents through the engine (2026-12-18)
+
+- `abyss-hadal-core/src/engine.rs`: desired-state sync. The workspace stays the truth (document list, `StubState`); after every command the shell syncs the engine to it: opens new `.hstb` documents, applies the state difference as `StubDelta`s, re-renders and replaces the document's image; closes documents that went away. Undo, redo and `recipe.apply` therefore reach the engine with no engine-specific code in history.
+- A file the engine refuses does not stay open; the command fails with the engine's error.
+- `file.export` (v1, App kind, File menu, `Mod+E`, `path`) syncs, then asks the engine to write the file. It fails clearly for a document with no engine (test images, PNGs).
+- The engine starts on the first stub file, out of process, through the port harness. `hadal` writes the adapter's manifest next to the adapter on start.
+- `examples/stub/photo.hstb` (192x128) replaces `photo.raw`; `edit.hcl` now exports.
+
+## Workflow orchestrator v0 (2026-12-18)
+
+`crates/abyss-hadal-tide`, binary `tide`. Parser, expression evaluator and planner started from spike 3 (`spikes/hcl-workflow`).
+
+```hcl
+source "folder" "stubs" {
+  path = "../stub"
+  glob = "*.hstb"
+}
+build "invert_and_tint" {
+  sources = ["source.folder.stubs"]
+  step "stub" "invert" {
+    command "stub.invert" {
+      version = 1
+    }
+  }
+  post-processor "export" {
+    path = "out/${input.stem}.hstb"
+  }
+  post-processor "checksum" {}
+}
+```
+
+- Steps hold the same `command` blocks as command files and recipes, or `recipe = "file.hcl"`. `on_failure { restart { attempts = N } }` retries a step.
+- Expressions: `var.*`, `input.{path,dir,name,stem,ext}`, `file()`. `-var name=value` overrides defaults.
+- `tide plan` prints `+` to run, `=` cached, `||` pause, `>` post-processor. `tide build` starts one `hadal serve` per build, sends each step over local IPC, exports, and records the result.
+- State: `<workflow>.tidestate.toml` next to the workflow (git-ignored), or `-state PATH`. Per input: a key (SHA-256 of the input bytes, the step commands and the post-processors) and each output with its SHA-256. An input is cached when its key matches and every output is unchanged on disk. Approved pauses are kept there too. A failed input is not recorded, so it reruns.
+- Pauses: every file runs the steps before the pause, then (owner decision, `decisions.md`):
+  - `approval = "shared"` (default): the build stops (exit 3) until `-approve NAME`; one approval continues every file.
+  - `approval = "per_file"`: each file waits on its own. `-approve NAME=FILE` (file name, or path from the workflow's folder) lets that file continue and export; the build exits 3 while any file waits. `-approve NAME` approves every file.
+  - Approvals are remembered in state. A waiting file reruns its steps up to the pause on the next build (the steps are cheap and deterministic; nothing is kept between runs but state).
+- Not in v0, as `workflow-language.md` says: conditionals, parallel branches, remote runners, schedules, policies (`policy` blocks are refused with a clear error).
+- Exit codes: 0 done, 1 error, 2 usage, 3 waiting at a pause.
+
+## 0.1 gate (2026-12-18)
+
+The gate: "a stub app opens a file, runs one command from the GUI and the same command from a workflow file, and exports, on all three OSes."
+
+Automated (`crates/abyss-hadal-tide/tests/gate.rs`, real processes: `tide`, `hadal`, `hadal-adapter-stub`):
+- A workflow (`tide build`, through `hadal serve`) and a command file (`hadal run`, the same `Shell::run` path the GUI's palette, menus and `--run` use) open two stub files, invert, tint and export. The exports are byte-identical, and differ from the inputs. A second build is all cached.
+- A shared pause stops the build until approved, then continues; the approval is remembered.
+- A per-file pause lets one approved file through to export while the other waits, then the other.
+- A failing step restarts, then fails, and nothing is recorded.
+
+Run by hand on Windows: `hadal --open examples/stub/photo.hstb --run out/gate/gui.hcl --shot out/gate/gui.png` (GUI window, in-app capture) exported the same bytes as `hadal run` and as `tide build` of `examples/workflows/stub.tide.hcl` (SHA-256 `40c85c84c02b...`). WSL2 Linux: workspace tests (154 pass), conformance, `hadal run` and `tide build`, same SHA-256.
+
+Checks on Windows: `cargo test --workspace` 155 pass, 2 ignored; conformance 32 pass, 2 skipped, 2 measured; clippy `-D warnings` and fmt clean; `reuse lint` compliant.
+
+Still open for the gate (owner):
+- macOS: nothing run. CI covers it once the repo has a remote.
+- GUI hands-on check: the GUI path ran through `--run`, not clicks. Export is in the File menu, the palette and `Mod+E`, with a save dialog.
+- Token review.
+
+Second looks:
+- PNG decoding still lives in the core (`image_io.rs`). The 2026-12-18 decision says it goes when the stub adapter lands; it stays until a real raster port replaces it, because the GPU viewport check uses it. Owner call.
+- Tide state keys inputs by absolute path, so moving the project reruns everything. Fine for v0.
+- `tide build` keeps every input of a build open in one shell at once. Large batches would need closing finished files.
+- The headless smoke in CI runs the example workflow, which writes to `out/` in the checkout.

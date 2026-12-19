@@ -138,15 +138,15 @@ command "history.export_recipe" {
 fn layout_saves_and_loads_through_config() {
     let d = TempDir::new("layout");
     let path = d.0.join("cfg").join("layout.toml");
-    let (mut s, _) = Shell::new(Config { layout_path: Some(path.clone()) });
+    let (mut s, _) = Shell::new(Config { layout_path: Some(path.clone()), ..Config::default() });
     s.run(&with("layout.move_tab", "panel", "layers").arg("group", Value::Int(1))).unwrap();
     s.run(&inv("layout.save")).unwrap();
-    let (s2, warn) = Shell::new(Config { layout_path: Some(path.clone()) });
+    let (s2, warn) = Shell::new(Config { layout_path: Some(path.clone()), ..Config::default() });
     assert!(warn.is_none());
     assert_eq!(s2.ws.layout, s.ws.layout);
 
     std::fs::write(&path, "garbage").unwrap();
-    let (s3, warn) = Shell::new(Config { layout_path: Some(path) });
+    let (s3, warn) = Shell::new(Config { layout_path: Some(path), ..Config::default() });
     assert!(warn.unwrap().contains("using the default layout"));
     assert_eq!(s3.ws.layout, default_layout());
 }
@@ -212,4 +212,116 @@ fn png_files_open_with_pixels() {
     let img = s.ws.active_doc().unwrap().image.clone().expect("pixels");
     assert_eq!(img.size(), [2.0, 1.0]);
     assert_eq!(img.pyramid.pixel(0, 1, 0), [0, 0, 255, 255]);
+}
+
+// ---- stub engine (in process here; out of process in the shell's gate test) ----
+
+fn engine_shell() -> Shell {
+    let launch = EngineLaunch::Custom(std::sync::Arc::new(|| {
+        port_harness::supervisor::Launch::InProcess(std::sync::Arc::new(|| {
+            Box::new(abyss_hadal_adapter_stub::StubEngine::new(false, None))
+                as Box<dyn port_harness::adapter::Handler<abyss_hadal_port_stub::Stub>>
+        }))
+    }));
+    let (s, warn) = Shell::new(Config { engine: launch, ..Config::default() });
+    assert!(warn.is_none());
+    s
+}
+
+/// A 70x5 stub file (two tile columns): red ramp, green 40, blue 200, opaque.
+fn stub_file(dir: &Path) -> PathBuf {
+    let (w, h) = (70u32, 5u32);
+    let mut rgba = vec![];
+    for _ in 0..h {
+        for x in 0..w {
+            rgba.extend_from_slice(&[(x * 3) as u8, 40, 200, 255]);
+        }
+    }
+    let p = dir.join("in.hstb");
+    abyss_hadal_adapter_stub::write_stub_file(&p, w, h, &rgba).unwrap();
+    p
+}
+
+fn pixel(s: &Shell, x: u32, y: u32) -> [u8; 4] {
+    s.ws.active_doc().unwrap().image.as_ref().expect("engine pixels").pyramid.pixel(0, x as i64, y as i64)
+}
+
+fn read_stub(p: &Path) -> (u32, u32, Vec<u8>) {
+    let b = std::fs::read(p).unwrap();
+    assert_eq!(&b[..4], b"HSTB");
+    let w = u32::from_le_bytes(b[4..8].try_into().unwrap());
+    let h = u32::from_le_bytes(b[8..12].try_into().unwrap());
+    (w, h, b[12..].to_vec())
+}
+
+#[test]
+fn stub_files_open_edit_undo_and_export_through_the_engine() {
+    let d = TempDir::new("engine");
+    let src = stub_file(&d.0);
+    let mut s = engine_shell();
+    s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
+    assert_eq!(pixel(&s, 10, 2), [30, 40, 200, 255]);
+    assert_eq!(pixel(&s, 69, 4), [207, 40, 200, 255], "second tile column");
+
+    s.run(&inv("stub.invert")).unwrap();
+    assert_eq!(pixel(&s, 10, 2), [225, 215, 55, 255]);
+    s.run(&inv("history.undo")).unwrap();
+    assert_eq!(pixel(&s, 10, 2), [30, 40, 200, 255], "undo reaches the engine");
+    s.run(&inv("history.redo")).unwrap();
+    assert_eq!(pixel(&s, 10, 2), [225, 215, 55, 255], "redo reaches the engine");
+
+    let out = d.0.join("out").join("result.hstb");
+    s.run(&with("file.export", "path", out.to_str().unwrap())).unwrap();
+    let (w, h, px) = read_stub(&out);
+    assert_eq!((w, h), (70, 5));
+    assert_eq!(&px[(2 * 70 + 10) * 4..][..4], &[225, 215, 55, 255]);
+    assert_eq!(s.engine_restarts(), 0);
+}
+
+#[test]
+fn a_recipe_replays_through_the_engine() {
+    let d = TempDir::new("engine-recipe");
+    let src = stub_file(&d.0);
+    let mut a = engine_shell();
+    a.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
+    a.run(&inv("stub.invert")).unwrap();
+    a.run(&with("stub.set_tint", "color", "#808080")).unwrap();
+    let recipe = d.0.join("r.recipe.hcl");
+    a.run(&with("history.export_recipe", "path", recipe.to_str().unwrap())).unwrap();
+
+    let mut b = engine_shell();
+    b.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
+    b.run(&with("recipe.apply", "path", recipe.to_str().unwrap())).unwrap();
+    assert_eq!(pixel(&a, 10, 2), pixel(&b, 10, 2));
+    assert_ne!(pixel(&b, 10, 2), [225, 215, 55, 255], "tint applied");
+}
+
+#[test]
+fn a_file_the_engine_refuses_does_not_stay_open() {
+    let d = TempDir::new("engine-bad");
+    let bad = d.0.join("bad.hstb");
+    std::fs::write(&bad, b"HSTBnope").unwrap();
+    let mut s = engine_shell();
+    let err = s.run(&with("file.open", "path", bad.to_str().unwrap())).unwrap_err();
+    assert!(err.to_string().contains("bad.hstb"), "{err}");
+    assert!(s.ws.docs.is_empty());
+    assert_eq!(s.history(), (vec![], vec![]));
+}
+
+#[test]
+fn export_needs_a_stub_document() {
+    let d = TempDir::new("engine-noexp");
+    let mut s = shell_with_doc(&d.0);
+    let err = s.run(&with("file.export", "path", d.0.join("x.hstb").to_str().unwrap())).unwrap_err();
+    assert!(err.to_string().contains(".hstb"), "{err}");
+}
+
+#[test]
+fn without_an_engine_stub_files_fail_clearly() {
+    let d = TempDir::new("engine-off");
+    let src = stub_file(&d.0);
+    let (mut s, _) = Shell::new(Config::default());
+    let err = s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap_err();
+    assert!(err.to_string().contains("no stub engine configured"), "{err}");
+    assert!(s.ws.docs.is_empty());
 }

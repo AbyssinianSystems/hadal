@@ -21,6 +21,7 @@ gpu-canvas = { path = "crates/gpu-canvas", default-features = false }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
 port-harness = { path = "crates/port-harness" }
 abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
+abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 hcl-rs = "0.20"
