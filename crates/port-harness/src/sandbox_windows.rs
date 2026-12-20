@@ -246,7 +246,25 @@ pub(crate) fn relaunch_confined(policy: &Policy) -> Option<ExitCode> {
     }
 }
 
+/// `CreateProcessW` with AppContainer security capabilities builds the container's own
+/// environment from the profile variables and fails with `ERROR_ENVVAR_NOT_FOUND` (203) when
+/// they are missing, which they are: the host scrubs the adapter's environment (`spawn.rs`).
+/// Put them back for the confined copy. They are folder paths, not secrets; inside the
+/// container Windows points them at the container's own folders.
+fn restore_profile_env() {
+    let vars = [("USERPROFILE", dirs::home_dir()), ("LOCALAPPDATA", dirs::data_local_dir()), ("APPDATA", dirs::data_dir())];
+    for (name, dir) in vars {
+        if std::env::var_os(name).is_none()
+            && let Some(dir) = dir
+        {
+            // SAFETY: the outer copy is single-threaded here (adapter_main runs this first).
+            unsafe { std::env::set_var(name, dir) };
+        }
+    }
+}
+
 fn relaunch(policy: &Policy) -> io::Result<ExitCode> {
+    restore_profile_env();
     let sid = container(&policy.container)?;
     let exe = std::env::current_exe()?;
     let dir = exe.parent().ok_or_else(|| io::Error::other("adapter binary has no folder"))?.to_path_buf();
