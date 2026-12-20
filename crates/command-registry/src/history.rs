@@ -15,11 +15,21 @@ pub struct HistoryEntry {
 pub struct History<C> {
     done: Vec<(HistoryEntry, Undo<C>)>,
     undone: Vec<HistoryEntry>,
+    /// What changed since [`History::mark`], oldest first, so [`History::rollback`] can take it back.
+    journal: Vec<Step>,
+}
+
+/// One change to a history.
+enum Step {
+    /// An edit ran; it cleared these undone entries (in stack order).
+    Ran(Vec<HistoryEntry>),
+    Undid,
+    Redid,
 }
 
 impl<C> Default for History<C> {
     fn default() -> Self {
-        History { done: vec![], undone: vec![] }
+        History { done: vec![], undone: vec![], journal: vec![] }
     }
 }
 
@@ -29,7 +39,7 @@ impl<C> History<C> {
         let ex = reg.execute(ctx, inv)?;
         if let Some(undo) = ex.undo {
             debug_assert_eq!(ex.spec.kind, Kind::Edit);
-            self.undone.clear();
+            self.journal.push(Step::Ran(std::mem::take(&mut self.undone)));
             self.done.push((HistoryEntry { invocation: ex.invocation, title: ex.spec.title.into() }, undo));
         }
         Ok(ex.spec)
@@ -39,6 +49,7 @@ impl<C> History<C> {
         let (entry, undo) = self.done.pop().ok_or(CommandError::Nothing("undo"))?;
         undo(ctx);
         self.undone.push(entry.clone());
+        self.journal.push(Step::Undid);
         Ok(entry)
     }
 
@@ -48,6 +59,7 @@ impl<C> History<C> {
             Ok(ex) => {
                 let undo = ex.undo.expect("recorded entries are edits");
                 self.done.push((entry.clone(), undo));
+                self.journal.push(Step::Redid);
                 Ok(entry)
             }
             Err(e) => {
@@ -55,6 +67,49 @@ impl<C> History<C> {
                 Err(e)
             }
         }
+    }
+
+    /// Starts a unit of work: [`History::rollback`] takes back what happens from here on.
+    pub fn mark(&mut self) {
+        self.journal.clear();
+    }
+
+    /// Whether anything changed since the last [`History::mark`].
+    pub fn changed(&self) -> bool {
+        !self.journal.is_empty()
+    }
+
+    /// Takes back everything since the last [`History::mark`], newest first: edits are undone
+    /// and leave no trace (the redo list they cleared comes back), an undo is run again, a redo
+    /// is undone. The history then reads as it did at the mark. Fails only if running an undone
+    /// edit again fails; the steps before that one are then still in place.
+    pub fn rollback(&mut self, reg: &Registry<C>, ctx: &mut C) -> Result<(), CommandError> {
+        while let Some(step) = self.journal.pop() {
+            match step {
+                Step::Ran(cleared) => {
+                    let (_, undo) = self.done.pop().expect("a journalled edit is in the done list");
+                    undo(ctx);
+                    self.undone = cleared;
+                }
+                Step::Undid => {
+                    let entry = self.undone.pop().expect("a journalled undo left its entry");
+                    match reg.execute(ctx, &entry.invocation) {
+                        Ok(ex) => self.done.push((entry, ex.undo.expect("recorded entries are edits"))),
+                        Err(e) => {
+                            self.undone.push(entry);
+                            self.journal.push(Step::Undid);
+                            return Err(e);
+                        }
+                    }
+                }
+                Step::Redid => {
+                    let (entry, undo) = self.done.pop().expect("a journalled redo is in the done list");
+                    undo(ctx);
+                    self.undone.push(entry);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn can_undo(&self) -> bool {

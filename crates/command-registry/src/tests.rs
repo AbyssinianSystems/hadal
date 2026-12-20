@@ -79,6 +79,49 @@ fn history_undoes_and_redoes_edits_only() {
 }
 
 #[test]
+fn rollback_takes_back_everything_since_the_mark() {
+    let r = registry();
+    let add = |by| Invocation::new("n.add", 2).arg("by", Value::Int(by));
+    let mut h = History::default();
+    let mut n = 0i64;
+    h.execute(&r, &mut n, &add(1)).unwrap();
+    h.execute(&r, &mut n, &add(2)).unwrap();
+    h.execute(&r, &mut n, &add(4)).unwrap();
+    h.undo(&mut n).unwrap();
+    let before = (n, h.done().cloned().collect::<Vec<_>>(), h.undone().cloned().collect::<Vec<_>>());
+    let same = |n: i64, h: &History<i64>| (n, h.done().cloned().collect::<Vec<_>>(), h.undone().cloned().collect::<Vec<_>>()) == before;
+
+    // Nothing since the mark: nothing to take back.
+    h.mark();
+    assert!(!h.changed());
+    h.rollback(&r, &mut n).unwrap();
+    assert!(same(n, &h));
+
+    // Edits: undone and forgotten, and the redo list they cleared is back.
+    h.execute(&r, &mut n, &add(8)).unwrap();
+    h.execute(&r, &mut n, &add(-3)).unwrap();
+    assert!(h.changed() && !h.can_redo());
+    h.rollback(&r, &mut n).unwrap();
+    assert!(same(n, &h), "n = {n}");
+    assert!(!h.changed());
+
+    // An undo is run again, a redo is undone, in reverse order.
+    h.mark();
+    h.undo(&mut n).unwrap();
+    h.undo(&mut n).unwrap();
+    h.redo(&r, &mut n).unwrap();
+    assert_eq!(n, 1);
+    h.rollback(&r, &mut n).unwrap();
+    assert!(same(n, &h), "n = {n}");
+
+    // Steps before the mark stay.
+    h.execute(&r, &mut n, &add(5)).unwrap();
+    h.mark();
+    h.rollback(&r, &mut n).unwrap();
+    assert_eq!(n, 8);
+}
+
+#[test]
 fn shortcuts_parse_and_look_up() {
     let r = registry();
     let sc: Shortcut = "Mod+Shift+a".parse().unwrap();

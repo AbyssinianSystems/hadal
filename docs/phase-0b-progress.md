@@ -442,7 +442,7 @@ Second looks:
   - `hadal run` log lines for `file.open` on a PNG and `doc.new_test` now say "Opened NAME" (the load's line) instead of the command title.
   - Each request clones every document's app state; fine for parameter structs, not for a layer tree.
   - The GUI uses one short-lived thread per job to wait on the worker. Cheap at this rate; a subscription on one channel is the alternative.
-  - History still records an edit before the engine accepts it; rollback is issue 75.
+  - History still records an edit before the engine accepts it. Since ADR-016 (issue #42, 2026-12-20) a refused edit does not linger in scripts: headless runs (`hadal run`, command files, IPC, Tide) undo what the command did to the document's history, send the engine the state it last accepted and end the error with `; rolled back`. `recipe.apply` is all or nothing (a failing edit undoes the ones before it; a refused result rolls the whole recipe back). The GUI keeps the edit and marks the document: `(out of sync)` on its tab and a note in the status bar until the engine accepts a sync; any command retries, Undo takes the edit back. The mark is a stand-in, not on the component board (Claude Design should confirm). Tests: `command-registry` (`rollback_takes_back_everything_since_the_mark`), `abyss-hadal-core/tests/engine_jobs.rs` (headless rollback, recipe, GUI flag through `Shell::out_of_sync`); the GUI's own drawing of the mark has no test.
   - Not checked by hand in a window yet: the Windows GUI hands-on (open a stub file, edit quickly, export) is Rihoj's.
 
 ## Adapter sandbox and port link hardening (ADR-014, archive issues #71, #72, #84, 2026-12-20)

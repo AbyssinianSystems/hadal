@@ -6,7 +6,7 @@
 use crate::app::{App, AppCommands, check_app_id};
 use crate::commands;
 use crate::context::{AppEntry, Context};
-use crate::docs::{Document, Documents};
+use crate::docs::{DocId, Document, Documents};
 use crate::jobs::{Done, EngineSlot, Job};
 use crate::recipe;
 use crate::ui::{Ui, default_layout};
@@ -95,8 +95,41 @@ impl Shell {
 
     fn run_at(&mut self, inv: &Invocation, base: Option<&Path>) -> Result<String, CommandError> {
         let (r, jobs) = self.start(inv, base);
-        // Wait even if the command failed: a recipe that stopped part way still changed the
-        // documents, and engines follow them.
+        // Wait even if the command failed: engines follow the documents as they are now.
+        let (line, failed) = self.wait(jobs);
+        let Some(e) = failed else {
+            return r.map(|msg| line.unwrap_or(msg));
+        };
+        // An engine refused what the command did. A headless caller cannot look at the document
+        // and decide, so the edit comes back out and the engine is sent the state it last
+        // accepted (ADR-016). The GUI path (`submit`) keeps the edit instead.
+        let e = match self.ctx.roll_back(false) {
+            Ok(false) => e,
+            Ok(true) => {
+                let (_, again) = self.wait_pump();
+                match again {
+                    None => CommandError::Failed(format!("{e}; rolled back")),
+                    Some(a) => CommandError::Failed(format!("{e}; rolled back, but the engine is still out of sync: {a}")),
+                }
+            }
+            Err(u) => {
+                self.wait_pump();
+                CommandError::Failed(format!("{e}; could not roll back: {u}"))
+            }
+        };
+        // The command's own error comes first: it is the earlier one.
+        Err(r.err().unwrap_or(e))
+    }
+
+    /// Starts whatever the engines now owe and waits for it.
+    fn wait_pump(&mut self) -> (Option<String>, Option<CommandError>) {
+        let jobs = self.ctx.pump(true);
+        self.wait(jobs)
+    }
+
+    /// Runs jobs, and the jobs they start, to the end. Returns the last status line and the
+    /// first failure.
+    fn wait(&mut self, jobs: Vec<Job>) -> (Option<String>, Option<CommandError>) {
         let mut waiting: std::collections::VecDeque<Job> = jobs.into();
         let mut line = None;
         let mut failed = None;
@@ -109,11 +142,7 @@ impl Shell {
                 Err(e) => failed = failed.or(Some(e)),
             }
         }
-        let msg = r?;
-        match failed {
-            Some(e) => Err(e),
-            None => Ok(line.unwrap_or(msg)),
-        }
+        (line, failed)
     }
 
     /// Runs one command without waiting: the GUI path, so neither a large file nor a slow or
@@ -133,6 +162,7 @@ impl Shell {
     }
 
     fn start(&mut self, inv: &Invocation, base: Option<&Path>) -> (Result<String, CommandError>, Vec<Job>) {
+        self.ctx.mark();
         let r = self.ctx.run(inv, base);
         if r.is_err() {
             // A refused command queues nothing it would have loaded.
@@ -201,6 +231,13 @@ impl Shell {
 
     pub fn active_doc(&self) -> Option<&Document> {
         self.ctx.docs.active()
+    }
+
+    /// Whether an engine refused the document's last change, so the document holds edits its
+    /// engine does not (pixels and exports are behind). Only the GUI path leaves a document
+    /// this way (ADR-016); the next command retries the engine, and Undo takes the edit back.
+    pub fn out_of_sync(&self, doc: DocId) -> bool {
+        self.ctx.out_of_sync(doc)
     }
 
     /// The linked apps' ids and the file types each opens, in link order.
