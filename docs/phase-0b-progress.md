@@ -42,7 +42,7 @@ Standalone crates import no suite code, and none depends on iced.
 | Item (`plan.md`, "Shell first") | Status |
 | --- | --- |
 | Window and docking: regions, dockable panels, document tabs, saved layouts | Built. All seven regions are present. Panels dock through `pane_grid`: drag a group by its tab bar, resize splits. Document tabs sit above the canvas. `layout.save` writes the layout and it is restored on start. Moving a tab between groups works only through the `layout.move_tab` command; there is no drag for it yet. |
-| Design system: dark tokens from a text file on every shared component | Built (2026-12-19), owner token review pending. Every colour, spacing, radius, type size and control size comes from `assets/tokens/dark.toml` (format 2). Every shared component in `design-system.md` resolves its states from tokens in `design-components` (ADR-002), following the canvas's component board; the shell's widgets use it, and `hadal --components` shows all of them. The token values are still Claude Design v0; the gate needs the owner's review. Inter and JetBrains Mono are bundled (2026-12-18). |
+| Design system: dark tokens from a text file on every shared component | Built (2026-12-19). Owner token review passed (2026-12-20): Rihoj reviewed the component sheet and approved it. Every colour, spacing, radius, type size and control size comes from `assets/tokens/dark.toml` (format 2). Every shared component in `design-system.md` resolves its states from tokens in `design-components` (ADR-002), following the canvas's component board; the shell's widgets use it, and `hadal --components` shows all of them. The token values are Claude Design v0, approved as they are. Inter and JetBrains Mono are bundled (2026-12-18). |
 | Command registry: typed schema and version; palette, shortcuts, menus and history read from it | Built. The palette also builds a parameter form from the command's schema. |
 | History as code: undo and redo through commands; export a session as a recipe | Built. History keeps one stack per document, and recipes are HCL. `recipe.apply` reloads a recipe, and a test shows export then reload gives the same state. |
 | Headless mode: same binary, commands from a file or local IPC | Built. File: `hadal run`. Local IPC: `hadal serve` / `hadal send` (line protocol in `abyss-hadal-core/src/ipc.rs`); `tide build` drives it, and the gate tests cover it. |
@@ -440,7 +440,9 @@ Second look: the Linux artifact was about 70 MB against about 8 MB on Windows an
 
 Still open for the gate (owner):
 - GUI hands-on check: the GUI path ran through `--run`, not clicks. Export is in the File menu, the palette and `Mod+E`, with a save dialog.
-- Token review.
+
+Done for the gate (owner):
+- Token review (2026-12-20): passed. Rihoj approved the component sheet (`hadal --components`) with the v0 token values.
 
 Second looks:
 - PNG decoding still lives in the core (`image_io.rs`). The 2026-12-18 decision says it goes when the stub adapter lands; it stays until a real raster port replaces it, because the GPU viewport check uses it. Owner call.
