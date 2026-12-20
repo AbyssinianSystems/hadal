@@ -17,4 +17,5 @@ Rules:
 | [ADR-004](ADR-004-logging-foundation.md) | Logging through tracing, one directory layout, adapter output in the host log | Approved |
 | [ADR-005](ADR-005-port-engine-placement.md) | A port's host-side engine lives outside the port crate | Approved |
 | [ADR-006](ADR-006-command-file-recipe-grammar.md) | Command files and recipes share one HCL grammar | Approved |
+| [ADR-007](ADR-007-provider-style-command-versions.md) | Command versions are pinned once per command set, provider style | Approved |
 | [ADR-009](ADR-009-image-codec-port.md) | Image file decoding moves to a shared image codec port; PNG stays in the core until it lands | Approved |
