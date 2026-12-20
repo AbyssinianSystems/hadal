@@ -120,6 +120,8 @@ Built as a skeleton (commit `3cc0e4a`) plus five parallel slices, merged and int
 
 Run the end-to-end suite: `cargo test -p abyss-hadal-port-stub-conformance --test conformance -- --ignored --nocapture` (it builds the adapter binary; set `HADAL_ADAPTER_STUB_BIN` to skip that).
 
+Each shared case is also run against deliberately broken in-process adapters (`abyss-hadal-port-stub-conformance/tests/broken.rs`, #61) to prove it can fail for the reason it exists, with an unbroken control. Two cases cannot fail against a harness-based adapter: the `InvalidRequest` reply to an unknown frame comes from the runtime (covered in `port-harness/tests/transport_socket.rs`), and "stale revision dropped" passes because the host drops stale replies itself (#89).
+
 Numbers (debug build, conformance perf case, 1,000 small round trips):
 
 | | p50 | p99 |
