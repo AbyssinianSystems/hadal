@@ -56,9 +56,9 @@ Standalone crates import no suite code, and none depends on iced.
 | GPU viewport: 100 MP at 60 fps, plus the linear-light colour pipeline | Built. 100 MP pan and zoom holds vsync at the median and p99 on this machine, with occasional long stalls (numbers below). The first-frames stalls were the render thread building mips; fixed 2026-12-19, with a headless `pan_bench` and stall attribution in `hadal --bench`. Passed (2026-12-20): Rihoj approved the pass line, and RTX run 2 plus five more owner runs meet it ("Pan and zoom without mip stalls"). The colour gate (filtering and blending) passes on a non-sRGB and an sRGB target, on an RTX 5060 Ti and on llvmpipe (WSL2). Pan, wheel zoom and the view menu are commands (`view.pan`, `view.zoom_at`, `view.set`, zoom in and out, fit, actual size). Owner check passed (2026-12-20). |
 | CI on three OSes | Built and green (2026-12-19): `.github/workflows/ci.yml` on `AbyssinianSystems/hadal` (private). REUSE, fmt and clippy, tests (gate tests included) and stub conformance on Linux, Windows and macOS (arm64), headless and workflow smoke, unsigned release binaries as artifacts (kept 14 days). First green run: commit `d41ccb2`, run 50450002726. |
 
-## Formats (proposal, owner to confirm)
+## Formats
 
-Command files and recipes share one HCL grammar (`crates/abyss-hadal-core/src/recipe.rs`):
+Settled by ADR-006 (`adr/ADR-006-command-file-recipe-grammar.md`), except per-command versions (issue 116) and absolute source paths (issue 29). Command files and recipes share one HCL grammar (`crates/abyss-hadal-core/src/recipe.rs`):
 
 ```hcl
 recipe {

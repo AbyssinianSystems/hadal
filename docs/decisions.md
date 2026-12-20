@@ -52,7 +52,7 @@ Decisions settled up to 2026-12-18. From 2026-12-19 every decision is a per-file
 - [ ] Attorney review of ownership before the repo goes public or any funds arrive.
 - [ ] Engine licence review under GPL-3.0-or-later: list any GPL-3.0-only or incompatible engines and crates.
 - [ ] Crate publishing licence: same as the suite, or permissive for reuse.
-- [ ] Command file and recipe format: one HCL grammar for both, as built in Phase 0b (proposal in `phase-0b-progress.md`, "Formats").
+- [x] Command file and recipe format: one HCL grammar for both, as built in Phase 0b. Settled by `adr/ADR-006-command-file-recipe-grammar.md`; versioning (issue 116) and source paths (issue 29) still open.
 
 ## Toolkit decision rule
 
