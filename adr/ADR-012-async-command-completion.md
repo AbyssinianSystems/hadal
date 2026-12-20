@@ -4,6 +4,7 @@ Status: Approved
 Date: 2026-12-20
 Owners: Rihoj
 Approvers: Rihoj
+Partly superseded by: ADR-016 (a refused edit rolls back in headless runs and is flagged in the GUI); the rest stands.
 
 ## Context
 

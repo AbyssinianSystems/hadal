@@ -166,6 +166,44 @@ impl Context {
         }
     }
 
+    /// Starts a top-level command: what it does to any history can be taken back with
+    /// [`Context::roll_back`]. Commands a handler runs (a recipe's edits) share the mark.
+    pub(crate) fn mark(&mut self) {
+        self.histories.values_mut().for_each(History::mark);
+    }
+
+    /// Whether an engine the document's app uses refused its last sync, so what the document
+    /// holds is not what the engine holds (ADR-016).
+    pub(crate) fn out_of_sync(&self, doc: DocId) -> bool {
+        let Some(app) = self.docs.get(doc).and_then(|d| self.app(d.app)) else { return false };
+        app.ports.iter().any(|p| self.engines.get(p).is_some_and(|e| e.failed))
+    }
+
+    /// Takes back what the current top-level command did to the documents' histories (edits,
+    /// undo, redo), for every document if `all`, else only for documents that are out of sync.
+    /// `Ok(true)` if anything was taken back.
+    pub(crate) fn roll_back(&mut self, all: bool) -> Result<bool, String> {
+        let docs: Vec<DocId> =
+            self.histories.iter().filter(|(id, h)| h.changed() && (all || self.out_of_sync(**id))).map(|(id, _)| *id).collect();
+        let reg = Arc::clone(&self.registry);
+        let was_active = self.docs.active_id();
+        let mut r = Ok(!docs.is_empty());
+        for doc in docs {
+            // Edits act on the active document, so each history rolls back with its own active.
+            if self.docs.get(doc).is_none() {
+                continue;
+            }
+            self.docs.set_active(Some(doc));
+            let mut h = self.histories.remove(&doc).expect("listed above");
+            if let Err(e) = h.rollback(&reg, self) {
+                r = Err(e.to_string());
+            }
+            self.histories.insert(doc, h);
+        }
+        self.docs.set_active(was_active);
+        r
+    }
+
     fn prune_histories(&mut self) {
         let docs = &self.docs;
         self.histories.retain(|id, _| docs.get(*id).is_some());

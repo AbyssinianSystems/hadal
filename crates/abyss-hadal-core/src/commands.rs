@@ -228,7 +228,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             if file.header.is_none() {
                 return Err(format!("{}: not a recipe (no `recipe` block)", path.display()));
             }
-            // Check every command before running any, so a bad recipe changes nothing.
+            // Check every command before running any, so a bad recipe never starts.
             for c in &file.commands {
                 let (spec, _) = ctx.registry.validate(c).map_err(|e| format!("{}: {e}", path.display()))?;
                 if spec.kind != Kind::Edit {
@@ -236,8 +236,15 @@ pub(crate) fn register(r: &mut Registry<Context>) {
                 }
             }
             let dir = path.parent().map(Path::to_path_buf);
-            for c in &file.commands {
-                ctx.run(c, dir.as_deref()).map_err(|e| e.to_string())?;
+            for (i, c) in file.commands.iter().enumerate() {
+                if let Err(e) = ctx.run(c, dir.as_deref()) {
+                    // All or nothing (ADR-016): the edits before this one come back out.
+                    let undone = match ctx.roll_back(true) {
+                        Ok(_) => "nothing applied".to_string(),
+                        Err(u) => format!("could not take back the edits before it: {u}"),
+                    };
+                    return Err(format!("{}: edit {} of {} (`{}`): {e}; {undone}", path.display(), i + 1, file.commands.len(), c.id));
+                }
             }
             ctx.say(format!("Applied {} edits from {}", file.commands.len(), path.display()));
             Ok(Effect::Done)

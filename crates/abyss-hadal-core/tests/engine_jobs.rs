@@ -57,6 +57,9 @@ impl App for Counter {
             )),
             |ctx, a: &Args| {
                 let by = a.int("by") as u32;
+                if ctx.active_doc().and_then(|d| d.state_as::<u32>()).is_some_and(|n| n + by > 1000) {
+                    return Err("over 1000".into());
+                }
                 ctx.edit_active(move |n: &mut u32| {
                     *n += by;
                     Box::new(move |n: &mut u32| *n -= by)
@@ -286,23 +289,127 @@ fn dropping_the_shell_shuts_its_engines_down() {
     assert!(probe.dropped.load(Ordering::SeqCst), "the worker dropped its engine before the shell finished dropping");
 }
 
+/// Writes a recipe of bumps by building them in a scratch shell and exporting its history.
+fn recipe(d: &TempDir, name: &str, bumps: &[i64]) -> PathBuf {
+    let gate = Gate::closed();
+    gate.open();
+    let (mut s, _) = shell(gate);
+    s.run(&open(&d.file("scratch.cnt", "0"))).unwrap();
+    for by in bumps {
+        s.run(&bump(*by)).unwrap();
+    }
+    let p = d.0.join(name);
+    s.run(&Invocation::new("history.export_recipe", 1).arg("path", Value::Text(p.display().to_string()))).unwrap();
+    p
+}
+
+fn apply(p: &Path) -> Invocation {
+    Invocation::new("recipe.apply", 1).arg("path", Value::Text(p.display().to_string()))
+}
+
+fn titles(s: &Shell) -> (usize, usize) {
+    let (done, undone) = s.history();
+    (done.len(), undone.len())
+}
+
+// ADR-016: a headless caller gets the refused edit taken back.
 #[test]
-fn a_failing_engine_reports_once_and_retries_on_the_next_command() {
+fn a_headless_edit_the_engine_refuses_is_rolled_back() {
     let d = TempDir::new("fail");
-    let c = d.file("a.cnt", "49");
+    let c = d.file("a.cnt", "47");
     let gate = Gate::closed();
     gate.open();
     let (mut s, probe) = shell(gate);
     s.run(&open(&c)).unwrap();
-    // Finishing the failed sync does not retry it, so this returns instead of looping.
-    let e = s.run(&bump(1)).unwrap_err().to_string();
-    assert!(e.contains("out of range"), "{e}");
-    assert_eq!(count(&s), 50, "the edit stands; rollback is issue #42");
-    // The next command retries, even one that changes nothing the engine sees.
-    let before = probe.syncs.lock().unwrap().len();
-    let e = s.run(&Invocation::new("palette.open", 1)).unwrap_err().to_string();
-    assert!(e.contains("out of range"), "{e}");
     s.run(&bump(1)).unwrap();
-    assert_eq!(pixel(&s), Some(51));
-    assert_eq!(probe.syncs.lock().unwrap().len(), before + 1);
+    s.run(&bump(1)).unwrap();
+    s.run(&Invocation::new("history.undo", 1)).unwrap();
+    assert_eq!((count(&s), titles(&s)), (48, (1, 1)));
+
+    let e = s.run(&bump(2)).unwrap_err().to_string();
+    assert!(e.contains("out of range") && e.ends_with("; rolled back"), "{e}");
+    // The document, its history (redo list included) and the engine are as before the edit.
+    assert_eq!((count(&s), titles(&s)), (48, (1, 1)));
+    assert_eq!(pixel(&s), Some(48));
+    assert!(!s.out_of_sync(s.active_doc().unwrap().id()));
+    assert_eq!(probe.syncs.lock().unwrap().last().unwrap().values().copied().collect::<Vec<_>>(), vec![48]);
+    // Nothing is left to retry: the next command is clean, and Redo still works.
+    s.run(&Invocation::new("palette.open", 1)).unwrap();
+    s.run(&Invocation::new("history.redo", 1)).unwrap();
+    assert_eq!((count(&s), pixel(&s)), (49, Some(49)));
+
+    // A command file stops at the refused edit; the commands before it stand.
+    let e = s.run_text("command \"counter.bump\" {\n  version = 1\n  by = 2\n}\ncommand \"history.undo\" {\n  version = 1\n}\ncommand \"counter.bump\" {\n  version = 1\n  by = 1\n}\n", None);
+    let e = e.unwrap_err();
+    assert!(e.contains("FAIL counter.bump v1") && e.contains("rolled back") && e.ends_with("command 3 of 3 failed"), "{e}");
+    assert_eq!((count(&s), pixel(&s), titles(&s)), (49, Some(49), (2, 1)));
+}
+
+#[test]
+fn a_recipe_is_all_or_nothing() {
+    let d = TempDir::new("recipe");
+    let gate = Gate::closed();
+    gate.open();
+    let (mut s, _) = shell(gate);
+    s.run(&open(&d.file("a.cnt", "47"))).unwrap();
+    s.run(&bump(1)).unwrap();
+    s.run(&Invocation::new("history.undo", 1)).unwrap();
+
+    // The engine refuses the state the recipe ends in: every edit comes back out.
+    let e = s.run(&apply(&recipe(&d, "to50.recipe.hcl", &[1, 2]))).unwrap_err().to_string();
+    assert!(e.contains("out of range") && e.ends_with("; rolled back"), "{e}");
+    assert_eq!((count(&s), pixel(&s), titles(&s)), (47, Some(47), (0, 1)));
+
+    // An edit fails part way (the third pushes the count over 1000): the two before it come
+    // back out, in the GUI path too, where nothing reaches the engine.
+    s.run(&open(&d.file("b.cnt", "200"))).unwrap();
+    s.run(&bump(5)).unwrap();
+    let big = recipe(&d, "big.recipe.hcl", &[300, 300, 300]);
+    let e = s.run(&apply(&big)).unwrap_err().to_string();
+    assert!(e.contains("edit 3 of 3 (`counter.bump`)") && e.contains("over 1000") && e.ends_with("nothing applied"), "{e}");
+    assert_eq!((count(&s), pixel(&s), titles(&s)), (205, Some(205), (1, 0)));
+    let (r, jobs) = s.submit(&apply(&big));
+    assert!(r.is_err() && jobs.is_empty(), "{jobs:?}");
+    assert_eq!((count(&s), titles(&s)), (205, (1, 0)));
+    s.run(&Invocation::new("file.close", 1)).unwrap();
+
+    // A recipe the engine accepts lands whole.
+    s.run(&apply(&recipe(&d, "ok.recipe.hcl", &[1, 1]))).unwrap();
+    assert_eq!((count(&s), pixel(&s), titles(&s)), (49, Some(49), (2, 0)));
+}
+
+// ADR-016: the GUI keeps the edit and the document reads as out of sync until the engine
+// accepts a later state.
+#[test]
+fn a_submitted_edit_the_engine_refuses_stays_and_flags_the_document() {
+    let d = TempDir::new("flag");
+    let gate = Gate::closed();
+    gate.open();
+    let (mut s, probe) = shell(gate);
+    s.run(&open(&d.file("a.cnt", "49"))).unwrap();
+    let id = s.active_doc().unwrap().id();
+    assert!(!s.out_of_sync(id));
+
+    let (r, jobs) = s.submit(&bump(1));
+    r.unwrap();
+    let lines = drain(&mut s, jobs);
+    assert_eq!(lines.len(), 1, "finishing the refused sync does not retry it");
+    assert!(lines[0].as_ref().unwrap_err().contains("out of range"), "{lines:?}");
+    assert_eq!((count(&s), pixel(&s), titles(&s)), (50, Some(49), (1, 0)), "the edit stands; the pixels are the engine's last");
+    assert!(s.out_of_sync(id));
+
+    // Any command retries the engine, even one that changes nothing it sees.
+    let before = probe.syncs.lock().unwrap().len();
+    let (r, jobs) = s.submit(&Invocation::new("palette.open", 1));
+    r.unwrap();
+    assert!(drain(&mut s, jobs)[0].is_err());
+    assert!(s.out_of_sync(id));
+    assert_eq!(probe.syncs.lock().unwrap().len(), before, "a refused sync is not counted");
+
+    // Undo takes the edit back; the engine accepts that and the flag clears.
+    let (r, jobs) = s.submit(&Invocation::new("history.undo", 1));
+    r.unwrap();
+    assert_eq!(drain(&mut s, jobs), vec![Ok(None)]);
+    assert!(!s.out_of_sync(id));
+    assert_eq!((count(&s), pixel(&s)), (49, Some(49)));
 }

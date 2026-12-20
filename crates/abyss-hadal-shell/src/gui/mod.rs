@@ -740,6 +740,10 @@ impl App {
             };
             bar = bar.push(self.label(format!("{first}{more}"), &ty.ui).color(l.text_secondary));
         }
+        // Stays up until the engine accepts the document again, whatever the status text says.
+        if doc.is_some_and(|d| self.shell.out_of_sync(d.id())) {
+            bar = bar.push(self.label(OUT_OF_SYNC, &ty.ui).color(l.warn));
+        }
         let bar = bar
             .push(Space::new().width(Length::Fill))
             .push(self.label(self.status.clone(), &ty.ui).color(if self.status_error { l.error } else { l.text_secondary }))
@@ -802,7 +806,9 @@ impl App {
         let docs = self.shell.docs();
         let tabs = self.tab_bar(docs.iter().enumerate().map(|(i, d)| {
             (
-                d.name().to_string(),
+                // A stand-in mark, not on the component board: the engine refused this
+                // document's last change (ADR-016).
+                if self.shell.out_of_sync(d.id()) { format!("{} (out of sync)", d.name()) } else { d.name().to_string() },
                 Some(d.id()) == docs.active_id(),
                 Message::Run(Invocation::new("doc.select", 1).arg("index", Value::Int(i as i64))),
                 None,
@@ -994,6 +1000,9 @@ fn menu_x(l: &Look, i: usize) -> f32 {
 }
 
 const NAV_KEYS: &[&str] = &["escape", "arrowup", "arrowdown"];
+
+/// Status-bar note while the active document holds a change its engine refused (ADR-016).
+const OUT_OF_SYNC: &str = "Engine out of sync: undo the last change, or run a command to retry";
 
 /// One status-bar line for a failed command file: the `FAIL` line, or for a file that did not
 /// parse, its name and the first error line. The full text goes to the log.
