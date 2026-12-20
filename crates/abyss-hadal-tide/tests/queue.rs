@@ -39,11 +39,12 @@ impl Fixture {
         self.cmd(args).output().expect("run tide")
     }
 
-    /// Runs `tide queue ARGS` and expects it to succeed.
+    /// Runs `tide queue ARGS`, expects it to succeed and returns its stdout.
     fn ok(&self, args: &[&str]) -> String {
         let o = self.tide(args);
         assert!(o.status.success(), "tide queue {args:?}: {}", text(&o));
-        text(&o)
+        // stdout only: the shell's warnings (a slow engine request, say) reach stderr.
+        String::from_utf8_lossy(&o.stdout).into_owned()
     }
 
     /// A workflow folder `name` with inputs a and b and `extra` before the export.
@@ -240,9 +241,11 @@ fn a_failed_entry_says_what_tide_build_says_and_the_queue_moves_on() {
   }
 "##;
     let f = Fixture::new("fail");
-    let (bad, good) = (f.workflow("bad", broken), f.workflow("good", ""));
-    f.ok(&["add", &arg(&bad)]);
-    f.ok(&["add", &arg(&good)]);
+    let (bad, _good) = (f.workflow("bad", broken), f.workflow("good", ""));
+    // Added by a path from the current folder, as `tide build` below is run: on macOS the temp
+    // folder is a symlink (`/var` to `/private/var`) and the error text names the path.
+    f.ok(&["add", "bad/w.tide.hcl"]);
+    f.ok(&["add", "good/w.tide.hcl"]);
     let ran = f.ok(&["run"]);
     assert!(ran.contains("entry 1: failed") && ran.contains("entry 2: complete"), "{ran}");
     let o = Command::new(env!("CARGO_BIN_EXE_tide"))
