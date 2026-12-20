@@ -14,20 +14,19 @@ Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase
 
 ## Where things are
 
-- `docs/plan.md`: the full plan: constraints, architecture, roster, phases, gates.
-- `adr/`: Architecture Decision Records, one file per decision (`ADR-XXX-short-title.md`), per the Abyssinian Systems ADR/BDR practice. Every new decision gets one; rules in `adr/README.md`.
-- `docs/decisions.md`: decisions settled before 2026-12-19 (frozen table, rows only marked superseded) and the open questions list.
-- `docs/workflow-language.md`: the automation and as-code design, HCL workflow syntax, state model.
-- `docs/design-system.md`: dark tokens, window regions, shared component states.
-- `docs/names.md`: the single list of product names, why each was chosen, and trademark check status.
-- `docs/research.md`: Adobe tools vs open source counterparts, pros and cons summary.
-- `docs/phase-0b-progress.md`: shell 0.1 status per gate item, how to run `hadal`, the crate list, formats. The status file: keep it short.
-- `docs/phase-0b-notes.md`: dated build notes and measurements, one section per piece of work. Long: open the section you need, and add new work as a new dated section.
-- `docs/phase-0b-deviations.md`: where the build departs from the design docs, and second looks.
-- Issue and PR numbers: plain `#N` (or `issue #N`) is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive`, which holds every PR and closed issue from before the repo went public on 2026-12-20 (open issues were copied here; map in the archive's "Moved to" comments).
-- `docs/backlog.md`: agreed work that is not scheduled yet, with when to come back to each item.
-- `crates/`: the real crates (root workspace). Suite crates are `abyss-hadal-*`; standalone reusable crates have neutral names (rules in `adr/ADR-011-crate-naming.md`). `spikes/` is Phase 0a throwaway code with its own workspace.
-- `docs/design-engine-ports.md`: proposed engine port and out-of-process IPC design (harness, transport, lifecycle, latency budgets, conformance). Not settled until accepted and spike 2 confirms the numbers.
+Docs, by question:
+- What are we building, in what order, and what are the gates? `docs/plan.md`
+- What is built and its status? `docs/phase-0b-progress.md` (short status file). Dated notes and measurements: `docs/phase-0b-notes.md` (long: open one section, add new work as a new dated section). Departures from design: `docs/phase-0b-deviations.md`.
+- Why was it decided? `adr/` (one file per decision, rules in `adr/README.md`; every new decision gets one). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
+- Automation and workflow files: `docs/workflow-language.md`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`.
+- Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
+- Names and trademark checks: `docs/names.md`. Adobe vs open source: `docs/research.md`. Agreed but unscheduled work: `docs/backlog.md`.
+- Issue and PR numbers: plain `#N` is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive` (everything before the repo went public on 2026-12-20).
+
+Crates (`crates/`, root workspace; suite crates are `abyss-hadal-*`, reusable ones have neutral names, `adr/ADR-011-crate-naming.md`). `spikes/` is throwaway Phase 0a code with its own workspace.
+- Shell: `abyss-hadal-shell` (iced GUI or headless runner), `abyss-hadal-core` (app seam, documents, commands, recipes; no UI toolkit), `abyss-hadal-log` (directories, logging), `abyss-hadal-tide` (workflow orchestrator, gate test).
+- Stub app and port: `abyss-hadal-stub` (app 0), `abyss-hadal-port-stub`, `abyss-hadal-port-stub-conformance`, `abyss-hadal-adapter-stub` (out-of-process fake engine).
+- Reusable: `command-registry`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`.
 
 Source artifacts (claude.ai, owner only):
 - Plan doc: https://claude.ai/artifact/5dYBjuGfdAUF5ZHkXfmPBu
@@ -42,8 +41,8 @@ Org repos (Abyssinian Systems, private):
 
 ## Working on an issue
 
-- Check locally what the change touches: `cargo fmt --all --check`, then `cargo clippy` and `cargo test` with `-p` for each crate changed (add `--workspace` only when a shared crate's public API changed). CI runs the whole workspace on all three OSes; do not repeat that locally.
-- Docs: change a status row in `docs/phase-0b-progress.md` only when an item's status changes. Notes and measurements go in `docs/phase-0b-notes.md`, deviations in `docs/phase-0b-deviations.md`. A change that settles nothing new needs no ADR; say so in the PR.
+- Before pushing run `scripts/preflight`: fmt, clippy and tests for only the crates changed since main (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace on all three OSes, so do not repeat that locally.
+- Docs: change a status row in `docs/phase-0b-progress.md` only when an item's status changes. A change that settles nothing new needs no ADR; say so in the PR (the PR template has the checklist).
 
 ## Hard rules
 
