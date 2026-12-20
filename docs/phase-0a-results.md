@@ -84,11 +84,11 @@ Not measured yet:
 - Linux under load.
 - Audio real-time monitoring.
 
-Verdict: provisional pass. Every spike-2 budget is met on Windows (idle and loaded) and on Linux under WSL2. No in-process exception is needed for raster-style interaction on the evidence so far. It becomes a full pass after macOS and bare-metal Linux runs and the wgpu upload measurement.
+Verdict: provisional pass. Every spike-2 budget is met on Windows (idle and loaded) and on Linux under WSL2. No in-process exception is needed for raster-style interaction on the evidence so far. It was to become a full pass after macOS and bare-metal Linux runs and the wgpu upload measurement. The upload measurement is done (`phase-0b-progress.md`, "Dirty-tile invalidation"); the macOS and bare-metal Linux runs were dropped by Rihoj on 2026-12-20, so the verdict stays as it is.
 
 ## Spike 1: UI toolkit
 
-Slice spec: `spikes/toolkit/SLICE.md`. Status: iced, Slint and GPUI slices built and measured on Windows; the thin toolkit was built only as far as the canvas (the baseline). All four check clean on Linux (WSL2). Not run on macOS or bare-metal Linux.
+Slice spec: `spikes/toolkit/SLICE.md`. Status: iced, Slint and GPUI slices built and measured on Windows; the thin toolkit was built only as far as the canvas (the baseline). All four check clean on Linux (WSL2). Not run on macOS or bare-metal Linux; those runs were dropped by Rihoj on 2026-12-20 because iced is already chosen.
 
 ### Renderer and embedding check (from the fetched crate sources, 2026-12-13)
 
@@ -174,7 +174,7 @@ Built only as the baseline: winit 0.30 plus wgpu 31 with the shared canvas. No t
 - Layout: `layout.save` from the palette, restart, layout comes back.
 - IME: type Japanese or Chinese into the palette in each toolkit.
 - Screen reader: Narrator over each slice. iced has no AccessKit, so expect nothing; Slint and GPUI include AccessKit, but that is not evidence it works.
-- macOS and bare-metal Linux runs of the same benches.
+- ~~macOS and bare-metal Linux runs of the same benches.~~ Dropped 2026-12-20.
 
 ### Recommendation (for the owner to decide)
 
