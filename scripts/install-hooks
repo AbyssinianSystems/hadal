@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Opt-in: run scripts/preflight before every git push. Remove with: rm .git/hooks/pre-push
+set -euo pipefail
+hook="$(git rev-parse --git-path hooks/pre-push)"
+if [ -e "$hook" ] && ! grep -q 'scripts/preflight' "$hook"; then
+  echo "refusing to overwrite existing $hook" >&2
+  exit 1
+fi
+printf '#!/usr/bin/env bash\nexec "$(git rev-parse --show-toplevel)/scripts/preflight"\n' > "$hook"
+chmod +x "$hook"
+echo "installed $hook"
