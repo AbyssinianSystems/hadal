@@ -138,10 +138,10 @@ Fixed at integration:
 - `StubClient::attach` added for clients started elsewhere (conformance).
 
 Known limits:
-- Pool on macOS uses `shm_open` names, which leak until reboot if the host crashes; untested. Windows uses named sections freed with their last handle; Linux uses an anonymous memfd opened through `/proc/<pid>/fd`.
+- Pool on macOS (#11, 2026-12-20): `shm_open` then `shm_unlink` at once, so no name outlives creation and a host crash leaks nothing. The adapter inherits the fd as fd 4 (`PoolSpec` id `fd:4`); an in-process adapter dups the host's fd. Windows uses sections freed with their last handle (duplicated into the adapter); Linux uses an anonymous memfd opened through `/proc/<pid>/fd`. Spawned adapters now get their inherited fds (grant channel 3, pool 4) through high temporary copies, so one source fd sitting on another's target is never clobbered.
 - Over a socket, the adapter's stream closes only when its process exits (named pipes cannot half-close while the reader thread holds them). `adapter_main` exits right after draining.
 - In-process adapters cannot be killed: a hung handler keeps its thread.
-- macOS: the memory limit is declared only. `RLIMIT_AS` is not enforced there, and setting it to 512 MB failed every adapter spawn with `EINVAL` on the first CI run (arm64 processes reserve more address space than that at start). A real memory cap on macOS needs another mechanism (for example a watchdog on the adapter's resident size).
+- macOS: the memory limit is declared only. `RLIMIT_AS` is not enforced there, and setting it to 512 MB failed every adapter spawn with `EINVAL` on the first CI run (arm64 processes reserve more address space than that at start). Since #11 (2026-12-20) a watchdog task samples the adapter's physical footprint (`proc_pid_rusage`, `ri_phys_footprint`, what Activity Monitor calls Memory) every 250 ms and kills it with SIGKILL once it is over the limit; the supervisor then restarts it as for any crash, and the log names the reason. Second look: it is a sampled cap, so an adapter can overshoot by what it allocates in one interval; the footprint counts memory differently from Linux `RLIMIT_AS` (address space) and the Windows job limit (committed memory), so one manifest limit is not the same cap on all three. Before killing, the watchdog checks the pid's parent and start time, so a reused pid is never killed.
 - Linux parent-death signal untested; clippy not run on Linux (no clippy component for 1.100.1 in WSL).
 - The adapter reads a whole stub file before checking its size limit.
 

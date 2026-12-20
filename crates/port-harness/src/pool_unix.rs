@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Unix shared memory for the pool. Linux: an anonymous memfd the adapter opens through
-//! `/proc/<pid>/fd/<fd>`. Other Unix: a POSIX shm name unlinked at host drop. Starting point:
+//! `/proc/<pid>/fd/<fd>`. Other Unix: a POSIX shm object whose name is unlinked as soon as it
+//! is created; the adapter gets the fd itself. Starting point:
 //! `spikes/ipc-latency/src/shm.rs`. Lifetime notes live in `pool.rs`.
 
 use std::ffi::CString;
@@ -16,9 +17,6 @@ pub fn granularity() -> usize {
 
 pub struct Region {
     fd: libc::c_int,
-    /// The shm name to unlink at drop (host side, non-Linux only).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    owner_name: Option<CString>,
 }
 
 pub struct View {
@@ -68,7 +66,7 @@ impl Region {
             return Err(close_with(fd, io::Error::last_os_error()));
         }
         let id = format!("memfd:{}:{fd}", std::process::id());
-        Ok((Region { fd, owner_name: None }, id))
+        Ok((Region { fd }, id))
     }
 
     pub fn open(id: &str, size: usize) -> io::Result<Region> {
@@ -84,42 +82,61 @@ impl Region {
             return Err(io::Error::last_os_error());
         }
         check_size(fd, size).map_err(|e| close_with(fd, e))?;
-        Ok(Region { fd, owner_name: None })
+        Ok(Region { fd })
     }
 }
 
 #[cfg(not(target_os = "linux"))]
 impl Region {
-    /// Creates `/hadal-<pid>-<n>` (short enough for macOS's 31-byte shm names).
+    /// Creates a POSIX shm object and unlinks its name at once, so a host crash leaks nothing
+    /// (macOS cannot list shm names, so a leaked one stays until reboot). The fd is the only
+    /// reference: an in-process adapter dups it, a spawned one inherits it as `POOL_FD`
+    /// (`spawn.rs`). Returns the region and `fd:<fd>` for `PoolSpec`.
     pub fn create(size: usize, n: usize) -> io::Result<(Region, String)> {
-        let id = format!("hadal-{}-{n}", std::process::id());
-        let name = CString::new(format!("/{id}")).expect("no NUL in name");
-        // SAFETY: `name` is NUL-terminated. O_EXCL refuses a name someone else holds. The mode
-        // is passed as c_uint because shm_open is variadic on some targets.
-        let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600 as libc::c_uint) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let name = CString::new(format!("/hadal-{}-{n}", std::process::id())).expect("no NUL in name");
+        let fd = create_unlinked(&name)?;
         // SAFETY: `fd` is our open shm object.
         if unsafe { libc::ftruncate(fd, size as libc::off_t) } != 0 {
-            let err = io::Error::last_os_error();
-            // SAFETY: `name` is NUL-terminated; we created it.
-            unsafe { libc::shm_unlink(name.as_ptr()) };
-            return Err(close_with(fd, err));
+            return Err(close_with(fd, io::Error::last_os_error()));
         }
-        Ok((Region { fd, owner_name: Some(name) }, id))
+        Ok((Region { fd }, format!("fd:{fd}")))
     }
 
+    /// Opens `fd:<n>`: an fd this process holds, the host's own (in process) or the one the
+    /// adapter inherited. Dups it, so the region closes its own copy.
     pub fn open(id: &str, size: usize) -> io::Result<Region> {
-        let name = CString::new(format!("/{id}")).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in pool id"))?;
-        // SAFETY: `name` is NUL-terminated.
-        let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR, 0 as libc::c_uint) };
+        let bad = || io::Error::new(io::ErrorKind::InvalidInput, format!("bad pool id {id:?}"));
+        let fd: libc::c_int = id.strip_prefix("fd:").ok_or_else(bad)?.parse().map_err(|_| bad())?;
+        // SAFETY: F_DUPFD_CLOEXEC on any int is safe; a closed or foreign fd fails with EBADF.
+        let fd = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         check_size(fd, size).map_err(|e| close_with(fd, e))?;
-        Ok(Region { fd, owner_name: None })
+        Ok(Region { fd })
     }
+
+    /// The fd a spawned adapter inherits.
+    pub fn raw_fd(&self) -> libc::c_int {
+        self.fd
+    }
+}
+
+/// `shm_open(name, O_CREAT | O_EXCL)` then `shm_unlink(name)`: the name exists only between
+/// the two calls. Short names: macOS allows 31 bytes.
+#[cfg(not(target_os = "linux"))]
+fn create_unlinked(name: &std::ffi::CStr) -> io::Result<libc::c_int> {
+    // SAFETY: `name` is NUL-terminated. O_EXCL refuses a name someone else holds. The mode is
+    // passed as c_uint because shm_open is variadic on some targets.
+    let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600 as libc::c_uint) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `name` is NUL-terminated and we just created it.
+    if unsafe { libc::shm_unlink(name.as_ptr()) } != 0 {
+        return Err(close_with(fd, io::Error::last_os_error()));
+    }
+    Ok(fd)
 }
 
 impl Region {
@@ -138,14 +155,8 @@ impl Region {
 
 impl Drop for Region {
     fn drop(&mut self) {
-        // SAFETY: we own the fd and close it once; mappings stay valid after close. The name,
-        // if any, is ours and NUL-terminated.
-        unsafe {
-            libc::close(self.fd);
-            if let Some(n) = &self.owner_name {
-                libc::shm_unlink(n.as_ptr());
-            }
-        }
+        // SAFETY: we own the fd and close it once; mappings stay valid after close.
+        unsafe { libc::close(self.fd) };
     }
 }
 
@@ -154,5 +165,39 @@ impl Drop for View {
         // SAFETY: `ptr` and `len` are exactly what mmap returned and took; unmapped once. Every
         // slice into it borrowed the owning pool, which is being dropped.
         unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+mod tests {
+    use super::*;
+
+    /// #11: the name must be gone once the region exists, so a crashed host
+    /// leaves nothing behind.
+    #[test]
+    fn shm_name_is_unlinked_at_create() {
+        let name = CString::new(format!("/hadal-t{}", std::process::id())).unwrap();
+        let fd = create_unlinked(&name).unwrap();
+        // SAFETY: `name` is NUL-terminated.
+        let again = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR, 0 as libc::c_uint) };
+        assert_eq!(again, -1, "name still linked");
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ENOENT));
+        // SAFETY: we own `fd`.
+        unsafe { libc::close(fd) };
+    }
+
+    #[test]
+    fn region_opens_by_fd_and_shares_memory() {
+        let (host, id) = Region::create(4096, 9000).unwrap();
+        assert_eq!(id, format!("fd:{}", host.raw_fd()));
+        let other = Region::open(&id, 4096).unwrap();
+        let (a, b) = (host.map(0, 4096, false).unwrap(), other.map(0, 4096, true).unwrap());
+        // SAFETY: both views map the same 4096 shared bytes; nothing else touches them.
+        unsafe {
+            a.as_ptr().write(42);
+            assert_eq!(b.as_ptr().read(), 42);
+        }
+        assert!(Region::open(&id, 8192).is_err(), "size checked");
+        assert!(Region::open("hadal-1-0", 4096).is_err(), "names are not ids any more");
     }
 }

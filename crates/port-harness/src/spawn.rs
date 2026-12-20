@@ -7,7 +7,9 @@
 //! fresh private per-adapter temp dir (random name, 0700, swept after a host crash), memory and process limits. Windows: a job object with
 //! kill-on-close, process memory and active process limits; the child starts suspended and is
 //! resumed only once it is in the job. Linux: `PR_SET_PDEATHSIG(SIGKILL)` and `RLIMIT_AS`.
-//! Other Unix: `RLIMIT_AS` only (macOS adapters watch the parent pid themselves).
+//! macOS: a sampled memory watchdog instead of `RLIMIT_AS`, which it does not enforce
+//! (`spawn_unix.rs`); adapters watch the parent pid themselves. The shared pool reaches a macOS
+//! adapter as an inherited fd (`pool.rs`).
 //! Network and folders are enforced by the adapter's own lockdown (`sandbox.rs`, ADR-014),
 //! from the policy the supervisor passes as `--sandbox`.
 //!
@@ -69,6 +71,10 @@ pub(crate) struct SpawnSpec {
     /// duplicates handles into the child instead.
     #[cfg_attr(windows, allow(dead_code))]
     pub grant_channel: bool,
+    /// macOS (other Unix): the shared pool's fd, inherited by the child as `pool::POOL_FD`.
+    /// Linux and Windows share the pool another way (`pool.rs`).
+    #[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
+    pub pool_fd: Option<i32>,
 }
 
 /// The fd number the child's end of the grant channel gets on Unix (`--grants 3`).
@@ -258,10 +264,6 @@ pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
     if spec.processes > 0 {
         tracing::info!(adapter = %spec.label, "process limit {} is declared only on Unix", spec.processes);
     }
-    #[cfg(target_os = "macos")]
-    if spec.memory_mb > 0 {
-        tracing::info!(adapter = %spec.label, "memory limit {} MB is declared only on macOS", spec.memory_mb);
-    }
     Ok(Spawned {
         child,
         pid,
@@ -316,6 +318,7 @@ mod tests {
             declared_network: false,
             declared_folders: vec![],
             grant_channel: false,
+            pool_fd: None,
         }
     }
 
@@ -386,6 +389,7 @@ mod tests {
             declared_network: true,
             declared_folders: vec!["/tmp".into()],
             grant_channel: false,
+            pool_fd: None,
         };
         let temp = make_temp_dir("envtest").unwrap();
         let out = build_command(&s, &temp.0, None).stdout(Stdio::piped()).output().await.unwrap();
@@ -416,6 +420,7 @@ mod tests {
             declared_network: false,
             declared_folders: vec![],
             grant_channel: false,
+            pool_fd: None,
         };
         let mut sp = spawn(&s).unwrap();
         assert!(sp.pid() > 0);
@@ -424,6 +429,35 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), sp.kill()).await.unwrap();
         drop(sp);
         assert!(!temp.exists());
+    }
+
+    /// #11: macOS does not enforce RLIMIT_AS, so the watchdog must kill an adapter over its
+    /// limit. perl ships with macOS and the runner image.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn memory_watchdog_kills_an_adapter_over_its_limit() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let s = SpawnSpec {
+            label: "hog".into(),
+            program: "/usr/bin/perl".into(),
+            // About 256 MB, touched, then a long sleep the watchdog must cut short.
+            args: vec!["-e".into(), "my $x = 'a' x (256*1024*1024); sleep 30".into()],
+            memory_mb: 64,
+            processes: 1,
+            declared_network: false,
+            declared_folders: vec![],
+            grant_channel: false,
+            pool_fd: None,
+        };
+        let mut sp = spawn(&s).unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(15), sp.child.wait()).await.expect("watchdog did not kill the hog").unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+
+        // Under the limit it lives.
+        let s = SpawnSpec { args: vec!["-e".into(), "sleep 30".into()], ..s };
+        let mut sp = spawn(&s).unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(1), sp.child.wait()).await.is_err(), "small adapter was killed");
+        sp.kill().await;
     }
 
     #[test]
@@ -502,6 +536,7 @@ mod tests {
             declared_network: false,
             declared_folders: vec![],
             grant_channel: false,
+            pool_fd: None,
         };
         let mut sp = spawn(&s).unwrap();
         let pid = sp.pid();

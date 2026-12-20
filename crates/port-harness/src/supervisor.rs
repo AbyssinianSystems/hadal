@@ -461,11 +461,15 @@ fn check_manifest<P: PortDescriptor>(m: &LoadedManifest) -> Result<(), PortError
 
 /// The pool spec to send this adapter. Windows process: the section handle duplicated into the
 /// adapter (a sandboxed adapter cannot open the name: an AppContainer has its own object
-/// namespace). Elsewhere the shared spec.
+/// namespace). macOS process: the fd it inherited at spawn. Elsewhere the shared spec.
 fn pool_spec_for<P: PortDescriptor>(pool: &HostPool, conn: &Conn<P>) -> Result<crate::pool::PoolSpec, PortError> {
     #[cfg(windows)]
     if let Some(h) = &conn.peer_handle {
         return pool.spec_for_process(h.raw()).map_err(|e| PortError::ResourceLimit(format!("sharing the pool with the adapter: {e}")));
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    if conn.process.is_some() {
+        return Ok(pool.inherit().1);
     }
     let _ = conn;
     Ok(pool.spec())
@@ -650,7 +654,7 @@ impl<P: PortDescriptor> Sup<P> {
     async fn bring_up(&mut self) -> Result<(), PortError> {
         self.set_state(AdapterState::Spawning);
         let mut conn = match &self.launcher {
-            Launcher::Process(m) => spawn_process::<P>(m, self.health.handshake_timeout).await?,
+            Launcher::Process(m) => spawn_process::<P>(m, self.pool.as_deref(), self.health.handshake_timeout).await?,
             Launcher::InProcess(make) => {
                 let (host, adapter) = link::in_process::<P>();
                 let handler = BoxedHandler(make());
@@ -989,7 +993,8 @@ impl<P: PortDescriptor> Sup<P> {
 }
 
 /// Binds the socket, spawns the adapter in its sandbox and waits for it to connect.
-async fn spawn_process<P: PortDescriptor>(m: &LoadedManifest, timeout: Duration) -> Result<Conn<P>, PortError> {
+/// `pool`: the shared pool, which a macOS child inherits as an fd (`pool.rs`).
+async fn spawn_process<P: PortDescriptor>(m: &LoadedManifest, pool: Option<&HostPool>, timeout: Duration) -> Result<Conn<P>, PortError> {
     check_manifest::<P>(m)?;
     let mf = &m.manifest;
     let policy = crate::sandbox::Policy::for_manifest(m);
@@ -1020,7 +1025,13 @@ async fn spawn_process<P: PortDescriptor>(m: &LoadedManifest, timeout: Duration)
         declared_network: mf.declared.network,
         declared_folders: mf.declared.folders.clone(),
         grant_channel: cfg!(unix),
+        #[cfg(all(unix, not(target_os = "linux")))]
+        pool_fd: pool.map(|p| p.inherit().0),
+        #[cfg(any(windows, target_os = "linux"))]
+        pool_fd: None,
     };
+    #[cfg(any(windows, target_os = "linux"))]
+    let _ = pool;
     let mut sp = spawn::spawn(&spec).map_err(|e| PortError::AdapterLost(format!("spawn {}: {e}", spec.program.display())))?;
     let pid = sp.pid();
     let mut process = Some(sp);
