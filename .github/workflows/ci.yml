@@ -117,6 +117,22 @@ jobs:
       # `sleeper` is excluded: it is a child process for the tide Server tests, not a test.
       # HADAL_REQUIRE_GPU=1: a GPU test with no adapter fails instead of skipping. Each GPU test
       # writes the adapter it ran on to the job summary.
+      # nextest runs every test in its own process, so the tide and conformance helpers would each
+      # run their own `cargo build` of hadal and the stub adapter. Cargo replaces
+      # target/debug/hadal on each of those builds, even when nothing changed, so a test could
+      # start hadal while another test's build had removed it (macOS, 2026-12-20, PR 113's merge).
+      # Build them once here, copy them where cargo never writes, and point the helpers at the
+      # copies; HADAL_BIN and HADAL_ADAPTER_STUB_BIN skip the nested builds.
+      - name: Prebuild hadal and the stub adapter for the tests
+        shell: bash
+        run: |
+          cargo build --locked -p abyss-hadal-shell --bin hadal -p abyss-hadal-adapter-stub --bin hadal-adapter-stub
+          exe=""; if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          bins="$PWD/target/test-bins"
+          rm -rf "$bins" && mkdir -p "$bins"
+          cp "target/debug/hadal$exe" "target/debug/hadal-adapter-stub$exe" "$bins/"
+          echo "HADAL_BIN=$bins/hadal$exe" >> "$GITHUB_ENV"
+          echo "HADAL_ADAPTER_STUB_BIN=$bins/hadal-adapter-stub$exe" >> "$GITHUB_ENV"
       - name: Unit, gate and conformance tests
         env:
           HADAL_REQUIRE_GPU: "1"
