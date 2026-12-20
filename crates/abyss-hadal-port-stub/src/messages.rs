@@ -4,6 +4,7 @@
 //! Stub port messages. This file's text is the schema hash: any edit makes old adapter
 //! binaries refuse to connect, which is the point.
 
+use port_harness::grant::FileRef;
 use port_harness::pool::Lease;
 use serde::{Deserialize, Serialize};
 
@@ -41,19 +42,27 @@ pub enum DebugOp {
     WriteToReadLease { lease: Lease },
     /// Sleep `ms` in chunks, checking cancel and sending progress: the cancellable slow request.
     Sleep { ms: u32 },
+    /// Try what the sandbox decides (issue 71): read `path`, create `<path>.probe`, create a
+    /// file in the adapter's temp dir, open a TCP socket, start a process. Answers `Probe`
+    /// with what worked.
+    Probe { path: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
-    /// Reads a stub file; the adapter keeps decoded pixels as its rebuildable cache.
+    /// Reads a stub file from the granted `file` (opened read-only by the host); the adapter
+    /// keeps decoded pixels as its rebuildable cache. `source` is the path, for identity and
+    /// messages only: the adapter never opens it.
     Open {
-        path: String,
+        source: String,
+        file: FileRef,
     },
-    /// Full state, used on open, restart and recipe reload. Re-reads `source` if the adapter
-    /// does not hold `doc` (after a restart).
+    /// Full state, used on open, restart and recipe reload. Re-reads `file` if the adapter
+    /// does not hold `doc` with this `source` (after a restart).
     SetState {
         doc: u64,
         source: String,
+        file: FileRef,
         state: StubState,
     },
     ApplyDelta {
@@ -67,11 +76,12 @@ pub enum Request {
         ty: u32,
         out: Lease,
     },
-    /// Writes the rendered image as a stub file. Sleeps `sleep_ms` in chunks with progress, to
-    /// exercise the watchdog.
+    /// Writes the rendered image as a stub file into the granted `file`: a fresh temp file the
+    /// host renames over the target once the reply is `Exported`. Sleeps `sleep_ms` in chunks
+    /// with progress, to exercise the watchdog.
     Export {
         doc: u64,
-        path: String,
+        file: FileRef,
         sleep_ms: u32,
     },
     Close {
@@ -82,10 +92,22 @@ pub enum Request {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reply {
-    Opened { doc: u64, width: u32, height: u32 },
+    Opened {
+        doc: u64,
+        width: u32,
+        height: u32,
+    },
     Done,
-    Rendered { out: Lease },
-    Exported { bytes: u64 },
+    Rendered {
+        out: Lease,
+    },
+    Exported {
+        bytes: u64,
+    },
+    /// `(probe, allowed)` per `DebugOp::Probe` step.
+    Probe {
+        results: Vec<(String, bool)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

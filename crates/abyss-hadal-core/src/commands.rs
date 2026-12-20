@@ -198,7 +198,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             let source = crate::paths::portable(dir, &doc.source);
             let text = recipe::encode_recipe(Some(Path::new(&source)), &edits);
             create_parent(&path)?;
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            atomic_file::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
             ctx.say(format!("Exported {} edits to {}", edits.len(), path.display()));
             Ok(Effect::Done)
         },
@@ -310,7 +310,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
                 p => PathBuf::from(p),
             };
             create_parent(&p)?;
-            std::fs::write(&p, ctx.ui.layout.to_text()).map_err(|e| format!("{}: {e}", p.display()))?;
+            atomic_file::write(&p, ctx.ui.layout.to_text().as_bytes()).map_err(|e| format!("{}: {e}", p.display()))?;
             Ok(Effect::Done)
         },
     );

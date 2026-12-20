@@ -24,3 +24,4 @@ Rules:
 | [ADR-011](ADR-011-crate-naming.md) | Crate and binary naming | Approved |
 | [ADR-012](ADR-012-async-command-completion.md) | Engine work runs off the caller's thread and completes as jobs | Approved |
 | [ADR-013](ADR-013-serve-stop-line-on-stderr.md) | hadal serve says why it stopped, on stderr by default | Approved |
+| [ADR-014](ADR-014-adapter-sandbox.md) | Adapters run in an OS sandbox and get user files as granted handles | Approved |

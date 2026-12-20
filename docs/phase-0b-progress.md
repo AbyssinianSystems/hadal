@@ -38,6 +38,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | `port-harness` | standalone | Engine port harness: wire format, supervisor, adapter runtime, tile pool, conformance runner |
 | `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance` | suite | The stub port, its adapter (binary `hadal-adapter-stub`) and its conformance suite |
 | `abyss-hadal-tide` | suite, binary `tide` | Workflow orchestrator v0: parse, plan and build HCL workflows against `hadal serve` |
+| `atomic-file` | standalone | One atomic replace for every file Hadal writes (Tide state, exports, layouts, recipes): random temp name in the same folder, fsync, rename, folder fsync on Unix (issue 84). `Pending` hands out the temp file's handle for writers in another process. |
 | `abyss-hadal-log` | suite | Directory layout (`Paths`) and log setup for the binaries: stderr plus a daily log file, `HADAL_LOG` filter, panic logging (ADR-004). Libraries only emit `tracing` events. |
 
 Standalone crates import no suite code, and none depends on iced.
@@ -425,6 +426,20 @@ Second looks:
   - The GUI uses one short-lived thread per job to wait on the worker. Cheap at this rate; a subscription on one channel is the alternative.
   - History still records an edit before the engine accepts it; rollback is issue 75.
   - Not checked by hand in a window yet: the Windows GUI hands-on (open a stub file, edit quickly, export) is Rihoj's.
+
+## Adapter sandbox and port link hardening (ADR-014, issues 71, 72, 84, 2026-12-20)
+
+- Sandbox (`port-harness/src/sandbox*.rs`): Linux Landlock and seccomp, macOS `sandbox_init`, Windows AppContainer relaunch. Applied after the handshake and pool open, single-threaded, before the first request. The adapter logs `sandbox: applied [...]` and names any layer the OS lacks. `HADAL_SANDBOX=require` fails instead; `off` disables it.
+- File grants (`grant.rs`): the host opens user files and sends handles with the request (`SCM_RIGHTS` on fd 3 on Unix, `DuplicateHandle` on Windows). `WIRE_VERSION` 2. The stub opens, restores and exports through grants; exports go to an `atomic-file` temp file the host commits after `Exported`.
+- Pool (`pool.rs`): the host keeps the lease table; `HostPool::read` copies the slot out and checks it against the host's table, never the shared one.
+- Port link (issue 72): socket names carry 64 random bits; the host accepts only the pid it spawned (on Windows also that pid's child, the confined copy) and checks `Hello.pid` against the socket peer. Adapter temp dirs are created 0700 with random names and swept when their host pid is dead.
+- Atomic writes (issue 84): Tide state and checksums, `layout.save`, `history.export_recipe` and stub exports all go through `atomic-file`.
+- Tests: `abyss-hadal-port-stub-conformance/tests/sandbox.rs` runs the real stub adapter under `require` and probes read of a user file, write beside it, write in its temp dir, TCP and exec (only the temp write may work); the same probe in process shows each step is real. Fails as expected with `HADAL_SANDBOX=off`. Passes on Linux 6.18 (Landlock ABI 7).
+- Second looks:
+  - macOS and Windows layers compile and pass clippy but have not run. Run the conformance suite (`cargo test -p abyss-hadal-port-stub-conformance -- --include-ignored`), the sandbox test and the gate test on both before merge.
+  - Default is best effort: on a kernel without Landlock the adapter runs with seccomp only and says so in its log.
+  - Windows leaves persistent ACEs on the adapter binary, its folder and declared folders, and an AppContainer profile per adapter id.
+  - Stub schema hash and wire version changed; old adapters are refused at handshake.
 
 ## Workflow orchestrator v0 (2026-12-18)
 

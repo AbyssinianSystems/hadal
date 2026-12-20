@@ -57,11 +57,14 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | tokio | 1 | MIT | port-harness (host supervisor), stub port client, conformance |
 | interprocess | 2 | 0BSD OR Apache-2.0 | port-harness (local sockets: named pipes on Windows, Unix domain sockets elsewhere) |
 | postcard | 1 | MIT OR Apache-2.0 | port-harness (wire format) |
-| libc | 0.2 | MIT OR Apache-2.0 | port-harness (Unix: shared memory, rlimits, parent-death signal, parent watch); abyss-hadal-adapter-stub (Unix: `SIGSTOP` debug op) |
-| windows-sys | 0.61 | MIT OR Apache-2.0 | port-harness (Windows: file mappings, job objects, ToolHelp, parent watch). The stub adapter declares `NtSuspendProcess` (ntdll) itself for its hang debug op. |
+| libc | 0.2 | MIT OR Apache-2.0 | port-harness (Unix: shared memory, rlimits, parent-death signal, parent watch, `SCM_RIGHTS` file grants, Landlock and seccomp syscalls, macOS `sandbox_init`); abyss-hadal-adapter-stub (Unix: `SIGSTOP` debug op) |
+| windows-sys | 0.61 | MIT OR Apache-2.0 | port-harness (Windows: file mappings, job objects, ToolHelp, parent watch, handle duplication, AppContainer, ACLs). The stub adapter declares `NtSuspendProcess` (ntdll) itself for its hang debug op. |
 | tracing | 0.1 | MIT | port-harness, abyss-hadal-shell, abyss-hadal-tide, abyss-hadal-log (diagnostic events, ADR-004). Already in the tree through iced and wgpu. |
 | tracing-subscriber | 0.3 | MIT | abyss-hadal-log (stderr and file output, `HADAL_LOG` filter); port-harness tests. Features `std`, `fmt`, `ansi`, `env-filter`, `registry`. |
 | tracing-appender | 0.2 | MIT | abyss-hadal-log (daily rolling log file, background writer) |
+| tempfile | 3 | MIT OR Apache-2.0 | atomic-file (random temp names, issue 84); port-harness (private adapter temp dirs, issue 72). Already in the tree. |
+| getrandom | 0.4 | MIT OR Apache-2.0 | port-harness (random port link names, issue 72). Already in the tree. |
+| widestring | 1 | MIT OR Apache-2.0 | abyss-hadal-core, port-harness (Windows: wide strings for Win32 calls, SDDL and AppContainer names) |
 
 ### Transitive licences (root workspace, `cargo metadata`, 2026-12-18)
 

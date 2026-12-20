@@ -14,11 +14,28 @@ struct FakeCtx {
     progress: RefCell<Vec<(u64, u64)>>,
     /// Report cancelled once this many progress events were sent.
     cancel_after: Cell<Option<usize>>,
+    /// Granted files by position; taken once.
+    files: RefCell<Vec<Option<std::fs::File>>>,
 }
 
 impl FakeCtx {
     fn new() -> FakeCtx {
-        FakeCtx { tile: RefCell::new(vec![0xAA; TILE_BYTES as usize]), progress: RefCell::default(), cancel_after: Cell::new(None) }
+        FakeCtx {
+            tile: RefCell::new(vec![0xAA; TILE_BYTES as usize]),
+            progress: RefCell::default(),
+            cancel_after: Cell::new(None),
+            files: RefCell::default(),
+        }
+    }
+
+    /// A context that grants `file` as `FileRef(0)`.
+    fn granting(file: std::fs::File) -> FakeCtx {
+        FakeCtx { files: RefCell::new(vec![Some(file)]), ..FakeCtx::new() }
+    }
+
+    /// Grants `path` opened read-only, as the host does for sources.
+    fn reading(path: &str) -> FakeCtx {
+        FakeCtx::granting(std::fs::File::open(path).unwrap())
     }
 }
 
@@ -37,6 +54,14 @@ impl Ctx for FakeCtx {
 
     fn write_through_read_lease(&self, _lease: Lease) -> Result<(), PortError> {
         Ok(())
+    }
+
+    fn file(&self, r: FileRef) -> Result<std::fs::File, PortError> {
+        self.files
+            .borrow_mut()
+            .get_mut(r.0 as usize)
+            .and_then(Option::take)
+            .ok_or_else(|| PortError::InvalidRequest(format!("file {} not granted", r.0)))
     }
 }
 
@@ -69,7 +94,7 @@ fn fixture(dir: &std::path::Path, name: &str, width: u32, height: u32) -> (Strin
 }
 
 fn open(engine: &StubEngine, path: &str) -> u64 {
-    match engine.run(Request::Open { path: path.into() }, &FakeCtx::new()).unwrap() {
+    match engine.run(Request::Open { source: path.into(), file: FileRef(0) }, &FakeCtx::reading(path)).unwrap() {
         Reply::Opened { doc, .. } => doc,
         other => panic!("unexpected {other:?}"),
     }
@@ -216,7 +241,7 @@ fn open_render_delta() {
     let dir = temp_dir("open-render");
     let (path, src) = fixture(&dir, "a.hstb", 70, 65);
     let engine = StubEngine::new(false, None);
-    let reply = engine.run(Request::Open { path: path.clone() }, &FakeCtx::new()).unwrap();
+    let reply = engine.run(Request::Open { source: path.clone(), file: FileRef(0) }, &FakeCtx::reading(&path)).unwrap();
     let Reply::Opened { doc, width: 70, height: 65 } = reply else { panic!("{reply:?}") };
 
     let plain = render(&engine, doc, 0, 0);
@@ -235,12 +260,14 @@ fn open_render_delta() {
 fn open_bad_files_are_engine_errors() {
     let dir = temp_dir("open-bad");
     let engine = StubEngine::new(false, None);
+    // No grant (the host could not open the file): the adapter has no path to fall back on.
     let missing = dir.join("missing.hstb").to_str().unwrap().to_string();
-    assert!(matches!(engine.run(Request::Open { path: missing }, &FakeCtx::new()), Err(PortError::EngineError(_))));
+    assert!(matches!(engine.run(Request::Open { source: missing, file: FileRef(0) }, &FakeCtx::new()), Err(PortError::InvalidRequest(_))));
     let truncated = dir.join("truncated.hstb");
     let bytes = file::encode(4, 4, &pattern(4, 4));
     std::fs::write(&truncated, &bytes[..bytes.len() - 3]).unwrap();
-    let r = engine.run(Request::Open { path: truncated.to_str().unwrap().into() }, &FakeCtx::new());
+    let t = truncated.to_str().unwrap().to_string();
+    let r = engine.run(Request::Open { source: t.clone(), file: FileRef(0) }, &FakeCtx::reading(&t));
     assert!(matches!(r, Err(PortError::EngineError(ref m)) if m.contains("truncated")), "{r:?}");
 }
 
@@ -270,17 +297,19 @@ fn set_state_rebuilds_after_restart_and_doc_ids_do_not_collide() {
     // A fresh engine (the restarted adapter) has never seen doc 7.
     let engine = StubEngine::new(false, None);
     let state = StubState { invert: true, tint: None };
-    let r = engine.run(Request::SetState { doc: 7, source: path.clone(), state: state.clone() }, &FakeCtx::new());
+    let r =
+        engine.run(Request::SetState { doc: 7, source: path.clone(), file: FileRef(0), state: state.clone() }, &FakeCtx::reading(&path));
     assert_eq!(r.unwrap(), Reply::Done);
     assert_eq!(px(&render(&engine, 7, 0, 0), TILE, 1, 2), reference(px(&src, 10, 1, 2), &state));
     assert_eq!(open(&engine, &path), 8);
-    // Known doc: state replaced in place.
-    let r = engine.run(Request::SetState { doc: 7, source: path.clone(), state: StubState::default() }, &FakeCtx::new());
+    // Known doc: state replaced in place, the file not even read (none granted here).
+    let r = engine.run(Request::SetState { doc: 7, source: path.clone(), file: FileRef(0), state: StubState::default() }, &FakeCtx::new());
     assert_eq!(r.unwrap(), Reply::Done);
     assert_eq!(px(&render(&engine, 7, 0, 0), TILE, 1, 2), px(&src, 10, 1, 2));
-    // Unknown doc with a bad source: engine error, nothing inserted.
-    let r = engine.run(Request::SetState { doc: 9, source: dir.join("nope").to_str().unwrap().into(), state }, &FakeCtx::new());
-    assert!(matches!(r, Err(PortError::EngineError(_))));
+    // Unknown doc whose source could not be granted: an error, nothing inserted.
+    let r = engine
+        .run(Request::SetState { doc: 9, source: dir.join("nope").to_str().unwrap().into(), file: FileRef(0), state }, &FakeCtx::new());
+    assert!(r.is_err());
     assert!(matches!(
         engine.run(Request::ApplyDelta { doc: 9, delta: StubDelta::Invert(true) }, &FakeCtx::new()),
         Err(PortError::InvalidRequest(_))
@@ -309,8 +338,10 @@ fn export_writes_rendered_image_with_progress() {
     let doc = open(&engine, &path);
     engine.run(Request::ApplyDelta { doc, delta: StubDelta::Invert(true) }, &FakeCtx::new()).unwrap();
     let out = dir.join("out.hstb");
-    let ctx = FakeCtx::new();
-    let r = engine.run(Request::Export { doc, path: out.to_str().unwrap().into(), sleep_ms: 120 }, &ctx).unwrap();
+    // Stale bytes from an earlier attempt must not survive (a retried export).
+    std::fs::write(&out, vec![0xEE; 100_000]).unwrap();
+    let ctx = FakeCtx::granting(std::fs::OpenOptions::new().read(true).write(true).open(&out).unwrap());
+    let r = engine.run(Request::Export { doc, file: FileRef(0), sleep_ms: 120 }, &ctx).unwrap();
     let written = std::fs::read(&out).unwrap();
     assert_eq!(r, Reply::Exported { bytes: written.len() as u64 });
     let image = file::parse(&written).unwrap();
@@ -318,22 +349,22 @@ fn export_writes_rendered_image_with_progress() {
     let state = StubState { invert: true, tint: None };
     assert_eq!(px(&image.rgba, 70, 69, 64), reference(px(&src, 70, 69, 64), &state));
     assert_eq!(ctx.progress.into_inner(), vec![(50, 120), (100, 120), (120, 120), (120, 120)]);
-    assert!(!dir.join("out.hstb.partial").exists());
 }
 
 #[test]
-fn export_cancel_leaves_no_file() {
+fn export_cancel_writes_nothing() {
     let dir = temp_dir("export-cancel");
     let (path, _) = fixture(&dir, "a.hstb", 8, 8);
     let engine = StubEngine::new(false, None);
     let doc = open(&engine, &path);
     let out = dir.join("out.hstb");
-    let ctx = FakeCtx::new();
+    let ctx = FakeCtx::granting(std::fs::File::create(&out).unwrap());
     ctx.cancel_after.set(Some(2));
-    let r = engine.run(Request::Export { doc, path: out.to_str().unwrap().into(), sleep_ms: 1000 }, &ctx);
+    let r = engine.run(Request::Export { doc, file: FileRef(0), sleep_ms: 1000 }, &ctx);
     assert_eq!(r, Err(PortError::Cancelled));
     assert_eq!(ctx.progress.borrow().len(), 2);
-    assert!(!out.exists());
+    // The host's temp file stays empty; the host drops it uncommitted.
+    assert_eq!(std::fs::metadata(&out).unwrap().len(), 0);
 }
 
 #[test]
@@ -358,7 +389,7 @@ fn debug_ops_need_the_flag() {
 // ---- handshake ----
 
 fn args(extra: &[&str]) -> AdapterArgs {
-    AdapterArgs { socket: "s".into(), parent: 1, extra: extra.iter().map(|s| s.to_string()).collect() }
+    AdapterArgs { socket: "s".into(), parent: 1, grants: None, sandbox: None, extra: extra.iter().map(|s| s.to_string()).collect() }
 }
 
 #[test]

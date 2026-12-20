@@ -4,11 +4,12 @@
 //! Starting an adapter process under the 0.1 sandbox (design 3.2, 3.8).
 //!
 //! Enforced: scrubbed environment ([`KEPT_ENV`] plus the temp dir variables), working dir a
-//! fresh per-adapter temp dir, memory and process limits. Windows: a job object with
+//! fresh private per-adapter temp dir (random name, 0700, swept after a host crash), memory and process limits. Windows: a job object with
 //! kill-on-close, process memory and active process limits; the child starts suspended and is
 //! resumed only once it is in the job. Linux: `PR_SET_PDEATHSIG(SIGKILL)` and `RLIMIT_AS`.
 //! Other Unix: `RLIMIT_AS` only (macOS adapters watch the parent pid themselves).
-//! Declared only: network and folders, logged once at spawn.
+//! Network and folders are enforced by the adapter's own lockdown (`sandbox.rs`, ADR-014),
+//! from the policy the supervisor passes as `--sandbox`.
 //!
 //! The adapter's stdout and stderr are piped, not inherited: each line becomes a `tracing`
 //! event (target `port_harness::adapter`, info level) tagged with the adapter label, pid and
@@ -21,7 +22,6 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 
 #[cfg(windows)]
@@ -31,6 +31,9 @@ mod platform;
 #[cfg(unix)]
 #[path = "spawn_unix.rs"]
 mod platform;
+
+#[cfg(windows)]
+pub(crate) use platform::{ProcessHandle, parent_pid};
 
 /// Environment variables passed through from the host, if set. Everything else is dropped.
 /// The temp dir variables (`TEMP`, `TMP` on Windows, `TMPDIR` on Unix) are set to the
@@ -62,13 +65,24 @@ pub(crate) struct SpawnSpec {
     pub processes: u32,
     pub declared_network: bool,
     pub declared_folders: Vec<String>,
+    /// Unix: give the child a file grant channel as fd `GRANT_FD` (`grant.rs`). Windows
+    /// duplicates handles into the child instead.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub grant_channel: bool,
 }
+
+/// The fd number the child's end of the grant channel gets on Unix (`--grants 3`).
+#[cfg(unix)]
+pub(crate) const GRANT_FD: i32 = 3;
 
 /// A running adapter process. Dropping it kills the process (job close on Windows,
 /// `kill_on_drop` elsewhere) and removes its temp dir.
 pub(crate) struct Spawned {
     pub child: tokio::process::Child,
     pid: u32,
+    /// Unix: the host end of the grant channel, if asked for.
+    #[cfg(unix)]
+    pub grants: Option<std::os::unix::net::UnixStream>,
     // Fields drop in order: `guard` (closing the job) before `temp_dir` is removed.
     guard: platform::Guard,
     temp_dir: TempDir,
@@ -116,12 +130,69 @@ impl Drop for TempDir {
     }
 }
 
+/// A fresh private temp dir for one adapter: `<tmp>/hadal-<pid>-<label>-<random>`, created by
+/// `mkdtemp` (mode 0700 on Unix, fails if the name exists), so another user cannot pre-create
+/// or read it (issue 72). The first call in a process also sweeps dirs left by dead hosts.
 fn make_temp_dir(label: &str) -> io::Result<TempDir> {
-    static N: AtomicU32 = AtomicU32::new(0);
+    static SWEEP: std::sync::Once = std::sync::Once::new();
+    let root = std::env::temp_dir();
+    SWEEP.call_once(|| sweep_stale(&root));
     let safe: String = label.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
-    let dir = std::env::temp_dir().join(format!("hadal-{}-{safe}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(&dir)?;
-    Ok(TempDir(dir))
+    let prefix = format!("hadal-{}-{safe}-", std::process::id());
+    let mut b = tempfile::Builder::new();
+    b.prefix(&prefix);
+    // tempfile leaves dir permissions to the umask (often 0755); ask for 0700.
+    #[cfg(unix)]
+    b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let dir = b.tempdir_in(&root)?;
+    // Our own Drop removes it, with the Windows retry.
+    Ok(TempDir(dir.keep()))
+}
+
+/// Removes `hadal-<pid>-*` dirs in `root` whose host process is gone: a host killed before its
+/// `Spawned` dropped leaks its adapter temp dirs. Only dirs this user owns (Unix), and never
+/// through a symlink. Best effort: failures are logged and skipped.
+fn sweep_stale(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let me = std::process::id();
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name.to_str().and_then(host_pid) else { continue };
+        if pid == me || platform::process_alive(pid) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(e.path()) else { continue };
+        if !meta.is_dir() || !owned_by_me(&meta) {
+            continue;
+        }
+        match std::fs::remove_dir_all(e.path()) {
+            Ok(()) => tracing::info!(dir = %e.path().display(), "removed adapter temp dir left by dead host {pid}"),
+            Err(err) => tracing::debug!(dir = %e.path().display(), "could not sweep adapter temp dir: {err}"),
+        }
+    }
+}
+
+/// The host pid in an adapter temp dir name `hadal-<pid>-<label>-<suffix>`.
+fn host_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("hadal-")?;
+    let (pid, rest) = rest.split_once('-')?;
+    if rest.is_empty() {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+#[cfg(unix)]
+fn owned_by_me(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: geteuid has no preconditions.
+    meta.uid() == unsafe { libc::geteuid() }
+}
+
+/// Windows: `%TEMP%` is per user, so everything in it is the user's.
+#[cfg(windows)]
+fn owned_by_me(_meta: &std::fs::Metadata) -> bool {
+    true
 }
 
 /// The scrubbed environment for a child whose temp dir is `temp`.
@@ -138,7 +209,7 @@ pub(crate) fn scrubbed_env(temp: &Path) -> Vec<(OsString, OsString)> {
 
 /// The command with environment, working dir, stdio and the pre-spawn parts of the sandbox
 /// (rlimits and parent-death signal on Unix). The job object is applied in [`spawn`].
-pub(crate) fn build_command(spec: &SpawnSpec, temp: &Path) -> tokio::process::Command {
+pub(crate) fn build_command(spec: &SpawnSpec, temp: &Path, grant_fd: Option<i32>) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(&spec.program);
     cmd.args(&spec.args)
         .env_clear()
@@ -148,16 +219,25 @@ pub(crate) fn build_command(spec: &SpawnSpec, temp: &Path) -> tokio::process::Co
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    platform::configure(&mut cmd, spec);
+    platform::configure(&mut cmd, spec, grant_fd);
     cmd
 }
 
 /// Starts the adapter inside its sandbox and forwards its output to the log. Logs the declared
-/// (not enforced) access once. Must run inside a tokio runtime (the forwarders are tasks).
+/// access once. Must run inside a tokio runtime (the forwarders are tasks).
 pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
     let temp_dir = make_temp_dir(&spec.label)?;
-    let mut cmd = build_command(spec, &temp_dir.0);
+    #[cfg(unix)]
+    let pair = if spec.grant_channel { Some(std::os::unix::net::UnixStream::pair()?) } else { None };
+    #[cfg(unix)]
+    let grant_fd = pair.as_ref().map(|(_, child)| std::os::fd::AsRawFd::as_raw_fd(child));
+    #[cfg(not(unix))]
+    let grant_fd = None;
+    let mut cmd = build_command(spec, &temp_dir.0, grant_fd);
     let (mut child, guard) = platform::spawn(&mut cmd, spec)?;
+    // The child has its copy (fd 3); close ours so the channel ends when the child does.
+    #[cfg(unix)]
+    let grants = pair.map(|(host, _child_end)| host);
     let pid = child.id().unwrap_or(0);
     if let Some(out) = child.stdout.take() {
         forward(out, spec.label.clone(), pid, "stdout");
@@ -170,7 +250,7 @@ pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
         pid,
         memory_mb = spec.memory_mb,
         processes = spec.processes,
-        "started adapter; declared (not enforced in 0.1): network {}, folders [{}]",
+        "started adapter; declared: network {}, folders [{}] (enforced by the adapter sandbox)",
         spec.declared_network,
         spec.declared_folders.join(", ")
     );
@@ -182,7 +262,14 @@ pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
     if spec.memory_mb > 0 {
         tracing::info!(adapter = %spec.label, "memory limit {} MB is declared only on macOS", spec.memory_mb);
     }
-    Ok(Spawned { child, pid, temp_dir, guard })
+    Ok(Spawned {
+        child,
+        pid,
+        #[cfg(unix)]
+        grants,
+        temp_dir,
+        guard,
+    })
 }
 
 /// Longest line forwarded as one event; longer output is split. Bounds memory when an adapter
@@ -228,6 +315,7 @@ mod tests {
             processes,
             declared_network: false,
             declared_folders: vec![],
+            grant_channel: false,
         }
     }
 
@@ -236,7 +324,7 @@ mod tests {
     async fn env_is_scrubbed_and_cwd_is_temp_dir() {
         let s = spec("cmd.exe", &["/d", "/c", "set & cd"], 0);
         let temp = make_temp_dir("envtest").unwrap();
-        let out = build_command(&s, &temp.0).stdout(Stdio::piped()).output().await.unwrap();
+        let out = build_command(&s, &temp.0, None).stdout(Stdio::piped()).output().await.unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let names: Vec<String> =
             text.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k.to_ascii_uppercase())).filter(|k| !k.is_empty()).collect();
@@ -297,9 +385,10 @@ mod tests {
             processes: 1,
             declared_network: true,
             declared_folders: vec!["/tmp".into()],
+            grant_channel: false,
         };
         let temp = make_temp_dir("envtest").unwrap();
-        let out = build_command(&s, &temp.0).stdout(Stdio::piped()).output().await.unwrap();
+        let out = build_command(&s, &temp.0, None).stdout(Stdio::piped()).output().await.unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let mut lines = text.lines();
         // macOS: the memory limit is declared only (see spawn_unix.rs).
@@ -326,6 +415,7 @@ mod tests {
             processes: 1,
             declared_network: false,
             declared_folders: vec![],
+            grant_channel: false,
         };
         let mut sp = spawn(&s).unwrap();
         assert!(sp.pid() > 0);
@@ -334,6 +424,47 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), sp.kill()).await.unwrap();
         drop(sp);
         assert!(!temp.exists());
+    }
+
+    #[test]
+    fn temp_dir_is_fresh_and_private() {
+        let a = make_temp_dir("same").unwrap();
+        let b = make_temp_dir("same").unwrap();
+        assert_ne!(a.0, b.0);
+        let name = a.0.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(name.starts_with(&format!("hadal-{}-same-", std::process::id())), "{name}");
+        assert_eq!(host_pid(&name), Some(std::process::id()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&a.0).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+
+    #[test]
+    fn host_pid_parses_only_adapter_dirs() {
+        assert_eq!(host_pid("hadal-123-stub-0"), Some(123));
+        assert_eq!(host_pid("hadal-123-"), None);
+        assert_eq!(host_pid("hadal-x-stub"), None);
+        assert_eq!(host_pid("other-123-stub"), None);
+    }
+
+    #[test]
+    fn sweep_removes_dirs_of_dead_hosts_only() {
+        let root = tempfile::tempdir().unwrap();
+        // A pid that cannot be alive: above the Linux and macOS pid limits, and not a multiple of
+        // 4 as Windows pids are.
+        let dead = root.path().join("hadal-2000000001-stub-x");
+        let alive = root.path().join(format!("hadal-{}-stub-x", std::process::id()));
+        let other = root.path().join("unrelated-1-x");
+        for d in [&dead, &alive, &other] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::write(d.join("f"), b"x").unwrap();
+        }
+        sweep_stale(root.path());
+        assert!(!dead.exists());
+        assert!(alive.exists());
+        assert!(other.exists());
     }
 
     /// Collects formatted events in memory.
@@ -370,6 +501,7 @@ mod tests {
             processes: 0,
             declared_network: false,
             declared_folders: vec![],
+            grant_channel: false,
         };
         let mut sp = spawn(&s).unwrap();
         let pid = sp.pid();

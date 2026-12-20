@@ -8,11 +8,14 @@
 //! - The host owns the truth (design 2.1): each open document's source path, state and
 //!   revision live in a shared table that the `Restore` hook replays as `SetState` after a
 //!   restart. Committed tiles live in the host pool and survive the restart untouched.
-//! - Paths are made absolute here: the adapter runs in its own temp working directory.
+//! - The adapter never opens a path (issue 71): this side opens source files read-only and
+//!   creates export temp files, and grants the handles with each call (`CallOptions::files`).
+//!   Exports are committed (synced and renamed over the target) here once the adapter replies.
 
 use crate::{Reply, Request, Stub, StubDelta, StubState, TILE, TILE_BYTES, apply_delta, tile_grid};
+use port_harness::grant::FileRef;
 use port_harness::pool::{HostPool, Lease};
-use port_harness::supervisor::{CallOptions, Client, HealthConfig, Launch, RestartPolicy, Restore, Supervisor};
+use port_harness::supervisor::{CallOptions, Client, HealthConfig, Launch, Replay, RestartPolicy, Restore, Supervisor};
 use port_harness::{BoxFuture, PortError, Revision};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -51,17 +54,28 @@ fn lock(t: &Tracker) -> MutexGuard<'_, BTreeMap<u64, Tracked>> {
     t.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// `SetState` for every open document, at its current revision.
-fn restore_requests(docs: &BTreeMap<u64, Tracked>) -> Vec<(Option<Revision>, Request)> {
+/// `SetState` for every open document, at its current revision, with its source granted
+/// again. A source that can no longer be opened goes without a grant: the adapter answers an
+/// error, which the replay logs, and the document's committed tiles stay usable.
+fn restore_requests(docs: &BTreeMap<u64, Tracked>) -> Vec<Replay<Stub>> {
     docs.iter()
-        .map(|(&doc, t)| (Some(Revision { doc, rev: t.rev }), Request::SetState { doc, source: t.source.clone(), state: t.state.clone() }))
+        .map(|(&doc, t)| Replay {
+            rev: Some(Revision { doc, rev: t.rev }),
+            req: Request::SetState { doc, source: t.source.clone(), file: FileRef(0), state: t.state.clone() },
+            files: open_source(&t.source).ok().into_iter().collect(),
+        })
         .collect()
+}
+
+/// Opens a source file read-only for granting.
+fn open_source(path: &str) -> Result<Arc<std::fs::File>, PortError> {
+    std::fs::File::open(path).map(Arc::new).map_err(|e| PortError::EngineError(format!("cannot read {path}: {e}")))
 }
 
 struct StubRestore(Tracker);
 
 impl Restore<Stub> for StubRestore {
-    fn restore(&self) -> BoxFuture<'_, Vec<(Option<Revision>, Request)>> {
+    fn restore(&self) -> BoxFuture<'_, Vec<Replay<Stub>>> {
         let requests = restore_requests(&lock(&self.0));
         Box::pin(async move { requests })
     }
@@ -95,7 +109,8 @@ impl StubClient {
 
     pub async fn open(&self, path: &str) -> Result<StubDoc, PortError> {
         let source = absolute(path)?;
-        match self.client.call(Request::Open { path: source.clone() }, CallOptions::default()).await? {
+        let opts = CallOptions { files: vec![open_source(&source)?], ..CallOptions::default() };
+        match self.client.call(Request::Open { source: source.clone(), file: FileRef(0) }, opts).await? {
             Reply::Opened { doc, width, height } => {
                 let state = StubState::default();
                 lock(&self.docs).insert(doc, Tracked { source: source.clone(), state: state.clone(), rev: 0 });
@@ -160,11 +175,21 @@ impl StubClient {
     }
 
     /// Exports the document with its current state. Returns the bytes written.
+    ///
+    /// The adapter writes into a temp file next to `path` through a granted handle; the file
+    /// replaces `path` only after the adapter replies `Exported`, so a failed, cancelled or
+    /// crashed export leaves the old file (or none) in place.
     pub async fn export(&self, doc: &StubDoc, path: &str, sleep_ms: u32) -> Result<u64, PortError> {
         let path = absolute(path)?;
-        let opts = CallOptions { rev: doc.revision(), ..CallOptions::default() };
-        match self.client.call(Request::Export { doc: doc.doc, path, sleep_ms }, opts).await? {
-            Reply::Exported { bytes } => Ok(bytes),
+        let cannot = |e: std::io::Error| PortError::EngineError(format!("cannot write {path}: {e}"));
+        let pending = atomic_file::Pending::new(std::path::Path::new(&path)).map_err(cannot)?;
+        let file = Arc::new(pending.file().try_clone().map_err(cannot)?);
+        let opts = CallOptions { rev: doc.revision(), files: vec![file], ..CallOptions::default() };
+        match self.client.call(Request::Export { doc: doc.doc, file: FileRef(0), sleep_ms }, opts).await? {
+            Reply::Exported { bytes } => {
+                pending.commit().map_err(cannot)?;
+                Ok(bytes)
+            }
             other => Err(unexpected("Export", &other)),
         }
     }
@@ -212,13 +237,14 @@ fn missing_tiles(width: u32, height: u32, committed: &BTreeMap<(u32, u32), Lease
 }
 
 /// RGBA8 rows of a `width` x `height` image from its tiles (edge tiles cropped).
-fn assemble<'a>(width: u32, height: u32, mut tile: impl FnMut(u32, u32) -> Result<&'a [u8], PortError>) -> Result<Vec<u8>, PortError> {
+fn assemble<B: AsRef<[u8]>>(width: u32, height: u32, mut tile: impl FnMut(u32, u32) -> Result<B, PortError>) -> Result<Vec<u8>, PortError> {
     let (w, h, t) = (width as usize, height as usize, TILE as usize);
     let mut out = vec![0u8; w * h * 4];
     let (cols, rows) = tile_grid(width, height);
     for ty in 0..rows {
         for tx in 0..cols {
             let bytes = tile(tx, ty)?;
+            let bytes = bytes.as_ref();
             if (bytes.len() as u64) < TILE_BYTES {
                 return Err(PortError::InvalidRequest(format!("tile ({tx}, {ty}) is {} bytes, needs {TILE_BYTES}", bytes.len())));
             }
@@ -285,7 +311,7 @@ mod tests {
 
     #[test]
     fn assemble_reports_missing_and_short_tiles() {
-        let r = assemble(10, 10, |_, _| Err(PortError::InvalidRequest("missing".into())));
+        let r = assemble(10, 10, |_, _| Err::<&[u8], _>(PortError::InvalidRequest("missing".into())));
         assert_eq!(r, Err(PortError::InvalidRequest("missing".into())));
         let short = [0u8; 4];
         assert!(matches!(assemble(10, 10, |_, _| Ok(&short[..])), Err(PortError::InvalidRequest(_))));
@@ -300,9 +326,11 @@ mod tests {
         let restore = StubRestore(tracker);
         let reqs = block_on(restore.restore());
         assert_eq!(reqs.len(), 2);
-        assert_eq!(reqs[0].0, Some(Revision { doc: 4, rev: 7 }));
-        assert!(matches!(&reqs[0].1, Request::SetState { doc: 4, source, state: s } if source == "/a.hstb" && *s == state));
-        assert!(matches!(&reqs[1].1, Request::SetState { doc: 9, .. }));
+        assert_eq!(reqs[0].rev, Some(Revision { doc: 4, rev: 7 }));
+        assert!(matches!(&reqs[0].req, Request::SetState { doc: 4, source, state: s, .. } if source == "/a.hstb" && *s == state));
+        assert!(matches!(&reqs[1].req, Request::SetState { doc: 9, .. }));
+        // The sources do not exist: no grant, and the adapter will answer an error.
+        assert!(reqs[0].files.is_empty());
     }
 
     /// The restore future is ready at once; poll it on a current-thread runtime.

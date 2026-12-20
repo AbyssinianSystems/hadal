@@ -159,7 +159,11 @@ async fn start(mode: Mode, workers: u32) -> (HostLink<T>, Served, Arc<Ctl>) {
             let name = socket_name(T::NAME);
             let listener = Listener::<T>::bind(&name).await.expect("bind");
             let served = std::thread::spawn(move || serve(connect::<T>(&name).map_err(|e| e.to_string())?, h));
-            let host = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.expect("accept timed out").expect("accept");
+            // The adapter thread is in this process, so the kernel reports our own pid.
+            let host = tokio::time::timeout(Duration::from_secs(5), listener.accept_from(std::process::id()))
+                .await
+                .expect("accept timed out")
+                .expect("accept");
             (host, served, ctl)
         }
         Mode::InProcess => {
@@ -202,7 +206,7 @@ async fn ready(mode: Mode, workers: u32) -> (HostLink<T>, Served, Arc<Ctl>) {
 }
 
 fn request(link: &HostLink<T>, id: u64, lane: Lane, body: Req) {
-    link.tx.send(Frame::Request { id: RequestId(id), lane, rev: Some(Revision { doc: 1, rev: id }), body }).unwrap();
+    link.tx.send(Frame::Request { id: RequestId(id), lane, rev: Some(Revision { doc: 1, rev: id }), body, files: vec![] }).unwrap();
 }
 
 /// The reader handles frames in order, so once this Pong is back every earlier request is queued.
@@ -247,6 +251,7 @@ fn codec_round_trip() {
             lane: Lane::Interactive,
             rev: Some(Revision { doc: 1, rev: 2 }),
             body: Req::Preview { key: 9, v: 10 },
+            files: vec![3, 4],
         },
         Frame::Reply { id: RequestId(3), rev: None, result: Err(PortError::EngineError("x".into())) },
         Frame::Event { id: RequestId(3), event: Event::Port("hi".into()) },
@@ -264,22 +269,46 @@ fn codec_round_trip() {
     let mut bytes = wire::encode::<T>(&Frame::Ping { seq: 1 }).unwrap();
     bytes.push(0);
     assert!(wire::decode::<T>(&bytes[4..]).is_err());
-    let bytes = wire::encode::<T>(&Frame::Request { id: RequestId(1), lane: Lane::Batch, rev: None, body: Req::Echo(1 << 40) }).unwrap();
+    let bytes =
+        wire::encode::<T>(&Frame::Request { id: RequestId(1), lane: Lane::Batch, rev: None, body: Req::Echo(1 << 40), files: vec![] })
+            .unwrap();
     assert!(wire::decode::<T>(&bytes[4..bytes.len() - 1]).is_err());
 }
 
 #[test]
 fn args_parse() {
-    let a = AdapterArgs { socket: "hadal-1-stub-0".into(), parent: 42, extra: vec!["--fast".into(), "x".into()] };
+    let a = AdapterArgs {
+        socket: "hadal-1-stub-0".into(),
+        parent: 42,
+        grants: Some(3),
+        sandbox: Some("v1".into()),
+        extra: vec!["--fast".into(), "x".into()],
+    };
     assert_eq!(AdapterArgs::parse(a.to_args()).unwrap(), a);
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let b = AdapterArgs::parse(s(&["a", "--parent=7", "b", "--socket=n"])).unwrap();
-    assert_eq!(b, AdapterArgs { socket: "n".into(), parent: 7, extra: s(&["a", "b"]) });
+    assert_eq!(b, AdapterArgs { socket: "n".into(), parent: 7, grants: None, sandbox: None, extra: s(&["a", "b"]) });
+    assert!(AdapterArgs::parse(s(&["--socket", "n", "--parent", "1", "--grants", "x"])).is_err());
     assert!(AdapterArgs::parse(s(&["--socket", "n"])).is_err());
     assert!(AdapterArgs::parse(s(&["--parent", "1"])).is_err());
     assert!(AdapterArgs::parse(s(&["--socket", "n", "--parent", "x"])).is_err());
     assert!(AdapterArgs::parse(s(&["--socket", "n", "--parent", "1", "--socket", "m"])).is_err());
     assert!(AdapterArgs::parse(s(&["--socket", "n", "--parent"])).is_err());
+}
+
+/// Issue 72: a connection from any process but the expected one is dropped before it sees a
+/// byte, and the host keeps waiting.
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_from_refuses_other_pids() {
+    let name = socket_name(T::NAME);
+    let listener = Listener::<T>::bind(&name).await.unwrap();
+    let n = name.clone();
+    let impostor = std::thread::spawn(move || connect::<T>(&n).map(|_| ()));
+    // Nobody else is this process, so the wait never ends.
+    let not_us = std::process::id().wrapping_add(1);
+    assert!(tokio::time::timeout(Duration::from_millis(500), listener.accept_from(not_us)).await.is_err());
+    // The impostor never got the host's preamble.
+    assert!(matches!(impostor.join().unwrap(), Err(LinkError::Closed | LinkError::Io(_))));
 }
 
 #[test]

@@ -141,7 +141,7 @@ async fn unknown_message_inner<P: PortDescriptor>(fx: &dyn Fixtures<P>, env: &En
 
         let q = fx.quick_request();
         let id = RequestId(u64::MAX - 2);
-        raw.send(Frame::Request { id, lane: P::lane(&q), rev: None, body: q })?;
+        raw.send(Frame::Request { id, lane: P::lane(&q), rev: None, body: q, files: vec![] })?;
         match raw.reply_for(id).await? {
             Ok(_) => Ok(()),
             Err(e) => Err(format!("adapter did not keep going after the unknown frame: {e}")),
@@ -208,7 +208,7 @@ async fn snapshot<P: PortDescriptor>(fx: &dyn Fixtures<P>, s: &Session<P>) -> Re
     if leases.is_empty() {
         return Err("commit_tiles returned no leases".into());
     }
-    leases.into_iter().map(|l| pool.read(l).map(|b| (l, b.to_vec())).map_err(|e| format!("read committed tile: {e}"))).collect()
+    leases.into_iter().map(|l| pool.read(l).map(|b| (l, b)).map_err(|e| format!("read committed tile: {e}"))).collect()
 }
 
 /// Committed memory is compared byte for byte: this checks integrity, not engine output.
@@ -219,7 +219,7 @@ fn check_intact<P: PortDescriptor>(s: &Session<P>, before: &[(crate::pool::Lease
             return Err(format!("committed lease {lease:?} went stale"));
         }
         let now = pool.read(*lease).map_err(|e| format!("read committed tile after: {e}"))?;
-        if now != bytes.as_slice() {
+        if &now != bytes {
             let diff = now.iter().zip(bytes).filter(|(a, b)| a != b).count();
             return Err(format!("committed tile {lease:?} changed: {diff} bytes differ"));
         }
@@ -290,7 +290,8 @@ fn malformed<'a, P: PortDescriptor>(fx: &'a dyn Fixtures<P>, env: &'a Env<P>) ->
         Outcome::from_result(
             async {
                 with_session!(env, fx, |s| {
-                    match s.client.call(fx.malformed_request(), CallOptions::default()).await {
+                    let (req, files) = fx.malformed_request();
+                    match s.client.call(req, CallOptions { files, ..CallOptions::default() }).await {
                         Err(PortError::EngineError(_)) => {}
                         other => return Err(format!("malformed input returned {other:?}, expected EngineError")),
                     }
@@ -394,7 +395,8 @@ impl<P: PortDescriptor> RawAdapter<P> {
             Launch::Process(manifest) => {
                 let name = link::socket_name(P::NAME);
                 let listener = Listener::<P>::bind(&name).await.map_err(|e| format!("bind {name}: {e}"))?;
-                let args = AdapterArgs { socket: name, parent: std::process::id(), extra: manifest.manifest.args.clone() };
+                let args =
+                    AdapterArgs { socket: name, parent: std::process::id(), extra: manifest.manifest.args.clone(), ..Default::default() };
                 let mut child = tokio::process::Command::new(manifest.program_path())
                     .args(args.to_args())
                     .stdin(std::process::Stdio::null())

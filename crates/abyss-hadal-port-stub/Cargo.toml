@@ -12,3 +12,4 @@ publish.workspace = true
 port-harness.workspace = true
 serde.workspace = true
 tokio.workspace = true
+atomic-file.workspace = true

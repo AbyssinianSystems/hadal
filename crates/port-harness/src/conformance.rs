@@ -135,8 +135,9 @@ pub trait Fixtures<P: PortDescriptor>: Send + Sync + 'static {
     /// A request that writes through the committed `Read` lease `lease` (debug op); the
     /// adapter must fault.
     fn write_read_lease_request(&self, lease: Lease) -> P::Request;
-    /// A request with input the engine must refuse with `EngineError`.
-    fn malformed_request(&self) -> P::Request;
+    /// A request with input the engine must refuse with `EngineError`, and the files it
+    /// grants (`CallOptions::files`): adapters read user files only through grants.
+    fn malformed_request(&self) -> (P::Request, Vec<std::sync::Arc<std::fs::File>>);
     /// Launch, on `transport`, of an adapter that reports `port_version.major + 1`.
     fn wrong_major_launch(&self, transport: Transport) -> Launch<P>;
     /// A fresh pool for one session, if the port uses one.

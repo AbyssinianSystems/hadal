@@ -85,7 +85,7 @@ impl Drop for Guard {
 }
 
 /// No console window for console adapters started from a GUI host.
-pub(crate) fn configure(cmd: &mut tokio::process::Command, _spec: &SpawnSpec) {
+pub(crate) fn configure(cmd: &mut tokio::process::Command, _spec: &SpawnSpec, _grant_fd: Option<i32>) {
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
@@ -196,4 +196,79 @@ pub(crate) fn limits(guard: &Guard) -> (usize, u32, bool) {
     assert_ne!(ok, 0);
     let b = info.BasicLimitInformation;
     (info.ProcessMemoryLimit, b.ActiveProcessLimit, b.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0)
+}
+
+/// Whether a process with this pid is running. For the temp dir sweep. A process we may not
+/// open counts as alive.
+pub(crate) fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain Win32 calls; the handle is closed before returning.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        !ok || code == STILL_ACTIVE as u32
+    }
+}
+
+/// The parent pid of `pid`, from a process snapshot. For accepting a sandboxed adapter, which
+/// is the spawned child's child (`sandbox_windows.rs`).
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    // SAFETY: snapshot of all processes; closed below.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..unsafe { std::mem::zeroed() } };
+    let mut found = None;
+    // SAFETY: `entry.dwSize` is set as the API requires; `snap` is valid.
+    let mut more = unsafe { Process32FirstW(snap, &mut entry) } != 0;
+    while more {
+        if entry.th32ProcessID == pid {
+            found = Some(entry.th32ParentProcessID);
+            break;
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snap, &mut entry) } != 0;
+    }
+    // SAFETY: closed once.
+    unsafe { CloseHandle(snap) };
+    found
+}
+
+/// An owned process handle with `PROCESS_DUP_HANDLE`, for duplicating the pool section and
+/// file grants into the adapter.
+pub(crate) struct ProcessHandle(HANDLE);
+
+// SAFETY: a process handle is a kernel handle value, usable from any thread.
+unsafe impl Send for ProcessHandle {}
+unsafe impl Sync for ProcessHandle {}
+
+impl ProcessHandle {
+    pub(crate) fn open(pid: u32) -> io::Result<ProcessHandle> {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_DUP_HANDLE};
+        // SAFETY: plain OpenProcess; the handle is owned by the returned value.
+        let h = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, pid) };
+        if h.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(ProcessHandle(h))
+    }
+
+    pub(crate) fn raw(&self) -> isize {
+        self.0 as isize
+    }
+}
+
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        // SAFETY: owned, closed once.
+        unsafe { CloseHandle(self.0) };
+    }
 }

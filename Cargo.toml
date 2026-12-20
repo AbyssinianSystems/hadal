@@ -25,6 +25,7 @@ port-harness = { path = "crates/port-harness" }
 abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
 abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
+atomic-file = { path = "crates/atomic-file" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 hcl-rs = "0.20"
@@ -43,6 +44,10 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_JobObjects"] }
 rfd = "0.15"
+# Random-name temp files and dirs: atomic writes (atomic-file, issue 84), private adapter temp dirs (port-harness, issue 72).
+tempfile = "3"
+# Random socket names (port-harness, issue 72). The version tempfile already uses.
+getrandom = "0.4"
 # Logging (ADR-004): libraries emit `tracing` events; only binaries install a subscriber
 # (`abyss-hadal-log`), so standalone crates stay free of output choices.
 tracing = { version = "0.1", default-features = false, features = ["std"] }

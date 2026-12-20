@@ -15,7 +15,8 @@ use crate::pool::PoolSpec;
 use serde::{Deserialize, Serialize};
 
 pub const MAGIC: [u8; 4] = *b"HDLP";
-pub const WIRE_VERSION: u32 = 1;
+/// 2: `Request::files` (file grants, issue 71).
+pub const WIRE_VERSION: u32 = 2;
 pub const PREAMBLE_LEN: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -78,6 +79,8 @@ pub enum Frame<P: PortDescriptor> {
         lane: Lane,
         rev: Option<Revision>,
         body: P::Request,
+        /// One grant token per file of the call, in order (`grant.rs`). Empty for most calls.
+        files: Vec<u64>,
     },
     Reply {
         id: RequestId,

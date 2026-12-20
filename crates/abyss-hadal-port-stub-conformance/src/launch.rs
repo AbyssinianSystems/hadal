@@ -111,9 +111,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(());
     }
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename to {}: {e}", path.display()))
+    atomic_file::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 /// The stub engine in this process, debug ops on.

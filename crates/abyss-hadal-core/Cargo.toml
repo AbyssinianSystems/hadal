@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 command-registry.workspace = true
+atomic-file.workspace = true
 dock-layout.workspace = true
 hcl-rs.workspace = true
 thiserror.workspace = true

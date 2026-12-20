@@ -275,7 +275,9 @@ impl Fixtures<Fake> for NoFixtures {
     fn hang_request(&self) {}
     fn crash_request(&self) {}
     fn write_read_lease_request(&self, _: Lease) {}
-    fn malformed_request(&self) {}
+    fn malformed_request(&self) -> ((), Vec<std::sync::Arc<std::fs::File>>) {
+        ((), vec![])
+    }
     fn wrong_major_launch(&self, _: Transport) -> Launch<Fake> {
         unimplemented!()
     }

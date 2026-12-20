@@ -19,6 +19,7 @@
 
 use crate::descriptor::{Lane, PortDescriptor};
 use crate::error::PortError;
+use crate::grant::{FileRef, GrantRx, RequestFiles};
 use crate::link::AdapterLink;
 use crate::pool::AdapterPool;
 use crate::wire::{Event, Frame, Hello, RequestId, Revision, WIRE_VERSION};
@@ -45,6 +46,7 @@ pub struct RequestCtx<'a, P: PortDescriptor> {
     pub(crate) _inner: std::marker::PhantomData<&'a P>,
     cancel: Arc<AtomicBool>,
     tx: UnboundedSender<Frame<P>>,
+    files: RequestFiles,
 }
 
 impl<P: PortDescriptor> RequestCtx<'_, P> {
@@ -62,6 +64,14 @@ impl<P: PortDescriptor> RequestCtx<'_, P> {
     pub fn event(&self, event: P::Event) {
         let _ = self.tx.send(Frame::Event { id: self.id, event: Event::Port(event) });
     }
+
+    /// Takes a file the host granted with this call (`CallOptions::files`), by its position.
+    /// Each file can be taken once; files not taken are closed when the request ends. The
+    /// handle's access is what the host opened it with. This is how an adapter reads and
+    /// writes user files: its sandbox gives it no paths of its own (issue 71).
+    pub fn file(&self, r: FileRef) -> Result<std::fs::File, PortError> {
+        self.files.take(r)
+    }
 }
 
 struct Queued<P: PortDescriptor> {
@@ -69,6 +79,8 @@ struct Queued<P: PortDescriptor> {
     rev: Option<Revision>,
     body: P::Request,
     cancel: Arc<AtomicBool>,
+    /// Grant tokens; closed with the request if never taken.
+    files: RequestFiles,
 }
 
 /// Shared between the reader thread and the workers, under one mutex.
@@ -109,10 +121,8 @@ fn lane_index(lane: Lane) -> usize {
 /// `Ok(())` after `Shutdown` once queued and running requests have replied; `Err` if the
 /// link broke. Requests that arrive while draining are answered `Cancelled`.
 pub fn serve<P: PortDescriptor, H: Handler<P>>(link: AdapterLink<P>, handler: H) -> Result<(), String> {
-    let AdapterLink { tx, mut rx } = link;
-    let mut hello = handler.hello();
-    hello.wire_version = WIRE_VERSION;
-    hello.pid = std::process::id();
+    let AdapterLink { tx, mut rx, grants } = link;
+    let hello = runtime_hello(&handler);
     let workers = hello.max_concurrency.max(1) as usize;
     tx.send(Frame::Hello(hello)).map_err(|_| "link closed before Hello".to_string())?;
 
@@ -129,11 +139,31 @@ pub fn serve<P: PortDescriptor, H: Handler<P>>(link: AdapterLink<P>, handler: H)
             None => return Err("link closed during handshake".into()),
         }
     };
-    let pool = match pool {
-        Some(spec) => Some(AdapterPool::open(&spec).map_err(|e| format!("opening the shared pool: {e}"))?),
-        None => None,
-    };
+    let pool = open_pool(pool)?;
+    run(tx, rx, grants, pool, workers, handler)
+}
 
+/// The handler's `Hello` with the runtime's fields filled in.
+fn runtime_hello<P: PortDescriptor, H: Handler<P>>(handler: &H) -> Hello {
+    let mut hello = handler.hello();
+    hello.wire_version = WIRE_VERSION;
+    hello.pid = std::process::id();
+    hello
+}
+
+fn open_pool(spec: Option<crate::pool::PoolSpec>) -> Result<Option<AdapterPool>, String> {
+    spec.map(|s| AdapterPool::open(&s).map_err(|e| format!("opening the shared pool: {e}"))).transpose()
+}
+
+/// After the handshake: the reader thread and the workers, until `Shutdown` or a lost link.
+fn run<P: PortDescriptor, H: Handler<P>>(
+    tx: UnboundedSender<Frame<P>>,
+    mut rx: UnboundedReceiver<Result<Frame<P>, crate::LinkError>>,
+    grants: GrantRx,
+    pool: Option<AdapterPool>,
+    workers: usize,
+    handler: H,
+) -> Result<(), String> {
     let shared = Arc::new(Shared::<P> {
         state: Mutex::new(State { lanes: Default::default(), flags: HashMap::new(), shutdown: false, lost: None }),
         wake: Condvar::new(),
@@ -149,7 +179,7 @@ pub fn serve<P: PortDescriptor, H: Handler<P>>(link: AdapterLink<P>, handler: H)
         let tx = reader_tx.clone();
         std::thread::Builder::new()
             .name("port-adapter-read".into())
-            .spawn(move || reader::<P>(&mut rx, &tx, &shared))
+            .spawn(move || reader::<P>(&mut rx, &tx, &shared, &grants))
             .map_err(|e| format!("spawning the reader thread: {e}"))?;
     }
 
@@ -211,7 +241,12 @@ impl<P: PortDescriptor> ReaderTx<P> {
     }
 }
 
-fn reader<P: PortDescriptor>(rx: &mut UnboundedReceiver<Result<Frame<P>, crate::LinkError>>, tx: &ReaderTx<P>, shared: &Shared<P>) {
+fn reader<P: PortDescriptor>(
+    rx: &mut UnboundedReceiver<Result<Frame<P>, crate::LinkError>>,
+    tx: &ReaderTx<P>,
+    shared: &Shared<P>,
+    grants: &GrantRx,
+) {
     let cancelled = |id, rev| Frame::Reply { id, rev, result: Err(PortError::Cancelled) };
     loop {
         let frame = match rx.blocking_recv() {
@@ -224,7 +259,9 @@ fn reader<P: PortDescriptor>(rx: &mut UnboundedReceiver<Result<Frame<P>, crate::
             Frame::Ping { seq } => {
                 let _ = tx.send(Frame::Pong { seq });
             }
-            Frame::Request { id, lane, rev, body } => {
+            Frame::Request { id, lane, rev, body, files } => {
+                // Owns the grants from here: dropping it (any early return) closes them.
+                let files = RequestFiles::new(grants.clone(), files);
                 let mut st = shared.lock();
                 if st.shutdown {
                     drop(st);
@@ -251,7 +288,7 @@ fn reader<P: PortDescriptor>(rx: &mut UnboundedReceiver<Result<Frame<P>, crate::
                 }
                 let cancel = Arc::new(AtomicBool::new(false));
                 st.flags.insert(id, cancel.clone());
-                st.lanes[lane_index(lane)].push_back(Queued { id, rev, body, cancel });
+                st.lanes[lane_index(lane)].push_back(Queued { id, rev, body, cancel, files });
                 drop(st);
                 shared.wake.notify_one();
             }
@@ -322,11 +359,11 @@ fn worker<P: PortDescriptor, H: Handler<P>>(handler: &H, pool: Option<&AdapterPo
                 st = shared.wake.wait(st).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let Queued { id, rev, body, cancel } = job;
+        let Queued { id, rev, body, cancel, files } = job;
         let result = if cancel.load(Ordering::Acquire) {
             Err(PortError::Cancelled)
         } else {
-            let ctx = RequestCtx { id, rev, pool, _inner: std::marker::PhantomData, cancel, tx: tx.clone() };
+            let ctx = RequestCtx { id, rev, pool, _inner: std::marker::PhantomData, cancel, tx: tx.clone(), files };
             // A panic in engine glue is an engine error for this request, not a dead adapter.
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.handle(body, &ctx))) {
                 Ok(r) => r,
@@ -341,12 +378,17 @@ fn worker<P: PortDescriptor, H: Handler<P>>(handler: &H, pool: Option<&AdapterPo
     }
 }
 
-/// Command line every adapter binary accepts: `--socket NAME --parent PID`, then anything
-/// else (the manifest's `args`), kept in `extra` for the port's handler.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Command line every adapter binary accepts: `--socket NAME --parent PID`, optionally
+/// `--grants FD` (Unix: the inherited file grant channel) and `--sandbox POLICY` (the
+/// confinement to apply, `sandbox.rs`), then anything else (the manifest's `args`), kept in
+/// `extra` for the port's handler.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdapterArgs {
     pub socket: String,
     pub parent: u32,
+    pub grants: Option<i32>,
+    /// Encoded [`crate::sandbox::Policy`]. `None`: no sandbox (manual runs, tests).
+    pub sandbox: Option<String>,
     pub extra: Vec<String>,
 }
 
@@ -355,18 +397,23 @@ impl AdapterArgs {
     /// anywhere, as `--flag VALUE` or `--flag=VALUE`; everything else is kept in order in
     /// `extra`. `--parent 0` turns the parent watch off (manual runs).
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<AdapterArgs, String> {
+        const FLAGS: [&str; 4] = ["--socket", "--parent", "--grants", "--sandbox"];
         let mut socket = None;
         let mut parent = None;
+        let mut grants = None;
+        let mut sandbox = None;
         let mut extra = Vec::new();
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
             let (flag, inline) = match a.split_once('=') {
-                Some((f, v)) if f == "--socket" || f == "--parent" => (f.to_string(), Some(v.to_string())),
+                Some((f, v)) if FLAGS.contains(&f) => (f.to_string(), Some(v.to_string())),
                 _ => (a.clone(), None),
             };
             let slot = match flag.as_str() {
                 "--socket" => &mut socket,
                 "--parent" => &mut parent,
+                "--grants" => &mut grants,
+                "--sandbox" => &mut sandbox,
                 _ => {
                     extra.push(a);
                     continue;
@@ -383,11 +430,18 @@ impl AdapterArgs {
         let socket = socket.ok_or("missing --socket NAME")?;
         let parent = parent.ok_or("missing --parent PID")?;
         let parent = parent.parse::<u32>().map_err(|e| format!("--parent {parent:?}: {e}"))?;
-        Ok(AdapterArgs { socket, parent, extra })
+        let grants = grants.map(|g| g.parse::<i32>().map_err(|e| format!("--grants {g:?}: {e}"))).transpose()?;
+        Ok(AdapterArgs { socket, parent, grants, sandbox, extra })
     }
 
     pub fn to_args(&self) -> Vec<String> {
         let mut v = vec!["--socket".into(), self.socket.clone(), "--parent".into(), self.parent.to_string()];
+        if let Some(g) = self.grants {
+            v.extend(["--grants".into(), g.to_string()]);
+        }
+        if let Some(s) = &self.sandbox {
+            v.extend(["--sandbox".into(), s.clone()]);
+        }
         v.extend(self.extra.iter().cloned());
         v
     }
@@ -409,21 +463,70 @@ pub fn adapter_main<P: PortDescriptor, H: Handler<P>>(make: impl FnOnce(&Adapter
             return ExitCode::from(EXIT_USAGE);
         }
     };
+    let sandbox = match args.sandbox.as_deref().map(crate::sandbox::Policy::decode).transpose() {
+        Ok(p) => p.map(|p| p.with_scratch(args.parent)),
+        Err(e) => {
+            eprintln!("{}: --sandbox: {e}", P::NAME);
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    let fail = |e: String| {
+        eprintln!("{}: {e}", P::NAME);
+        ExitCode::FAILURE
+    };
+    // Windows: a sandboxed adapter first relaunches itself inside an AppContainer and waits
+    // for that copy (sandbox.rs). Nothing below runs in this process then.
+    #[cfg(windows)]
+    if let Some(policy) = &sandbox
+        && let Some(code) = crate::sandbox::relaunch_confined(policy)
+    {
+        return code;
+    }
+    let handler = make(&args);
+    // Handshake and pool open on this thread, then the sandbox, then the threads (issue 71):
+    // Landlock confines the calling thread and the threads it starts later, so the process
+    // must still be single-threaded when it locks down, or an older unconfined thread would
+    // be a way out.
+    let raw = match crate::link::RawStream::<P>::connect(&args.socket) {
+        Ok(r) => r,
+        Err(e) => return fail(e.to_string()),
+    };
+    let hello = runtime_hello(&handler);
+    let workers = hello.max_concurrency.max(1) as usize;
+    let pool = match handshake(&raw, hello) {
+        Ok(Some(p)) => p,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(e) => return fail(e),
+    };
+    let pool = match open_pool(pool) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    // From here on the engine sees untrusted input. A sandbox that was asked for and cannot be
+    // applied ends the adapter: it never runs unconfined by accident.
+    if let Some(policy) = &sandbox {
+        match crate::sandbox::lockdown(policy) {
+            Ok(report) => eprintln!("{}: sandbox: {report}", P::NAME),
+            Err(e) => return fail(format!("sandbox: {e}")),
+        }
+    }
     if args.parent != 0
+        && !crate::sandbox::parent_watch_redundant()
         && let Err(e) = watch_parent(args.parent)
     {
         eprintln!("{}: {e}", P::NAME);
         std::process::exit(EXIT_ORPHANED);
     }
-    let handler = make(&args);
-    let (link, writer) = match crate::link::connect_joinable::<P>(&args.socket) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("{}: {e}", P::NAME);
-            return ExitCode::FAILURE;
-        }
+    let grants = match attach_grants(&args) {
+        Ok(g) => g,
+        Err(e) => return fail(format!("grant channel: {e}")),
     };
-    let result = serve(link, handler);
+    let (link, writer) = match raw.into_link() {
+        Ok(l) => l,
+        Err(e) => return fail(e.to_string()),
+    };
+    let AdapterLink { tx, rx, .. } = link;
+    let result = run(tx, rx, grants, pool, workers, handler);
     // Every `tx` clone is gone with `serve`; wait for the writer to put the last replies on
     // the socket before the process exits.
     let _ = writer.join();
@@ -433,6 +536,39 @@ pub fn adapter_main<P: PortDescriptor, H: Handler<P>>(make: impl FnOnce(&Adapter
             eprintln!("{}: {e}", P::NAME);
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The handshake over the raw stream: `Hello`, then `Accept` (the pool spec) or `Reject`.
+/// `Ok(None)`: the host asked to shut down before accepting.
+fn handshake<P: PortDescriptor>(raw: &crate::link::RawStream<P>, hello: Hello) -> Result<Option<Option<crate::pool::PoolSpec>>, String> {
+    raw.send(&Frame::Hello(hello)).map_err(|e| format!("sending Hello: {e}"))?;
+    loop {
+        match raw.recv().map_err(|e| format!("link lost during handshake: {e}"))? {
+            Frame::Accept { pool } => return Ok(Some(pool)),
+            Frame::Reject { reason } => return Err(reason),
+            Frame::Ping { seq } => raw.send(&Frame::Pong { seq }).map_err(|e| e.to_string())?,
+            Frame::Shutdown => return Ok(None),
+            other => return Err(format!("expected Accept or Reject, got {}", frame_kind(&other))),
+        }
+    }
+}
+
+/// The grant channel for a spawned adapter. Unix: the inherited fd. Windows: the host
+/// duplicates handles straight into this process. Manual runs (`--grants` absent on Unix):
+/// none.
+fn attach_grants(args: &AdapterArgs) -> std::io::Result<GrantRx> {
+    #[cfg(unix)]
+    {
+        match args.grants {
+            Some(fd) => GrantRx::from_inherited_fd(fd),
+            None => Ok(GrantRx::None),
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = args;
+        Ok(GrantRx::Handles)
     }
 }
 

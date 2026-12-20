@@ -61,7 +61,29 @@ impl Region {
         Ok((Region { handle }, id))
     }
 
+    /// Duplicates the section handle into `process`; returns its value there.
+    pub fn duplicate_into(&self, process: isize) -> io::Result<u64> {
+        use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut out: HANDLE = std::ptr::null_mut();
+        // SAFETY: valid section handle and process handle; `out` is valid only in `process`.
+        let ok = unsafe { DuplicateHandle(GetCurrentProcess(), self.handle, process as HANDLE, &mut out, 0, 0, DUPLICATE_SAME_ACCESS) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(out as usize as u64)
+    }
+
+    /// Opens by name, or adopts a handle the host duplicated in (`handle:<value>`).
     pub fn open(id: &str, _size: usize) -> io::Result<Region> {
+        if let Some(v) = id.strip_prefix("handle:") {
+            let v: u64 = v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("bad pool handle {id:?}")))?;
+            if v == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "null pool handle"));
+            }
+            // The host duplicated this handle into this process for the pool alone.
+            return Ok(Region { handle: v as usize as HANDLE });
+        }
         let name = wide(id);
         // SAFETY: `name` is NUL-terminated and outlives the call. Read and write rights on the
         // section; each view then picks its own access.

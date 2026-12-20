@@ -19,9 +19,11 @@ pub mod adapter;
 pub mod conformance;
 pub mod descriptor;
 pub mod error;
+pub mod grant;
 pub mod link;
 pub mod manifest;
 pub mod pool;
+pub mod sandbox;
 pub mod supervisor;
 pub mod wire;
 

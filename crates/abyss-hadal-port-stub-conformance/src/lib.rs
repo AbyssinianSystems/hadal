@@ -106,8 +106,10 @@ impl Fixtures<Stub> for StubFixtures {
         Request::Debug(DebugOp::WriteToReadLease { lease })
     }
 
-    fn malformed_request(&self) -> Request {
-        Request::Open { path: self.malformed_paths().into_iter().find(|(n, _)| *n == "truncated").expect("listed").1 }
+    fn malformed_request(&self) -> (Request, Vec<Arc<std::fs::File>>) {
+        let path = self.malformed_paths().into_iter().find(|(n, _)| *n == "truncated").expect("listed").1;
+        let file = std::fs::File::open(&path).map(Arc::new).expect("fixture written");
+        (Request::Open { source: path, file: port_harness::grant::FileRef(0) }, vec![file])
     }
 
     fn wrong_major_launch(&self, transport: Transport) -> Launch<Stub> {

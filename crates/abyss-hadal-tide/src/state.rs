@@ -64,15 +64,14 @@ impl State {
         }
     }
 
-    /// Written to a temporary file and renamed, so a crash never leaves half a state file.
+    /// Written atomically and durably (`atomic-file`), so a crash or power loss never leaves
+    /// half or none of a state file, and a planted temp-name symlink cannot redirect it.
     pub fn save(&self, p: &Path) -> Result<(), String> {
         let text = format!(
             "# Tide build state. Written by `tide build`; safe to delete (everything reruns).\n{}",
             toml::to_string(self).map_err(|e| e.to_string())?
         );
-        let tmp = p.with_extension("tmp");
-        std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, p).map_err(|e| format!("{}: {e}", p.display()))
+        atomic_file::write(p, text.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))
     }
 
     pub fn approved(&self, build: &str, pause: &str) -> bool {

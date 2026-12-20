@@ -31,6 +31,7 @@ dependencies = [
 name = "abyss-hadal-core"
 version = "0.1.0"
 dependencies = [
+ "atomic-file",
  "command-registry",
  "dock-layout",
  "gpu-canvas",
@@ -58,6 +59,7 @@ dependencies = [
 name = "abyss-hadal-port-stub"
 version = "0.1.0"
 dependencies = [
+ "atomic-file",
  "port-harness",
  "serde",
  "tokio",
@@ -69,7 +71,9 @@ version = "0.1.0"
 dependencies = [
  "abyss-hadal-adapter-stub",
  "abyss-hadal-port-stub",
+ "atomic-file",
  "port-harness",
+ "tempfile",
  "tokio",
  "toml",
 ]
@@ -113,6 +117,7 @@ version = "0.1.0"
 dependencies = [
  "abyss-hadal-core",
  "abyss-hadal-log",
+ "atomic-file",
  "command-registry",
  "globset",
  "hcl-rs",
@@ -389,6 +394,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "atomic-file"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -2881,15 +2893,18 @@ checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
 name = "port-harness"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
  "interprocess",
  "libc",
  "postcard",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml",
  "tracing",
  "tracing-subscriber",
+ "widestring",
  "windows-sys 0.61.2",
 ]
 

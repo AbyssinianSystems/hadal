@@ -331,7 +331,7 @@ fn post(server: &mut impl Shell, index: usize, input: &InputPlan, out: &mut impl
                 let mut sum = target.as_os_str().to_owned();
                 sum.push(".sha256");
                 let sum = PathBuf::from(sum);
-                std::fs::write(&sum, format!("{sha}  {}\n", name(target))).map_err(|e| format!("{}: {e}", sum.display()))?;
+                atomic_file::write(&sum, format!("{sha}  {}\n", name(target)).as_bytes()).map_err(|e| format!("{}: {e}", sum.display()))?;
                 let _ = writeln!(out, "  > {:<24} checksum -> {}", name(&input.path), crate::plan::relative(server.base(), &sum).display());
                 let sha2 = sha256_file(&sum).map_err(|e| format!("{}: {e}", sum.display()))?;
                 outputs.push(OutputState { path: sum.display().to_string(), sha256: sha2 });

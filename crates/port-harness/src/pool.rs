@@ -38,6 +38,27 @@
 //! advisory against a racing host: the protocol (3.4) says the host does not release a slot
 //! while a request that names it is in flight, and the table cannot enforce that.
 //!
+//! # Threat model (issue 71)
+//!
+//! The adapter is not trusted: it parses untrusted files with a C engine and may be
+//! compromised. It holds a read-write handle to the whole region (the OS gives no per-slot
+//! rights on one handle), so it can map the header or any slot writable whatever this module
+//! asks for. So:
+//! - The shared table is a **hint for the adapter only**. The host keeps the authoritative
+//!   lease table in its own memory and never reads the shared one. A forged generation or
+//!   state changes nothing the host decides.
+//! - The host never hands out a reference into shared memory that the adapter could change
+//!   under it. [`HostPool::read`] copies a sealed slot out (volatile, byte-wise semantics) and
+//!   the host works on the copy, so a hostile write after sealing can change *which* pixels
+//!   the host sees, never memory safety. Contents are untrusted data: callers validate them
+//!   like any other adapter output.
+//! - Bounds come from the host's own [`Layout`], never from the shared header.
+//! - The read-only adapter mappings stay: they turn an *honest* adapter's stray write into a
+//!   fault, which is a robustness check, not a security boundary.
+//!
+//! Longer term: hand the adapter a handle with write rights only to the slots it holds (one
+//! section per slot, or sealed memfds), so a sealed slot is immutable in fact.
+//!
 //! # Lifetime per OS (3.2 "App death")
 //!
 //! - Windows: a named section `Local\hadal-<pid>-<n>`. Sections are reference counted by the
@@ -229,9 +250,33 @@ pub struct HostPool {
     /// One read-write view of the whole region. Declared before `region` so it unmaps first.
     view: sys::View,
     _region: sys::Region,
-    /// Free slots, popped from the end. The table lives in shared memory; this lock serialises
-    /// every change to it.
-    free: Mutex<Vec<u32>>,
+    /// The authoritative lease table and free list, in host memory (see "Threat model").
+    /// The lock also serialises every write to the shared hint table.
+    owned: Mutex<Owned>,
+}
+
+/// Host-private slot bookkeeping.
+struct Owned {
+    /// Free slots, popped from the end.
+    free: Vec<u32>,
+    /// `(generation, state)` per slot: the truth. Mirrored into the shared table for the adapter.
+    slots: Vec<(u32, u64)>,
+}
+
+impl Owned {
+    /// Ok when `lease` names the slot's current generation in the state its access implies.
+    fn check(&self, lease: Lease) -> Result<(), PortError> {
+        let Some(&(generation, state)) = self.slots.get(lease.slot as usize) else {
+            return Err(invalid(format!("lease slot {} outside pool of {}", lease.slot, self.slots.len())));
+        };
+        if generation != lease.generation || state == STATE_FREE {
+            return Err(invalid(format!("stale lease {lease:?}")));
+        }
+        if state != state_of(lease.access) {
+            return Err(invalid(format!("lease {lease:?} does not match the slot state")));
+        }
+        Ok(())
+    }
 }
 
 // SAFETY: HostPool owns its mapping and OS handle; the raw pointer inside `view` is only
@@ -260,12 +305,22 @@ impl HostPool {
             (base.add(12) as *mut u32).write(layout.slots);
             (base.add(16) as *mut u64).write(layout.slot_bytes as u64);
         }
-        let free = (0..slots).rev().collect();
-        Ok(HostPool { layout, id, view, _region: region, free: Mutex::new(free) })
+        let owned = Owned { free: (0..slots).rev().collect(), slots: vec![(0, STATE_FREE); slots as usize] };
+        Ok(HostPool { layout, id, view, _region: region, owned: Mutex::new(owned) })
     }
 
     pub fn spec(&self) -> PoolSpec {
         PoolSpec { id: self.id.clone(), slot_bytes: self.layout.slot_bytes as u64, slots: self.layout.slots }
+    }
+
+    /// Windows: a spec whose id is the section handle duplicated into `process` (a handle
+    /// with `PROCESS_DUP_HANDLE`), `handle:<value>`. A sandboxed adapter cannot open the
+    /// section by name (an AppContainer has its own object namespace), and a handle leaves no
+    /// name to guess (issue 71).
+    #[cfg(windows)]
+    pub(crate) fn spec_for_process(&self, process: isize) -> std::io::Result<PoolSpec> {
+        let h = self._region.duplicate_into(process)?;
+        Ok(PoolSpec { id: format!("handle:{h}"), slot_bytes: self.layout.slot_bytes as u64, slots: self.layout.slots })
     }
 
     fn table(&self) -> Table<'_> {
@@ -273,51 +328,55 @@ impl HostPool {
         unsafe { Table::new(self.view.as_ptr(), &self.layout) }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<u32>> {
-        // A panic while holding the lock cannot leave the table half-written (one atomic store
-        // per change), so a poisoned lock is safe to keep using.
-        self.free.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, Owned> {
+        // A panic while holding the lock cannot leave the tables half-written (each change is
+        // one store to each, done after every check), so a poisoned lock is safe to keep using.
+        self.owned.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records a slot's new `(generation, state)` in the host table and mirrors it to the
+    /// shared hint. Caller holds the lock.
+    fn set(&self, owned: &mut Owned, slot: u32, generation: u32, state: u64) {
+        owned.slots[slot as usize] = (generation, state);
+        self.table().store(slot, generation, state);
     }
 
     /// A fresh slot for the adapter to write. `ResourceLimit` when the budget is spent.
     ///
     /// The slot is not cleared: it holds whatever its last user left. Writers fill whole slots.
     pub fn alloc_write(&self) -> Result<Lease, PortError> {
-        let mut free = self.lock();
-        let slot = free.pop().ok_or_else(|| PortError::ResourceLimit(format!("pool exhausted: {} slots", self.layout.slots)))?;
-        let table = self.table();
-        let (generation, _) = table.load(slot);
-        table.store(slot, generation, STATE_WRITE);
+        let mut owned = self.lock();
+        let slot = owned.free.pop().ok_or_else(|| PortError::ResourceLimit(format!("pool exhausted: {} slots", self.layout.slots)))?;
+        let (generation, _) = owned.slots[slot as usize];
+        self.set(&mut owned, slot, generation, STATE_WRITE);
         Ok(Lease { slot, generation, access: Access::Write })
     }
 
     /// Turns a written slot into a committed, readable one. Its generation stays; the lease
     /// returned is `Read`. Fails on a stale or non-write lease.
     pub fn seal(&self, lease: Lease) -> Result<Lease, PortError> {
-        let _free = self.lock();
-        let table = self.table();
+        let mut owned = self.lock();
         if lease.access != Access::Write {
             return Err(invalid(format!("seal needs a write lease, got {lease:?}")));
         }
-        table.check(lease, self.layout.slots)?;
-        table.store(lease.slot, lease.generation, STATE_READ);
+        owned.check(lease)?;
+        self.set(&mut owned, lease.slot, lease.generation, STATE_READ);
         Ok(Lease { access: Access::Read, ..lease })
     }
 
     /// Frees a slot (committed or abandoned write) and bumps its generation, so every lease
     /// on it goes stale.
     pub fn release(&self, lease: Lease) -> Result<(), PortError> {
-        let mut free = self.lock();
-        let table = self.table();
-        table.check(lease, self.layout.slots)?;
-        table.store(lease.slot, lease.generation.wrapping_add(1), STATE_FREE);
-        free.push(lease.slot);
+        let mut owned = self.lock();
+        owned.check(lease)?;
+        self.set(&mut owned, lease.slot, lease.generation.wrapping_add(1), STATE_FREE);
+        owned.free.push(lease.slot);
         Ok(())
     }
 
     /// Whether `lease` still names the slot's current generation.
     pub fn is_current(&self, lease: Lease) -> bool {
-        self.table().check(lease, self.layout.slots).is_ok()
+        self.lock().check(lease).is_ok()
     }
 
     fn slice_ptr(&self, slot: u32) -> *mut u8 {
@@ -326,21 +385,41 @@ impl HostPool {
         unsafe { self.view.as_ptr().add(self.layout.slot_offset(slot)) }
     }
 
-    /// Host read of a committed slot (for upload to the GPU, export, tests).
-    pub fn read(&self, lease: Lease) -> Result<&[u8], PortError> {
-        self.table().check(lease, self.layout.slots)?;
+    /// Host read of a committed slot (for upload to the GPU, export, tests), copied out of
+    /// shared memory. A copy, not a borrow: the adapter can still write the slot (see "Threat
+    /// model"), and a `&[u8]` over memory another process changes is undefined behaviour.
+    /// The bytes are untrusted adapter output.
+    pub fn read(&self, lease: Lease) -> Result<Vec<u8>, PortError> {
+        let mut out = vec![0u8; self.layout.slot_bytes];
+        self.read_into(lease, &mut out)?;
+        Ok(out)
+    }
+
+    /// [`HostPool::read`] into a caller buffer of at least `slot_bytes`, to reuse allocations.
+    /// Returns the bytes copied (`slot_bytes`).
+    pub fn read_into(&self, lease: Lease, dst: &mut [u8]) -> Result<usize, PortError> {
         if lease.access != Access::Read {
             return Err(invalid(format!("read needs a read lease, got {lease:?}")));
         }
-        // SAFETY: the lease is current and sealed: nobody writes a sealed slot (copy-on-write),
-        // and the mapping lives as long as `self`.
-        Ok(unsafe { std::slice::from_raw_parts(self.slice_ptr(lease.slot), self.layout.slot_bytes) })
+        let n = self.layout.slot_bytes;
+        if dst.len() < n {
+            return Err(invalid(format!("read buffer of {} bytes, slot is {n}", dst.len())));
+        }
+        // Hold the lock across the copy so a concurrent `release` cannot hand the slot to a
+        // new writer mid-copy.
+        let owned = self.lock();
+        owned.check(lease)?;
+        copy_from_shared(self.slice_ptr(lease.slot), &mut dst[..n]);
+        Ok(n)
     }
 
     /// Host write into a write-leased slot (e.g. the host decoding a file itself).
+    ///
+    /// The host only writes through this slice and never reads its own trust decisions back
+    /// from it; anything it needs from the slot later goes through [`HostPool::read`].
     #[allow(clippy::mut_from_ref)]
     pub fn write(&self, lease: Lease) -> Result<&mut [u8], PortError> {
-        self.table().check(lease, self.layout.slots)?;
+        self.lock().check(lease)?;
         if lease.access != Access::Write {
             return Err(invalid(format!("write needs a write lease, got {lease:?}")));
         }
@@ -351,7 +430,28 @@ impl HostPool {
     }
 
     pub fn free_slots(&self) -> u32 {
-        self.lock().len() as u32
+        self.lock().free.len() as u32
+    }
+}
+
+/// Copies `dst.len()` bytes from shared memory another process may be writing. Volatile word
+/// reads: the compiler may not assume the bytes are stable or read them twice, and a torn
+/// value is just wrong pixels, never unsoundness.
+fn copy_from_shared(src: *const u8, dst: &mut [u8]) {
+    const W: usize = std::mem::size_of::<u64>();
+    let words = dst.len() / W;
+    // SAFETY: `src` points into a live mapping of at least `dst.len()` bytes (callers pass a
+    // checked slot). Slots start on the mapping granularity, so `src` is 8-byte aligned; word
+    // `i` lies inside the range. Volatile reads of plain integers from shared memory are the
+    // accepted way to read memory outside Rust's model.
+    unsafe {
+        for (i, chunk) in dst.as_chunks_mut::<W>().0.iter_mut().enumerate() {
+            let v = std::ptr::read_volatile((src as *const u64).add(i));
+            chunk.copy_from_slice(&v.to_ne_bytes());
+        }
+        for (i, b) in dst[words * W..].iter_mut().enumerate() {
+            *b = std::ptr::read_volatile(src.add(words * W + i));
+        }
     }
 }
 
@@ -361,7 +461,8 @@ pub struct AdapterPool {
     /// Cached slot views by `(slot, access)`. Never removed before drop (see module docs).
     /// Declared first so the views unmap before the header and the region close.
     views: Mutex<HashMap<(u32, Access), sys::View>>,
-    /// The header, mapped read-only: the adapter can read the table but not forge it.
+    /// The header, mapped read-only. Keeps an honest adapter from scribbling on it; a
+    /// hostile one can map it writable, and the host does not trust it (see "Threat model").
     header: sys::View,
     region: sys::Region,
 }
@@ -469,5 +570,54 @@ impl AdapterPool {
             Err(e) => eprintln!("debug_write_through_read_lease: {e}"),
         }
         std::process::abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue 71: a compromised adapter can rewrite the shared table. The host must not care.
+    #[test]
+    fn host_ignores_a_forged_shared_table() {
+        let pool = HostPool::create(2, 64).unwrap();
+        let w = pool.alloc_write().unwrap();
+        pool.write(w).unwrap().fill(9);
+        let r = pool.seal(w).unwrap();
+        // Forge: mark the sealed slot free with a new generation, and the free slot sealed.
+        pool.table().store(r.slot, r.generation + 7, STATE_FREE);
+        let other = 1 - r.slot;
+        pool.table().store(other, 0, STATE_READ);
+        assert!(pool.is_current(r));
+        assert!(pool.read(r).unwrap().iter().all(|&b| b == 9));
+        let forged = Lease { slot: other, generation: 0, access: Access::Read };
+        assert!(!pool.is_current(forged));
+        assert!(pool.read(forged).is_err());
+        assert!(pool.release(forged).is_err());
+        // The host's next write lease is still the free slot, at its real generation.
+        let w2 = pool.alloc_write().unwrap();
+        assert_eq!((w2.slot, w2.generation), (other, 0));
+        pool.release(r).unwrap();
+        assert!(!pool.is_current(r));
+    }
+
+    #[test]
+    fn read_is_a_copy_and_checks_the_buffer() {
+        let pool = HostPool::create(1, 100).unwrap();
+        let w = pool.alloc_write().unwrap();
+        let n = pool.write(w).unwrap().len();
+        for (i, b) in pool.write(w).unwrap().iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        let r = pool.seal(w).unwrap();
+        let copy = pool.read(r).unwrap();
+        assert_eq!(copy.len(), n);
+        assert!(copy.iter().enumerate().all(|(i, &b)| b == i as u8));
+        let mut small = vec![0u8; n - 1];
+        assert!(pool.read_into(r, &mut small).is_err());
+        let mut big = vec![0xFFu8; n + 3];
+        assert_eq!(pool.read_into(r, &mut big).unwrap(), n);
+        assert_eq!(&big[..n], &copy[..]);
+        assert_eq!(&big[n..], &[0xFF; 3]);
     }
 }

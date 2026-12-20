@@ -9,6 +9,8 @@
 //! - Debug ops only with `--debug-ops`; `--fake-major N` reports port major N (rejection test).
 //! - The decoded pixels and state per document are a rebuildable cache (design 2.1): after a
 //!   restart the host's `SetState` re-reads the source.
+//! - Files only through handles the host grants (`RequestCtx::file`): the adapter opens no
+//!   path itself, so it runs with no filesystem rights in its sandbox (issue 71).
 //!
 //! Do not enable debug ops in process: `CrashNow` and `HangProcess` act on the whole process,
 //! which in process is the host.
@@ -22,6 +24,7 @@ mod tests;
 use abyss_hadal_port_stub::{DebugOp, Reply, Request, Stub, StubState, TILE_BYTES, apply_delta, tile_grid};
 use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
 use port_harness::fnv1a64;
+use port_harness::grant::FileRef;
 use port_harness::pool::{Access, Lease};
 use port_harness::wire::Hello;
 use port_harness::{PortDescriptor, PortError, Version};
@@ -102,8 +105,12 @@ impl StubEngine {
         self.docs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn load(path: &str) -> Result<file::Image, PortError> {
-        let bytes = std::fs::read(path).map_err(|e| PortError::EngineError(format!("cannot read {path}: {e}")))?;
+    /// Decodes the granted file `r`; `path` names it in messages only.
+    fn load(ctx: &dyn Ctx, r: FileRef, path: &str) -> Result<file::Image, PortError> {
+        use std::io::Read as _;
+        let mut f = ctx.file(r)?;
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes).map_err(|e| PortError::EngineError(format!("cannot read {path}: {e}")))?;
         file::parse(&bytes).map_err(|e| match e {
             file::ParseError::Malformed(m) => PortError::EngineError(format!("{path}: {m}")),
             file::ParseError::TooLarge(m) => PortError::ResourceLimit(format!("{path}: {m}")),
@@ -125,14 +132,14 @@ impl StubEngine {
     /// The request logic, against [`Ctx`] so tests can drive it without the harness runtime.
     fn run(&self, req: Request, ctx: &dyn Ctx) -> Result<Reply, PortError> {
         match req {
-            Request::Open { path } => {
-                let image = Self::load(&path)?;
+            Request::Open { source, file } => {
+                let image = Self::load(ctx, file, &source)?;
                 let (width, height) = (image.width, image.height);
                 let doc = self.next_doc.fetch_add(1, Ordering::Relaxed);
-                self.insert(doc, path, image, StubState::default());
+                self.insert(doc, source, image, StubState::default());
                 Ok(Reply::Opened { doc, width, height })
             }
-            Request::SetState { doc, source, state } => {
+            Request::SetState { doc, source, file, state } => {
                 {
                     let mut docs = self.docs();
                     if let Some(d) = docs.get_mut(&doc).filter(|d| d.source == source) {
@@ -141,7 +148,7 @@ impl StubEngine {
                     }
                 }
                 // Unknown doc (adapter restarted) or a different source: rebuild the cache.
-                let image = Self::load(&source)?;
+                let image = Self::load(ctx, file, &source)?;
                 self.insert(doc, source, image, state);
                 Ok(Reply::Done)
             }
@@ -170,7 +177,7 @@ impl StubEngine {
                 })?;
                 Ok(Reply::Rendered { out })
             }
-            Request::Export { doc, path, sleep_ms } => {
+            Request::Export { doc, file, sleep_ms } => {
                 let Doc { width, height, rgba, state, .. } = self.snapshot(doc)?;
                 let pixels = render::render_image(&rgba, &render::Luts::new(&state));
                 let bytes = file::encode(width, height, &pixels);
@@ -178,8 +185,17 @@ impl StubEngine {
                 if ctx.cancelled() {
                     return Err(PortError::Cancelled);
                 }
-                write_atomically(std::path::Path::new(&path), &bytes)
-                    .map_err(|e| PortError::EngineError(format!("cannot write {path}: {e}")))?;
+                // A fresh temp file the host commits after this reply; on a retry it may hold a
+                // partial first attempt, so start from empty.
+                let mut out = ctx.file(file)?;
+                let write = |out: &mut std::fs::File| -> std::io::Result<()> {
+                    use std::io::Write as _;
+                    out.set_len(0)?;
+                    std::io::Seek::rewind(out)?;
+                    out.write_all(&bytes)?;
+                    out.flush()
+                };
+                write(&mut out).map_err(|e| PortError::EngineError(format!("cannot write the export: {e}")))?;
                 if sleep_ms > 0 {
                     ctx.progress(sleep_ms as u64, sleep_ms as u64);
                 }
@@ -208,6 +224,7 @@ impl StubEngine {
                         sleep_in_chunks(ctx, ms)?;
                         Ok(Reply::Done)
                     }
+                    DebugOp::Probe { path } => Ok(Reply::Probe { results: probe(&path) }),
                 }
             }
         }
@@ -257,6 +274,8 @@ trait Ctx {
     /// Runs `f` on the writable bytes of a write lease.
     fn with_write(&self, lease: Lease, f: &mut dyn FnMut(&mut [u8]) -> Result<(), PortError>) -> Result<(), PortError>;
     fn write_through_read_lease(&self, lease: Lease) -> Result<(), PortError>;
+    /// A file the host granted with this request.
+    fn file(&self, r: FileRef) -> Result<std::fs::File, PortError>;
 }
 
 impl Ctx for RequestCtx<'_, Stub> {
@@ -276,6 +295,34 @@ impl Ctx for RequestCtx<'_, Stub> {
         self.pool.ok_or_else(no_pool)?.debug_write_through_read_lease(lease);
         Ok(())
     }
+
+    fn file(&self, r: FileRef) -> Result<std::fs::File, PortError> {
+        RequestCtx::file(self, r)
+    }
+}
+
+/// The sandbox probe (`DebugOp::Probe`): each step reports whether the OS allowed it.
+fn probe(path: &str) -> Vec<(String, bool)> {
+    let read = std::fs::read(path).is_ok();
+    let write_beside = std::fs::write(format!("{path}.probe"), b"x").is_ok();
+    let write_temp = std::fs::write(std::env::temp_dir().join("probe"), b"x").is_ok();
+    // Port 9 (discard) is almost never listening: refused means the socket was allowed and the
+    // connect got as far as the network; permission denied means the sandbox stopped it.
+    let tcp = match std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], 9).into(), Duration::from_millis(200)) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::PermissionDenied,
+    };
+    #[cfg(windows)]
+    let exec = std::process::Command::new(r"C:\Windows\System32\cmd.exe").args(["/d", "/c", "exit 0"]).status();
+    #[cfg(not(windows))]
+    let exec = std::process::Command::new("/bin/sh").args(["-c", "true"]).status();
+    vec![
+        ("read".into(), read),
+        ("write beside".into(), write_beside),
+        ("write temp".into(), write_temp),
+        ("tcp".into(), tcp),
+        ("exec".into(), exec.is_ok_and(|s| s.success())),
+    ]
 }
 
 fn no_pool() -> PortError {
@@ -300,17 +347,6 @@ fn sleep_in_chunks(ctx: &dyn Ctx, ms: u32) -> Result<(), PortError> {
         ctx.progress(done as u64, ms as u64);
     }
     Ok(())
-}
-
-/// Writes next to `path`, then renames over it, so a crash or cancel never leaves half a file.
-fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".partial");
-    let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
 }
 
 /// Writes a stub file (for fixtures and tests). `InvalidInput` if `rgba` is not

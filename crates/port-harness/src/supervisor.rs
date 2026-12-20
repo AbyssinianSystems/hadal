@@ -109,7 +109,15 @@ pub enum Launch<P: PortDescriptor> {
 
 /// Requests to replay after a restart, e.g. `set_state` for every open document (2.1).
 pub trait Restore<P: PortDescriptor>: Send + Sync + 'static {
-    fn restore(&self) -> BoxFuture<'_, Vec<(Option<Revision>, P::Request)>>;
+    fn restore(&self) -> BoxFuture<'_, Vec<Replay<P>>>;
+}
+
+/// One request to replay after a restart.
+pub struct Replay<P: PortDescriptor> {
+    pub rev: Option<Revision>,
+    pub req: P::Request,
+    /// File grants for the request, as in [`CallOptions::files`].
+    pub files: Vec<Arc<std::fs::File>>,
 }
 
 pub struct CallOptions<P: PortDescriptor> {
@@ -118,11 +126,16 @@ pub struct CallOptions<P: PortDescriptor> {
     pub lane: Option<Lane>,
     /// Progress and port events for this call.
     pub events: Option<UnboundedSender<Event<P>>>,
+    /// Files the host opened for this call; the request names them by position with
+    /// [`crate::grant::FileRef`]. Each send (first, retry, restore) duplicates the handles into
+    /// the adapter, which needs no filesystem rights of its own (issue 71). Open them with the
+    /// least access the request needs: read-only for inputs.
+    pub files: Vec<Arc<std::fs::File>>,
 }
 
 impl<P: PortDescriptor> Default for CallOptions<P> {
     fn default() -> Self {
-        CallOptions { rev: None, lane: None, events: None }
+        CallOptions { rev: None, lane: None, events: None, files: Vec::new() }
     }
 }
 
@@ -172,7 +185,16 @@ impl<P: PortDescriptor> Client<P> {
         let lane = opts.lane.unwrap_or_else(|| P::lane(&req));
         let (tx, rx) = oneshot::channel();
         // If the supervisor has ended, the command (and `tx`) is dropped and `rx` fails below.
-        let _ = self.cmd.send(Cmd::Call { id, req, lane, rev: opts.rev, events: opts.events, started: Instant::now(), reply: tx });
+        let _ = self.cmd.send(Cmd::Call {
+            id,
+            req,
+            lane,
+            rev: opts.rev,
+            events: opts.events,
+            files: opts.files,
+            started: Instant::now(),
+            reply: tx,
+        });
         let shared = self.shared.clone();
         (id, Box::pin(async move { rx.await.unwrap_or_else(|_| Err(PortError::AdapterLost(shared.end_reason()))) }))
     }
@@ -230,6 +252,7 @@ enum Cmd<P: PortDescriptor> {
         lane: Lane,
         rev: Option<Revision>,
         events: Option<UnboundedSender<Event<P>>>,
+        files: Vec<Arc<std::fs::File>>,
         started: Instant,
         reply: oneshot::Sender<Result<P::Reply, PortError>>,
     },
@@ -328,6 +351,38 @@ impl<P: PortDescriptor> Launcher<P> {
 struct Conn<P: PortDescriptor> {
     link: HostLink<P>,
     process: Option<spawn::Spawned>,
+    /// The pid at the far end of the link, from the kernel (issue 72). `None` in process.
+    peer: Option<u32>,
+    /// Windows: the connected adapter, opened for `PROCESS_DUP_HANDLE` (pool and grants).
+    #[cfg(windows)]
+    peer_handle: Option<spawn::ProcessHandle>,
+}
+
+impl<P: PortDescriptor> Conn<P> {
+    fn new(link: HostLink<P>) -> Conn<P> {
+        Conn {
+            link,
+            process: None,
+            peer: None,
+            #[cfg(windows)]
+            peer_handle: None,
+        }
+    }
+
+    /// Grants `files` to the adapter, then sends the request frame. The grants go first so
+    /// they are on their way when the adapter reads the request.
+    fn send_request(
+        &self,
+        id: RequestId,
+        lane: Lane,
+        rev: Option<Revision>,
+        body: P::Request,
+        files: &[Arc<std::fs::File>],
+    ) -> Result<(), PortError> {
+        let tokens = self.link.grants.send(files)?;
+        let _ = self.link.tx.send(Frame::Request { id, lane, rev, body, files: tokens });
+        Ok(())
+    }
 }
 
 /// `serve` is generic over a sized handler; the in-process factory gives a boxed one.
@@ -345,6 +400,7 @@ impl<P: PortDescriptor> Handler<P> for BoxedHandler<P> {
 
 struct Pending<P: PortDescriptor> {
     req: P::Request,
+    files: Vec<Arc<std::fs::File>>,
     lane: Lane,
     rev: Option<Revision>,
     events: Option<UnboundedSender<Event<P>>>,
@@ -403,8 +459,27 @@ fn check_manifest<P: PortDescriptor>(m: &LoadedManifest) -> Result<(), PortError
     Ok(())
 }
 
-/// The handshake checks (3.2). `Err` is the reason sent in `Reject`.
-fn check_hello<P: PortDescriptor>(h: &Hello, manifest: Option<&LoadedManifest>) -> Result<(), String> {
+/// The pool spec to send this adapter. Windows process: the section handle duplicated into the
+/// adapter (a sandboxed adapter cannot open the name: an AppContainer has its own object
+/// namespace). Elsewhere the shared spec.
+fn pool_spec_for<P: PortDescriptor>(pool: &HostPool, conn: &Conn<P>) -> Result<crate::pool::PoolSpec, PortError> {
+    #[cfg(windows)]
+    if let Some(h) = &conn.peer_handle {
+        return pool.spec_for_process(h.raw()).map_err(|e| PortError::ResourceLimit(format!("sharing the pool with the adapter: {e}")));
+    }
+    let _ = conn;
+    Ok(pool.spec())
+}
+
+/// The handshake checks (3.2). `Err` is the reason sent in `Reject`. `pid`: the link peer's
+/// process id from the kernel, when there is a process (issue 72). The link already checked
+/// the peer is the adapter; this catches an adapter that hands its connection on.
+fn check_hello<P: PortDescriptor>(h: &Hello, manifest: Option<&LoadedManifest>, pid: Option<u32>) -> Result<(), String> {
+    if let Some(pid) = pid
+        && h.pid != pid
+    {
+        return Err(format!("Hello from pid {}, host spawned pid {pid}", h.pid));
+    }
     if h.wire_version != WIRE_VERSION {
         return Err(format!("wire version {} (host speaks {WIRE_VERSION})", h.wire_version));
     }
@@ -442,7 +517,7 @@ async fn wait_child(p: &mut Option<spawn::Spawned>) -> String {
 /// Kills a connection's process (no-op in process: dropping the link closes the adapter's
 /// receiver; a handler stuck in a call keeps its thread until it returns).
 async fn kill<P: PortDescriptor>(conn: Conn<P>) {
-    let Conn { link, process } = conn;
+    let Conn { link, process, .. } = conn;
     drop(link);
     if let Some(mut sp) = process {
         sp.kill().await;
@@ -587,15 +662,17 @@ impl<P: PortDescriptor> Sup<P> {
                         }
                     })
                     .map_err(|e| PortError::AdapterLost(format!("adapter thread: {e}")))?;
-                Conn { link: host, process: None }
+                Conn::new(host)
             }
             #[cfg(test)]
-            Launcher::Fake(make) => Conn { link: make(), process: None },
+            Launcher::Fake(make) => Conn::new(make()),
         };
         self.set_state(AdapterState::Handshaking);
         match self.handshake(&mut conn).await {
             Ok(()) => {
-                self.shared.pid.store(conn.process.as_ref().map_or(0, |p| p.pid()), Ordering::Relaxed);
+                // The process at the end of the link: on Windows with a sandbox that is the
+                // spawned child's AppContainer copy, which is what robustness tests must kill.
+                self.shared.pid.store(conn.peer.or(conn.process.as_ref().map(|p| p.pid())).unwrap_or(0), Ordering::Relaxed);
                 self.conn = Some(conn);
                 Ok(())
             }
@@ -618,7 +695,7 @@ impl<P: PortDescriptor> Sup<P> {
             Ok(Some(Ok(Frame::Hello(h)))) => Ok(h),
             Ok(Some(Ok(other))) => Err(format!("expected Hello, got {}", frame_kind(&other))),
         };
-        let checked = hello.and_then(|h| check_hello::<P>(&h, self.launcher.manifest()).map(|()| h));
+        let checked = hello.and_then(|h| check_hello::<P>(&h, self.launcher.manifest(), conn.peer).map(|()| h));
         let hello = match checked {
             Ok(h) => h,
             Err(reason) => {
@@ -626,7 +703,10 @@ impl<P: PortDescriptor> Sup<P> {
                 return Err(PortError::Unsupported(format!("{} adapter rejected: {reason}", P::NAME)));
             }
         };
-        let pool = self.pool.as_ref().map(|p| p.spec());
+        let pool = match &self.pool {
+            Some(p) => Some(pool_spec_for(p, conn)?),
+            None => None,
+        };
         conn.link.tx.send(Frame::Accept { pool }).map_err(|_| PortError::AdapterLost(format!("{} adapter closed the link", P::NAME)))?;
         *self.shared.hello.lock().unwrap() = Some(hello);
         Ok(())
@@ -665,8 +745,8 @@ impl<P: PortDescriptor> Sup<P> {
                     let _ = done.send(());
                     return;
                 }
-                Wake::Cmd(Some(Cmd::Call { id, req, lane, rev, events, started, reply })) => {
-                    self.send_call(id, req, lane, rev, events, started, reply);
+                Wake::Cmd(Some(Cmd::Call { id, req, lane, rev, events, files, started, reply })) => {
+                    self.send_call(id, req, lane, rev, events, files, started, reply);
                     None
                 }
                 Wake::Cmd(Some(Cmd::Cancel(id))) => {
@@ -694,15 +774,20 @@ impl<P: PortDescriptor> Sup<P> {
         lane: Lane,
         rev: Option<Revision>,
         events: Option<UnboundedSender<Event<P>>>,
+        files: Vec<Arc<std::fs::File>>,
         started: Instant,
         reply: oneshot::Sender<Result<P::Reply, PortError>>,
     ) {
         let liveness = P::liveness(&req);
         self.bump_rev(rev);
-        // A failed send means the link is down; its receiver reports that next.
-        let _ = self.conn.as_ref().unwrap().link.tx.send(Frame::Request { id, lane, rev, body: req.clone() });
+        // A failed frame send means the link is down; its receiver reports that next. A failed
+        // grant fails this call only.
+        if let Err(e) = self.conn.as_ref().unwrap().send_request(id, lane, rev, req.clone(), &files) {
+            let _ = reply.send(Err(e));
+            return;
+        }
         let due = Instant::now() + liveness_span(liveness);
-        self.pending.insert(id, Pending { req, lane, rev, events, started, reply, liveness, due, retried: false, cancelled: false });
+        self.pending.insert(id, Pending { req, files, lane, rev, events, started, reply, liveness, due, retried: false, cancelled: false });
         self.update_busy();
     }
 
@@ -822,7 +907,10 @@ impl<P: PortDescriptor> Sup<P> {
             for (id, mut p) in retry {
                 p.retried = true;
                 p.due = now + liveness_span(p.liveness);
-                let _ = self.conn.as_ref().unwrap().link.tx.send(Frame::Request { id, lane: p.lane, rev: p.rev, body: p.req.clone() });
+                if let Err(e) = self.conn.as_ref().unwrap().send_request(id, p.lane, p.rev, p.req.clone(), &p.files) {
+                    let _ = p.reply.send(Err(e));
+                    continue;
+                }
                 self.pending.insert(id, p);
             }
             self.set_state(AdapterState::Ready);
@@ -835,15 +923,15 @@ impl<P: PortDescriptor> Sup<P> {
     /// An engine error on one is logged and replay goes on; a loss fails the restart attempt.
     async fn replay_restore(&mut self) -> Result<(), String> {
         let Some(restore) = self.restore.clone() else { return Ok(()) };
-        for (rev, req) in restore.restore().await {
+        for Replay { rev, req, files } in restore.restore().await {
             let id = RequestId(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
             self.bump_rev(rev);
             let liveness = P::liveness(&req);
             let conn = self.conn.as_mut().unwrap();
-            conn.link
-                .tx
-                .send(Frame::Request { id, lane: P::lane(&req), rev, body: req })
-                .map_err(|_| "link closed during restore".to_string())?;
+            if let Err(e) = conn.send_request(id, P::lane(&req), rev, req, &files) {
+                tracing::warn!(port = P::NAME, request = id.0, "restore request not sent: {e}");
+                continue;
+            }
             let mut due = Instant::now() + liveness_span(liveness);
             loop {
                 let f = tokio::select! {
@@ -904,21 +992,42 @@ impl<P: PortDescriptor> Sup<P> {
 async fn spawn_process<P: PortDescriptor>(m: &LoadedManifest, timeout: Duration) -> Result<Conn<P>, PortError> {
     check_manifest::<P>(m)?;
     let mf = &m.manifest;
+    let policy = crate::sandbox::Policy::for_manifest(m);
     let name = link::socket_name(P::NAME);
-    let listener = link::Listener::<P>::bind(&name).await.map_err(|e| PortError::AdapterLost(format!("listen on {name}: {e}")))?;
+    let listener = bind_for::<P>(&name, policy.as_ref()).await?;
+    let mut processes = mf.limits.processes;
+    // Windows: a sandboxed adapter relaunches itself into its AppContainer, so the job holds
+    // two processes (sandbox_windows.rs).
+    if cfg!(windows) && policy.is_some() && processes > 0 {
+        processes += 1;
+    }
+    let args = AdapterArgs {
+        socket: name,
+        parent: std::process::id(),
+        #[cfg(unix)]
+        grants: Some(spawn::GRANT_FD),
+        #[cfg(not(unix))]
+        grants: None,
+        sandbox: policy.as_ref().map(crate::sandbox::Policy::encode),
+        extra: mf.args.clone(),
+    };
     let spec = spawn::SpawnSpec {
         label: mf.id.clone(),
         program: m.program_path(),
-        args: AdapterArgs { socket: name, parent: std::process::id(), extra: mf.args.clone() }.to_args(),
+        args: args.to_args(),
         memory_mb: mf.limits.memory_mb,
-        processes: mf.limits.processes,
+        processes,
         declared_network: mf.declared.network,
         declared_folders: mf.declared.folders.clone(),
+        grant_channel: cfg!(unix),
     };
     let mut sp = spawn::spawn(&spec).map_err(|e| PortError::AdapterLost(format!("spawn {}: {e}", spec.program.display())))?;
+    let pid = sp.pid();
     let mut process = Some(sp);
     let accepted = tokio::select! {
-        r = tokio::time::timeout(timeout, listener.accept()) => match r {
+        // Only the child we spawned may connect (issue 72); on Windows also its own child,
+        // the AppContainer copy.
+        r = tokio::time::timeout(timeout, listener.accept_if(|peer| is_adapter(pid, peer))) => match r {
             Ok(Ok(link)) => Ok(link),
             Ok(Err(LinkError::Preamble(e))) => Err(PortError::Unsupported(format!("{} adapter rejected: {e}", mf.id))),
             Ok(Err(e)) => Err(PortError::AdapterLost(format!("{} adapter did not connect: {e}", mf.id))),
@@ -927,13 +1036,60 @@ async fn spawn_process<P: PortDescriptor>(m: &LoadedManifest, timeout: Duration)
         s = wait_child(&mut process) => Err(PortError::AdapterLost(format!("{} {s} before connecting", mf.id))),
     };
     sp = process.take().unwrap();
-    match accepted {
-        Ok(link) => Ok(Conn { link, process: Some(sp) }),
+    let (link, peer) = match accepted {
+        Ok(l) => l,
         Err(e) => {
             sp.kill().await;
-            Err(e)
+            return Err(e);
+        }
+    };
+    let mut conn = Conn::new(link);
+    conn.peer = Some(peer);
+    #[cfg(unix)]
+    if let Some(g) = sp.grants.take() {
+        match crate::grant::GrantTx::socket(g) {
+            Ok(tx) => conn.link.grants = tx,
+            Err(e) => {
+                sp.kill().await;
+                return Err(PortError::AdapterLost(format!("{} grant channel: {e}", mf.id)));
+            }
         }
     }
+    #[cfg(windows)]
+    match spawn::ProcessHandle::open(peer) {
+        Ok(h) => {
+            conn.link.grants = crate::grant::GrantTx::Process(h.raw());
+            conn.peer_handle = Some(h);
+        }
+        Err(e) => {
+            sp.kill().await;
+            return Err(PortError::AdapterLost(format!("{} adapter process {peer}: {e}", mf.id)));
+        }
+    }
+    conn.process = Some(sp);
+    Ok(conn)
+}
+
+/// Whether the link peer `peer` is the adapter spawned as `child`.
+fn is_adapter(child: u32, peer: u32) -> bool {
+    #[cfg(windows)]
+    if peer != child {
+        return spawn::parent_pid(peer) == Some(child);
+    }
+    peer == child
+}
+
+/// Binds the link. Windows with a sandbox: the pipe's DACL also admits the adapter's
+/// AppContainer, with a low mandatory label so the container may write to it.
+async fn bind_for<P: PortDescriptor>(name: &str, policy: Option<&crate::sandbox::Policy>) -> Result<link::Listener<P>, PortError> {
+    let lost = |e: String| PortError::AdapterLost(format!("listen on {name}: {e}"));
+    #[cfg(windows)]
+    if let Some(p) = policy {
+        let sid = crate::sandbox::appcontainer_sid(&p.container).map_err(|e| lost(format!("AppContainer profile: {e}")))?;
+        return link::Listener::<P>::bind_for_container(name, &sid).await.map_err(|e| lost(e.to_string()));
+    }
+    let _ = policy;
+    link::Listener::<P>::bind(name).await.map_err(|e| lost(e.to_string()))
 }
 
 #[cfg(test)]
@@ -1191,15 +1347,19 @@ mod tests {
             hash: 42,
             dir: ".".into(),
         };
-        assert_eq!(check_hello::<T>(&good_hello(), Some(&m)), Ok(()));
+        assert_eq!(check_hello::<T>(&good_hello(), Some(&m), None), Ok(()));
         let mut h = good_hello();
         h.manifest_id = "other".into();
-        assert!(check_hello::<T>(&h, Some(&m)).unwrap_err().contains("manifest id"));
+        assert!(check_hello::<T>(&h, Some(&m), None).unwrap_err().contains("manifest id"));
         let mut h = good_hello();
         h.manifest_hash = 43;
-        assert!(check_hello::<T>(&h, Some(&m)).unwrap_err().contains("stale or edited manifest"));
+        assert!(check_hello::<T>(&h, Some(&m), None).unwrap_err().contains("stale or edited manifest"));
         // In process there is no manifest to echo.
-        assert_eq!(check_hello::<T>(&h, None), Ok(()));
+        assert_eq!(check_hello::<T>(&h, None, None), Ok(()));
+        // A spawned adapter must report its own pid (issue 72).
+        let h = good_hello();
+        assert_eq!(check_hello::<T>(&h, Some(&m), Some(h.pid)), Ok(()));
+        assert!(check_hello::<T>(&h, Some(&m), Some(h.pid + 1)).unwrap_err().contains("host spawned pid"));
         // Pre-spawn: the manifest must be for this port and major.
         assert_eq!(check_manifest::<T>(&m), Ok(()));
         let mut bad = m.clone();
@@ -1309,9 +1469,14 @@ mod tests {
     struct Docs(Log);
 
     impl Restore<T> for Docs {
-        fn restore(&self) -> BoxFuture<'_, Vec<(Option<Revision>, Req)>> {
+        fn restore(&self) -> BoxFuture<'_, Vec<Replay<T>>> {
             note(&self.0, "restore hook");
-            Box::pin(async { vec![(Some(Revision { doc: 1, rev: 9 }), Req::Restore { n: 1 }), (None, Req::Restore { n: 2 })] })
+            Box::pin(async {
+                vec![
+                    Replay { rev: Some(Revision { doc: 1, rev: 9 }), req: Req::Restore { n: 1 }, files: vec![] },
+                    Replay { rev: None, req: Req::Restore { n: 2 }, files: vec![] },
+                ]
+            })
         }
     }
 

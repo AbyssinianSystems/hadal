@@ -191,6 +191,8 @@ Proposed 0.1 (owner decision):
 - Declared and logged only: network access and folder access outside granted paths. A violation is not blocked in 0.1.
 - Later, per OS: Landlock and seccomp on Linux, the macOS sandbox, Windows AppContainer. Each needs its own spike; none is assumed to be straightforward with a C engine that loads plugins, fonts or GPU drivers.
 
+Superseded 2026-12-20 by [ADR-014](../adr/ADR-014-adapter-sandbox.md): adapters now confine themselves per OS (best effort by default, `HADAL_SANDBOX=require` to fail closed), and user files cross as host-opened handles, not paths.
+
 Licence note: the process boundary is relevant to how engine licences apply, so each adapter records its engine's SPDX id in the handshake. This design does not claim the boundary settles any GPL question; that belongs to the licence decision after 0.1.
 
 ### 3.9 Conformance runner
@@ -319,7 +321,7 @@ Exit: every 3.6 row marked "Spike 2" met, or a named in-process exception propos
 
 - A GPU-native engine needs full-frame output at 60 fps: add shared GPU textures (3.5 option B).
 - Adapters are built outside this repo: move to protobuf or similar.
-- Public release approaches: real per-OS sandboxing.
+- Public release approaches: make `HADAL_SANDBOX=require` the default (ADR-014).
 - Restart replay exceeds budget for real documents: snapshot engine state, or process per document.
 - Remote or farm rendering is wanted: the control plane can run over TCP, the data plane cannot; needs a different bulk transport.
 
