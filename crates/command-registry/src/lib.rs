@@ -270,8 +270,19 @@ pub struct Executed<'r, C> {
 
 pub type Handler<C> = Box<dyn Fn(&mut C, &Args) -> Result<Effect<C>, String> + Send + Sync>;
 
+/// Says whether a command can run in the context's current state, before any parameter is
+/// known (for example Undo needs something to undo). Surfaces grey the command out while it
+/// fails, and [`Registry::execute`] refuses the command with its error.
+pub type Check<C> = Box<dyn Fn(&C) -> Result<(), CommandError> + Send + Sync>;
+
+struct Entry<C> {
+    spec: CommandSpec,
+    handler: Handler<C>,
+    check: Option<Check<C>>,
+}
+
 pub struct Registry<C> {
-    commands: Vec<(CommandSpec, Handler<C>)>,
+    commands: Vec<Entry<C>>,
 }
 
 impl<C> Default for Registry<C> {
@@ -283,21 +294,48 @@ impl<C> Default for Registry<C> {
 impl<C> Registry<C> {
     /// Panics on a duplicate id or shortcut: both are bugs in the code that registers them.
     pub fn register(&mut self, spec: CommandSpec, handler: impl Fn(&mut C, &Args) -> Result<Effect<C>, String> + Send + Sync + 'static) {
+        self.add(spec, None, Box::new(handler));
+    }
+
+    /// As [`Registry::register`], for a command that can only run when `check` passes. The check
+    /// sees the context alone, never the arguments, so it can answer before a dialog asks for
+    /// them.
+    pub fn register_when(
+        &mut self,
+        spec: CommandSpec,
+        check: impl Fn(&C) -> Result<(), CommandError> + Send + Sync + 'static,
+        handler: impl Fn(&mut C, &Args) -> Result<Effect<C>, String> + Send + Sync + 'static,
+    ) {
+        self.add(spec, Some(Box::new(check)), Box::new(handler));
+    }
+
+    fn add(&mut self, spec: CommandSpec, check: Option<Check<C>>, handler: Handler<C>) {
         assert!(self.spec(spec.id).is_none(), "duplicate command `{}`", spec.id);
         if let Some(s) = &spec.shortcut
             && let Some(other) = self.by_shortcut(s)
         {
             panic!("shortcut {s} of `{}` is already used by `{}`", spec.id, other.id);
         }
-        self.commands.push((spec, Box::new(handler)));
+        self.commands.push(Entry { spec, handler, check });
+    }
+
+    fn entry(&self, id: &str) -> Option<&Entry<C>> {
+        self.commands.iter().find(|e| e.spec.id == id)
+    }
+
+    /// Runs `id`'s [`Check`], if it has one. Parameters and [`CommandSpec::ready`] are not
+    /// checked here.
+    pub fn check(&self, ctx: &C, id: &str) -> Result<(), CommandError> {
+        let e = self.entry(id).ok_or_else(|| CommandError::Unknown(id.into()))?;
+        e.check.as_ref().map_or(Ok(()), |c| c(ctx))
     }
 
     pub fn spec(&self, id: &str) -> Option<&CommandSpec> {
-        self.commands.iter().map(|(s, _)| s).find(|s| s.id == id)
+        self.entry(id).map(|e| &e.spec)
     }
 
     pub fn specs(&self) -> impl Iterator<Item = &CommandSpec> {
-        self.commands.iter().map(|(s, _)| s)
+        self.commands.iter().map(|e| &e.spec)
     }
 
     pub fn by_shortcut(&self, sc: &Shortcut) -> Option<&CommandSpec> {
@@ -348,11 +386,15 @@ impl<C> Registry<C> {
         Ok((spec, Args(out)))
     }
 
-    /// Validates and runs one command.
+    /// Validates and runs one command. A command whose [`Check`] fails is refused before its
+    /// handler runs.
     pub fn execute(&self, ctx: &mut C, inv: &Invocation) -> Result<Executed<'_, C>, CommandError> {
         let (spec, args) = self.validate(inv)?;
-        let handler = &self.commands.iter().find(|(s, _)| s.id == spec.id).expect("validated").1;
-        let undo = match (handler(ctx, &args).map_err(CommandError::Failed)?, spec.kind) {
+        let e = self.entry(spec.id).expect("validated");
+        if let Some(check) = &e.check {
+            check(ctx)?;
+        }
+        let undo = match ((e.handler)(ctx, &args).map_err(CommandError::Failed)?, spec.kind) {
             (Effect::Undoable(u), Kind::Edit) => Some(u),
             (Effect::Done, Kind::Edit) => {
                 return Err(CommandError::Failed(format!("bug: edit command `{}` returned no undo", spec.id)));

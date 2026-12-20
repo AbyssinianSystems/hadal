@@ -11,7 +11,7 @@ use crate::image_io;
 use crate::jobs::{Export, Job, snapshot};
 use crate::recipe;
 use crate::ui::{GROUPS, PANELS, default_layout};
-use command_registry::{Args, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Registry, Value};
+use command_registry::{Args, CommandError, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Registry, Value};
 use dock_layout::Layout;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -68,6 +68,19 @@ fn create_parent(p: &Path) -> Result<(), String> {
         Some(dir) => std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display())),
         None => Ok(()),
     }
+}
+
+/// The active document's history, if it has one.
+fn active_history(ctx: &Context) -> Option<&History<Context>> {
+    ctx.docs.active_id().and_then(|d| ctx.histories.get(&d))
+}
+
+fn can_undo(ctx: &Context) -> Result<(), CommandError> {
+    active_history(ctx).is_some_and(History::can_undo).then_some(()).ok_or(CommandError::Nothing("undo"))
+}
+
+fn can_redo(ctx: &Context) -> Result<(), CommandError> {
+    active_history(ctx).is_some_and(History::can_redo).then_some(()).ok_or(CommandError::Nothing("redo"))
 }
 
 fn active_id(ctx: &Context) -> Result<DocId, String> {
@@ -164,7 +177,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
 
     // Edit: history. History is in the context; each handler takes the active document's out
     // while it works on the context, then puts it back.
-    r.register(CommandSpec::new("history.undo", 1, "Undo", App).menu("Edit").shortcut("Mod+Z"), |ctx, _| {
+    r.register_when(CommandSpec::new("history.undo", 1, "Undo", App).menu("Edit").shortcut("Mod+Z"), can_undo, |ctx, _| {
         let doc = ctx.docs.active_id().ok_or("nothing to undo")?;
         let mut h = ctx.histories.remove(&doc).ok_or("nothing to undo")?;
         let r = h.undo(ctx);
@@ -172,7 +185,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         ctx.say(format!("Undo {}", r.map_err(|e| e.to_string())?.title));
         Ok(Effect::Done)
     });
-    r.register(CommandSpec::new("history.redo", 1, "Redo", App).menu("Edit").shortcut("Mod+Shift+Z"), |ctx, _| {
+    r.register_when(CommandSpec::new("history.redo", 1, "Redo", App).menu("Edit").shortcut("Mod+Shift+Z"), can_redo, |ctx, _| {
         let doc = ctx.docs.active_id().ok_or("nothing to redo")?;
         let mut h = ctx.histories.remove(&doc).ok_or("nothing to redo")?;
         let reg = Arc::clone(&ctx.registry);

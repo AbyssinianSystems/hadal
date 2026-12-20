@@ -8,7 +8,7 @@
 use crate::context::Context;
 use crate::docs::{DocId, DocState};
 use crate::jobs::EngineDoc;
-use command_registry::{Args, CommandSpec, Effect, Kind, Registry};
+use command_registry::{Args, CommandError, CommandSpec, Effect, Kind, Registry};
 use gpu_canvas::Pyramid;
 use std::path::Path;
 use std::sync::Arc;
@@ -56,10 +56,27 @@ impl AppCommands<'_> {
         spec: CommandSpec,
         handler: impl Fn(&mut Context, &Args) -> Result<Effect<Context>, String> + Send + Sync + 'static,
     ) {
+        self.allowed(&spec);
+        self.registry.register(spec, handler);
+    }
+
+    /// As [`AppCommands::register`], for a command that can only run when `check` passes
+    /// ([`Registry::register_when`]). Menus, the palette and buttons grey it out while the check
+    /// fails.
+    pub fn register_when(
+        &mut self,
+        spec: CommandSpec,
+        check: impl Fn(&Context) -> Result<(), CommandError> + Send + Sync + 'static,
+        handler: impl Fn(&mut Context, &Args) -> Result<Effect<Context>, String> + Send + Sync + 'static,
+    ) {
+        self.allowed(&spec);
+        self.registry.register_when(spec, check, handler);
+    }
+
+    fn allowed(&self, spec: &CommandSpec) {
         let ok = spec.id.strip_prefix(self.app).and_then(|r| r.strip_prefix('.')).is_some_and(|verb| !verb.is_empty());
         assert!(ok, "app `{}` registered `{}`: app commands must be `{}.<verb>`", self.app, spec.id, self.app);
         assert!(spec.kind != Kind::Edit || spec.needs_document, "`{}` is an edit but not marked needs_document", spec.id);
-        self.registry.register(spec, handler);
     }
 }
 
