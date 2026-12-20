@@ -37,14 +37,28 @@ fn write_through_read_lease_kills_child_and_keeps_bytes() {
     let w = pool.alloc_write().unwrap();
     pool.write(w).unwrap().fill(0x5A);
     let r = pool.seal(w).unwrap();
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args([TEST_NAME, "--exact", "--nocapture", "--test-threads=1"]);
+    // macOS: the pool has no name; the child inherits its fd, as an adapter does.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let spec = {
+        use std::os::unix::process::CommandExt;
+        let (fd, spec) = pool.inherit();
+        let target = port_harness::pool::POOL_FD;
+        // SAFETY: dup2 and fcntl are async-signal-safe; `fd` is open in the child at fork. dup2
+        // clears close-on-exec, except when `fd` already is the target.
+        unsafe {
+            cmd.pre_exec(move || {
+                let r = if fd == target { libc::fcntl(fd, libc::F_SETFD, 0) } else { libc::dup2(fd, target) };
+                if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+            });
+        }
+        spec
+    };
+    #[cfg(not(all(unix, not(target_os = "linux"))))]
     let spec = pool.spec();
     let arg = format!("{}|{}|{}|{}|{}", spec.id, spec.slot_bytes, spec.slots, r.slot, r.generation);
-
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([TEST_NAME, "--exact", "--nocapture", "--test-threads=1"])
-        .env(CHILD_ENV, arg)
-        .spawn()
-        .expect("spawn child");
+    let mut child = cmd.env(CHILD_ENV, arg).spawn().expect("spawn child");
     let deadline = Instant::now() + Duration::from_secs(60);
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {

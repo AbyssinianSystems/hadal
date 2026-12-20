@@ -124,7 +124,7 @@ pub struct PoolSpec {
 /// macOS (other Unix): the fd number a spawned adapter inherits the pool as (`spawn.rs`), next
 /// to the grant channel's 3.
 #[cfg(all(unix, not(target_os = "linux")))]
-pub(crate) const POOL_FD: i32 = 4;
+pub const POOL_FD: i32 = 4;
 
 const MAGIC: u64 = u64::from_le_bytes(*b"HADALPL\0");
 const LAYOUT_VERSION: u32 = 1;
@@ -320,10 +320,11 @@ impl HostPool {
         PoolSpec { id: self.id.clone(), slot_bytes: self.layout.slot_bytes as u64, slots: self.layout.slots }
     }
 
-    /// macOS (other Unix): the fd a spawned adapter inherits as `POOL_FD`, and the spec that
-    /// names it there.
+    /// macOS (other Unix): the fd a spawned adapter inherits as [`POOL_FD`], and the spec that
+    /// names it there. The supervisor does this itself; for a child started by hand, make the fd
+    /// the child's `POOL_FD` (`dup2` between fork and exec) and send it this spec.
     #[cfg(all(unix, not(target_os = "linux")))]
-    pub(crate) fn inherit(&self) -> (i32, PoolSpec) {
+    pub fn inherit(&self) -> (i32, PoolSpec) {
         let id = format!("fd:{POOL_FD}");
         (self._region.raw_fd(), PoolSpec { id, slot_bytes: self.layout.slot_bytes as u64, slots: self.layout.slots })
     }

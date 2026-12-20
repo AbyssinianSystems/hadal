@@ -197,7 +197,8 @@ mod tests {
             a.as_ptr().write(42);
             assert_eq!(b.as_ptr().read(), 42);
         }
-        assert!(Region::open(&id, 8192).is_err(), "size checked");
+        // macOS rounds shm objects up to the page size (16 KiB on arm64), so ask for far more.
+        assert!(Region::open(&id, 1 << 20).is_err(), "size checked");
         assert!(Region::open("hadal-1-0", 4096).is_err(), "names are not ids any more");
     }
 }
