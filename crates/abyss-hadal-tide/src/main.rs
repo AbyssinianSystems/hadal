@@ -17,7 +17,7 @@
 //! tide --version
 //! ```
 //!
-//! `tide queue` drives the export queue (ADR-018) in the Hadal state folder's `queue/` (`-queue
+//! `tide queue` drives the export queue (ADR-020) in the Hadal state folder's `queue/` (`-queue
 //! DIR` overrides it, for every queue verb). `run` is the runner: it runs pending entries one at
 //! a time, as `tide build` would, until none is pending (`-watch`: keeps waiting for more). It
 //! exits 0 once the queue is drained, whatever became of the entries; `list` and `show` say

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The export queue (issue #14, ADR-018) end to end: `tide queue` and `hadal run` against one
+//! The export queue (issue #14, ADR-020) end to end: `tide queue` and `hadal run` against one
 //! queue folder, with the runner (`tide queue run`) driving real `hadal serve` processes and the
 //! stub adapter, as `gate.rs` does for `tide build`.
 

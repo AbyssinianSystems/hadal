@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The export queue's store (ADR-018): a persistent, ordered list of Tide workflow runs, kept as
+//! The export queue's store (ADR-020): a persistent, ordered list of Tide workflow runs, kept as
 //! plain text in the Hadal state folder (`queue/`).
 //!
 //! The store is the whole interface between the processes that touch the queue. The shell's
@@ -225,7 +225,7 @@ impl Queue {
         let mut q = self.load()?;
         let out = f(&mut q)?;
         let text = format!(
-            "# The Hadal export queue (ADR-018). Change it with `tide queue` or the shell's queue.* commands.\n{}",
+            "# The Hadal export queue (ADR-020). Change it with `tide queue` or the shell's queue.* commands.\n{}",
             toml::to_string(&q).map_err(|e| e.to_string())?
         );
         let p = self.file();

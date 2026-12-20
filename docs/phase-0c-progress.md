@@ -2,7 +2,7 @@
 
 Shell services (`docs/plan.md`, "Phase 0c"): asset browser, export queue as workflow runner, font manager, watch-folder triggers, policy checks on export. Gate: a watch folder starts a workflow that exports through a policy.
 
-## Export queue (issue #14, ADR-018, 2026-12-20)
+## Export queue (issue #14, ADR-020, 2026-12-20)
 
 Headless half built. The GUI panel and status bar line are a separate issue (Claude Design input needed).
 

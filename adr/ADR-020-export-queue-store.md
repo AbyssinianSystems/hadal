@@ -1,4 +1,4 @@
-# ADR-018: The Export Queue Is a Plain-Text Store in the State Folder, Run by Its Own Process
+# ADR-020: The Export Queue Is a Plain-Text Store in the State Folder, Run by Its Own Process
 
 Status: Approved
 Date: 2026-12-20

@@ -57,7 +57,7 @@ impl Paths {
         self.state.as_ref().map(|d| d.join("crashes"))
     }
 
-    /// The export queue (ADR-018): `queue.toml`, its locks and `runs/`.
+    /// The export queue (ADR-020): `queue.toml`, its locks and `runs/`.
     pub fn queue_dir(&self) -> Option<PathBuf> {
         self.state.as_ref().map(|d| d.join("queue"))
     }

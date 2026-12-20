@@ -28,4 +28,4 @@ Rules:
 | [ADR-015](ADR-015-canvas-checkerboard.md) | Checkerboard behind transparent pixels, from tokens | Approved |
 | [ADR-016](ADR-016-refused-edits.md) | A refused edit rolls back in scripts and stays, flagged, in the GUI | Approved |
 | [ADR-017](ADR-017-stale-replies-host-side.md) | Stale replies are dropped by the host, not checked against adapters | Approved |
-| [ADR-018](ADR-018-export-queue-store.md) | The export queue is a plain-text store in the state folder, run by its own process | Approved |
+| [ADR-020](ADR-020-export-queue-store.md) | The export queue is a plain-text store in the state folder, run by its own process | Approved |

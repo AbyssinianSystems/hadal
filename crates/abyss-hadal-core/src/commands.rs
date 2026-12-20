@@ -383,7 +383,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         |ctx, a| ctx.ui.layout.move_tab(a.text("panel"), a.int("group") as usize).map(|_| Effect::Done).map_err(|e| e.to_string()),
     );
 
-    // Queue: the export queue's store (ADR-018). These change the store only; the runner
+    // Queue: the export queue's store (ADR-020). These change the store only; the runner
     // (`tide queue run`) is a separate process that picks the change up.
     let entry = |help| ParamSpec::required("id", ParamKind::Int { min: Some(1), max: None }, help);
     r.register(

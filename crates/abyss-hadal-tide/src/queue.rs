@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `tide queue run`: the export queue's runner (ADR-018). Takes pending entries in order, one at
+//! `tide queue run`: the export queue's runner (ADR-020). Takes pending entries in order, one at
 //! a time, and runs each with [`apply::build`], the code `tide build` runs, so a queued run
 //! writes what `tide build` writes. The store is `abyss_hadal_core::queue`.
 //!
