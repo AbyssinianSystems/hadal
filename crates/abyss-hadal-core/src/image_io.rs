@@ -67,8 +67,8 @@ fn from_rows(w: u32, h: u32, buf: &[u8], stride: usize, channels: usize) -> Pyra
             if channels == 4 {
                 dst.copy_from_slice(row);
             } else {
-                for (d, s) in dst.chunks_exact_mut(4).zip(row.chunks_exact(2)) {
-                    d.copy_from_slice(&[s[0], s[0], s[0], s[1]]);
+                for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(row.as_chunks::<2>().0) {
+                    *d = [s[0], s[0], s[0], s[1]];
                 }
             }
         }
