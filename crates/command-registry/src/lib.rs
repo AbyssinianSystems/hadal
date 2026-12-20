@@ -72,14 +72,23 @@ pub struct ParamSpec {
     /// `None` means the parameter is required.
     pub default: Option<Value>,
     pub help: &'static str,
+    /// Names a list of valid values that only the host knows at run time (for example the panels
+    /// in the current layout), so a UI can offer a picker instead of a free-text field. Invocations
+    /// still carry the plain value and are checked against `kind`; the handler checks membership.
+    pub choices: Option<&'static str>,
 }
 
 impl ParamSpec {
     pub fn required(name: &'static str, kind: ParamKind, help: &'static str) -> ParamSpec {
-        ParamSpec { name, kind, default: None, help }
+        ParamSpec { name, kind, default: None, help, choices: None }
     }
     pub fn optional(name: &'static str, kind: ParamKind, default: Value, help: &'static str) -> ParamSpec {
-        ParamSpec { name, kind, default: Some(default), help }
+        ParamSpec { name, kind, default: Some(default), help, choices: None }
+    }
+    /// Valid values come from the host's list named `source`.
+    pub fn choices(mut self, source: &'static str) -> ParamSpec {
+        self.choices = Some(source);
+        self
     }
 }
 

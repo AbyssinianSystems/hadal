@@ -11,7 +11,7 @@ mod sheet;
 mod style;
 mod viewport;
 
-use abyss_hadal_core::{Config, Invocation, Load, Loaded, ParamKind, Shell, Value, View};
+use abyss_hadal_core::{Config, Invocation, Load, Loaded, ParamKind, Shell, Value, View, panel_title};
 use command_registry::{Key, Shortcut};
 use design_tokens::Tokens;
 use dock::Panes;
@@ -252,7 +252,7 @@ impl App {
             },
             [p] if p.kind == ParamKind::Path && spec.params.len() == 1 => file_dialog(id, SAVE_DIALOG.contains(&id)),
             _ => {
-                let form = palette::Form::new(spec);
+                let form = palette::Form::new(spec, &self.shell.ws);
                 let t = self.run(Invocation::new("palette.open", 1));
                 self.palette.form = Some(form);
                 t.chain(iced::widget::operation::focus(palette::field_id(0)))
@@ -858,16 +858,6 @@ impl App {
 
 fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
-}
-
-fn panel_title(id: &str) -> String {
-    match id {
-        "canvas" => "Canvas".into(),
-        "properties" => "Properties".into(),
-        "history" => "History".into(),
-        "layers" => "Layers".into(),
-        other => other.into(),
-    }
 }
 
 // Title bar geometry. Fixed widths, built from spacing tokens, so a dropdown can sit under its

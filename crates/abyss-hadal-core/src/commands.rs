@@ -5,7 +5,7 @@
 //! new version instead.
 
 use crate::image_io;
-use crate::workspace::{DocId, Image, Load, Workspace, Zoom, default_layout, name_of};
+use crate::workspace::{DocId, GROUPS, Image, Load, PANELS, Workspace, Zoom, default_layout, name_of};
 use command_registry::{Args, CommandSpec, Effect, Kind, ParamKind, ParamSpec, Registry, Value};
 use design_tokens::Rgba;
 use dock_layout::Layout;
@@ -311,13 +311,17 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
         },
     );
     r.register(
-        CommandSpec::new("layout.select_tab", 1, "Show panel", App).param(ParamSpec::required("panel", ParamKind::Text, "Panel id")),
+        CommandSpec::new("layout.select_tab", 1, "Show panel", App)
+            .param(ParamSpec::required("panel", ParamKind::Text, "Panel id").choices(PANELS)),
         |ws, a| ws.layout.select(a.text("panel")).map(|_| Effect::Done).map_err(|e| e.to_string()),
     );
     r.register(
         CommandSpec::new("layout.move_tab", 1, "Move panel to group", App)
-            .param(ParamSpec::required("panel", ParamKind::Text, "Panel id"))
-            .param(ParamSpec::required("group", ParamKind::Int { min: Some(0), max: None }, "Target group, depth-first from 0")),
+            .param(ParamSpec::required("panel", ParamKind::Text, "Panel id").choices(PANELS))
+            .param(
+                ParamSpec::required("group", ParamKind::Int { min: Some(0), max: None }, "Target group, depth-first from 0")
+                    .choices(GROUPS),
+            ),
         |ws, a| ws.layout.move_tab(a.text("panel"), a.int("group") as usize).map(|_| Effect::Done).map_err(|e| e.to_string()),
     );
 }
@@ -336,6 +340,31 @@ mod tests {
         register(&mut r);
         for id in SHELL_BUILTINS {
             assert!(r.spec(id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn layout_pickers_name_panels_and_groups() {
+        let ws = Workspace::new(default_layout(), None);
+        let panels: Vec<_> = ws.choices(PANELS).into_iter().map(|c| (c.value, c.label)).collect();
+        assert_eq!(panels[3], (Value::Text("layers".into()), "Layers".into()));
+        let groups: Vec<_> = ws.choices(GROUPS).into_iter().map(|c| (c.value, c.label)).collect();
+        assert_eq!(
+            groups,
+            [
+                (Value::Int(0), "Left: Canvas".into()),
+                (Value::Int(1), "Right, top: Properties".into()),
+                (Value::Int(2), "Right, bottom: History, Layers".into()),
+            ]
+        );
+        assert!(ws.choices("nope").is_empty());
+        // Every source a command names is one the workspace fills.
+        let mut r = Registry::default();
+        register(&mut r);
+        for p in r.specs().flat_map(|s| &s.params) {
+            if let Some(src) = p.choices {
+                assert!(!ws.choices(src).is_empty(), "{src}");
+            }
         }
     }
 

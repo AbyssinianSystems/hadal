@@ -23,4 +23,6 @@ pub use command_registry::{CommandError, CommandSpec, Invocation, Kind, ParamKin
 pub use engine::{EngineLaunch, STUB_EXT};
 pub use gpu_canvas::View;
 pub use shell::{Config, Shell};
-pub use workspace::{DocId, Document, Image, Load, Loaded, StubState, Workspace, Zoom, default_layout};
+pub use workspace::{
+    Choice, DocId, Document, GROUPS, Image, Load, Loaded, PANELS, StubState, Workspace, Zoom, default_layout, panel_title,
+};

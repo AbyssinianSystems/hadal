@@ -3,8 +3,9 @@
 
 //! The state commands act on.
 
+use command_registry::Value;
 use design_tokens::Rgba;
-use dock_layout::{Axis, Group, Layout, Node};
+use dock_layout::{Axis, Group, Layout, Node, Side};
 use gpu_canvas::{Pyramid, View};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -240,6 +241,78 @@ impl Workspace {
 /// A document's name from its source: the file name.
 pub(crate) fn name_of(source: &std::path::Path) -> String {
     source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| source.display().to_string())
+}
+
+/// List of open panels, by id. Fills `layout.select_tab` and `layout.move_tab` `panel`.
+pub const PANELS: &str = "layout.panels";
+/// List of panel groups, by depth-first index. Fills `layout.move_tab` `group`.
+pub const GROUPS: &str = "layout.groups";
+
+/// One valid value of a parameter, with the label a UI shows for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub value: Value,
+    pub label: String,
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+impl Workspace {
+    /// The valid values of the list named `source` (see `ParamSpec::choices`), for pickers.
+    /// Unknown sources give an empty list.
+    pub fn choices(&self, source: &str) -> Vec<Choice> {
+        match source {
+            PANELS => self.layout.panels().into_iter().map(|p| Choice { value: Value::Text(p.into()), label: panel_title(p) }).collect(),
+            GROUPS => self
+                .layout
+                .groups()
+                .into_iter()
+                .zip(self.layout.places())
+                .enumerate()
+                .map(|(i, (g, place))| {
+                    let panels: Vec<_> = g.tabs.iter().map(|t| panel_title(t)).collect();
+                    Choice { value: Value::Int(i as i64), label: format!("{}: {}", place_name(&place), panels.join(", ")) }
+                })
+                .collect(),
+            _ => vec![],
+        }
+    }
+}
+
+/// A panel's title, as its tab shows it.
+pub fn panel_title(id: &str) -> String {
+    match id {
+        "canvas" => "Canvas".into(),
+        "properties" => "Properties".into(),
+        "history" => "History".into(),
+        "layers" => "Layers".into(),
+        other => other.into(),
+    }
+}
+
+/// "Right, bottom" for a group reached by going right then down; "Main" for a lone group.
+fn place_name(place: &[Side]) -> String {
+    if place.is_empty() {
+        return "Main".into();
+    }
+    let words: Vec<_> = place
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let w = match s {
+                Side::Left => "left",
+                Side::Right => "right",
+                Side::Top => "top",
+                Side::Bottom => "bottom",
+            };
+            if i == 0 { format!("{}{}", w[..1].to_uppercase(), &w[1..]) } else { w.to_string() }
+        })
+        .collect();
+    words.join(", ")
 }
 
 /// Canvas left; properties above history and layers on the right.

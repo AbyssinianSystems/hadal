@@ -3,14 +3,15 @@
 
 //! Command palette: filter every registered command, run one, or fill in its parameters from
 //! the command's typed schema. Each row shows the title, the shortcut and the command id that
-//! workflow files call.
+//! workflow files call. Parameters whose spec names a list of choices get a picker that shows
+//! labels (panel titles, group places) and fills in the stable value the command takes.
 
 use super::{App, Message};
-use abyss_hadal_core::{CommandSpec, Invocation, ParamKind, Value};
+use abyss_hadal_core::{Choice, CommandSpec, Invocation, ParamKind, Value, Workspace};
 use command_registry::{ParamSpec, filter};
 use iced::advanced::widget::operation::{Focusable, Outcome};
 use iced::advanced::widget::{Id, Operation};
-use iced::widget::{Space, button, column, container, row, text, text_input};
+use iced::widget::{Space, button, column, container, pick_list, row, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use std::path::PathBuf;
 
@@ -36,31 +37,42 @@ pub struct Form {
     title: &'static str,
     params: Vec<ParamSpec>,
     drafts: Vec<String>,
+    /// Per parameter: the values a picker offers, or `None` for a text field. Taken when the
+    /// form opens; the layout cannot change while the palette is up.
+    choices: Vec<Option<Vec<Choice>>>,
     error: Option<String>,
 }
 
 impl Form {
-    pub fn new(spec: &CommandSpec) -> Form {
+    pub fn new(spec: &CommandSpec, ws: &Workspace) -> Form {
         Form {
             id: spec.id,
             version: spec.version,
             title: spec.title,
             drafts: spec.params.iter().map(|p| p.default.as_ref().map(draft).unwrap_or_default()).collect(),
+            // An empty list would leave nothing to pick, so it falls back to a text field.
+            choices: spec.params.iter().map(|p| p.choices.map(|src| ws.choices(src)).filter(|c| !c.is_empty())).collect(),
             params: spec.params.clone(),
             error: None,
         }
     }
 
+    /// The picked choice of parameter `i`, if it has a picker and its draft matches one.
+    fn picked(&self, i: usize) -> Option<&Choice> {
+        self.choices[i].as_ref()?.iter().find(|c| draft(&c.value) == self.drafts[i])
+    }
+
     /// Drafts to typed values. Empty drafts of optional parameters fall back to the default.
     fn invocation(&self) -> Result<Invocation, String> {
         let mut inv = Invocation::new(self.id, self.version);
-        for (p, d) in self.params.iter().zip(&self.drafts) {
+        for ((p, d), choices) in self.params.iter().zip(&self.drafts).zip(&self.choices) {
             let d = d.trim();
             if d.is_empty() {
                 if p.default.is_some() {
                     continue;
                 }
                 return Err(match p.kind {
+                    _ if choices.is_some() => format!("choose a {}", p.name),
                     ParamKind::Color => format!("{} is required: enter a colour such as #FF8800", p.name),
                     _ => format!("{} is required", p.name),
                 });
@@ -91,6 +103,7 @@ pub enum Msg {
     Submit,
     Pick(&'static str),
     Field(usize, String),
+    Choose(usize, Choice),
     Browse(usize),
     Browsed(usize, Option<PathBuf>),
     Back,
@@ -130,6 +143,12 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Field(i, s) => {
             if let Some(f) = &mut app.palette.form {
                 f.drafts[i] = s;
+                f.error = None;
+            }
+        }
+        Msg::Choose(i, c) => {
+            if let Some(f) = &mut app.palette.form {
+                f.drafts[i] = draft(&c.value);
                 f.error = None;
             }
         }
@@ -279,6 +298,18 @@ fn form_view<'a>(app: &'a App, f: &'a Form) -> Element<'a, Message> {
     .spacing(l.t.space.s3);
     for (i, p) in f.params.iter().enumerate() {
         let req = if p.default.is_none() { "" } else { " (optional)" };
+        if let Some(options) = &f.choices[i] {
+            // The help text names the raw value (a panel id); the picker shows labels instead.
+            let picker = pick_list(options.as_slice(), f.picked(i), move |c| Message::Palette(Msg::Choose(i, c)))
+                .placeholder(format!("Choose a {}", p.name))
+                .text_size(ty.body.size)
+                .padding(l.t.space.s3)
+                .width(Length::Fill)
+                .style(l.pick_list())
+                .menu_style(l.pick_menu());
+            col = col.push(app.label(format!("{}{req}", capitalise(p.name)), &ty.ui).color(l.text_secondary)).push(picker);
+            continue;
+        }
         let mut input_row = row![
             text_input(p.kind.name(), &f.drafts[i])
                 .id(field_id(i))
@@ -310,6 +341,11 @@ fn form_view<'a>(app: &'a App, f: &'a Form) -> Element<'a, Message> {
     .into()
 }
 
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,8 +357,25 @@ mod tests {
             title: "T",
             params: vec![ParamSpec::required("color", kind, "")],
             drafts: vec![draft.into()],
+            choices: vec![None],
             error: None,
         }
+    }
+
+    #[test]
+    fn pickers_fill_stable_values() {
+        let (shell, _) = abyss_hadal_core::Shell::new(abyss_hadal_core::Config::default());
+        let spec = shell.registry.spec("layout.move_tab").unwrap();
+        let mut f = Form::new(spec, &shell.ws);
+        assert!(f.choices.iter().all(Option::is_some), "panel and group both get pickers");
+        assert_eq!(f.invocation().unwrap_err(), "choose a panel");
+        let layers = f.choices[0].as_ref().unwrap().iter().find(|c| c.label == "Layers").unwrap().clone();
+        let group = f.choices[1].as_ref().unwrap().iter().find(|c| c.label.starts_with("Right, top")).unwrap().clone();
+        f.drafts = vec![draft(&layers.value), draft(&group.value)];
+        assert_eq!(f.picked(0), Some(&layers));
+        let inv = f.invocation().unwrap();
+        assert_eq!(inv.args["panel"], Value::Text("layers".into()));
+        assert_eq!(inv.args["group"], Value::Int(1));
     }
 
     #[test]

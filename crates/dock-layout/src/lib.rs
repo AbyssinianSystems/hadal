@@ -22,6 +22,15 @@ pub enum Axis {
     Column,
 }
 
+/// Which side of a split a node sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Node {
@@ -136,6 +145,30 @@ impl Layout {
         out
     }
 
+    /// Where each group sits, in the order of [`Layout::groups`]: the sides taken from the root
+    /// down. A layout that is a single group gives one empty path.
+    pub fn places(&self) -> Vec<Vec<Side>> {
+        fn walk(n: &Node, path: &mut Vec<Side>, out: &mut Vec<Vec<Side>>) {
+            match n {
+                Node::Split { axis, a, b, .. } => {
+                    let (sa, sb) = match axis {
+                        Axis::Row => (Side::Left, Side::Right),
+                        Axis::Column => (Side::Top, Side::Bottom),
+                    };
+                    for (side, child) in [(sa, a), (sb, b)] {
+                        path.push(side);
+                        walk(child, path, out);
+                        path.pop();
+                    }
+                }
+                Node::Group(_) => out.push(path.clone()),
+            }
+        }
+        let mut out = vec![];
+        walk(&self.root, &mut vec![], &mut out);
+        out
+    }
+
     fn groups_mut(&mut self) -> Vec<&mut Group> {
         fn walk<'a>(n: &'a mut Node, out: &mut Vec<&'a mut Group>) {
             match n {
@@ -224,6 +257,13 @@ mod tests {
         assert!(matches!(Layout::parse(&txt.replace("\"layers\"", "\"canvas\"")), Err(Error::Invalid(_))));
         assert!(matches!(Layout::parse(&txt.replace("format = 1", "format = 9")), Err(Error::Format(9))));
         assert!(matches!(Layout::parse("nonsense"), Err(Error::Parse(_))));
+    }
+
+    #[test]
+    fn places_follow_group_order() {
+        use Side::*;
+        assert_eq!(sample().places(), [vec![Left], vec![Right, Top], vec![Right, Bottom]]);
+        assert_eq!(Layout::new(Node::Group(Group::new(&["a"]))).places(), [vec![]]);
     }
 
     #[test]
