@@ -411,3 +411,51 @@ pub(super) fn lockdown(policy: &Policy) -> Result<Report, String> {
     }
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile;
+
+    /// Removes the test profile when the test ends, pass or fail.
+    struct Profile(String);
+
+    impl Drop for Profile {
+        fn drop(&mut self) {
+            let n = wide(OsStr::new(&self.0));
+            // SAFETY: NUL-terminated name; deleting a profile that is absent is not an error.
+            unsafe { DeleteAppContainerProfile(n.as_ptr()) };
+        }
+    }
+
+    /// Issue #97: adapters that start at the same moment all ask for the same container. The
+    /// first one creates the profile; the others must not get its SID back before the profile
+    /// is complete, or `CreateProcessW` into it fails with "file not found". Every caller must
+    /// see the container's folder once `container` returns.
+    #[test]
+    fn container_is_complete_for_every_concurrent_caller() {
+        const CALLERS: usize = 12;
+        let packages = dirs::data_local_dir().expect("LOCALAPPDATA").join("Packages");
+        for round in 0..5 {
+            let name = format!("hadal.test.race.{}.{round}", std::process::id());
+            let _cleanup = Profile(name.clone());
+            let start = std::sync::Barrier::new(CALLERS);
+            let missing: Vec<String> = std::thread::scope(|s| {
+                let callers: Vec<_> = (0..CALLERS)
+                    .map(|i| {
+                        let (name, start, packages) = (&name, &start, &packages);
+                        s.spawn(move || {
+                            start.wait();
+                            let sid = container(name).unwrap_or_else(|e| panic!("caller {i}: {e}"));
+                            let sid = sid_string(sid.0).unwrap();
+                            let folder = packages.join(name).join("AC");
+                            (!folder.is_dir()).then(|| format!("caller {i} got {sid} before {} existed", folder.display()))
+                        })
+                    })
+                    .collect();
+                callers.into_iter().filter_map(|c| c.join().unwrap()).collect()
+            });
+            assert!(missing.is_empty(), "round {round}: {missing:?}");
+        }
+    }
+}
