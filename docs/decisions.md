@@ -49,7 +49,7 @@ Decisions settled up to 2026-12-18. From 2026-12-19 every decision is a per-file
 - [ ] Build capacity: who builds besides Claude Code, hours per week. Sets dates.
 - [ ] File formats: own project formats, or open standards (OpenRaster, SVG, OpenTimelineIO, PDF).
 - [ ] Name checks: domains, registries and trademarks for Hadal and each app name before going public.
-- [ ] Attorney review of ownership before the repo goes public or any funds arrive.
+- [x] ~~Attorney review of ownership before the repo goes public or any funds arrive.~~ Dropped 2026-12-20 by Rihoj (BDR-010 in AbyssinianSystems).
 - [ ] Engine licence review under GPL-3.0-or-later: list any GPL-3.0-only or incompatible engines and crates.
 - [ ] Crate publishing licence: same as the suite, or permissive for reuse.
 - [x] Command file and recipe format: one HCL grammar for both, as built in Phase 0b. Settled by `adr/ADR-006-command-file-recipe-grammar.md`; versioning (issue 116) and source paths (issue 29) still open.

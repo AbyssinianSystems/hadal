@@ -24,7 +24,7 @@ As of 2026-12-13. Mirrors the plan doc at https://claude.ai/artifact/5dYBjuGfdAU
 - Money model when funds are allowed: sponsors and grants first, optional paid store builds later. A fiscal host can hold funds without forming a company.
 - Contributor terms: DCO, not a CLA.
 - Competing means: Adobe file interop after 0.1 (PSD, AI, INDD, Lightroom catalogues), Adobe-style shortcut sets, migration guides, and leading with consistency and automation rather than feature parity.
-- Before the repo goes public or accepts outside code: licence and DCO in place; ownership questions go to an attorney first.
+- Before the repo goes public or accepts outside code: licence and DCO in place. No attorney review (dropped 2026-12-20, BDR-010 in AbyssinianSystems).
 
 ## Risks worth watching
 
