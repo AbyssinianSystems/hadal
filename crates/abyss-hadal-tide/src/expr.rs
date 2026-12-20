@@ -231,6 +231,10 @@ fn eval_binary(op: BinOp, lhs: &Expr, rhs: &Expr, scope: &dyn Scope) -> Result<V
             BinOp::Add => Value::Number(a + b),
             BinOp::Sub => Value::Number(a - b),
             BinOp::Mul => Value::Number(a * b),
+            // Division by zero is an error, not inf or NaN that flows into a command argument.
+            BinOp::Div | BinOp::Mod if *b == 0.0 => {
+                return Err(format!("{op:?} by zero: {a} {} {b}", if op == BinOp::Div { "/" } else { "%" }));
+            }
             BinOp::Div => Value::Number(a / b),
             BinOp::Mod => Value::Number(a % b),
             _ => unreachable!(),
@@ -328,8 +332,7 @@ mod tests {
         for (src, msg) in [
             ("var.list[-1]", "index -1 on `var.list` must be a whole number from 0"),
             ("var.list[1.9]", "index 1.9 on `var.list` must be a whole number from 0"),
-            ("var.list[0 / 0]", "index NaN on `var.list` must be a whole number from 0"),
-            ("var.list[1 / 0]", "index inf on `var.list` must be a whole number from 0"),
+            ("var.list[-0.5 * 2 + 0.5]", "index -0.5 on `var.list` must be a whole number from 0"),
             ("var.list[2]", "index 2 out of range on `var.list` (2 items)"),
             ("var.list[\"0\"]", "index on `var.list` must be a number, got a string"),
             ("var.obj.deep[0][0]", "`var.obj.deep[0]` is a number, cannot traverse into it"),
@@ -353,6 +356,11 @@ mod tests {
             ("other.x", "unknown name `other` in this context"),
             ("var.s.x", "`var.s` is a string, cannot traverse into it"),
             ("upper(1)", "no function `upper` for these arguments"),
+            ("1 / 0", "Div by zero: 1 / 0"),
+            ("0 / 0", "Div by zero: 0 / 0"),
+            ("var.n / (var.n - 4)", "Div by zero: 4 / 0"),
+            ("5 % 0", "Mod by zero: 5 % 0"),
+            ("1 / -0", "Div by zero: 1 / 0"),
         ] {
             assert_eq!(run(src), Err(msg.to_string()), "{src}");
         }
