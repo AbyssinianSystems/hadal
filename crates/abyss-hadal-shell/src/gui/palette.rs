@@ -234,8 +234,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let rows = results(app).into_iter().enumerate().map(|(i, s)| {
                 let sc = s.shortcut.as_ref().map(|s| s.label()).unwrap_or_default();
                 let dots = if s.params.iter().any(|p| p.default.is_none()) { "..." } else { "" };
+                // Disabled rows stay listed, so the command can still be found; Enter on one
+                // reports why in the status bar (`App::command`).
+                let enabled = app.shell.ready(s.id).is_ok();
                 let label = row![
-                    app.label(format!("{}{dots}", s.title), &ty.body).color(l.text),
+                    app.label(format!("{}{dots}", s.title), &ty.body).color(if enabled { l.text } else { l.text_muted }),
                     Space::new().width(Length::Fill),
                     app.label(sc, &ty.mono).color(l.text_muted),
                     Space::new().width(l.t.space.s5),
@@ -247,7 +250,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 button(label)
                     .width(Length::Fill)
                     .padding([l.t.space.s2, l.t.space.s4])
-                    .on_press(Message::Palette(Msg::Pick(s.id)))
+                    .on_press_maybe(enabled.then_some(Message::Palette(Msg::Pick(s.id))))
                     .style(move |_, status| button::Style {
                         background: (selected || status == button::Status::Hovered).then_some(if selected { sel } else { hover }.into()),
                         ..Default::default()

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::StubState;
+use command_registry::CommandSpec;
 use design_tokens::Rgba;
 
 /// A fresh folder under the system temp dir, removed on drop.
@@ -60,7 +61,58 @@ fn edits_undo_redo_and_view_commands_stay_out_of_history() {
 #[test]
 fn edits_need_a_document() {
     let (mut s, _) = Shell::new(Config::default());
-    assert!(s.run(&inv("stub.invert")).unwrap_err().to_string().contains("no open document"));
+    assert!(s.run(&inv("stub.invert")).unwrap_err().to_string().contains("needs an open document"));
+}
+
+/// A valid invocation of `spec`: every parameter filled, paths inside `dir`.
+fn full_invocation(spec: &CommandSpec, dir: &Path) -> Invocation {
+    let mut i = Invocation::new(spec.id, spec.version);
+    for p in &spec.params {
+        let v = match &p.kind {
+            ParamKind::Bool => Value::Bool(true),
+            ParamKind::Int { min, .. } => Value::Int(min.unwrap_or(0)),
+            ParamKind::Float { min, max } => Value::Float(1.0f64.clamp(min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX))),
+            ParamKind::Color => Value::Text("#FF8800".into()),
+            ParamKind::Text => Value::Text("x".into()),
+            ParamKind::Path => Value::Text(dir.join(format!("{}.out", spec.id)).display().to_string()),
+        };
+        i.args.insert(p.name.into(), v);
+    }
+    i
+}
+
+#[test]
+fn every_needs_document_command_is_refused_without_one() {
+    let d = TempDir::new("needs-doc");
+    let (mut s, _) = Shell::new(Config::default());
+    let specs: Vec<CommandSpec> = s.registry.specs().filter(|s| s.needs_document).cloned().collect();
+    for id in ["file.export", "history.export_recipe", "recipe.apply", "file.close", "stub.invert", "view.fit"] {
+        assert!(specs.iter().any(|s| s.id == id), "{id} should need a document");
+    }
+    for spec in &specs {
+        let i = full_invocation(spec, &d.0);
+        s.registry.validate(&i).unwrap_or_else(|e| panic!("test built a bad invocation for {}: {e}", spec.id));
+        assert_eq!(s.ready(spec.id), Err(CommandError::NeedsDocument { id: spec.id.into(), title: spec.title }));
+        assert_eq!(s.run(&i), Err(CommandError::NeedsDocument { id: spec.id.into(), title: spec.title }), "{}", spec.id);
+    }
+    assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0, "a refused command wrote a file");
+
+    // With a document open the precondition passes.
+    let s = shell_with_doc(&d.0);
+    for spec in &specs {
+        assert_eq!(s.ready(spec.id), Ok(()), "{}", spec.id);
+    }
+}
+
+#[test]
+fn command_file_export_without_a_document_fails_before_writing() {
+    let d = TempDir::new("needs-doc-file");
+    let out = d.0.join("x.hstb");
+    let (mut s, _) = Shell::new(Config::default());
+    let src = format!("command \"file.export\" {{\n  version = 1\n  path = {:?}\n}}\n", out.display().to_string());
+    let err = s.run_text(&src, None).unwrap_err();
+    assert!(err.contains("Export needs an open document"), "{err}");
+    assert!(!out.exists());
 }
 
 #[test]

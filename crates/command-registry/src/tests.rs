@@ -111,3 +111,15 @@ fn invocation_fills_defaults_or_needs_params() {
     assert_eq!(r.invocation("n.add").unwrap().args.get("by"), Some(&Value::Int(1)));
     assert!(matches!(r.invocation("n.tint"), Err(CommandError::MissingParam { .. })));
 }
+
+#[test]
+fn needs_document_is_checked_by_ready() {
+    let free = CommandSpec::new("v.fit", 1, "Fit", Kind::View);
+    let bound = CommandSpec::new("f.export", 1, "Export", Kind::App).needs_document();
+    assert!(!free.needs_document && bound.needs_document);
+    assert_eq!(free.ready(false), Ok(()));
+    assert_eq!(bound.ready(true), Ok(()));
+    let err = bound.ready(false).unwrap_err();
+    assert_eq!(err, CommandError::NeedsDocument { id: "f.export".into(), title: "Export" });
+    assert_eq!(err.to_string(), "Export needs an open document (`f.export`)");
+}

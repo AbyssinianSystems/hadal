@@ -118,11 +118,14 @@ pub struct CommandSpec {
     pub shortcut: Option<Shortcut>,
     pub params: Vec<ParamSpec>,
     pub help: &'static str,
+    /// The command acts on the active document. Without one, surfaces show it disabled and
+    /// [`CommandSpec::ready`] refuses it before any dialog or side effect.
+    pub needs_document: bool,
 }
 
 impl CommandSpec {
     pub fn new(id: &'static str, version: u32, title: &'static str, kind: Kind) -> CommandSpec {
-        CommandSpec { id, version, title, kind, menu: None, shortcut: None, params: vec![], help: "" }
+        CommandSpec { id, version, title, kind, menu: None, shortcut: None, params: vec![], help: "", needs_document: false }
     }
     pub fn menu(mut self, menu: &'static str) -> Self {
         self.menu = Some(menu);
@@ -140,6 +143,18 @@ impl CommandSpec {
     pub fn help(mut self, h: &'static str) -> Self {
         self.help = h;
         self
+    }
+    pub fn needs_document(mut self) -> Self {
+        self.needs_document = true;
+        self
+    }
+    /// Checks the command's preconditions against the caller's state. The registry knows nothing
+    /// about documents, so the caller says whether one is open.
+    pub fn ready(&self, has_document: bool) -> Result<(), CommandError> {
+        if self.needs_document && !has_document {
+            return Err(CommandError::NeedsDocument { id: self.id.into(), title: self.title });
+        }
+        Ok(())
     }
 }
 
@@ -213,6 +228,8 @@ pub enum CommandError {
     Failed(String),
     #[error("nothing to {0}")]
     Nothing(&'static str),
+    #[error("{title} needs an open document (`{id}`)")]
+    NeedsDocument { id: String, title: &'static str },
 }
 
 /// Undoes one edit. Captures whatever it needs from before the edit.

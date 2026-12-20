@@ -99,6 +99,8 @@ impl Shell {
     fn run_command(&mut self, inv: &Invocation, base: Option<&Path>) -> Result<String, CommandError> {
         let inv = &self.resolve_paths(inv, base);
         let (spec, args) = self.registry.validate(inv)?;
+        // Before any handler, builtin or file write: a refused command changes nothing.
+        spec.ready(self.ws.active.is_some())?;
         let (id, kind, title) = (spec.id, spec.kind, spec.title);
         if !SHELL_BUILTINS.contains(&id) {
             let r = match kind {
@@ -193,6 +195,13 @@ impl Shell {
             }
         }
         Ok(log)
+    }
+
+    /// Whether `id` can run now, by its preconditions alone (parameters are not checked). The
+    /// GUI disables menu items, palette rows and buttons on this, and refuses shortcuts.
+    pub fn ready(&self, id: &str) -> Result<(), CommandError> {
+        let spec = self.registry.spec(id).ok_or_else(|| CommandError::Unknown(id.into()))?;
+        spec.ready(self.ws.active.is_some())
     }
 
     /// Stub engine restarts so far.

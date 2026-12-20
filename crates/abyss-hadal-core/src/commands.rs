@@ -114,6 +114,7 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
     });
     r.register(
         CommandSpec::new("file.export", 1, "Export", App)
+            .needs_document()
             .menu("File")
             .shortcut("Mod+E")
             .param(path("File to write"))
@@ -134,7 +135,7 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
             load(ws, PathBuf::from(format!("test:{}", a.text("pattern"))), name.into(), move || Ok(build()))
         },
     );
-    r.register(CommandSpec::new("file.close", 1, "Close document", App).menu("File").shortcut("Mod+W"), |ws, _| {
+    r.register(CommandSpec::new("file.close", 1, "Close document", App).needs_document().menu("File").shortcut("Mod+W"), |ws, _| {
         let id = ws.active.ok_or_else(no_doc)?;
         let i = ws.docs.iter().position(|d| d.id == id).unwrap();
         ws.docs.remove(i);
@@ -164,6 +165,7 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
     r.register(CommandSpec::new("history.redo", 1, "Redo", App).menu("Edit").shortcut("Mod+Shift+Z"), |_, _| unreachable_builtin());
     r.register(
         CommandSpec::new("history.export_recipe", 1, "Export history as recipe", App)
+            .needs_document()
             .menu("Edit")
             .param(path("Recipe file to write"))
             .help("Writes the active document's applied edits as an HCL recipe"),
@@ -171,6 +173,7 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
     );
     r.register(
         CommandSpec::new("recipe.apply", 1, "Apply recipe", App)
+            .needs_document()
             .menu("Edit")
             .param(path("Recipe file to read"))
             .help("Runs a recipe's edits on the active document; each one lands in history"),
@@ -178,14 +181,14 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
     );
 
     // Image: the stub port's state.
-    r.register(CommandSpec::new("stub.invert", 1, "Invert", Edit).menu("Image").shortcut("Mod+I"), |ws, _| {
+    r.register(CommandSpec::new("stub.invert", 1, "Invert", Edit).needs_document().menu("Image").shortcut("Mod+I"), |ws, _| {
         edit_active(ws, |d| {
             d.stub.invert = !d.stub.invert;
             Box::new(|d| d.stub.invert = !d.stub.invert)
         })
     });
     r.register(
-        CommandSpec::new("stub.set_tint", 1, "Set tint", Edit).menu("Image").param(ParamSpec::required(
+        CommandSpec::new("stub.set_tint", 1, "Set tint", Edit).needs_document().menu("Image").param(ParamSpec::required(
             "color",
             ParamKind::Color,
             "Tint colour, sRGB #RRGGBB",
@@ -198,7 +201,7 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
             })
         },
     );
-    r.register(CommandSpec::new("stub.clear_tint", 1, "Clear tint", Edit).menu("Image"), |ws, _| {
+    r.register(CommandSpec::new("stub.clear_tint", 1, "Clear tint", Edit).needs_document().menu("Image"), |ws, _| {
         edit_active(ws, |d| {
             let before = d.stub.tint.take();
             Box::new(move |d| d.stub.tint = before)
@@ -206,22 +209,33 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
     });
 
     // View
-    r.register(CommandSpec::new("view.zoom_in", 1, "Zoom in", View).menu("View").shortcut("Mod+="), |ws, _| step_zoom(ws, 1.25));
-    r.register(CommandSpec::new("view.zoom_out", 1, "Zoom out", View).menu("View").shortcut("Mod+-"), |ws, _| step_zoom(ws, 0.8));
-    r.register(CommandSpec::new("view.fit", 1, "Fit to window", View).menu("View").shortcut("Mod+0"), |ws, _| zoom(ws, |_| Zoom::Fit));
-    r.register(CommandSpec::new("view.actual_size", 1, "Actual size (100%)", View).menu("View").shortcut("Mod+1"), |ws, _| {
-        let c = [ws.viewport[0] / 2.0, ws.viewport[1] / 2.0];
-        change_view(ws, |v| v.zoom_to(1.0, c))
+    r.register(CommandSpec::new("view.zoom_in", 1, "Zoom in", View).needs_document().menu("View").shortcut("Mod+="), |ws, _| {
+        step_zoom(ws, 1.25)
     });
+    r.register(CommandSpec::new("view.zoom_out", 1, "Zoom out", View).needs_document().menu("View").shortcut("Mod+-"), |ws, _| {
+        step_zoom(ws, 0.8)
+    });
+    r.register(CommandSpec::new("view.fit", 1, "Fit to window", View).needs_document().menu("View").shortcut("Mod+0"), |ws, _| {
+        zoom(ws, |_| Zoom::Fit)
+    });
+    r.register(
+        CommandSpec::new("view.actual_size", 1, "Actual size (100%)", View).needs_document().menu("View").shortcut("Mod+1"),
+        |ws, _| {
+            let c = [ws.viewport[0] / 2.0, ws.viewport[1] / 2.0];
+            change_view(ws, |v| v.zoom_to(1.0, c))
+        },
+    );
     let float = |name, help| ParamSpec::required(name, ParamKind::Float { min: None, max: None }, help);
     r.register(
         CommandSpec::new("view.pan", 1, "Pan", View)
+            .needs_document()
             .param(float("dx", "Horizontal move in screen (logical) pixels; positive moves the image right"))
             .param(float("dy", "Vertical move in screen (logical) pixels; positive moves the image down")),
         |ws, a| change_view(ws, |v| v.pan_screen(a.float("dx"), a.float("dy"))),
     );
     r.register(
         CommandSpec::new("view.set", 1, "Set view", View)
+            .needs_document()
             .param(float("x", "Image pixel to centre, from the left"))
             .param(float("y", "Image pixel to centre, from the top"))
             .param(ParamSpec::required(
@@ -240,6 +254,7 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
     );
     r.register(
         CommandSpec::new("view.zoom_at", 1, "Zoom at point", View)
+            .needs_document()
             .param(ParamSpec::required("factor", ParamKind::Float { min: Some(1.0 / 64.0), max: Some(64.0) }, "Zoom multiplier"))
             .param(float("x", "Anchor from the canvas left edge, logical pixels"))
             .param(float("y", "Anchor from the canvas top edge, logical pixels"))
@@ -321,6 +336,16 @@ mod tests {
         register(&mut r);
         for id in SHELL_BUILTINS {
             assert!(r.spec(id).is_some(), "{id}");
+        }
+    }
+
+    /// Every edit acts on a document, so every edit must say so.
+    #[test]
+    fn edits_need_a_document() {
+        let mut r = Registry::default();
+        register(&mut r);
+        for s in r.specs().filter(|s| s.kind == Kind::Edit) {
+            assert!(s.needs_document, "{} is an edit but not marked needs_document", s.id);
         }
     }
 }

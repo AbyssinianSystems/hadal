@@ -235,6 +235,12 @@ impl App {
     /// Runs `id` with defaults, or collects its parameters first.
     fn command(&mut self, id: &'static str) -> Task<Message> {
         let Some(spec) = self.shell.registry.spec(id) else { return Task::none() };
+        // Refuse before any dialog or form. Menus and the palette show these disabled; this
+        // catches shortcuts and anything else that asks by id.
+        if let Err(e) = self.shell.ready(id) {
+            self.set_status(e.to_string(), false);
+            return Task::none();
+        }
         let required: Vec<_> = spec.params.iter().filter(|p| p.default.is_none()).collect();
         match required.as_slice() {
             [] => match self.shell.registry.invocation(id) {
@@ -613,9 +619,10 @@ impl App {
         let items = self.shell.registry.menu(name).into_iter().map(|s| {
             let dots = if s.params.iter().any(|p| p.default.is_none()) { "..." } else { "" };
             let sc = s.shortcut.as_ref().map(Shortcut::label).unwrap_or_default();
+            let enabled = self.shell.ready(s.id).is_ok();
             button(
                 row![
-                    self.label(format!("{}{dots}", s.title), &ty.body).color(l.text),
+                    self.label(format!("{}{dots}", s.title), &ty.body).color(if enabled { l.text } else { l.text_muted }),
                     Space::new().width(Length::Fill),
                     self.label(sc, &ty.mono).color(l.text_muted),
                 ]
@@ -624,7 +631,7 @@ impl App {
             .width(Length::Fill)
             .padding([l.t.space.s2, l.t.space.s4])
             .style(l.menu_item())
-            .on_press(Message::MenuPick(s.id))
+            .on_press_maybe(enabled.then_some(Message::MenuPick(s.id)))
             .into()
         });
         // The panel swallows clicks so only clicks outside it close the menu.
@@ -824,12 +831,13 @@ impl App {
             )
         };
         let has_doc = self.shell.ws.active.is_some();
+        let ready = |id| self.shell.ready(id).is_ok();
         let actions = row![
             btn("Undo", "history.undo", !done.is_empty()),
             btn("Redo", "history.redo", !undone.is_empty()),
             Space::new().width(Length::Fill),
-            btn("Export recipe", "history.export_recipe", has_doc),
-            btn("Apply recipe", "recipe.apply", has_doc),
+            btn("Export recipe", "history.export_recipe", ready("history.export_recipe")),
+            btn("Apply recipe", "recipe.apply", ready("recipe.apply")),
         ]
         .spacing(l.t.space.s2);
         let entry = |e: &command_registry::HistoryEntry, applied: bool| {
