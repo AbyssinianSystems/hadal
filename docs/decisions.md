@@ -46,7 +46,7 @@ Decisions settled up to 2026-12-18. From 2026-12-19 every decision is a per-file
 
 ## Open
 
-- [ ] Build capacity: who builds besides Claude Code, hours per week. Sets dates.
+- [x] ~~Build capacity: who builds besides Claude Code, hours per week. Sets dates.~~ Dropped 2026-12-20 by Rihoj (#33): one developer, no schedule commitment.
 - [ ] File formats: own project formats, or open standards (OpenRaster, SVG, OpenTimelineIO, PDF).
 - [ ] Name checks: domains, registries and trademarks for Hadal and each app name before going public.
 - [x] ~~Attorney review of ownership before the repo goes public or any funds arrive.~~ Dropped 2026-12-20 by Rihoj (BDR-010 in AbyssinianSystems).
