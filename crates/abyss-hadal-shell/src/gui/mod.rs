@@ -533,6 +533,11 @@ impl App {
                 log.iter().map(|f| f.info.deferred).max().unwrap_or(0)
             );
             p("upload CPU ms (gutter + write_texture) per uploading frame", with_uploads);
+            println!(
+                "upload budget: lowest {} tiles a frame (below {} means upload frames ran over the time target)",
+                log.iter().map(|f| f.info.upload_budget).min().unwrap_or(0),
+                log.iter().map(|f| f.info.upload_budget).max().unwrap_or(0)
+            );
             return iced::exit();
         }
         let Some(img) = self.shell.active_doc().and_then(|d| d.image().cloned()) else { return Task::none() };

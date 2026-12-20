@@ -21,7 +21,7 @@
 //! Sampling: bilinear below 100% zoom, nearest at 100% and above ([`sharp_pixels`]), so each
 //! image pixel shows as a sharp square when magnified, as in other raster editors.
 
-use crate::cache::{FramePlan, TileCache};
+use crate::cache::{FramePlan, TileCache, UploadBudget};
 use crate::pyramid::{Pyramid, TILE, TileKey};
 use crate::view::View;
 use bytemuck::{Pod, Zeroable};
@@ -161,6 +161,9 @@ pub struct FrameInfo {
     /// Wanted tiles (visible, or the root) whose mips are not built yet. They build in the
     /// background; meanwhile coarser resident tiles stand in, or nothing for a fresh image.
     pub unbuilt: usize,
+    /// Tiles this frame was allowed to upload ([`UploadBudget::tiles`]). Below the renderer's
+    /// `max_tiles` when earlier upload frames ran over its time target.
+    pub upload_budget: usize,
 }
 
 /// A background rebuild, for the image `image`, from `snap`: `warm` are tiles to build mips for
@@ -248,6 +251,9 @@ pub struct CanvasRenderer {
     per_row: u32,
     atlas_px: u32,
     pub cache: TileCache,
+    /// Tile uploads per frame: a count, lowered while uploads cost more than its time target.
+    /// `prepare` copies it into `cache.upload_budget` every frame, so set the limits here.
+    pub uploads: UploadBudget,
     tile_pipeline: wgpu::RenderPipeline,
     /// Tile bind groups: bilinear sampler, then nearest sampler.
     tile_bind: [wgpu::BindGroup; 2],
@@ -416,7 +422,8 @@ impl CanvasRenderer {
             atlas,
             per_row,
             atlas_px,
-            cache: TileCache::new(per_row * per_row, 32),
+            cache: TileCache::new(per_row * per_row, UploadBudget::DEFAULT.max_tiles),
+            uploads: UploadBudget::DEFAULT,
             tile_pipeline,
             tile_bind,
             tile_uniform,
@@ -454,8 +461,10 @@ impl CanvasRenderer {
         self.ensure_target(device, w, h);
         let t = std::time::Instant::now();
         let finished = self.finish_rebuild(queue, pyr, image_id);
+        self.cache.upload_budget = self.uploads.tiles();
         let plan = self.cache.plan(pyr, view);
         self.upload(queue, pyr, image_id, &plan);
+        self.last.upload_budget = self.cache.upload_budget;
         self.last.uploads += finished.0;
         self.last.reuploads += finished.0;
         self.last.rebuild_ms = finished.1;
@@ -647,9 +656,12 @@ impl CanvasRenderer {
             ready.push((slot, key));
         }
         let uploaded = ready.len();
+        let t = std::time::Instant::now();
         for (slot, px) in gutter_tiles(pyr, &ready) {
             self.write_slot(queue, slot, &px);
         }
+        // Only this part scales with the tile count, so only it sizes the next frames' budget.
+        self.uploads.record(uploaded, t.elapsed().as_secs_f64() * 1000.0);
         // Wanted tiles with no mips yet build in the same job, so no frame waits on a mip chain.
         let warm = if self.rebuilder.as_ref().is_some_and(|rb| rb.in_flight) { vec![] } else { plan.unbuilt.clone() };
         if !background.is_empty() || !warm.is_empty() {

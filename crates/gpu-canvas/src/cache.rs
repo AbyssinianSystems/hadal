@@ -37,6 +37,68 @@ pub struct FramePlan {
     pub unbuilt: Vec<TileKey>,
 }
 
+/// How many tiles a frame may upload, from what uploads cost on this machine.
+///
+/// The count stays at `max_tiles` while upload frames fit in `target_ms` of CPU on the calling
+/// thread. When one costs more (a slower machine, or cores busy elsewhere), the next frames
+/// upload fewer tiles and show coarser ones for longer, instead of running past the frame. The
+/// count is set before a frame is planned, from earlier frames, so one sudden slow frame is not
+/// cut short; the frames after it are.
+#[derive(Clone, Copy, Debug)]
+pub struct UploadBudget {
+    /// Most tiles a frame uploads, however cheap they are.
+    pub max_tiles: usize,
+    /// Fewest tiles a frame uploads, however slow they are, so detail always arrives.
+    pub min_tiles: usize,
+    /// Upload CPU to aim for per frame, in milliseconds.
+    pub target_ms: f64,
+    /// The current count, between the two limits.
+    now: usize,
+}
+
+impl UploadBudget {
+    /// 32 tiles, as before the time limit existed, and 4 ms: about a quarter of a 60 Hz frame
+    /// and half of a 120 Hz one.
+    pub const DEFAULT: UploadBudget = UploadBudget::new(32, 4.0);
+
+    pub const fn new(max_tiles: usize, target_ms: f64) -> UploadBudget {
+        UploadBudget { max_tiles, min_tiles: if max_tiles < 4 { max_tiles } else { 4 }, target_ms, now: max_tiles }
+    }
+
+    /// Tiles the next frame may upload.
+    pub fn tiles(&self) -> usize {
+        self.now.clamp(self.min_tiles.min(self.max_tiles), self.max_tiles)
+    }
+
+    /// Records that a frame spent `ms` uploading `tiles` tiles.
+    ///
+    /// Over the target, the count drops to what would have fit at that frame's cost per tile.
+    /// At half the target or less it doubles, so a hiccup holds uploads back for a few upload
+    /// frames only. In between it stays put, which keeps it from swinging: the cost per tile is
+    /// not constant (small batches are built on fewer threads), so the count is steered by
+    /// what frames measure, not predicted from one number.
+    pub fn record(&mut self, tiles: usize, ms: f64) {
+        if tiles == 0 || ms.is_nan() || ms < 0.0 {
+            return;
+        }
+        if ms > self.target_ms {
+            // A frame of fewer tiles than the floor cannot lower the count any further.
+            if tiles >= self.min_tiles {
+                self.now = (tiles as f64 * self.target_ms / ms).floor() as usize;
+            }
+        } else if ms <= self.target_ms / 2.0 {
+            self.now = self.tiles().saturating_mul(2).max(1);
+        }
+        self.now = self.tiles();
+    }
+}
+
+impl Default for UploadBudget {
+    fn default() -> UploadBudget {
+        UploadBudget::DEFAULT
+    }
+}
+
 /// GPU slot cache: which tile lives in which slot, least recently used evicted first.
 pub struct TileCache {
     pub slots: u32,
@@ -47,6 +109,8 @@ pub struct TileCache {
     /// Resident but invalidated: re-upload before trusting the slot's pixels.
     dirty: Vec<bool>,
     frame: u64,
+    /// Tiles `plan` may upload per frame. The renderer sets it each frame from its
+    /// [`UploadBudget`]; a caller that plans without the renderer sets it directly.
     pub upload_budget: usize,
 }
 
@@ -273,6 +337,61 @@ mod tests {
         let plan = cache.plan(&p, &view);
         assert!(plan.unbuilt.is_empty());
         assert!(plan.uploads.iter().any(|&(_, k)| k == root));
+    }
+
+    #[test]
+    fn upload_budget_follows_what_uploads_cost() {
+        let mut b = UploadBudget::new(32, 4.0);
+        assert_eq!(b.tiles(), 32, "no measurement yet: the full count");
+        // Under the target: the cap holds.
+        b.record(32, 3.2);
+        assert_eq!(b.tiles(), 32);
+        // A slow frame (10.9 ms for 32 tiles, the worst seen) cuts the next one to what fits.
+        b.record(32, 10.9);
+        assert_eq!(b.tiles(), 11);
+        // Between half the target and the target: no change.
+        b.record(11, 3.0);
+        assert_eq!(b.tiles(), 11);
+        // Very slow tiles never stop uploads: the floor holds.
+        b.record(11, 55.0);
+        assert_eq!(b.tiles(), 4);
+        // A slow frame of fewer tiles than the floor says nothing new.
+        b.record(1, 9.0);
+        assert_eq!(b.tiles(), 4);
+        // Cheap frames bring it back by doubling, not at once.
+        b.record(4, 0.4);
+        assert_eq!(b.tiles(), 8);
+        b.record(8, 0.8);
+        b.record(16, 1.6);
+        assert_eq!(b.tiles(), 32);
+        b.record(32, 1.0);
+        assert_eq!(b.tiles(), 32, "never past the cap");
+        // Frames without uploads and bad timings change nothing.
+        b.record(0, 100.0);
+        b.record(8, f64::NAN);
+        b.record(8, -1.0);
+        assert_eq!(b.tiles(), 32);
+    }
+
+    #[test]
+    fn upload_budget_limits_hold() {
+        // A cap below the usual floor is still the cap.
+        let mut b = UploadBudget::new(2, 4.0);
+        assert_eq!(b.min_tiles, 2);
+        b.record(2, 100.0);
+        assert_eq!(b.tiles(), 2);
+        // A floor set above the cap does not raise the cap.
+        let mut b = UploadBudget { min_tiles: 64, ..UploadBudget::new(32, 4.0) };
+        b.record(32, 100.0);
+        assert_eq!(b.tiles(), 32);
+        // A zero target means the floor once anything has been measured.
+        let mut b = UploadBudget::new(32, 0.0);
+        b.record(32, 1.0);
+        assert_eq!(b.tiles(), 4);
+        // No time limit: the cap, whatever frames cost.
+        let mut b = UploadBudget::new(32, f64::INFINITY);
+        b.record(32, 1e9);
+        assert_eq!(b.tiles(), 32);
     }
 
     #[test]
