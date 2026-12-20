@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# cargo-deny policy for the root workspace: advisories, licences, bans and sources. CI runs
+# `cargo deny check` (.github/workflows/ci.yml, job `deny`). Run it locally the same way.
+# Every ignore and exception carries a reason; remove it once the upstream path is gone.
+
+[graph]
+# Check every target platform: the Windows and macOS trees differ from Linux.
+all-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+# cargo-deny 0.22 does not fail on unsound or unmaintained advisories by default. Both are what
+# let heapless 0.7 in unnoticed (issue 93), so fail on them and ignore known upstream ones below.
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    # Unmaintained, no fix needed in Hadal. All come through iced 0.14 or wgpu 27; drop each when
+    # the upstream bump lands.
+    { id = "RUSTSEC-2024-0436", reason = "paste (unmaintained, proc-macro only): via metal -> wgpu-hal 27 and cryoglyph (iced_wgpu 0.14)" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser (unmaintained): via fontdb -> cosmic-text -> cryoglyph (iced_wgpu 0.14)" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5 (unmaintained): via zbus 5 -> ashpd -> rfd 0.15 (Linux file dialogs) and mundy" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 (unmaintained): via zbus 5 -> ashpd -> rfd 0.15 and mundy" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 (unmaintained): via zvariant 5 -> zbus 5 -> ashpd -> rfd 0.15" },
+    # Unsound, upstream pin. lru 0.16.4 via cryoglyph 0.1 (iced_wgpu 0.14) requires ^0.16; the fix
+    # is in 0.18.2. Only reachable when a cache key's Drop panics inside catch_unwind; the keys are
+    # cryoglyph's own glyph cache keys, not Hadal types. Second look when iced moves off lru 0.16.
+    { id = "RUSTSEC-2026-0253", reason = "lru 0.16 pop() panic safety: via cryoglyph (iced_wgpu 0.14), needs a key with a panicking Drop" },
+]
+
+[licenses]
+version = 2
+# Compatible with GPL-3.0-or-later (PROVENANCE.md, "Transitive licences"). A GPL-3.0-only crate
+# would make the combined work GPLv3-only, so it is deliberately absent: flag it before adding.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    # Hadal's own crates.
+    "GPL-3.0-or-later",
+]
+confidence-threshold = 0.9
+exceptions = [
+    # File-level copyleft, compatible with GPL-3.0-or-later. Pulled in by dirs (PROVENANCE.md).
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+]
+
+[bans]
+# About 40 duplicate versions come through the iced, winit and wgpu tree. Warn, do not fail.
+multiple-versions = "warn"
+wildcards = "deny"
+# Workspace path dependencies have no version; that is not a wildcard on crates.io.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

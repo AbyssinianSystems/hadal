@@ -37,7 +37,7 @@ Spike code is the owner's own GPL-3.0-or-later code; listed so the origin is tra
 
 ## Dependencies
 
-Direct dependencies of the root workspace, with licence. Transitive licences are listed below from `cargo metadata`; `cargo deny` should enforce them in CI (not set up yet).
+Direct dependencies of the root workspace, with licence. Transitive licences are listed below from `cargo metadata`; `cargo deny check` enforces the licence allow list, advisories and sources in CI (`deny.toml`).
 
 | Crate | Version | Licence | Used by |
 | --- | --- | --- | --- |
