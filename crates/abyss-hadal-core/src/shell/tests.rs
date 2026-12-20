@@ -362,6 +362,62 @@ fn layout_saves_and_loads_through_config() {
 }
 
 #[test]
+fn tab_drags_replay_from_a_command_file_and_round_trip() {
+    let d = TempDir::new("tabdrags");
+    let path = d.0.join("layout.toml");
+    let cmds = d.0.join("drags.hcl");
+    // The three drops the GUI sends: reorder, split, join.
+    std::fs::write(
+        &cmds,
+        r#"command "layout.reorder_tab" {
+  version = 1
+  panel   = "layers"
+  index   = 0
+}
+command "layout.split_tab" {
+  version = 1
+  panel   = "history"
+  group   = 0
+  side    = "bottom"
+}
+command "layout.move_tab" {
+  version = 1
+  panel   = "properties"
+  group   = 1
+}
+"#,
+    )
+    .unwrap();
+    let (mut s, _) = new_shell(Config { layout_path: Some(path.clone()) });
+    let mut seen = vec![];
+    for step in 1..=3 {
+        let text = std::fs::read_to_string(&cmds).unwrap();
+        let blocks: Vec<_> = text.split_inclusive("}\n").collect();
+        std::fs::write(d.0.join("one.hcl"), blocks[step - 1]).unwrap();
+        s.run_file(&d.0.join("one.hcl")).unwrap();
+        let l = s.layout().clone();
+        assert_eq!(dock_layout::Layout::parse(&l.to_text()).unwrap(), l, "step {step} round-trips");
+        seen.push(l);
+    }
+    assert_eq!(seen[0].groups()[2].tabs, ["layers", "history"]);
+    // Properties joined the new group under the canvas; its old group closed.
+    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "layers"]);
+    assert_eq!(s.layout().groups().len(), 3);
+
+    // The whole file replays to the same layout, and it survives a save and reload.
+    let (mut s2, _) = new_shell(Config { layout_path: Some(path.clone()) });
+    s2.run_file(&cmds).unwrap();
+    assert_eq!(s2.layout(), s.layout());
+    s2.run(&inv("layout.save")).unwrap();
+    let (s3, warn) = new_shell(Config { layout_path: Some(path) });
+    assert!(warn.is_none());
+    assert_eq!(s3.layout(), s.layout());
+
+    let bad = with("layout.split_tab", "panel", "layers").arg("group", Value::Int(0)).arg("side", Value::Text("middle".into()));
+    assert!(s2.run(&bad).unwrap_err().to_string().contains("not left, right, top or bottom"));
+}
+
+#[test]
 fn closing_a_document_drops_its_history() {
     let d = TempDir::new("close");
     let mut s = shell_with_doc(&d.0);

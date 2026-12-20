@@ -87,6 +87,9 @@ pub enum Message {
     TabHover(String, bool),
     /// The cursor entered (true) or left a group's tab bar, by depth-first group index.
     BarHover(usize, bool),
+    /// During a tab drag, the cursor entered (true) or left a drop zone of a group's body: an
+    /// edge, or the middle (`None`).
+    ZoneHover(usize, Option<dock_layout::Side>, bool),
     /// The left mouse button went down (true) or up anywhere in the window, captured or not.
     LeftButton(bool),
     Resized(pane_grid::ResizeEvent),
@@ -128,7 +131,7 @@ struct App {
     components: bool,
     /// Shared with the canvas: renderer work still owed after the last frame.
     canvas_pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    /// Dragging a panel tab onto another group (presentational until the drop runs a command).
+    /// Dragging a panel tab to reorder, join or split (presentational until the drop runs a command).
     tab_drag: tabdrag::TabDrag,
 }
 
@@ -350,18 +353,19 @@ impl App {
                 Task::none()
             }
             Message::BarHover(g, inside) => {
-                self.tab_drag.group(g, inside);
+                self.tab_drag.bar(g, inside);
+                Task::none()
+            }
+            Message::ZoneHover(g, side, inside) => {
+                self.tab_drag.zone(g, side, inside);
                 Task::none()
             }
             Message::LeftButton(true) => {
-                let layout = self.shell.layout();
-                self.tab_drag.press(|p| layout.group_of(p));
+                self.tab_drag.press(self.shell.layout());
                 Task::none()
             }
-            Message::LeftButton(false) => match self.tab_drag.release() {
-                Some((panel, group)) => {
-                    self.run(Invocation::new("layout.move_tab", 1).arg("panel", Value::Text(panel)).arg("group", Value::Int(group as i64)))
-                }
+            Message::LeftButton(false) => match self.tab_drag.release(self.shell.layout()) {
+                Some((panel, drop)) => self.run(tab_drop(panel, drop)),
                 None => Task::none(),
             },
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
@@ -644,6 +648,12 @@ impl App {
                 container(Space::new()).width(Length::Fill).height(width).style(l.fill(line)),
             ]
             .width(Length::Shrink);
+            // A tab dragged onto another tab of its group would take this one's place.
+            let reorder = matches!(self.tab_drag.target(self.shell.layout()), Some(tabdrag::Drop::Reorder(_)));
+            let tab = match panel.as_deref() {
+                Some(p) if reorder && self.tab_drag.tab_over() == Some(p) => container(tab).style(l.fill(l.selection)),
+                _ => container(tab),
+            };
             match panel {
                 Some(p) => mouse_area(tab)
                     .on_enter(Message::TabHover(p.clone(), true))
@@ -783,15 +793,22 @@ impl App {
 
     fn dock(&self) -> Element<'_, Message> {
         let l = &self.look;
-        pane_grid::PaneGrid::new(&self.panes, |_pane, group, _max| {
+        let target = self.tab_drag.target(self.shell.layout());
+        pane_grid::PaneGrid::new(&self.panes, move |_pane, group, _max| {
             let active = group.active_tab();
-            let content = pane_grid::Content::new(
-                container(self.panel(active)).width(Length::Fill).height(Length::Fill).style(l.fill(if active == "canvas" {
-                    l.canvas_surround
-                } else {
-                    l.surface_1
-                })),
-            );
+            // Panels are unique, so the active one names the group.
+            let gi = self.synced.group_of(active);
+            let body = container(self.panel(active)).width(Length::Fill).height(Length::Fill).style(l.fill(if active == "canvas" {
+                l.canvas_surround
+            } else {
+                l.surface_1
+            }));
+            // Always a stack, so starting a drag does not rebuild the panel's widget state.
+            let zones = match gi {
+                Some(gi) if self.tab_drag.dragging() => self.drop_zones(gi, target.as_ref()),
+                _ => Space::new().into(),
+            };
+            let content = pane_grid::Content::new(stack![body, zones]);
             // The canvas alone in its group shows document tabs, not a panel tab.
             if group.tabs.len() == 1 && active == "canvas" {
                 return content;
@@ -800,16 +817,43 @@ impl App {
                 let msg = Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text(p.clone())));
                 (panel_title(p).to_string(), p == active, msg, Some(p.clone()))
             }));
-            // Panels are unique, so the active one names the group.
-            let Some(gi) = self.synced.group_of(active) else { return content };
+            let Some(gi) = gi else { return content };
             let tabs = mouse_area(tabs).on_enter(Message::BarHover(gi, true)).on_exit(Message::BarHover(gi, false));
             // A tab dragged over this bar would land here: the selection colour marks it.
-            let fill = if self.tab_drag.target() == Some(gi) { l.selection } else { l.bg_app };
+            let fill = if target == Some(tabdrag::Drop::Join(gi)) { l.selection } else { l.bg_app };
             content.title_bar(pane_grid::TitleBar::new(tabs).style(l.fill(fill)))
         })
         .spacing(l.t.space.s1)
         .on_drag(Message::Dragged)
         .on_resize(l.t.space.s3, Message::Resized)
+        .into()
+    }
+
+    /// The drop zones over group `gi`'s body during a tab drag: a strip along each edge (a
+    /// quarter of the body) splits, the middle joins. The zone a release would use shows the
+    /// selection colour.
+    fn drop_zones(&self, gi: usize, target: Option<&tabdrag::Drop>) -> Element<'_, Message> {
+        use dock_layout::Side;
+        let l = &self.look;
+        let live = target.is_some();
+        let strip = |side: Option<Side>, w: Length, h: Length| -> Element<'_, Message> {
+            let on = live && self.tab_drag.zone_over() == Some((gi, side));
+            let fill = if on { l.selection } else { iced::Color::TRANSPARENT };
+            let zone = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(l.fill(fill)))
+                .on_enter(Message::ZoneHover(gi, side, true))
+                .on_exit(Message::ZoneHover(gi, side, false));
+            container(zone).width(w).height(h).into()
+        };
+        column![
+            strip(Some(Side::Top), Length::Fill, Length::FillPortion(1)),
+            row![
+                strip(Some(Side::Left), Length::FillPortion(1), Length::Fill),
+                strip(None, Length::FillPortion(2), Length::Fill),
+                strip(Some(Side::Right), Length::FillPortion(1), Length::Fill),
+            ]
+            .height(Length::FillPortion(2)),
+            strip(Some(Side::Bottom), Length::Fill, Length::FillPortion(1)),
+        ]
         .into()
     }
 
@@ -1062,6 +1106,18 @@ fn crash_report_line(reports: &[PathBuf]) -> Option<String> {
     let dir = reports.first()?.parent()?;
     let n = reports.len();
     Some(format!("{n} crash report{} from earlier runs in {}", if n == 1 { "" } else { "s" }, dir.display()))
+}
+
+/// The command a tab drop runs: the same one a command file or the palette would.
+fn tab_drop(panel: String, drop: tabdrag::Drop) -> Invocation {
+    let inv = |id| Invocation::new(id, 1).arg("panel", Value::Text(panel.clone()));
+    match drop {
+        tabdrag::Drop::Reorder(i) => inv("layout.reorder_tab").arg("index", Value::Int(i as i64)),
+        tabdrag::Drop::Join(g) => inv("layout.move_tab").arg("group", Value::Int(g as i64)),
+        tabdrag::Drop::Split(g, side) => {
+            inv("layout.split_tab").arg("group", Value::Int(g as i64)).arg("side", Value::Text(side.name().into()))
+        }
+    }
 }
 
 fn left_button(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
@@ -1327,5 +1383,27 @@ mod tests {
         let _ = app.update(Message::Run(Invocation::new("stub.invert", 1)));
         assert!(shows(&app, "stub.invert"), "the edit is listed");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #70: a tab dragged to an edge of another group's body splits it there, through the same
+    /// command a file runs, and the pane grid follows the new layout.
+    #[test]
+    fn tab_drag_to_an_edge_splits_the_group() {
+        use dock_layout::Side;
+        let mut app = app();
+        let _ = app.update(Message::BarHover(2, true));
+        let _ = app.update(Message::TabHover("layers".into(), true));
+        let _ = app.update(Message::LeftButton(true));
+        let _ = app.update(Message::TabHover("layers".into(), false));
+        let _ = app.update(Message::BarHover(2, false));
+        let _ = app.update(Message::ZoneHover(0, Some(Side::Bottom), true));
+        // The drop zones draw while dragging.
+        assert!(shows(&app, "Layers"));
+        let _ = app.update(Message::LeftButton(false));
+        let l = app.shell.layout();
+        assert_eq!(l.places()[..2], [vec![Side::Left, Side::Top], vec![Side::Left, Side::Bottom]]);
+        assert_eq!(l.groups()[1].tabs, ["layers"]);
+        assert_eq!(&dock::from_panes(&app.panes), l, "panes rebuilt from the model");
+        assert!(!app.tab_drag.dragging());
     }
 }

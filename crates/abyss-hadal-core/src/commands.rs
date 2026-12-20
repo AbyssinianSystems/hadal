@@ -10,7 +10,7 @@ use crate::docs::{DocId, Zoom, name_of};
 use crate::image_io;
 use crate::jobs::{Export, Job, snapshot};
 use crate::recipe;
-use crate::ui::{GROUPS, PANELS, default_layout};
+use crate::ui::{GROUPS, PANELS, SIDES, default_layout};
 use command_registry::{Args, CommandError, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Registry, Value};
 use dock_layout::Layout;
 use std::collections::VecDeque;
@@ -380,6 +380,27 @@ pub(crate) fn register(r: &mut Registry<Context>) {
                     .choices(GROUPS),
             ),
         |ctx, a| ctx.ui.layout.move_tab(a.text("panel"), a.int("group") as usize).map(|_| Effect::Done).map_err(|e| e.to_string()),
+    );
+    r.register(
+        CommandSpec::new("layout.reorder_tab", 1, "Move panel within its group", App)
+            .param(ParamSpec::required("panel", ParamKind::Text, "Panel id").choices(PANELS))
+            .param(ParamSpec::required("index", ParamKind::Int { min: Some(0), max: None }, "New tab position, from 0")),
+        |ctx, a| ctx.ui.layout.reorder_tab(a.text("panel"), a.int("index") as usize).map(|_| Effect::Done).map_err(|e| e.to_string()),
+    );
+    r.register(
+        CommandSpec::new("layout.split_tab", 1, "Split panel beside group", App)
+            .param(ParamSpec::required("panel", ParamKind::Text, "Panel id").choices(PANELS))
+            .param(
+                ParamSpec::required("group", ParamKind::Int { min: Some(0), max: None }, "Group to split, depth-first from 0")
+                    .choices(GROUPS),
+            )
+            .param(ParamSpec::required("side", ParamKind::Text, "left, right, top or bottom").choices(SIDES))
+            .help("Gives the panel its own group on that side; a group left empty is removed"),
+        |ctx, a| {
+            let side = dock_layout::Side::parse(a.text("side"))
+                .ok_or_else(|| format!("side `{}` is not left, right, top or bottom", a.text("side")))?;
+            ctx.ui.layout.split_tab(a.text("panel"), a.int("group") as usize, side).map(|_| Effect::Done).map_err(|e| e.to_string())
+        },
     );
 }
 

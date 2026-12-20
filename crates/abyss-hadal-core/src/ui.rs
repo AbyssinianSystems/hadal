@@ -29,10 +29,13 @@ impl Ui {
     }
 }
 
-/// List of open panels, by id. Fills `layout.select_tab` and `layout.move_tab` `panel`.
+/// List of open panels, by id. Fills the `panel` parameter of the `layout.*_tab` commands.
 pub const PANELS: &str = "layout.panels";
-/// List of panel groups, by depth-first index. Fills `layout.move_tab` `group`.
+/// List of panel groups, by depth-first index. Fills `layout.move_tab` and `layout.split_tab`
+/// `group`.
 pub const GROUPS: &str = "layout.groups";
+/// The four sides of a group. Fills `layout.split_tab` `side`.
+pub const SIDES: &str = "layout.sides";
 
 /// One valid value of a parameter, with the label a UI shows for it.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +65,13 @@ impl Ui {
                 .map(|(i, (g, place))| {
                     let panels: Vec<_> = g.tabs.iter().map(|t| panel_title(t)).collect();
                     Choice { value: Value::Int(i as i64), label: format!("{}: {}", place_name(&place), panels.join(", ")) }
+                })
+                .collect(),
+            SIDES => Side::ALL
+                .into_iter()
+                .map(|side| {
+                    let name = side.name();
+                    Choice { value: Value::Text(name.into()), label: format!("{}{}", name[..1].to_uppercase(), &name[1..]) }
                 })
                 .collect(),
             _ => vec![],

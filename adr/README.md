@@ -29,3 +29,4 @@ Rules:
 | [ADR-016](ADR-016-refused-edits.md) | A refused edit rolls back in scripts and stays, flagged, in the GUI | Approved |
 | [ADR-017](ADR-017-stale-replies-host-side.md) | Stale replies are dropped by the host, not checked against adapters | Approved |
 | [ADR-018](ADR-018-component-states-confirmed.md) | Filled-in component states are confirmed and the canvas follows the table | Approved |
+| [ADR-019](ADR-019-tab-drag-commands.md) | Panel tabs reorder, join and split by drag through three layout commands | Approved |
