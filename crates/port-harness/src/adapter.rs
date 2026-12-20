@@ -50,8 +50,11 @@ pub struct RequestCtx<'a, P: PortDescriptor> {
 }
 
 impl<P: PortDescriptor> RequestCtx<'_, P> {
-    /// True once the host sent `Cancel` for this request, a newer request superseded it, or
-    /// the link to the host broke.
+    /// True once the host sent `Cancel` for this request or the link to the host broke.
+    ///
+    /// A newer revision of the same document does not set it: the host drops the stale reply
+    /// and the running request finishes (ADR-017). A queued request replaced by a newer one
+    /// with the same coalesce key never reaches a handler at all.
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
     }

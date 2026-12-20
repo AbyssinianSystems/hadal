@@ -14,8 +14,7 @@
 //! Not covered here: "unknown message answered InvalidRequest" is answered by the harness
 //! runtime, not the handler, so no harness-based adapter can break it. The runtime's reply is
 //! covered by `port-harness/tests/transport_socket.rs` (`unknown_is_invalid_request`); the
-//! case's handshake and keep-going checks are broken below. "stale revision dropped" cannot
-//! fail either: the host drops stale replies itself (issue #89); a test pins that down.
+//! case's handshake and keep-going checks are broken below.
 
 use abyss_hadal_adapter_stub::StubEngine;
 use abyss_hadal_port_stub::{DebugOp, Reply, Request, Stub};
@@ -180,7 +179,6 @@ const HANDSHAKE: &str = "handshake accepted";
 const WRONG_MAJOR: &str = "major version mismatch rejected";
 const UNKNOWN: &str = "unknown message answered InvalidRequest";
 const CANCEL: &str = "cancel mid-operation";
-const STALE: &str = "stale revision dropped";
 const KILL: &str = "kill mid-write leaves committed tiles intact";
 const READ_LEASE: &str = "write to a read lease faults, tile intact";
 const MALFORMED: &str = "malformed input gives EngineError";
@@ -189,7 +187,7 @@ const ROUND_TRIPS: &str = "1000 small round trips";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn control_unbroken_wrapper_passes() {
-    for name in [HANDSHAKE, WRONG_MAJOR, UNKNOWN, CANCEL, STALE, MALFORMED, DEADLINE] {
+    for name in [HANDSHAKE, WRONG_MAJOR, UNKNOWN, CANCEL, MALFORMED, DEADLINE] {
         assert_eq!(run_case(name, Fault::None).await, Outcome::Pass, "{name}");
     }
     assert!(matches!(run_case(ROUND_TRIPS, Fault::None).await, Outcome::Measured(_)));
@@ -209,13 +207,6 @@ async fn accepting_the_wrong_major_fails() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ignoring_cancel_fails_the_cancel_case() {
     assert_fails(CANCEL, Fault::IgnoresCancel, "expected Cancelled").await;
-}
-
-/// Issue #89: the host turns the stale reply into `Cancelled` whatever the adapter does, so an
-/// adapter that never stops superseded work still passes. Flip this when #89 is settled.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stale_revision_passes_even_when_the_adapter_ignores_cancel() {
-    assert_eq!(run_case(STALE, Fault::IgnoresCancel).await, Outcome::Pass);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

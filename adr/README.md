@@ -27,3 +27,4 @@ Rules:
 | [ADR-014](ADR-014-adapter-sandbox.md) | Adapters run in an OS sandbox and get user files as granted handles | Approved |
 | [ADR-015](ADR-015-canvas-checkerboard.md) | Checkerboard behind transparent pixels, from tokens | Approved |
 | [ADR-016](ADR-016-refused-edits.md) | A refused edit rolls back in scripts and stays, flagged, in the GUI | Approved |
+| [ADR-017](ADR-017-stale-replies-host-side.md) | Stale replies are dropped by the host, not checked against adapters | Approved |

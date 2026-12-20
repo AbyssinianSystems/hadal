@@ -172,7 +172,7 @@ mod tests {
         let cases = all_cases();
         let names: Vec<&str> = cases.iter().map(|c| c.name()).collect();
         assert_eq!(cases.iter().filter(|c| c.kind() == CaseKind::Functional).count(), 8, "{names:?}");
-        assert_eq!(cases.len(), 18, "{names:?}");
+        assert_eq!(cases.len(), 17, "{names:?}");
         let mut unique = names.clone();
         unique.sort();
         unique.dedup();
