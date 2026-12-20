@@ -128,9 +128,11 @@ jobs:
         run: |
           cargo build --locked -p abyss-hadal-shell --bin hadal -p abyss-hadal-adapter-stub --bin hadal-adapter-stub
           exe=""; if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          rm -rf target/test-bins && mkdir -p target/test-bins
+          cp "target/debug/hadal$exe" "target/debug/hadal-adapter-stub$exe" target/test-bins/
+          # Git Bash's $PWD is /d/a/...; the tests need a path Windows can open.
           bins="$PWD/target/test-bins"
-          rm -rf "$bins" && mkdir -p "$bins"
-          cp "target/debug/hadal$exe" "target/debug/hadal-adapter-stub$exe" "$bins/"
+          if [ "$RUNNER_OS" = "Windows" ]; then bins=$(cygpath -m "$bins"); fi
           echo "HADAL_BIN=$bins/hadal$exe" >> "$GITHUB_ENV"
           echo "HADAL_ADAPTER_STUB_BIN=$bins/hadal-adapter-stub$exe" >> "$GITHUB_ENV"
       - name: Unit, gate and conformance tests
