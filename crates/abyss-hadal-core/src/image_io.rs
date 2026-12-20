@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! TEMPORARY: PNG decoding inside the shell, so the viewport can show real files before the stub
-//! adapter exists. File decoding belongs behind an engine port (`design-engine-ports.md`); remove
-//! this module when the stub adapter lands.
+//! TEMPORARY: PNG decoding inside the shell, so the viewport can show real files before a raster
+//! engine exists. File decoding belongs behind an engine port (`design-engine-ports.md`). Per
+//! ADR-009 this module stays PNG only, `file.open`'s fallback is its only caller, and it is
+//! removed, with the `png` dependency, in the PR that lands the shared image codec port.
 //!
 //! Limits: 8 and 16 bit PNG, any colour type, decoded to RGBA8. Colour chunks (iCCP, gAMA,
 //! cHRM) are ignored and pixels are assumed sRGB.

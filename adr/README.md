@@ -16,3 +16,4 @@ Rules:
 | [ADR-003](ADR-003-app-link-model.md) | Apps link into one suite binary through an app trait | Approved (engine clause superseded by ADR-005) |
 | [ADR-004](ADR-004-logging-foundation.md) | Logging through tracing, one directory layout, adapter output in the host log | Approved |
 | [ADR-005](ADR-005-port-engine-placement.md) | A port's host-side engine lives outside the port crate | Approved |
+| [ADR-009](ADR-009-image-codec-port.md) | Image file decoding moves to a shared image codec port; PNG stays in the core until it lands | Approved |

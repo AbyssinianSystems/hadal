@@ -42,7 +42,7 @@ Layers, top to bottom; each calls only the layer below:
 1. GUI shell (windows, docking, tokens, palette, shortcuts) and workflow orchestrator (headless, runs HCL files with plan and apply, policy checks on export). Both send commands.
 2. Command API: one typed, versioned command per action. History records commands, so any session saves as code.
 3. Apps and shell services: 13 apps plus asset browser, export queue, font manager, generative. No engine code in apps.
-4. Engine ports: one stable interface per domain (raster, vector, RAW, timeline, audio, text, PDF, 3D, inference).
+4. Engine ports: one stable interface per domain (raster, vector, RAW, timeline, audio, text, PDF, 3D, inference), plus one shared image codec port for reading and writing flat image files (ADR-009).
 5. Engine adapters (0.1: wrap GEGL, LibRaw, MLT, FFmpeg, PDFium and others; separate processes; pass conformance tests). Later: replacement engines (other libraries or home-built) on the same port.
 
 Rules:
@@ -133,7 +133,7 @@ Non-goals for every 0.1: public release, installers and signing, plugin systems,
 1. Phase 0a, spikes: Slint, GPUI, iced, thin own toolkit on the same slice; 100 MP wgpu viewport; out-of-process IPC latency; hcl-rs parsing a Packer-style workflow file. Gate: toolkit chosen with numbers.
 2. Phase 0b, shell 0.1: everything in "Shell first", plus the viewport colour pipeline: the GPU canvas filters and blends in linear light on the chosen toolkit, whatever surface format the toolkit picks (spike 1 found iced and Slint filtering in gamma space). Gate: stub app passes on all three OSes, and a colour test image matches the source within tolerance.
 3. Phase 0c, shell services: asset browser, export queue as workflow runner, font manager, watch-folder triggers, policy checks on export. Gate: a watch folder starts a workflow that exports through a policy.
-4. Phase 1, image core: Raster editor, Photo library and RAW, PDF tool. Gate: a workflow file develops a folder of RAWs, retouches them in the raster editor and exports, headless and from the GUI.
+4. Phase 1, image core: the shared image codec port first (ADR-009), then Raster editor, Photo library and RAW, PDF tool. Gate: a workflow file develops a folder of RAWs, retouches them in the raster editor and exports, headless and from the GUI.
 5. Phase 2, vector and time: Vector editor, Video editor, Audio editor. Gate: a timeline app passes the same feel checklist as a canvas app.
 6. Phase 3, layout and generative: Page layout, UI design, generative service. Gate: vector and raster files place into a layout and a workflow exports it as PDF.
 7. Phase 4, motion: Motion and compositing, 2D animation.

@@ -99,7 +99,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             ctx.open_in(id, abs, name, state);
             return Ok(Effect::Done);
         }
-        // TEMPORARY: PNG pixels decoded in the shell until a raster engine exists.
+        // TEMPORARY (ADR-009): PNG pixels decoded in the shell until the image codec port lands.
         if image_io::is_png(&abs) {
             let (src, name) = (abs.clone(), name_of(&abs));
             return load(ctx, src, name, move || image_io::decode_png(&abs));
