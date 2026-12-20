@@ -21,7 +21,10 @@ fn log_to_test_output() {
 }
 
 async fn probe(client: &StubClient, path: &str) -> BTreeMap<String, bool> {
-    match client.client.call(Request::Debug(DebugOp::Probe { path: path.into() }), CallOptions::default()).await {
+    // Something to connect to, so the TCP step tells "allowed" from "nothing listening".
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    match client.client.call(Request::Debug(DebugOp::Probe { path: path.into(), port }), CallOptions::default()).await {
         Ok(Reply::Probe { results }) => results.into_iter().collect(),
         other => panic!("probe: {other:?}"),
     }
@@ -65,7 +68,7 @@ async fn in_process_probe_is_unconfined() {
     let (_dir, path) = user_file();
     let client = StubClient::start(launch::in_process_launch(None), 4).await.unwrap();
     let got = probe(&client, &path).await;
-    for step in ["read", "write beside", "write temp", "exec"] {
+    for step in ["read", "write beside", "write temp", "tcp", "exec"] {
         assert_eq!(got.get(step), Some(&true), "{step}: {got:?}");
     }
     client.client.shutdown(std::time::Duration::from_secs(2)).await;
