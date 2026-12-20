@@ -18,6 +18,8 @@ path = "src/lib.rs"
 [dependencies]
 port-harness.workspace = true
 abyss-hadal-port-stub.workspace = true
+# Build identity only (`--version`, the panic line); the adapter never starts file logging.
+abyss-hadal-log.workspace = true
 
 # HangProcess stops the whole process with SIGSTOP (src/hang.rs).
 [target."cfg(unix)".dependencies]

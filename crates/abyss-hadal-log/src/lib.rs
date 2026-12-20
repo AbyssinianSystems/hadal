@@ -15,13 +15,20 @@
 //!   example `info` or `warn,port_harness=debug`), applied to both outputs. Unset, the file
 //!   takes [`DEFAULT_FILE_FILTER`] and stderr [`DEFAULT_STDERR_FILTER`].
 //! - **Panics** are logged at error level with a backtrace (file only; the standard panic
-//!   message still prints on stderr).
+//!   message still prints on stderr), and each one also gets a crash report of its own under
+//!   `<state>/crashes/` (module `crash`), whose path is printed on stderr.
+//! - **Build identity**: [`build_line`] (version and commit) is what `--version` prints, and it
+//!   is in the start line of every log and at the top of every crash report.
 //!
 //! If the log folder cannot be created or opened, logging carries on with stderr only and says
 //! so once.
 
+mod crash;
+mod identity;
 mod paths;
 
+pub use crash::{KEEP_CRASH_REPORTS, take_unseen_crash_reports};
+pub use identity::{COMMIT, VERSION, build_line, wants_version};
 pub use paths::Paths;
 
 use std::io::IsTerminal;
@@ -82,7 +89,11 @@ pub fn init(app: &'static str, paths: &Paths) -> Logging {
     if tracing_subscriber::registry().with(stderr_layer).with(file_layer).try_init().is_err() {
         return Logging { _guard: None, log_dir: None };
     }
-    install_panic_hook();
+    let crash_dir = paths.crash_dir();
+    if let Some(dir) = &crash_dir {
+        crash::prune(dir, KEEP_CRASH_REPORTS);
+    }
+    install_panic_hook(app, crash_dir);
     if let Some(e) = bad_spec {
         tracing::warn!("{e}; using the default filters");
     }
@@ -92,7 +103,8 @@ pub fn init(app: &'static str, paths: &Paths) -> Logging {
     tracing::info!(
         target: "abyss_hadal_log",
         app,
-        version = env!("CARGO_PKG_VERSION"),
+        version = VERSION,
+        commit = COMMIT,
         pid = std::process::id(),
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH,
@@ -165,14 +177,25 @@ fn without_panics(f: EnvFilter) -> EnvFilter {
     f.add_directive(format!("{PANIC_TARGET}=off").parse().expect("static directive"))
 }
 
-/// Logs panics (with a backtrace) before the standard hook prints them.
-fn install_panic_hook() {
+/// Logs panics (with a backtrace) and writes a crash report for each into `crash_dir`, then
+/// lets the standard hook print them. The report's path goes to stderr and the log.
+fn install_panic_hook(app: &'static str, crash_dir: Option<PathBuf>) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
-        let backtrace = std::backtrace::Backtrace::force_capture();
-        tracing::error!(target: PANIC_TARGET, thread = thread.name().unwrap_or("unnamed"), "{info}\n{backtrace}");
+        let thread = thread.name().unwrap_or("unnamed");
+        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        let message = info.to_string();
+        tracing::error!(target: PANIC_TARGET, thread, "{message}\n{backtrace}");
         previous(info);
+        let Some(dir) = &crash_dir else { return };
+        match crash::write_report(dir, &crash::Crash { app, thread, message: &message, backtrace: &backtrace }) {
+            Ok(path) => {
+                tracing::error!(target: PANIC_TARGET, "crash report: {}", path.display());
+                eprintln!("crash report: {}", path.display());
+            }
+            Err(e) => tracing::error!(target: PANIC_TARGET, "cannot write a crash report in {}: {e}", dir.display()),
+        }
     }));
 }
 

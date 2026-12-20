@@ -155,6 +155,38 @@ fn zoomed_out_edit_rebuilds_in_the_background() {
     assert!(after[..120].iter().all(|&v| v == 128), "outside the block unchanged: {after:?}");
 }
 
+/// A background rebuild that panics does not take the renderer down or leave its tiles stuck
+/// (issue #51): the failure is counted, the tiles stay stale with their old pixels, and a later
+/// frame rebuilds them on the same worker.
+#[test]
+fn a_failed_rebuild_is_counted_and_retried() {
+    let Some((device, queue)) = gpu("a_failed_rebuild_is_counted_and_retried") else { return };
+    let (w, h) = (4096u32, 4096u32);
+    let mut pyr = Pyramid::from_rgba8(w, h, &[128u8, 128, 128, 255].repeat((w * h) as usize));
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    let view = View { center: [2048.0, 2048.0], zoom: 0.125, size: [512.0, 512.0] };
+    let grey = row(&device, &queue, &mut r, &pyr, &view, 256);
+
+    pyr.write_rgba8(1024, 1024, 2048, 2048, &[255u8, 255, 255, 255].repeat(2048 * 2048));
+    r.invalidate(&pyr, [1024, 1024, 3072, 3072]);
+    // No wait before the retry, so the test needs no sleep.
+    r.fail_next_rebuild(std::time::Duration::ZERO);
+    r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+    assert!(r.last.rebuilding > 0, "{:?}", r.last);
+    assert!(r.wait_for_rebuild(std::time::Duration::from_secs(60)), "the failed rebuild never reported");
+
+    // The frame that learns of the failure counts it and sends the same tiles again.
+    r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(r.last.rebuild_failures, 1, "{:?}", r.last);
+    assert!(r.last.stale > 0 && r.last.rebuilding > 0, "still stale, and rebuilding again: {:?}", r.last);
+    assert_eq!(read_row(&device, &queue, &mut r, &view, 256), grey, "old pixels after the failure");
+
+    let after = row(&device, &queue, &mut r, &pyr, &view, 256);
+    assert!(after[140..372].iter().all(|&v| v == 255), "the retry shows the edit: {after:?}");
+    assert_eq!(r.last.rebuild_failures, 1, "{:?}", r.last);
+    assert_eq!(r.last.stale, 0, "{:?}", r.last);
+}
+
 /// A fresh image has no mips. Zoomed out, the first frame neither builds them on the calling
 /// thread nor waits for them: it draws the surround and hands the build to the background. The
 /// image shows once the mips land.

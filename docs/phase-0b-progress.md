@@ -16,7 +16,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 - Colour gate: `cargo test -p gpu-canvas --test colour -- --nocapture`. Set `HADAL_REQUIRE_GPU=1` to fail instead of skip when no GPU adapter exists. CI sets it on all three OSes and installs lavapipe (`mesa-vulkan-drivers`) on Linux; each GPU test writes the adapter it ran on, or its skip, to the job summary (#56).
 - Environment variables:
   - `HADAL_CONFIG_DIR`: where `layout.toml` lives. The default is the OS config folder plus `Hadal`.
-  - `HADAL_STATE_DIR`, `HADAL_CACHE_DIR`: the state folder (logs, crashes) and cache folder. `hadal paths` prints every folder (ADR-004).
+  - `HADAL_STATE_DIR`, `HADAL_CACHE_DIR`: the state folder (logs, crash reports) and cache folder. `hadal paths` prints every folder (ADR-004).
   - `HADAL_LOG` (else `RUST_LOG`): log filter in `EnvFilter` syntax, for example `info` or `warn,port_harness=debug`. Default: warnings on stderr, plus `hadal serve`'s stop line (ADR-013); Hadal's own crates at info in the log file.
   - `HADAL_TOKENS`: loads a token file from disk instead of the built-in dark set.
   - `HADAL_ADAPTER_DIR`: where `hadal` finds the stub adapter. The default is the folder `hadal` runs from.
@@ -40,7 +40,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance` | suite | The stub port, its adapter (binary `hadal-adapter-stub`) and its conformance suite |
 | `abyss-hadal-tide` | suite, binary `tide` | Workflow orchestrator v0: parse, plan and build HCL workflows against `hadal serve` |
 | `atomic-file` | standalone | One atomic replace for every file Hadal writes (Tide state, exports, layouts, recipes): random temp name in the same folder, fsync, rename, folder fsync on Unix (archive issue #84). `Pending` hands out the temp file's handle for writers in another process. |
-| `abyss-hadal-log` | suite | Directory layout (`Paths`) and log setup for the binaries: stderr plus a daily log file, `HADAL_LOG` filter, panic logging (ADR-004). Libraries only emit `tracing` events. |
+| `abyss-hadal-log` | suite | Directory layout (`Paths`) and log setup for the binaries: stderr plus a daily log file, `HADAL_LOG` filter, panic logging and crash reports, build identity for `--version` (ADR-004, issue #51). Libraries only emit `tracing` events. |
 
 Standalone crates import no suite code, and none depends on iced.
 
@@ -488,6 +488,22 @@ Second looks:
   - Windows leaves persistent ACEs on the adapter binary, its folder and declared folders, and an AppContainer profile per adapter id.
   - Stub schema hash and wire version changed; old adapters are refused at handshake.
 
+## Crash records and build identity (issue #51, 2026-12-20)
+
+No new decision: ADR-004 already set aside `crashes/` under the state folder and listed crash reports as a follow-up.
+
+- **Build identity**: `hadal --version`, `tide --version` and `hadal-adapter-stub --version` (also `-V`) print one line, for example `hadal 0.1.0 (commit 794d155..., linux x86_64)`. The commit is compiled in from `HADAL_COMMIT`, which the CI build job sets; a local build says `commit dev`. The same version and commit are in each log's start line and at the top of every crash report.
+- **Crash reports**: every panic in `hadal` or `tide` still goes to the log with a backtrace, and now also to its own file, `<state>/crashes/<app>.<UTC time>.<pid>.txt` (build line, time, pid, thread, arguments, message, backtrace). The path is printed on stderr. The newest 20 are kept. The next time the GUI starts it says once, in the status bar and the log, how many new reports there are and where. A panic that is caught (a job, a mip rebuild) is reported the same way.
+- **Adapter**: it is sandboxed and writes no files. Its panic hook prints the build line and a backtrace on stderr, which the host already copies into its log tagged with the adapter and pid.
+- **GUI jobs**: a load or engine job that panics now reports what the panic said in the status bar (`...: failed (panicked: ...)`) instead of `thread panicked`.
+- **Mip rebuild worker** (`gpu-canvas`): a job that panics is caught on the worker. The renderer counts it (`FrameInfo::rebuild_failures`), keeps the old pixels, marks the tiles stale again and retries after `REBUILD_RETRY` (1 s), so a job that always fails costs one attempt and one crash report a second, not one a frame. If the worker thread is gone, the next job starts a new one. Before, the next frame panicked on the render thread with `rebuild thread`. GPU test: `a_failed_rebuild_is_counted_and_retried`.
+- **CI debug symbols**: the build job compiles with line tables and keeps them out of the binaries. They go to a second artifact per OS, `hadal-0.1-symbols-<OS>-<sha>`: `.debug` files on Linux (split with `objcopy`, linked by `.gnu_debuglink`), `.pdb` on Windows, `.dSYM` on macOS. The job also checks that each binary's `--version` names the commit it was built from.
+
+Second looks:
+- The symbols steps for Windows and macOS could not be run locally; the first build on `main` after the merge is their first real run. The Linux steps were run by hand.
+- The shell does not show `rebuild_failures` anywhere yet; the signal is the crash report, the log line and tiles that stay stale.
+- A crash report is plain text from the panic hook. A hard abort (stack overflow, `abort()`, a GPU driver fault) writes none.
+
 ## Workflow orchestrator v0 (2026-12-18)
 
 `crates/abyss-hadal-tide`, binary `tide`. Parser, expression evaluator and planner started from spike 3 (`spikes/hcl-workflow`).
@@ -543,7 +559,7 @@ CI (2026-12-19, run 50450002726 on `c6a6203`): every job passes on Linux, Window
 - Windows: the runner checks out with CRLF, which broke two token tests; `.gitattributes` pins LF.
 - CI runs tests with `--no-fail-fast`.
 
-Second look: the Linux artifact was about 70 MB against about 8 MB on Windows and macOS, because `debug = 1` embeds DWARF in Linux binaries. The CI build now sets `CARGO_PROFILE_RELEASE_STRIP=debuginfo`: DWARF goes, symbols stay, so backtraces still name functions but lose line numbers. Locally `tide` went from 45 MB to 4.3 MB. Local release builds keep `debug = 1`.
+Second look: the Linux artifact was about 70 MB against about 8 MB on Windows and macOS, because `debug = 1` embeds DWARF in Linux binaries. The CI build now sets `CARGO_PROFILE_RELEASE_STRIP=debuginfo`: DWARF goes, symbols stay, so backtraces still name functions but lose line numbers. Locally `tide` went from 45 MB to 4.3 MB. Local release builds keep `debug = 1`. Since issue #51 the debug info is built again, split out of the binaries and uploaded as a separate symbols artifact ("Crash records and build identity").
 
 CI speed (2026-12-20): debug and test builds use line tables only; the test job runs everything, including conformance on both transports, in one `cargo nextest run` (binaries in parallel; `sleeper` excluded as it is a child process, not a test); doc tests moved to the lint job; only `main` writes rust-cache; the unsigned build no longer waits for the checks and does not generate release debug info it then strips. Local run: `cargo test --workspace` stays the way to run tests by hand.
 

@@ -82,6 +82,21 @@ impl Drop for Server {
     }
 }
 
+/// Issue #51: the build names itself, without starting logging or creating a folder.
+#[test]
+fn version_prints_the_build_line_and_writes_nothing() {
+    let s = Scratch::new("version");
+    for flag in ["--version", "-V"] {
+        let o = s.run(&[flag]);
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        let line = o.stdout.trim_end();
+        assert!(line.starts_with(concat!("hadal ", env!("CARGO_PKG_VERSION"), " (commit ")) && line.ends_with(')'), "{line}");
+        assert_eq!(line.lines().count(), 1, "{line}");
+        assert!(o.stderr.is_empty(), "{}", o.stderr);
+    }
+    assert_eq!(std::fs::read_dir(&s.0).unwrap().count(), 0, "`hadal --version` created something");
+}
+
 #[test]
 fn bad_arguments_print_usage_and_exit_2() {
     let s = Scratch::new("usage");

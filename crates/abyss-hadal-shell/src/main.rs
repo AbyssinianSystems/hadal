@@ -11,6 +11,7 @@
 //! hadal check FILE                                                  check a command file (`-`: stdin) without running it
 //! hadal commands                                                    list every command
 //! hadal paths                                                       print the config, state, log and cache folders
+//! hadal --version                                                   print the version and commit of this build
 //! ```
 //!
 //! The headless paths return before any window or GPU code runs, so they work with no display.
@@ -83,7 +84,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands\n  hadal paths"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands\n  hadal paths\n  hadal --version"
     );
     ExitCode::from(2)
 }
@@ -94,6 +95,10 @@ fn main() -> ExitCode {
     if args.len() == 1 && args[0] == "paths" {
         // Before logging starts, so printing the folders never creates or writes to them.
         println!("{}", paths.report());
+        return ExitCode::SUCCESS;
+    }
+    if abyss_hadal_log::wants_version(&args) {
+        println!("{}", abyss_hadal_log::build_line("hadal"));
         return ExitCode::SUCCESS;
     }
     // Held until main returns: dropping it flushes the log file.
@@ -155,6 +160,8 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            // Reports from earlier runs: say once where they are (issue #51).
+            opts.crash_reports = abyss_hadal_log::take_unseen_crash_reports(&paths);
             match gui::run(config(), tokens, opts) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
