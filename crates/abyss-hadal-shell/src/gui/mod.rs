@@ -9,6 +9,7 @@ mod dock;
 mod palette;
 mod sheet;
 mod style;
+mod tabdrag;
 mod viewport;
 
 use abyss_hadal_core::{Config, Done, Invocation, Job, ParamKind, Shell, Value, View, panel_title};
@@ -19,7 +20,7 @@ use dock::Panes;
 use dock_layout::Layout;
 use gpu_canvas::render::Checker;
 use iced::widget::{Space, button, column, container, mouse_area, pane_grid, row, scrollable, shader, stack, text, text_input, tooltip};
-use iced::{Alignment, Element, Length, Subscription, Task, keyboard, window};
+use iced::{Alignment, Element, Length, Subscription, Task, keyboard, mouse, window};
 use palette::Palette;
 use std::path::PathBuf;
 use style::Look;
@@ -80,6 +81,12 @@ pub enum Message {
     /// A menu item: run its command.
     MenuPick(&'static str),
     Dragged(pane_grid::DragEvent),
+    /// The cursor entered (true) or left a panel tab.
+    TabHover(String, bool),
+    /// The cursor entered (true) or left a group's tab bar, by depth-first group index.
+    BarHover(usize, bool),
+    /// The left mouse button went down (true) or up anywhere in the window, captured or not.
+    LeftButton(bool),
     Resized(pane_grid::ResizeEvent),
     Key(keyboard::Event),
     /// Escape, an arrow key, Tab or Shift+Tab, seen even when a focused text field captured it.
@@ -119,6 +126,8 @@ struct App {
     components: bool,
     /// Shared with the canvas: renderer work still owed after the last frame.
     canvas_pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Dragging a panel tab onto another group (presentational until the drop runs a command).
+    tab_drag: tabdrag::TabDrag,
 }
 
 /// `--bench` state: frame intervals, the cost of each `view.set` through the shell, and the
@@ -158,6 +167,7 @@ impl App {
             next_job: 0,
             components: opts.components,
             canvas_pending: Default::default(),
+            tab_drag: Default::default(),
         };
         if let Some(w) = warning {
             app.set_status(w, true);
@@ -320,6 +330,25 @@ impl App {
                 self.report_layout()
             }
             Message::Dragged(_) => Task::none(),
+            Message::TabHover(panel, inside) => {
+                self.tab_drag.tab(&panel, inside);
+                Task::none()
+            }
+            Message::BarHover(g, inside) => {
+                self.tab_drag.group(g, inside);
+                Task::none()
+            }
+            Message::LeftButton(true) => {
+                let layout = self.shell.layout();
+                self.tab_drag.press(|p| layout.group_of(p));
+                Task::none()
+            }
+            Message::LeftButton(false) => match self.tab_drag.release() {
+                Some((panel, group)) => {
+                    self.run(Invocation::new("layout.move_tab", 1).arg("panel", Value::Text(panel)).arg("group", Value::Int(group as i64)))
+                }
+                None => Task::none(),
+            },
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
                 self.panes.resize(split, ratio);
                 self.report_layout()
@@ -533,7 +562,11 @@ impl App {
             }
             return window::frames().map(Message::Frame);
         }
-        Subscription::batch([keyboard::listen().map(Message::Key), iced::event::listen_with(nav_key)])
+        Subscription::batch([
+            keyboard::listen().map(Message::Key),
+            iced::event::listen_with(nav_key),
+            iced::event::listen_with(left_button),
+        ])
     }
 
     // ---------- view ----------
@@ -578,19 +611,27 @@ impl App {
         text(s).size(spec.size).font(self.look.font(spec))
     }
 
-    /// A row of tabs: each label over its underline (accent when active), on a divider rule.
-    fn tab_bar<'a>(&'a self, tabs: impl Iterator<Item = (String, bool, Message)>) -> Element<'a, Message> {
+    /// A row of tabs: each label over its underline (accent when active), on a divider rule. A tab
+    /// with a panel id reports hover, so it can be dragged to another group.
+    fn tab_bar<'a>(&'a self, tabs: impl Iterator<Item = (String, bool, Message, Option<String>)>) -> Element<'a, Message> {
         let l = &self.look;
         // Inactive tabs keep a transparent underline of the same thickness, so labels line up.
         let thick = l.tab_indicator(true).map(|(_, w)| w).unwrap_or(1.0);
-        let items = tabs.map(|(name, active, msg)| {
+        let items = tabs.map(|(name, active, msg, panel)| {
             let (line, width) = l.tab_indicator(active).unwrap_or((iced::Color::TRANSPARENT, thick));
-            column![
+            let tab = column![
                 button(self.label(name, &l.t.type_.ui)).padding([l.t.space.s2, l.t.space.s4]).style(l.tab(active)).on_press(msg),
                 container(Space::new()).width(Length::Fill).height(width).style(l.fill(line)),
             ]
-            .width(Length::Shrink)
-            .into()
+            .width(Length::Shrink);
+            match panel {
+                Some(p) => mouse_area(tab)
+                    .on_enter(Message::TabHover(p.clone(), true))
+                    .on_exit(Message::TabHover(p, false))
+                    .interaction(if self.tab_drag.dragging() { mouse::Interaction::Grabbing } else { mouse::Interaction::Pointer })
+                    .into(),
+                None => tab.into(),
+            }
         });
         let divider = container(Space::new()).width(Length::Fill).height(1.0).style(l.fill(l.border_subtle));
         column![row(items), divider].into()
@@ -722,9 +763,14 @@ impl App {
             }
             let tabs = self.tab_bar(group.tabs.iter().map(|p| {
                 let msg = Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text(p.clone())));
-                (panel_title(p).to_string(), p == active, msg)
+                (panel_title(p).to_string(), p == active, msg, Some(p.clone()))
             }));
-            content.title_bar(pane_grid::TitleBar::new(tabs).style(l.fill(l.bg_app)))
+            // Panels are unique, so the active one names the group.
+            let Some(gi) = self.synced.group_of(active) else { return content };
+            let tabs = mouse_area(tabs).on_enter(Message::BarHover(gi, true)).on_exit(Message::BarHover(gi, false));
+            // A tab dragged over this bar would land here: the selection colour marks it.
+            let fill = if self.tab_drag.target() == Some(gi) { l.selection } else { l.bg_app };
+            content.title_bar(pane_grid::TitleBar::new(tabs).style(l.fill(fill)))
         })
         .spacing(l.t.space.s1)
         .on_drag(Message::Dragged)
@@ -756,6 +802,7 @@ impl App {
                 d.name().to_string(),
                 Some(d.id()) == docs.active_id(),
                 Message::Run(Invocation::new("doc.select", 1).arg("index", Value::Int(i as i64))),
+                None,
             )
         }));
         let tabs = container(tabs)
@@ -944,6 +991,17 @@ fn menu_x(l: &Look, i: usize) -> f32 {
 }
 
 const NAV_KEYS: &[&str] = &["escape", "arrowup", "arrowdown"];
+
+/// The left button, whatever captured it: a tab's button captures the press, and a drop can land
+/// on any widget.
+fn left_button(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
+    use iced::mouse::{Button, Event};
+    match event {
+        iced::Event::Mouse(Event::ButtonPressed(Button::Left)) => Some(Message::LeftButton(true)),
+        iced::Event::Mouse(Event::ButtonReleased(Button::Left)) => Some(Message::LeftButton(false)),
+        _ => None,
+    }
+}
 
 fn focus_change(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
     match event {
