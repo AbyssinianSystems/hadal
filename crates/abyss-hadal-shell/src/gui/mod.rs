@@ -894,8 +894,8 @@ impl App {
         let has_doc = self.shell.docs().active_id().is_some();
         let ready = |id| self.shell.ready(id).is_ok();
         let actions = row![
-            btn("Undo", "history.undo", !done.is_empty()),
-            btn("Redo", "history.redo", !undone.is_empty()),
+            btn("Undo", "history.undo", ready("history.undo")),
+            btn("Redo", "history.redo", ready("history.redo")),
             Space::new().width(Length::Fill),
             btn("Export recipe", "history.export_recipe", ready("history.export_recipe")),
             btn("Apply recipe", "recipe.apply", ready("recipe.apply")),

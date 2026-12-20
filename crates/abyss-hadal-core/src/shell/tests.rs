@@ -38,12 +38,20 @@ impl App for TestApp {
                 })
             },
         );
-        r.register(CommandSpec::new("test.clear_label", 1, "Clear label", Kind::Edit).needs_document(), |ctx, _| {
-            ctx.edit_active(|s: &mut T| {
-                let before = s.label.take();
-                Box::new(move |s: &mut T| s.label = before)
-            })
-        });
+        // Checked: greyed out while there is no label to clear.
+        r.register_when(
+            CommandSpec::new("test.clear_label", 1, "Clear label", Kind::Edit).needs_document(),
+            |ctx| match ctx.docs().active().and_then(|d| d.state_as::<T>()) {
+                Some(T { label: Some(_), .. }) => Ok(()),
+                _ => Err(CommandError::Failed("Clear label needs a label".into())),
+            },
+            |ctx, _| {
+                ctx.edit_active(|s: &mut T| {
+                    let before = s.label.take();
+                    Box::new(move |s: &mut T| s.label = before)
+                })
+            },
+        );
         r.register(
             CommandSpec::new("test.link", 1, "Link file", Kind::Edit).needs_document().param(ParamSpec::required(
                 "path",
@@ -129,6 +137,42 @@ fn edits_undo_redo_and_view_commands_stay_out_of_history() {
 }
 
 #[test]
+fn undo_and_redo_are_ready_only_with_something_to_step() {
+    let nothing = |what| Err(CommandError::Nothing(what));
+    let (mut s, _) = new_shell(Config::default());
+    assert_eq!(s.ready("history.undo"), nothing("undo"), "no document");
+    assert_eq!(s.ready("history.redo"), nothing("redo"), "no document");
+    assert_eq!(s.run(&inv("history.undo")).unwrap_err(), CommandError::Nothing("undo"));
+
+    let d = TempDir::new("ready-history");
+    let mut s = shell_with_doc(&d.0);
+    assert_eq!(s.ready("history.undo"), nothing("undo"), "empty history");
+    s.run(&inv("test.toggle")).unwrap();
+    assert_eq!(s.ready("history.undo"), Ok(()));
+    assert_eq!(s.ready("history.redo"), nothing("redo"));
+    s.run(&inv("history.undo")).unwrap();
+    assert_eq!(s.ready("history.undo"), nothing("undo"));
+    assert_eq!(s.ready("history.redo"), Ok(()));
+    // Refused before the handler: the status line names why, nothing changes.
+    assert_eq!(s.run(&inv("history.undo")).unwrap_err(), CommandError::Nothing("undo"));
+    assert_eq!(state(&s), T::default());
+}
+
+#[test]
+fn an_app_command_check_greys_it_out_and_refuses_it() {
+    let d = TempDir::new("app-check");
+    let mut s = shell_with_doc(&d.0);
+    let off = || Err(CommandError::Failed("Clear label needs a label".into()));
+    assert_eq!(s.ready("test.clear_label"), off());
+    assert_eq!(s.run(&inv("test.clear_label")).map(|_| ()), off());
+    assert!(s.history().0.is_empty(), "a refused edit is not recorded");
+    s.run(&with("test.set_label", "label", "a")).unwrap();
+    assert_eq!(s.ready("test.clear_label"), Ok(()));
+    s.run(&inv("test.clear_label")).unwrap();
+    assert_eq!(state(&s).label, None);
+}
+
+#[test]
 fn edits_need_a_document() {
     let (mut s, _) = new_shell(Config::default());
     assert!(s.run(&inv("test.toggle")).unwrap_err().to_string().contains("needs an open document"));
@@ -167,10 +211,10 @@ fn every_needs_document_command_is_refused_without_one() {
     }
     assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0, "a refused command wrote a file");
 
-    // With a document open the precondition passes.
+    // With a document open the precondition passes (a command's own check may still fail).
     let s = shell_with_doc(&d.0);
     for spec in &specs {
-        assert_eq!(s.ready(spec.id), Ok(()), "{}", spec.id);
+        assert!(!matches!(s.ready(spec.id), Err(CommandError::NeedsDocument { .. })), "{}", spec.id);
     }
 }
 

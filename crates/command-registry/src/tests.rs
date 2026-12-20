@@ -123,3 +123,27 @@ fn needs_document_is_checked_by_ready() {
     assert_eq!(err, CommandError::NeedsDocument { id: "f.export".into(), title: "Export" });
     assert_eq!(err.to_string(), "Export needs an open document (`f.export`)");
 }
+
+#[test]
+fn a_failing_check_refuses_the_command_before_its_handler() {
+    let mut r = registry();
+    r.register_when(
+        CommandSpec::new("n.halve", 1, "Halve", Kind::App),
+        |n: &i64| if *n % 2 == 0 { Ok(()) } else { Err(CommandError::Failed("odd".into())) },
+        |n: &mut i64, _: &Args| {
+            *n /= 2;
+            Ok(Effect::Done)
+        },
+    );
+    let mut n = 3;
+    assert_eq!(r.check(&n, "n.halve"), Err(CommandError::Failed("odd".into())));
+    assert!(matches!(r.execute(&mut n, &Invocation::new("n.halve", 1)), Err(CommandError::Failed(_))));
+    assert_eq!(n, 3, "handler did not run");
+    n = 4;
+    assert_eq!(r.check(&n, "n.halve"), Ok(()));
+    r.execute(&mut n, &Invocation::new("n.halve", 1)).unwrap();
+    assert_eq!(n, 2);
+    // Commands without a check always pass it; unknown ids do not.
+    assert_eq!(r.check(&n, "n.peek"), Ok(()));
+    assert_eq!(r.check(&n, "n.nope"), Err(CommandError::Unknown("n.nope".into())));
+}

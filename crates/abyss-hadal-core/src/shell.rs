@@ -175,11 +175,14 @@ impl Shell {
         Ok(log)
     }
 
-    /// Whether `id` can run now, by its preconditions alone (parameters are not checked). The
-    /// GUI disables menu items, palette rows and buttons on this, and refuses shortcuts.
+    /// Whether `id` can run now, by its preconditions alone (parameters are not checked): an
+    /// open document if it needs one, and its own check (for example Undo needs something to
+    /// undo). The GUI disables menu items, palette rows and buttons on this, and refuses
+    /// shortcuts.
     pub fn ready(&self, id: &str) -> Result<(), CommandError> {
         let spec = self.ctx.registry.spec(id).ok_or_else(|| CommandError::Unknown(id.into()))?;
-        spec.ready(self.ctx.docs.active_id().is_some())
+        spec.ready(self.ctx.docs.active_id().is_some())?;
+        self.ctx.registry.check(&self.ctx, id)
     }
 
     /// The valid values of the list named `source` (`ParamSpec::choices`), for pickers.
