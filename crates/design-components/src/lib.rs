@@ -382,14 +382,38 @@ pub fn panel(t: &Tokens) -> PanelLook {
     }
 }
 
-/// One option in an open select list or menu: `selected` is the current value or the hovered
-/// row.
-pub fn menu_item(t: &Tokens, selected: bool) -> Look {
+/// States of one option in an open select list, a menu or the command palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuItem {
+    Idle,
+    /// Under the pointer: looks like the selected option (ADR-018).
+    Hover,
+    /// The current value.
+    Selected,
+    /// A command that cannot run now: listed, muted, no hover fill.
+    Disabled,
+}
+
+impl MenuItem {
+    pub const ALL: [MenuItem; 4] = [MenuItem::Idle, MenuItem::Hover, MenuItem::Selected, MenuItem::Disabled];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            MenuItem::Idle => "idle",
+            MenuItem::Hover => "hover",
+            MenuItem::Selected => "selected",
+            MenuItem::Disabled => "disabled",
+        }
+    }
+}
+
+/// One option in an open select list or menu.
+pub fn menu_item(t: &Tokens, s: MenuItem) -> Look {
     let c = &t.color;
-    if selected {
-        Look::new(Some(c.selection_bg), c.text_primary, None, t.radius.md)
-    } else {
-        Look::new(None, c.text_secondary, None, t.radius.md)
+    match s {
+        MenuItem::Idle => Look::new(None, c.text_secondary, None, t.radius.md),
+        MenuItem::Hover | MenuItem::Selected => Look::new(Some(c.selection_bg), c.text_primary, None, t.radius.md),
+        MenuItem::Disabled => Look::new(None, c.text_muted, None, t.radius.md),
     }
 }
 
@@ -597,8 +621,8 @@ pub fn catalogue(t: &Tokens) -> Vec<Entry> {
         ("shadow blur", Value::Px(pn.shadow_blur)),
     ]);
     out.push(entry("panel".into(), p));
-    for (sel, n) in [(false, "idle"), (true, "selected")] {
-        out.push(entry(format!("menu-item.{n}"), look_parts(&menu_item(t, sel))));
+    for s in MenuItem::ALL {
+        out.push(entry(format!("menu-item.{}", s.name()), look_parts(&menu_item(t, s))));
     }
     for (on, dis, n) in [(true, false, "on"), (false, false, "off"), (false, true, "disabled")] {
         let l = toggle(t, on, dis);
@@ -758,11 +782,21 @@ mod tests {
             "layer-row.hidden",
             "colour-picker",
             "select.closed",
+            "select.hover",
             "select.open",
+            "menu-item.idle",
+            "menu-item.hover",
+            "menu-item.selected",
+            "menu-item.disabled",
             "toggle.on",
             "toggle.off",
+            "toggle.disabled",
             "checkbox.checked",
+            "checkbox.unchecked",
+            "checkbox.disabled",
             "tab.active",
+            "tab.idle",
+            "tab.hover",
             "tooltip",
         ];
         for w in want {
@@ -799,6 +833,26 @@ mod tests {
         assert_eq!(hex(field(&t, Field::Focused).input.ring.unwrap().color), "#5B9BFF59");
         assert_eq!(row(&t, Row::Hidden).thumb_opacity, 0.4);
         assert_eq!(hex(tooltip(&t).meta), "#4A4F57");
+    }
+
+    #[test]
+    fn confirmed_states_hold() {
+        // ADR-018: the states the board did not show at first, confirmed by the owner and now on it.
+        let t = tokens();
+        let c = &t.color;
+        assert_eq!(select(&t, Select::Hover).look.border.unwrap().color, c.border_hover);
+        let off = checkbox(&t, false, false).look;
+        assert_eq!((off.fill, off.border.unwrap().color), (Some(c.surface_3), c.border_strong));
+        for l in [checkbox(&t, false, true).look, toggle(&t, false, true).track] {
+            assert_eq!((l.fill, l.border.unwrap().color, l.text), (Some(c.surface_1), c.border_subtle, c.text_muted));
+        }
+        assert_eq!(checkbox(&t, true, false).look.radius, t.radius.sm);
+        let hover = tab(&t, Tab::Hover);
+        assert_eq!((hover.text, hover.indicator), (c.text_primary, None));
+        assert_eq!(menu_item(&t, MenuItem::Hover), menu_item(&t, MenuItem::Selected));
+        assert_eq!(menu_item(&t, MenuItem::Hover).fill, Some(c.selection_bg));
+        let off = menu_item(&t, MenuItem::Disabled);
+        assert_eq!((off.fill, off.text), (None, c.text_muted));
     }
 
     #[test]

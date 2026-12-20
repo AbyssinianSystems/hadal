@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Context for Claude Code working in this repo. Read this first, then the files under `docs/`.
+Context for Claude Code working in this repo. Read this first. Then read only what the task touches: the issue, the crates it names, and the doc sections and ADRs they point to. Do not read `docs/` or `adr/` end to end.
 
 ## What this project is
 
@@ -10,23 +10,23 @@ Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a 
 
 Names (working, pending trademark checks): suite Hadal; apps Cuttle (raster), Lantern (photo/RAW), Seal (PDF), Ammonite (vector), Current (video), Sonar (audio), Strata (layout), Reef (UI design), Drift (motion), Medusa (2D animation), Octo (3D texture), Diatom (material graph), Trench (3D staging); services Harbor (asset browser) and Tide (workflow engine, `tide plan` / `tide build`). Do not use "AbyssForge": it is a separate existing project.
 
-Status: Phase 0a spikes run on Windows and WSL2 (results in `docs/phase-0a-results.md`); macOS and bare-metal Linux runs dropped on 2026-12-20, since the toolkit is already chosen. Toolkit chosen: iced. Licence: GPL-3.0-or-later. Phase 0b (shell 0.1 on iced) in progress: first slice built (tokens, command registry, history and recipes, headless command files, iced window with regions, docking, palette, menus) the GPU viewport slice (`gpu-canvas`, linear-light colour gate), the engine port harness (`port-harness`, stub port, adapter and conformance), stub documents through the out-of-process engine with `file.export`, headless local IPC (`hadal serve` / `hadal send`), workflow orchestrator v0 (`tide`), the app seam from ADR-003 (`App` trait in core, stub as app 0 in `abyss-hadal-stub`, one command dispatch path) and CI on Linux, Windows and macOS (green); progress in `docs/phase-0b-progress.md`.
+Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase-0a-results.md`. Licence: GPL-3.0-or-later. Phase 0b (shell 0.1 on iced) is built and its gate has passed; what exists and its status per item is in `docs/phase-0b-progress.md`.
 
 ## Where things are
 
-- `docs/plan.md`: the full plan: constraints, architecture, roster, phases, gates.
-- `adr/`: Architecture Decision Records, one file per decision (`ADR-XXX-short-title.md`), per the Abyssinian Systems ADR/BDR practice. Every new decision gets one; rules in `adr/README.md`.
-- `docs/decisions.md`: decisions settled before 2026-12-19 (frozen table, rows only marked superseded) and the open questions list.
-- `docs/workflow-language.md`: the automation and as-code design, HCL workflow syntax, state model.
-- `docs/design-system.md`: dark tokens, window regions, shared component states.
-- `docs/names.md`: the single list of product names, why each was chosen, and trademark check status.
-- `docs/research.md`: Adobe tools vs open source counterparts, pros and cons summary.
-- `docs/phase-0b-progress.md`: shell 0.1 status per gate item, how to run `hadal`, formats, deviations.
-- Issue and PR numbers: plain `#N` (or `issue #N`) is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive`, which holds every PR and closed issue from before the repo went public on 2026-12-20 (open issues were copied here; map in the archive's "Moved to" comments).
-- `docs/phase-0c-progress.md`: Phase 0c (shell services) status: export queue.
-- `docs/backlog.md`: agreed work that is not scheduled yet, with when to come back to each item.
-- `crates/`: the real crates (root workspace). Suite crates are `abyss-hadal-*`; standalone reusable crates have neutral names (rules in `adr/ADR-011-crate-naming.md`). `spikes/` is Phase 0a throwaway code with its own workspace.
-- `docs/design-engine-ports.md`: proposed engine port and out-of-process IPC design (harness, transport, lifecycle, latency budgets, conformance). Not settled until accepted and spike 2 confirms the numbers.
+Docs, by question:
+- What are we building, in what order, and what are the gates? `docs/plan.md`
+- What is built and its status? `docs/phase-0b-progress.md` (short status file). Dated notes and measurements: `docs/phase-0b-notes.md` (long: open one section, add new work as a new dated section). Departures from design: `docs/phase-0b-deviations.md`. Phase 0c (shell services, export queue): `docs/phase-0c-progress.md`.
+- Why was it decided? `adr/` (one file per decision, rules in `adr/README.md`; every new decision gets one). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
+- Automation and workflow files: `docs/workflow-language.md`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`.
+- Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
+- Names and trademark checks: `docs/names.md`. Adobe vs open source: `docs/research.md`. Agreed but unscheduled work: `docs/backlog.md`.
+- Issue and PR numbers: plain `#N` is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive` (everything before the repo went public on 2026-12-20).
+
+Crates (`crates/`, root workspace; suite crates are `abyss-hadal-*`, reusable ones have neutral names, `adr/ADR-011-crate-naming.md`). `spikes/` is throwaway Phase 0a code with its own workspace.
+- Shell: `abyss-hadal-shell` (iced GUI or headless runner), `abyss-hadal-core` (app seam, documents, commands, recipes; no UI toolkit), `abyss-hadal-log` (directories, logging), `abyss-hadal-tide` (workflow orchestrator, gate test).
+- Stub app and port: `abyss-hadal-stub` (app 0), `abyss-hadal-port-stub`, `abyss-hadal-port-stub-conformance`, `abyss-hadal-adapter-stub` (out-of-process fake engine).
+- Reusable: `command-registry`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`.
 
 Source artifacts (claude.ai, owner only):
 - Plan doc: https://claude.ai/artifact/5dYBjuGfdAUF5ZHkXfmPBu
@@ -38,6 +38,11 @@ The docs in this repo are the source of truth once work starts here. Update them
 Org repos (Abyssinian Systems, private):
 - `AbyssinianSystems/AbyssinianSystems`: org-level product catalog and Business Decision Records (BDRs). Hadal lives in `products/hadal.md`, `services/` (one file per app and shell service), `governance/product-service-ownership-matrix.md` and `bdr/BDR-007-hadal-native-creative-suite.md`. BDRs are `bdr/BDR-XXX-short-title.md`, sequential, never renumbered; new records start `Draft` and only Rihoj sets `Approved`. Conventional commits.
 - `AbyssinianSystems/Contracts`: contracts-first records for cross-system interfaces (spec, metadata, changelog, compatibility matrix, migration guide per version). Hadal has no domain today.
+
+## Working on an issue
+
+- Before pushing run `scripts/preflight`: fmt, clippy and tests for only the crates changed since main (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace on all three OSes, so do not repeat that locally.
+- Docs: change a status row in `docs/phase-0b-progress.md` only when an item's status changes. A change that settles nothing new needs no ADR; say so in the PR (the PR template has the checklist).
 
 ## Hard rules
 
@@ -58,8 +63,6 @@ Org repos (Abyssinian Systems, private):
 
 ## Current next step
 
-Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). All buildable 0.1 items are built; the automated gate test (`crates/abyss-hadal-tide/tests/gate.rs`) passes on Windows and WSL2. CI is green on Linux, Windows and macOS (`AbyssinianSystems/hadal`). Both owner gate checks passed on 2026-12-20: the token review and the GUI hands-on check (after the fixes for archive issues #113, #114 and #115). Inter and JetBrains Mono are bundled; pause approval is configurable (shared by default, or per file). Status per item in `docs/phase-0b-progress.md`, "0.1 gate".
+Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). All buildable 0.1 items are built, the automated gate test (`crates/abyss-hadal-tide/tests/gate.rs`) passes, CI is green on Linux, Windows and macOS, and both owner gate checks (token review, GUI hands-on) passed on 2026-12-20. Open work is the GitHub issues; status per item is in `docs/phase-0b-progress.md`.
 
-Nothing is open from Phase 0a. The macOS and bare-metal Linux runs of spikes 1 and 2 were dropped by Rihoj on 2026-12-20: iced is already chosen, and CI runs the real crates on all three OSes. The dirty-tile upload measurement is done on Windows and macOS (`docs/phase-0b-progress.md`, "Dirty-tile invalidation").
-
-Claude Design is working in parallel on token structure, window regions and component specs (see `docs/design-system.md`). Component states follow the canvas's "Shared components and states" board through `design-components` (ADR-002); states the board does not show are flagged in `docs/phase-0b-progress.md`.
+Claude Design is working in parallel on token structure, window regions and component specs (`docs/design-system.md`). Component states follow the canvas's "Shared components and states" board through `design-components` (ADR-002); states the board does not show are flagged in `docs/phase-0b-deviations.md`.

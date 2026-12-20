@@ -723,7 +723,7 @@ impl App {
             let enabled = self.shell.ready(s.id).is_ok();
             button(
                 row![
-                    self.label(format!("{}{dots}", s.title), &ty.body).color(if enabled { l.text } else { l.text_muted }),
+                    self.label(format!("{}{dots}", s.title), &ty.body).color(if enabled { l.text } else { l.text_disabled }),
                     Space::new().width(Length::Fill),
                     self.label(sc, &ty.mono).color(l.text_muted),
                 ]

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Local pre-push check: fmt, clippy and tests for only the crates changed since main.
+# CI runs the whole workspace on three OSes; this catches most failures before a push.
+# Usage: scripts/preflight [--workspace]   Install as a pre-push hook: scripts/install-hooks
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+base=origin/main
+git rev-parse --verify -q "$base" >/dev/null || base=main
+changed=$(git diff --name-only "$(git merge-base "$base" HEAD)" HEAD; git diff --name-only HEAD; git ls-files --others --exclude-standard)
+
+args=()
+if [ "${1:-}" = "--workspace" ]; then
+  args=(--workspace)
+else
+  pkgs=$(printf '%s\n' "$changed" | sed -n 's|^crates/\([^/]*\)/.*|\1|p' | sort -u)
+  # Root manifest, lockfile or toolchain changes can affect every crate.
+  if printf '%s\n' "$changed" | grep -qE '^(Cargo\.(toml|lock)|rust-toolchain\.toml|rustfmt\.toml|deny\.toml)$'; then
+    args=(--workspace)
+  else
+    for p in $pkgs; do args+=(-p "$p"); done
+  fi
+fi
+
+echo "preflight: cargo fmt"
+cargo fmt --all --check
+if [ ${#args[@]} -eq 0 ]; then
+  echo "preflight: no crate changes, skipping clippy and tests"
+else
+  echo "preflight: clippy and tests: ${args[*]}"
+  cargo clippy "${args[@]}" --all-targets -- -D warnings
+  cargo test "${args[@]}"
+fi
+if command -v reuse >/dev/null; then
+  echo "preflight: reuse lint"
+  reuse lint -q
+fi
+echo "preflight: ok (local check only; CI runs the full workspace on three OSes)"

@@ -257,7 +257,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 // reports why in the status bar (`App::command`).
                 let enabled = app.shell.ready(s.id).is_ok();
                 let label = row![
-                    app.label(format!("{}{dots}", s.title), &ty.body).color(if enabled { l.text } else { l.text_muted }),
+                    app.label(format!("{}{dots}", s.title), &ty.body).color(if enabled { l.text } else { l.text_disabled }),
                     Space::new().width(Length::Fill),
                     app.label(sc, &ty.mono).color(l.text_muted),
                     Space::new().width(l.t.space.s5),
