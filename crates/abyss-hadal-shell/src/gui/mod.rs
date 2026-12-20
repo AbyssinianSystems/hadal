@@ -197,7 +197,10 @@ impl App {
         if let Some(f) = opts.run {
             match app.shell.run_file(&f) {
                 Ok(log) => app.set_status(format!("Ran {} commands from {}", log.len(), f.display()), false),
-                Err(e) => app.set_status(e.lines().rev().nth(1).unwrap_or(&e).to_string(), true),
+                Err(e) => {
+                    tracing::error!("--run {} failed:\n{e}", f.display());
+                    app.set_status(run_failure_line(&e), true)
+                }
             }
             app.sync_layout();
         }
@@ -992,6 +995,20 @@ fn menu_x(l: &Look, i: usize) -> f32 {
 
 const NAV_KEYS: &[&str] = &["escape", "arrowup", "arrowdown"];
 
+/// One status-bar line for a failed command file: the `FAIL` line, or for a file that did not
+/// parse, its name and the first error line. The full text goes to the log.
+fn run_failure_line(e: &str) -> String {
+    if let Some(l) = e.lines().find(|l| l.starts_with("FAIL ")) {
+        return l.to_string();
+    }
+    let mut lines = e.lines().map(str::trim).filter(|l| !l.is_empty());
+    match (lines.next(), lines.next()) {
+        (Some(file), Some(first)) if file.ends_with(':') => format!("{file} {first}"),
+        (Some(line), _) => line.to_string(),
+        _ => e.to_string(),
+    }
+}
+
 /// The left button, whatever captured it: a tab's button captures the press, and a drop can land
 /// on any widget.
 fn left_button(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
@@ -1077,4 +1094,18 @@ fn save_png(path: &std::path::Path, img: &window::Screenshot) -> Result<(), Stri
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header().and_then(|mut w| w.write_image_data(&img.rgba)).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_failure_line;
+
+    #[test]
+    fn run_failure_shows_the_fail_line_or_the_first_parse_error() {
+        let failed = "ok   file.open v1: Opened a\nFAIL stub.invert v1: engine refused\n  detail\ncommand 2 of 3 failed";
+        assert_eq!(run_failure_line(failed), "FAIL stub.invert v1: engine refused");
+        let parse = "/tmp/edit.hcl:\n  line 3: expected `}`\n  line 7: unknown block\n";
+        assert_eq!(run_failure_line(parse), "/tmp/edit.hcl: line 3: expected `}`");
+        assert_eq!(run_failure_line("cannot read x: no such file"), "cannot read x: no such file");
+    }
 }

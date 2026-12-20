@@ -63,6 +63,7 @@ dependencies = [
  "port-harness",
  "serde",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -110,6 +111,7 @@ dependencies = [
  "gpu-canvas",
  "port-harness",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

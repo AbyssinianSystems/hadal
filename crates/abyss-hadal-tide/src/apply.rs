@@ -554,8 +554,10 @@ pub fn build(plan: &Plan, state: &mut State, state_path: &Path, opts: &Options, 
             Ok(Outcome::Done) => {}
             Ok(w) => return Ok(w),
             Err(e) => {
-                let _ = state.save(state_path);
-                return Err(e);
+                return Err(match state.save(state_path) {
+                    Ok(()) => e,
+                    Err(save) => format!("{e}\nalso could not save the state file: {save}"),
+                });
             }
         }
     }

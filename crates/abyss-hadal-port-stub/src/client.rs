@@ -45,6 +45,9 @@ struct Tracked {
     source: String,
     state: StubState,
     rev: u64,
+    /// Why the last restart's `SetState` for this document failed, if it did: the adapter no
+    /// longer holds it, so the next call re-sends `SetState` first (issue #53).
+    lost: Option<String>,
 }
 
 type Tracker = Arc<Mutex<BTreeMap<u64, Tracked>>>;
@@ -56,7 +59,8 @@ fn lock(t: &Tracker) -> MutexGuard<'_, BTreeMap<u64, Tracked>> {
 
 /// `SetState` for every open document, at its current revision, with its source granted
 /// again. A source that can no longer be opened goes without a grant: the adapter answers an
-/// error, which the replay logs, and the document's committed tiles stay usable.
+/// error, the replay logs it and reports it to [`StubRestore::failed`], and the document's
+/// committed tiles stay usable.
 fn restore_requests(docs: &BTreeMap<u64, Tracked>) -> Vec<Replay<Stub>> {
     docs.iter()
         .map(|(&doc, t)| Replay {
@@ -76,8 +80,19 @@ struct StubRestore(Tracker);
 
 impl Restore<Stub> for StubRestore {
     fn restore(&self) -> BoxFuture<'_, Vec<Replay<Stub>>> {
-        let requests = restore_requests(&lock(&self.0));
+        let mut docs = lock(&self.0);
+        // A new adapter: every document gets a fresh try.
+        docs.values_mut().for_each(|t| t.lost = None);
+        let requests = restore_requests(&docs);
         Box::pin(async move { requests })
+    }
+
+    fn failed(&self, req: &Request, error: &PortError) {
+        if let Request::SetState { doc, .. } = req
+            && let Some(t) = lock(&self.0).get_mut(doc)
+        {
+            t.lost = Some(error.to_string());
+        }
     }
 }
 
@@ -113,7 +128,7 @@ impl StubClient {
         match self.client.call(Request::Open { source: source.clone(), file: FileRef(0) }, opts).await? {
             Reply::Opened { doc, width, height } => {
                 let state = StubState::default();
-                lock(&self.docs).insert(doc, Tracked { source: source.clone(), state: state.clone(), rev: 0 });
+                lock(&self.docs).insert(doc, Tracked { source: source.clone(), state: state.clone(), rev: 0, lost: None });
                 Ok(StubDoc { doc, source, width, height, state, rev: 0, tiles: BTreeMap::new() })
             }
             other => Err(unexpected("Open", &other)),
@@ -132,21 +147,50 @@ impl StubClient {
             t.rev = doc.rev;
         }
         let released = self.release_tiles(doc);
+        // A document the last restart could not restore gets the whole state instead.
+        if self.restore_if_lost(doc).await? {
+            return released;
+        }
         let opts = CallOptions { rev: doc.revision(), ..CallOptions::default() };
         expect_done("ApplyDelta", self.client.call(Request::ApplyDelta { doc: doc.doc, delta }, opts).await?)?;
         released
     }
 
+    /// If the last restart could not restore `doc` (its `SetState` replay failed), sends
+    /// `SetState` again now, with the host's state and the source granted afresh. Returns
+    /// whether it did. A failure names the original restore error, so a later "unknown
+    /// document" from the adapter does not look unrelated.
+    async fn restore_if_lost(&self, doc: &StubDoc) -> Result<bool, PortError> {
+        let Some((why, state)) = lock(&self.docs).get(&doc.doc).and_then(|t| Some((t.lost.clone()?, t.state.clone()))) else {
+            return Ok(false);
+        };
+        let failed = |e: PortError| {
+            PortError::EngineError(format!("document {} was not restored after the adapter restarted ({why}); retry failed: {e}", doc.doc))
+        };
+        let file = open_source(&doc.source).map_err(failed)?;
+        let opts = CallOptions { rev: doc.revision(), files: vec![file], ..CallOptions::default() };
+        let req = Request::SetState { doc: doc.doc, source: doc.source.clone(), file: FileRef(0), state };
+        expect_done("SetState", self.client.call(req, opts).await.map_err(failed)?).map_err(failed)?;
+        if let Some(t) = lock(&self.docs).get_mut(&doc.doc) {
+            t.lost = None;
+        }
+        Ok(true)
+    }
+
     /// Renders every tile not yet committed: lease, render, seal, swap in, release the old one.
     pub async fn render_all(&self, doc: &mut StubDoc) -> Result<(), PortError> {
+        self.restore_if_lost(doc).await?;
         for (tx, ty) in missing_tiles(doc.width, doc.height, &doc.tiles) {
             let out = self.pool.alloc_write()?;
             let committed = match self.render_tile(doc, tx, ty, out).await {
                 Ok(read) => read,
                 Err(e) => {
                     // Abandoned write: free it. Its generation bumps, so a late adapter write
-                    // through this lease is detectable.
-                    let _ = self.pool.release(out);
+                    // through this lease is detectable. If even that fails the slot leaks
+                    // until the pool goes; say so, since the render error alone hides it.
+                    if let Err(leak) = self.pool.release(out) {
+                        tracing::warn!(doc = doc.doc, slot = out.slot, "pool slot leaked after a failed render: {leak}");
+                    }
                     return Err(e);
                 }
             };
@@ -180,6 +224,7 @@ impl StubClient {
     /// replaces `path` only after the adapter replies `Exported`, so a failed, cancelled or
     /// crashed export leaves the old file (or none) in place.
     pub async fn export(&self, doc: &StubDoc, path: &str, sleep_ms: u32) -> Result<u64, PortError> {
+        self.restore_if_lost(doc).await?;
         let path = absolute(path)?;
         let cannot = |e: std::io::Error| PortError::EngineError(format!("cannot write {path}: {e}"));
         let pending = atomic_file::Pending::new(std::path::Path::new(&path)).map_err(cannot)?;
@@ -321,8 +366,8 @@ mod tests {
     fn restore_replays_set_state_per_doc() {
         let tracker = Tracker::default();
         let state = StubState { invert: true, tint: Some([1, 2, 3]) };
-        lock(&tracker).insert(4, Tracked { source: "/a.hstb".into(), state: state.clone(), rev: 7 });
-        lock(&tracker).insert(9, Tracked { source: "/b.hstb".into(), state: StubState::default(), rev: 0 });
+        lock(&tracker).insert(4, Tracked { source: "/a.hstb".into(), state: state.clone(), rev: 7, lost: None });
+        lock(&tracker).insert(9, Tracked { source: "/b.hstb".into(), state: StubState::default(), rev: 0, lost: None });
         let restore = StubRestore(tracker);
         let reqs = block_on(restore.restore());
         assert_eq!(reqs.len(), 2);
@@ -331,6 +376,26 @@ mod tests {
         assert!(matches!(&reqs[1].req, Request::SetState { doc: 9, .. }));
         // The sources do not exist: no grant, and the adapter will answer an error.
         assert!(reqs[0].files.is_empty());
+    }
+
+    #[test]
+    fn failed_replay_marks_the_document_until_the_next_restart() {
+        let tracker = Tracker::default();
+        lock(&tracker).insert(4, Tracked { source: "/a.hstb".into(), state: StubState::default(), rev: 1, lost: None });
+        let restore = StubRestore(tracker.clone());
+        let reqs = block_on(restore.restore());
+        restore.failed(&reqs[0].req, &PortError::EngineError("cannot read /a.hstb".into()));
+        assert_eq!(lock(&tracker)[&4].lost.as_deref(), Some("engine error: cannot read /a.hstb"));
+        // Not a SetState, or another document: ignored.
+        restore.failed(&Request::Close { doc: 4 }, &PortError::Cancelled);
+        restore.failed(
+            &Request::SetState { doc: 99, source: "/x".into(), file: FileRef(0), state: StubState::default() },
+            &PortError::Cancelled,
+        );
+        assert_eq!(lock(&tracker)[&4].lost.as_deref(), Some("engine error: cannot read /a.hstb"));
+        // The next restart tries again from clean.
+        block_on(restore.restore());
+        assert_eq!(lock(&tracker)[&4].lost, None);
     }
 
     /// The restore future is ready at once; poll it on a current-thread runtime.
