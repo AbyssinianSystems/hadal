@@ -128,9 +128,34 @@ jobs:
           # reuses those binaries instead of relinking hadal with a different feature set.
           cargo build --locked -p abyss-hadal-shell --bin hadal -p abyss-hadal-adapter-stub --bin hadal-adapter-stub
           cargo build --locked -p abyss-hadal-tide --bin tide
-          env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/hadal run examples/stub/edit.hcl
-          ./target/debug/tide plan examples/workflows/stub.tide.hcl
-          ./target/debug/tide build examples/workflows/stub.tide.hcl
+          # Exit codes alone pass an empty run, so each step's result is checked too (issue #63).
+          rm -rf out/stub out/workflows
+          run=$(env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/hadal run examples/stub/edit.hcl)
+          echo "$run"
+          grep -q '^ok   file.export v1: Exported ' <<<"$run"
+          grep -q '^doc 1 photo.hstb (stub): invert=true tint=#FF8800 ' <<<"$run"
+          test -s out/stub/photo.out.hstb
+          test -s out/stub/photo.recipe.hcl
+          # Own state file, so the first build starts from nothing and the second from the first.
+          wf=examples/workflows/stub.tide.hcl
+          state="$RUNNER_TEMP/smoke.tide.state.json"
+          rm -f "$state"
+          plan=$(./target/debug/tide plan "$wf" -state "$state")
+          echo "$plan"
+          grep -q '1 input(s), 1 to run, 0 cached' <<<"$plan"
+          first=$(./target/debug/tide build "$wf" -state "$state")
+          echo "$first"
+          grep -q 'stub.invert  *ok' <<<"$first"
+          grep -q 'export -> .*photo.hstb sha256:' <<<"$first"
+          test -s out/workflows/photo.hstb
+          test -s out/workflows/photo.hstb.sha256
+          test -s "$state"
+          second=$(./target/debug/tide build "$wf" -state "$state")
+          echo "$second"
+          grep -q '= photo.hstb  *cached' <<<"$second"
+          if grep -q 'stub\.' <<<"$second"; then echo "the second build ran steps again"; exit 1; fi
+          plan=$(./target/debug/tide plan "$wf" -state "$state")
+          grep -q '1 input(s), 0 to run, 1 cached' <<<"$plan"
 
   # Runs alongside the checks instead of after them: main only receives squash merges of PRs whose
   # checks already ran, and a failing check still fails the run.

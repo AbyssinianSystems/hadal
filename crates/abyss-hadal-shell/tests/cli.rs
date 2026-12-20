@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `hadal` as a process (issue #63): argument handling, `hadal commands`, `hadal paths`,
+//! `hadal run` and `hadal send`. No test here opens a window: bad GUI flags are refused before
+//! the GUI starts. No stub file is opened either, so no adapter is needed.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+
+const USAGE_EXIT: i32 = 2;
+
+/// Per-test config and state folder, removed on drop, so tests never touch the real ones.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Scratch {
+        let p = std::env::temp_dir().join(format!("hadal-cli-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Scratch(p)
+    }
+
+    fn hadal(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hadal"));
+        c.env("HADAL_CONFIG_DIR", &self.0).env("HADAL_STATE_DIR", &self.0).env_remove("HADAL_LOG").env_remove("RUST_LOG");
+        c.current_dir(&self.0).stdin(Stdio::null());
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Out {
+        Out::of(self.hadal().args(args).output().expect("run hadal"))
+    }
+
+    fn file(&self, name: &str, text: &str) -> PathBuf {
+        let p = self.0.join(name);
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Out {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Out {
+    fn of(o: Output) -> Out {
+        Out { code: o.status.code(), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() }
+    }
+}
+
+fn command(id: &str) -> String {
+    format!("command \"{id}\" {{\n  version = 1\n}}\n")
+}
+
+/// A running `hadal serve`, killed on drop.
+struct Server(Child);
+
+impl Server {
+    fn start(s: &Scratch, name: &str) -> Server {
+        let mut child = s.hadal().args(["serve", name]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("start hadal serve");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert!(line.starts_with("listening on"), "got {line:?}");
+        Server(child)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn bad_arguments_print_usage_and_exit_2() {
+    let s = Scratch::new("usage");
+    let cases: &[&[&str]] = &[
+        &["run"],
+        &["run", "a.hcl", "b.hcl"],
+        &["commands", "extra"],
+        &["serve", "a", "b"],
+        &["send"],
+        &["send", "--to", "name"],
+        &["send", "--from", "name", "file.hcl"],
+        // GUI flags: an unknown one, and one missing its value. Refused before any window.
+        &["--bogus"],
+        &["--open"],
+        &["--shot"],
+        &["paths", "extra"],
+    ];
+    for args in cases {
+        let o = s.run(args);
+        assert_eq!(o.code, Some(USAGE_EXIT), "{args:?}: {}", o.stderr);
+        assert!(o.stderr.starts_with("usage:\n  hadal ") && o.stdout.is_empty(), "{args:?}: {} / {}", o.stdout, o.stderr);
+    }
+    // Asked for: the same text, and success.
+    for flag in ["-h", "--help"] {
+        let o = s.run(&[flag]);
+        assert_eq!(o.code, Some(0), "{flag}");
+        assert!(o.stderr.contains("hadal send [--to NAME] FILE"), "{}", o.stderr);
+    }
+}
+
+#[test]
+fn commands_lists_every_command_with_version_kind_and_parameters() {
+    let s = Scratch::new("commands");
+    let o = s.run(&["commands"]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert!(lines.len() > 20, "{}", o.stdout);
+    for l in &lines {
+        let mut cols = l.split_whitespace();
+        let (id, version, kind) = (cols.next().unwrap(), cols.next().unwrap(), cols.next().unwrap());
+        assert!(id.contains('.'), "{l}");
+        assert!(version.strip_prefix('v').is_some_and(|n| n.parse::<u32>().is_ok()), "{l}");
+        assert!(["App", "View", "Edit"].contains(&kind), "{l}");
+    }
+    let row = |id: &str| lines.iter().find(|l| l.split_whitespace().next() == Some(id)).unwrap_or_else(|| panic!("no {id}")).to_string();
+    assert!(row("file.open").contains("Mod+O") && row("file.open").ends_with("path: path"), "{}", row("file.open"));
+    assert!(row("stub.set_tint").contains("Edit") && row("stub.set_tint").ends_with("color: color"), "{}", row("stub.set_tint"));
+    assert!(row("doc.new_test").ends_with("pattern: text?"), "an optional parameter is marked: {}", row("doc.new_test"));
+    // One row per command, no duplicates.
+    let mut ids: Vec<&str> = lines.iter().map(|l| l.split_whitespace().next().unwrap()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), lines.len());
+}
+
+#[test]
+fn paths_follows_the_environment_and_writes_nothing() {
+    let s = Scratch::new("paths");
+    let o = s.run(&["paths"]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    let dir = s.0.display().to_string();
+    assert!(o.stdout.contains(&format!("config: {dir}")) && o.stdout.contains(&format!("state: {dir}")), "{}", o.stdout);
+    assert!(o.stdout.contains("logs: ") && o.stdout.contains("cache: "), "{}", o.stdout);
+    assert_eq!(std::fs::read_dir(&s.0).unwrap().count(), 0, "`hadal paths` created something");
+}
+
+#[test]
+fn run_prints_a_line_per_command_and_fails_at_the_first_bad_one() {
+    let s = Scratch::new("run");
+    let good = s.file("good.hcl", &format!("{}{}", command("doc.new_test"), command("view.zoom_in")));
+    let o = s.run(&["run", good.to_str().unwrap()]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", o.stdout);
+    assert!(lines[0].starts_with("ok   doc.new_test v1: Opened ") && lines[1] == "ok   view.zoom_in v1: Zoom in", "{}", o.stdout);
+    assert!(lines[2].starts_with("doc 1 ") && lines[2].contains("(shell)") && lines[2].contains("pixels="), "{}", o.stdout);
+
+    // The failure and its place go to stderr, exit 1; what ran before it is not on stdout.
+    let bad = s.file("bad.hcl", &format!("{}{}{}", command("palette.open"), command("history.undo"), command("palette.close")));
+    let o = s.run(&["run", bad.to_str().unwrap()]);
+    assert_eq!(o.code, Some(1));
+    assert!(o.stderr.contains("ok   palette.open v1") && o.stderr.contains("FAIL history.undo v1"), "{}", o.stderr);
+    assert!(o.stderr.trim_end().ends_with("command 2 of 3 failed"), "{}", o.stderr);
+    assert!(o.stdout.is_empty(), "{}", o.stdout);
+
+    let o = s.run(&["run", "missing.hcl"]);
+    assert_eq!(o.code, Some(1));
+    assert!(o.stderr.starts_with("missing.hcl: "), "{}", o.stderr);
+    let o = s.run(&["run", s.file("syntax.hcl", "command {").to_str().unwrap()]);
+    assert_eq!(o.code, Some(1));
+    assert!(o.stderr.contains("syntax.hcl"), "{}", o.stderr);
+}
+
+#[test]
+fn send_runs_a_file_or_stdin_on_the_server_and_reports_failures() {
+    let s = Scratch::new("send");
+    let name = format!("cli-test-send-{}", std::process::id());
+    let _server = Server::start(&s, &name);
+
+    // A file: the server's log comes back on stdout.
+    let good = s.file("good.hcl", &command("doc.new_test"));
+    let o = s.run(&["send", "--to", &name, good.to_str().unwrap()]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert!(o.stdout.starts_with("ok   doc.new_test v1: Opened "), "{}", o.stdout);
+
+    // The server keeps its state between requests: the document is still open.
+    let mut child = s.hadal().args(["send", "--to", &name, "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(command("view.zoom_in").as_bytes()).unwrap();
+    let o = Out::of(child.wait_with_output().unwrap());
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert_eq!(o.stdout.trim_end(), "ok   view.zoom_in v1: Zoom in");
+
+    // A failed command: the log goes to stderr and the exit code is 1.
+    let bad = s.file("bad.hcl", &command("history.undo"));
+    let o = s.run(&["send", "--to", &name, bad.to_str().unwrap()]);
+    assert_eq!(o.code, Some(1));
+    assert!(o.stderr.contains("FAIL history.undo v1") && o.stdout.is_empty(), "{} / {}", o.stdout, o.stderr);
+
+    // A file that is not there, before anything is sent.
+    let o = s.run(&["send", "--to", &name, "missing.hcl"]);
+    assert_eq!(o.code, Some(1));
+    assert!(o.stderr.starts_with("missing.hcl: "), "{}", o.stderr);
+
+    // Nobody listening under that name (also the default name's case: `hadal send FILE`).
+    let nobody = format!("cli-test-nobody-{}", std::process::id());
+    let o = s.run(&["send", "--to", &nobody, good.to_str().unwrap()]);
+    assert_eq!(o.code, Some(1));
+    assert!(o.stderr.starts_with(&format!("{nobody}: ")), "{}", o.stderr);
+}
