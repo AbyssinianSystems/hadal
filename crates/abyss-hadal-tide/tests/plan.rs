@@ -124,16 +124,104 @@ fn keys_follow_input_bytes_and_cached_needs_unchanged_outputs() {
 fn state_round_trips_and_refuses_garbage() {
     let d = TempDir::new("state");
     let p = d.0.join("s.tidestate.toml");
-    assert_eq!(State::load(&p).unwrap().builds.len(), 0, "missing state is empty");
-    let mut st = State::load(&p).unwrap();
+    assert_eq!(State::load(&p, &d.0).unwrap().builds.len(), 0, "missing state is empty");
+    let mut st = State::load(&p, &d.0).unwrap();
     st.approve("b", "review");
-    st.record("b", Path::new("C:\\x\\a.hstb"), "k", vec![OutputState { path: "/o".into(), sha256: "s".into() }]);
+    st.record("b", &d.0.join("in/a.hstb"), "k", vec![OutputState { path: "out/o".into(), sha256: "s".into() }]);
     st.save(&p).unwrap();
-    assert_eq!(State::load(&p).unwrap(), st);
-    std::fs::write(&p, "format = 1\nbogus = 2\n").unwrap();
-    assert!(State::load(&p).is_err(), "unknown fields are an error, not a silent reset");
+    assert_eq!(State::load(&p, &d.0).unwrap(), st);
+    std::fs::write(&p, "format = 2\nbogus = 2\n").unwrap();
+    assert!(State::load(&p, &d.0).is_err(), "unknown fields are an error, not a silent reset");
     std::fs::write(&p, "format = 9\n").unwrap();
-    assert!(State::load(&p).unwrap_err().contains("format 9"));
+    assert!(State::load(&p, &d.0).unwrap_err().contains("format 9"));
+}
+
+/// Issue #12: nothing in the state or the key depends on where the project is.
+#[test]
+fn a_moved_project_keeps_its_cache_and_approvals() {
+    const PER_FILE: &str = r##"
+source "folder" "in" {
+  path = "in"
+}
+
+build "b" {
+  sources = ["source.folder.in"]
+
+  step "stub" "open" {
+    command "stub.set_tint" {
+      version = 1
+      color   = "${input.path} in ${input.dir}"
+    }
+    recipe = "look.hcl"
+  }
+
+  pause "review" {
+    message  = "check"
+    approval = "per_file"
+  }
+
+  post-processor "export" {
+    path = "out/${input.stem}.hstb"
+  }
+}
+"##;
+    let parent = TempDir::new("move");
+    let (here, there) = (parent.0.join("here"), parent.0.join("deeper/there"));
+    let project = |dir: &Path| {
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        stub_file(&dir.join("in/a.hstb"), 4, 3, 0);
+        std::fs::write(dir.join("out/a.hstb"), b"exported").unwrap();
+        std::fs::write(dir.join("w.tide.hcl"), PER_FILE).unwrap();
+        dir.join("w.tide.hcl")
+    };
+    let f = project(&here);
+    let mut st = State::new(&here);
+    let p = load(&f, &BTreeMap::new(), &st).unwrap();
+    let a = p.builds[0].inputs[0].clone();
+    // The step that runs still gets absolute paths; only the key and the state are relative.
+    assert_eq!(a.steps[0].commands[1].args["path"], command_registry::Value::Text(here.join("look.hcl").display().to_string()));
+    let out = here.join("out/a.hstb");
+    let sha = abyss_hadal_tide::state::sha256_file(&out).unwrap();
+    st.record("b", &a.path, &a.key, vec![OutputState { path: out.display().to_string(), sha256: sha }]);
+    st.approve_file("b", "review", &a.path);
+    let state_file = here.join("w.tidestate.toml");
+    st.save(&state_file).unwrap();
+    let text = std::fs::read_to_string(&state_file).unwrap();
+    assert!(text.contains("[builds.b.inputs.\"in/a.hstb\"]") && text.contains("path = \"out/a.hstb\""), "{text}");
+    assert!(text.contains("\"review=in/a.hstb\"") && !text.contains("here"), "{text}");
+
+    // The same project somewhere else, with the state file copied along.
+    let f2 = project(&there);
+    std::fs::copy(&state_file, there.join("w.tidestate.toml")).unwrap();
+    let st2 = State::load(&there.join("w.tidestate.toml"), &there).unwrap();
+    let p2 = load(&f2, &BTreeMap::new(), &st2).unwrap();
+    let a2 = &p2.builds[0].inputs[0];
+    assert_eq!(a2.key, a.key, "the key does not depend on the folder");
+    assert!(a2.cached);
+    assert!(st2.approved_file("b", "review", &a2.path));
+    // A changed output there is still noticed.
+    std::fs::write(there.join("out/a.hstb"), b"edited").unwrap();
+    assert!(!load(&f2, &BTreeMap::new(), &st2).unwrap().builds[0].inputs[0].cached);
+}
+
+#[test]
+fn a_format_1_state_is_read_and_its_paths_made_relative() {
+    let d = TempDir::new("state1");
+    let p = d.0.join("s.tidestate.toml");
+    let abs = |rel: &str| d.0.join(rel).display().to_string().replace('\\', "\\\\");
+    let old = format!(
+        "format = 1\n\n[builds.b]\napproved = [\"gate\", \"review={a}\"]\n\n[builds.b.inputs.\"{a}\"]\nkey = \"k\"\n\n[[builds.b.inputs.\"{a}\".outputs]]\npath = \"{o}\"\nsha256 = \"s\"\n",
+        a = abs("in/a.hstb"),
+        o = abs("out/a.hstb"),
+    );
+    std::fs::write(&p, old).unwrap();
+    let st = State::load(&p, &d.0).unwrap();
+    assert!(st.approved("b", "gate") && st.approved_file("b", "review", &d.0.join("in/a.hstb")));
+    let i = &st.builds["b"].inputs["in/a.hstb"];
+    assert_eq!((i.key.as_str(), i.outputs[0].path.as_str()), ("k", "out/a.hstb"));
+    st.save(&p).unwrap();
+    assert!(std::fs::read_to_string(&p).unwrap().contains("format = 2"));
 }
 
 #[test]

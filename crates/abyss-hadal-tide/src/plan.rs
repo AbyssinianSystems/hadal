@@ -20,7 +20,8 @@ pub const KNOWN_SOURCES: &[&str] = &["folder"];
 pub const KNOWN_POST: &[&str] = &["export", "checksum"];
 
 /// Bumped when the meaning of a key changes, so old state never counts as cached.
-const KEY_FORMAT: &str = "tide-key-1";
+/// 2: paths in the key are relative to the workflow's folder (issue #12).
+const KEY_FORMAT: &str = "tide-key-2";
 
 /// What expressions see: `var.*`, per file `input.*`, and `file()`.
 pub struct LoadScope {
@@ -224,7 +225,7 @@ fn absolute_in(base: &Path, p: &str) -> PathBuf {
     normalize(&if p.is_relative() { base.join(p) } else { p })
 }
 
-pub use abyss_hadal_core::paths::{normalize, relative};
+pub use abyss_hadal_core::paths::{normalize, portable, relative};
 
 fn eval_str(e: &Expr, scope: &LoadScope, ctx: &str) -> Result<String, String> {
     match eval(e, scope).map_err(|err| format!("{ctx}: {err}"))? {
@@ -292,6 +293,15 @@ pub fn input_value(p: &Path) -> Value {
     ]))
 }
 
+/// `input.*` as the cache key sees it: `path` and `dir` relative to the workflow's folder, so
+/// the key does not change when the project moves.
+fn key_input_value(base: &Path, p: &Path) -> Value {
+    let Value::Object(mut o) = input_value(p) else { unreachable!("input_value returns an object") };
+    o.insert("path".to_string(), Value::Str(portable(base, p)));
+    o.insert("dir".to_string(), Value::Str(p.parent().map(|d| portable(base, d)).unwrap_or_default()));
+    Value::Object(o)
+}
+
 fn arg(v: Value, ctx: &str) -> Result<Arg, String> {
     Ok(match v {
         Value::Str(s) => Arg::Text(s),
@@ -302,7 +312,9 @@ fn arg(v: Value, ctx: &str) -> Result<Arg, String> {
     })
 }
 
-fn step_plan(b: &str, st: &Step, segment: usize, scope: &LoadScope, errs: &mut Vec<String>) -> StepPlan {
+/// `for_key` gives the step as the cache key hashes it: the recipe's path relative to the
+/// workflow's folder (the scope's `input` is then [`key_input_value`]).
+fn step_plan(b: &str, st: &Step, segment: usize, scope: &LoadScope, for_key: bool, errs: &mut Vec<String>) -> StepPlan {
     let ctx = format!("build.{b}.step.{}.{}", st.app, st.name);
     let mut commands = vec![];
     for c in &st.commands {
@@ -318,8 +330,11 @@ fn step_plan(b: &str, st: &Step, segment: usize, scope: &LoadScope, errs: &mut V
     }
     if let Some(r) = &st.recipe {
         match eval_str(r, scope, &format!("{ctx}.recipe")) {
-            Ok(p) => commands
-                .push(Invocation::new("recipe.apply", 1).arg("path", Arg::Text(absolute_in(&scope.base_dir, &p).display().to_string()))),
+            Ok(p) => {
+                let path = absolute_in(&scope.base_dir, &p);
+                let path = if for_key { portable(&scope.base_dir, &path) } else { path.display().to_string() };
+                commands.push(Invocation::new("recipe.apply", 1).arg("path", Arg::Text(path)));
+            }
             Err(e) => errs.push(e),
         }
     }
@@ -328,19 +343,27 @@ fn step_plan(b: &str, st: &Step, segment: usize, scope: &LoadScope, errs: &mut V
 
 /// Fills in each input's key and cached flag, across the cores: hashing every input (and every
 /// recorded output, for the cache check) on one thread was the cost of each `tide plan`.
-/// Returns the inputs that failed, by index, with the error.
-fn keys_and_cache(build: &str, inputs: &mut [InputPlan], state: &State) -> Vec<(usize, Result<(), String>)> {
+/// `key_steps[i]` is input `i`'s steps as the key hashes them. Returns the inputs that failed,
+/// by index, with the error.
+fn keys_and_cache(
+    build: &str,
+    base: &Path,
+    inputs: &mut [InputPlan],
+    key_steps: &[Vec<StepPlan>],
+    state: &State,
+) -> Vec<(usize, Result<(), String>)> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(inputs.len()).max(1);
     let chunk = inputs.len().div_ceil(threads).max(1);
     std::thread::scope(|s| {
         let parts: Vec<_> = inputs
             .chunks_mut(chunk)
+            .zip(key_steps.chunks(chunk))
             .enumerate()
-            .map(|(c, part)| {
+            .map(|(c, (part, steps))| {
                 s.spawn(move || {
                     let mut failed = vec![];
-                    for (j, i) in part.iter_mut().enumerate() {
-                        match key(&i.path, &i.steps, &i.post) {
+                    for (j, (i, steps)) in part.iter_mut().zip(steps).enumerate() {
+                        match key(base, &i.path, steps, &i.post) {
                             Ok(k) => {
                                 i.cached = state.is_cached(build, &i.path, &k);
                                 i.key = k;
@@ -357,9 +380,10 @@ fn keys_and_cache(build: &str, inputs: &mut [InputPlan], state: &State) -> Vec<(
 }
 
 /// The input's cache key: its bytes (streamed, never held whole), the step commands and the
-/// post-processors. Same bytes in the same order as before streaming, so existing state stays
-/// valid.
-fn key(path: &Path, steps: &[StepPlan], post: &[PostPlan]) -> Result<String, String> {
+/// post-processors. `steps` come from `step_plan(.., for_key = true)` and export paths are
+/// hashed relative to `base`, so no absolute path reaches the key and a moved project stays
+/// cached. The input's own path is not part of the key.
+fn key(base: &Path, path: &Path, steps: &[StepPlan], post: &[PostPlan]) -> Result<String, String> {
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut f = std::fs::File::open(path).map_err(err)?;
     let len = f.metadata().map_err(err)?.len();
@@ -375,7 +399,10 @@ fn key(path: &Path, steps: &[StepPlan], post: &[PostPlan]) -> Result<String, Str
         h.update(encode_commands(&s.commands).as_bytes());
     }
     for p in post {
-        h.update(format!("\npost {p:?}").as_bytes());
+        match p {
+            PostPlan::Export { path } => h.update(format!("\npost export {}", portable(base, path)).as_bytes()),
+            PostPlan::Checksum => h.update(b"\npost checksum"),
+        }
     }
     Ok(hex(&h.finalize()))
 }
@@ -421,13 +448,26 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
                 }
             }
         }
-        let mut inputs = vec![];
+        let (mut inputs, mut key_steps) = (vec![], vec![]);
         for file in files {
+            // Each step is evaluated twice: as it will run, and as the key hashes it. Errors
+            // are the same both times, so the second pass's are dropped.
+            scope.input = Some(key_input_value(base_dir, &file));
+            let mut segment = 0;
+            let mut for_key = vec![];
+            for item in &b.items {
+                match item {
+                    BuildItem::Step(st) => for_key.push(step_plan(&b.name, st, segment, &scope, true, &mut vec![])),
+                    BuildItem::Pause { .. } => segment += 1,
+                    BuildItem::PostProcessor { .. } => {}
+                }
+            }
+            key_steps.push(for_key);
             scope.input = Some(input_value(&file));
             let (mut steps, mut post, mut segment) = (vec![], vec![], 0);
             for item in &b.items {
                 match item {
-                    BuildItem::Step(st) => steps.push(step_plan(&b.name, st, segment, &scope, &mut errs)),
+                    BuildItem::Step(st) => steps.push(step_plan(&b.name, st, segment, &scope, false, &mut errs)),
                     BuildItem::Pause { .. } => segment += 1,
                     BuildItem::PostProcessor { kind, attrs } => match kind.as_str() {
                         "export" => match eval_str(&attrs["path"], &scope, &format!("build.{}.post-processor.export.path", b.name)) {
@@ -441,7 +481,7 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
             // Key and cache check come after, in parallel: they read every input and output.
             inputs.push(InputPlan { path: file, key: String::new(), steps, post, cached: false });
         }
-        for (i, r) in keys_and_cache(&b.name, &mut inputs, state) {
+        for (i, r) in keys_and_cache(&b.name, base_dir, &mut inputs, &key_steps, state) {
             if let Err(e) = r {
                 errs.push(e);
                 inputs[i].key.clear();
@@ -522,8 +562,7 @@ impl Plan {
 mod tests {
     use super::*;
 
-    /// Streaming must give the key the old whole-file read gave, so existing state files keep
-    /// their cached inputs.
+    /// Streaming must give the key a whole-file read gives.
     #[test]
     fn streamed_key_matches_the_whole_file_key() {
         let dir = std::env::temp_dir().join(format!("tide-key-{}", std::process::id()));
@@ -542,10 +581,8 @@ mod tests {
             h.update(format!("\nstep {} segment {} attempts {}\n", s.label, s.segment, s.attempts).as_bytes());
             h.update(encode_commands(&s.commands).as_bytes());
         }
-        for p in &post {
-            h.update(format!("\npost {p:?}").as_bytes());
-        }
-        assert_eq!(key(&p, &steps, &post).unwrap(), hex(&h.finalize()));
+        h.update(b"\npost checksum");
+        assert_eq!(key(&dir, &p, &steps, &post).unwrap(), hex(&h.finalize()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

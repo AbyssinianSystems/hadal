@@ -4,13 +4,21 @@
 //! Build state, Terraform style: per build and input, the key that ran and the outputs it
 //! wrote with their content hashes; and which pauses were approved. Stored as TOML next to the
 //! workflow (`<name>.tidestate.toml`) unless `-state` says otherwise.
+//!
+//! Every path in the file (inputs, outputs, per-file approvals) is written relative to the
+//! workflow's folder with `/` separators (`paths::portable`, the rule recipes follow in
+//! ADR-008), so a project that moves, or is checked out elsewhere, keeps its state. A path with
+//! no relative form (another Windows drive) stays absolute. The folder is the workflow's, not
+//! the state file's: `-state` may put the file anywhere.
 
+use abyss_hadal_core::paths::{normalize, portable};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const FORMAT: u32 = 1;
+/// 2: paths relative to the workflow's folder. 1 (absolute paths) is still read and rewritten.
+const FORMAT: u32 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +26,10 @@ pub struct State {
     pub format: u32,
     #[serde(default)]
     pub builds: BTreeMap<String, BuildState>,
+    /// The workflow's folder, which stored paths are relative to. Not stored. Empty (the
+    /// `Default`) keeps paths as given.
+    #[serde(skip)]
+    base: PathBuf,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -25,7 +37,7 @@ pub struct State {
 pub struct BuildState {
     #[serde(default)]
     pub approved: BTreeSet<String>,
-    /// Keyed by the input's path.
+    /// Keyed by the input's path, relative to the workflow's folder.
     #[serde(default)]
     pub inputs: BTreeMap<String, InputState>,
 }
@@ -40,6 +52,7 @@ pub struct InputState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputState {
+    /// Relative to the workflow's folder once recorded; [`State::record`] takes any spelling.
     pub path: String,
     pub sha256: String,
 }
@@ -52,19 +65,62 @@ pub fn sha256_file(p: &Path) -> std::io::Result<String> {
 }
 
 impl State {
-    /// A missing file is an empty state; a malformed one is an error (never silently reset).
-    pub fn load(p: &Path) -> Result<State, String> {
+    /// An empty state for the workflow in `base`.
+    pub fn new(base: &Path) -> State {
+        State { format: FORMAT, builds: BTreeMap::new(), base: base.to_path_buf() }
+    }
+
+    /// The state for the workflow in `base`. A missing file is an empty state; a malformed one
+    /// is an error (never silently reset). A format 1 file has its absolute paths rewritten
+    /// relative to `base`, so its approvals carry over.
+    pub fn load(p: &Path, base: &Path) -> Result<State, String> {
         match std::fs::read_to_string(p) {
             Ok(s) => {
-                let st: State = toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display()))?;
-                if st.format != FORMAT {
-                    return Err(format!("{}: state format {} is not {FORMAT}", p.display(), st.format));
+                let mut st: State = toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display()))?;
+                st.base = base.to_path_buf();
+                match st.format {
+                    FORMAT => {}
+                    1 => st.upgrade_from_1(),
+                    other => return Err(format!("{}: state format {other} is not {FORMAT}", p.display())),
                 }
                 Ok(st)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State { format: FORMAT, builds: BTreeMap::new() }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::new(base)),
             Err(e) => Err(format!("{}: {e}", p.display())),
         }
+    }
+
+    fn upgrade_from_1(&mut self) {
+        let base = self.base.clone();
+        let port = |s: &str| portable(&base, Path::new(s));
+        for b in self.builds.values_mut() {
+            b.approved = std::mem::take(&mut b.approved)
+                .into_iter()
+                .map(|a| match a.split_once('=') {
+                    Some((pause, file)) => format!("{pause}={}", port(file)),
+                    None => a,
+                })
+                .collect();
+            b.inputs = std::mem::take(&mut b.inputs)
+                .into_iter()
+                .map(|(k, mut v)| {
+                    v.outputs.iter_mut().for_each(|o| o.path = port(&o.path));
+                    (port(&k), v)
+                })
+                .collect();
+        }
+        self.format = FORMAT;
+    }
+
+    /// How the state file names `p`.
+    fn stored(&self, p: &Path) -> String {
+        portable_or(&self.base, p)
+    }
+
+    /// The file a stored path names.
+    fn resolved(&self, stored: &str) -> PathBuf {
+        let p = Path::new(stored);
+        if p.is_absolute() || self.base.as_os_str().is_empty() { p.to_path_buf() } else { normalize(&self.base.join(p)) }
     }
 
     /// Written atomically and durably (`atomic-file`), so a crash or power loss never leaves
@@ -85,33 +141,39 @@ impl State {
         self.builds.entry(build.to_string()).or_default().approved.insert(pause.to_string());
     }
 
-    /// Per-file approvals are stored as `PAUSE=INPUT PATH`. A whole-pause approval covers every
-    /// file.
+    /// Per-file approvals are stored as `PAUSE=INPUT PATH` (relative to the workflow's folder).
+    /// A whole-pause approval covers every file.
     pub fn approved_file(&self, build: &str, pause: &str, input: &Path) -> bool {
-        self.approved(build, pause) || self.approved(build, &format!("{pause}={}", input.display()))
+        self.approved(build, pause) || self.approved(build, &format!("{pause}={}", self.stored(input)))
     }
 
     pub fn approve_file(&mut self, build: &str, pause: &str, input: &Path) {
-        self.approve(build, &format!("{pause}={}", input.display()));
+        self.approve(build, &format!("{pause}={}", self.stored(input)));
     }
 
     /// The input ran with this key and every output it wrote is still on disk, unchanged.
     pub fn is_cached(&self, build: &str, input: &Path, key: &str) -> bool {
-        let Some(s) = self.builds.get(build).and_then(|b| b.inputs.get(&input.display().to_string())) else { return false };
-        s.key == key && s.outputs.iter().all(|o| sha256_file(Path::new(&o.path)).is_ok_and(|h| h == o.sha256))
+        let Some(s) = self.builds.get(build).and_then(|b| b.inputs.get(&self.stored(input))) else { return false };
+        s.key == key && s.outputs.iter().all(|o| sha256_file(&self.resolved(&o.path)).is_ok_and(|h| h == o.sha256))
     }
 
-    pub fn record(&mut self, build: &str, input: &Path, key: &str, outputs: Vec<OutputState>) {
-        self.builds
-            .entry(build.to_string())
-            .or_default()
-            .inputs
-            .insert(input.display().to_string(), InputState { key: key.to_string(), outputs });
+    /// Output paths may be absolute or relative to the workflow's folder; they are stored
+    /// relative.
+    pub fn record(&mut self, build: &str, input: &Path, key: &str, mut outputs: Vec<OutputState>) {
+        for o in &mut outputs {
+            o.path = self.stored(&self.resolved(&o.path));
+        }
+        let input = self.stored(input);
+        self.builds.entry(build.to_string()).or_default().inputs.insert(input, InputState { key: key.to_string(), outputs });
     }
 
     pub fn forget(&mut self, build: &str, input: &Path) {
         if let Some(b) = self.builds.get_mut(build) {
-            b.inputs.remove(&input.display().to_string());
+            b.inputs.remove(&portable_or(&self.base, input));
         }
     }
+}
+
+fn portable_or(base: &Path, p: &Path) -> String {
+    if base.as_os_str().is_empty() { p.display().to_string() } else { portable(base, p) }
 }

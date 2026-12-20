@@ -132,6 +132,15 @@ command "file.export" {{
     // Nothing changed: the next build is all cached and starts no shell.
     let o = tide(&["build", "w.tide.hcl"], &d.0);
     assert!(o.status.success() && text(&o).matches("cached").count() == 2, "{}", text(&o));
+
+    // The state names no absolute path, so the project can move and stay cached (issue #12).
+    let state = std::fs::read_to_string(d.0.join("w.tidestate.toml")).unwrap();
+    assert!(state.contains("\"in/a.hstb\"") && state.contains("path = \"out/a.hstb\""), "{state}");
+    assert!(!state.contains(&*d.0.file_name().unwrap().to_string_lossy()), "{state}");
+    let moved = TempDir(d.0.with_extension("moved"));
+    std::fs::rename(&d.0, &moved.0).unwrap();
+    let o = tide(&["build", "w.tide.hcl"], &moved.0);
+    assert!(o.status.success() && text(&o).matches("cached").count() == 2, "{}", text(&o));
 }
 
 #[test]

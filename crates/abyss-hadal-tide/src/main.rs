@@ -98,7 +98,7 @@ fn main() -> ExitCode {
     }
     let file = PathBuf::from(file);
     let state_path = state_path.unwrap_or_else(|| default_state_path(&file));
-    let mut state = match State::load(&state_path) {
+    let mut state = match State::load(&state_path, &abyss_hadal_tide::workflow_dir(&file)) {
         Ok(s) => s,
         Err(e) => return fail(&[e]),
     };
