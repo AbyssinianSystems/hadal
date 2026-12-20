@@ -14,6 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 abyss-hadal-core.workspace = true
+# App 0. Every app the suite links is a dependency here (ADR-003).
+abyss-hadal-stub.workspace = true
 abyss-hadal-log.workspace = true
 tracing.workspace = true
 command-registry.workspace = true

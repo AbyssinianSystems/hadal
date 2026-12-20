@@ -1,0 +1,235 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! ADR-003 proof: apps written against the public API only, as a crate in another repo would
+//! be, register commands, open their own file types, edit with undo, sync an engine and export,
+//! without editing core.
+
+use abyss_hadal_core::{
+    App, AppCommands, Args, CommandSpec, Config, DocId, DocState, EngineDocs, Invocation, Kind, ParamKind, ParamSpec, PortEngine, Pyramid,
+    Shell, Value,
+};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// App 1: a counter per `.cnt` file. The state is a bare `u32`.
+struct Counter {
+    /// What the engine saw at each sync, shared with the test.
+    seen: Arc<Mutex<BTreeMap<DocId, u32>>>,
+}
+
+impl App for Counter {
+    fn id(&self) -> &'static str {
+        "counter"
+    }
+    fn commands(&self, r: &mut AppCommands<'_>) {
+        r.register(
+            CommandSpec::new("counter.bump", 1, "Bump", Kind::Edit).needs_document().param(ParamSpec::required(
+                "by",
+                ParamKind::Int { min: Some(1), max: None },
+                "Step",
+            )),
+            |ctx, a: &Args| {
+                let by = a.int("by") as u32;
+                ctx.edit_active(move |n: &mut u32| {
+                    *n += by;
+                    Box::new(move |n: &mut u32| *n -= by)
+                })
+            },
+        );
+    }
+    fn file_types(&self) -> &'static [&'static str] {
+        &["cnt"]
+    }
+    fn new_doc(&self, source: &Path) -> Box<dyn DocState> {
+        // Start from the file's number, so new_doc sees the source.
+        Box::new(std::fs::read_to_string(source).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0))
+    }
+    fn engines(&mut self) -> Vec<Box<dyn PortEngine>> {
+        vec![Box::new(CounterEngine { held: BTreeMap::new(), seen: self.seen.clone() })]
+    }
+}
+
+/// An in-process engine for the counter port: renders the count as one grey pixel, exports it
+/// as text.
+struct CounterEngine {
+    held: BTreeMap<DocId, u32>,
+    seen: Arc<Mutex<BTreeMap<DocId, u32>>>,
+}
+
+impl PortEngine for CounterEngine {
+    fn port(&self) -> &'static str {
+        "counter"
+    }
+    fn sync(&mut self, docs: &mut EngineDocs<'_>) -> Result<(), String> {
+        self.held.retain(|id, _| docs.get(*id).is_some());
+        let want: Vec<(DocId, u32)> = docs.iter().filter_map(|d| d.state_as::<u32>().map(|n| (d.id(), *n))).collect();
+        for (id, n) in want {
+            if n == 13 {
+                docs.refuse(id);
+                return Err("13 is unlucky".into());
+            }
+            if self.held.get(&id) != Some(&n) {
+                let v = (n % 256) as u8;
+                docs.set_pixels(id, Pyramid::from_rgba8(1, 1, &[v, v, v, 255]));
+                self.held.insert(id, n);
+            }
+        }
+        *self.seen.lock().unwrap() = self.held.clone();
+        Ok(())
+    }
+    fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String> {
+        let n = self.held.get(&doc).ok_or("not a counter document")?;
+        let text = n.to_string();
+        std::fs::write(path, &text).map_err(|e| e.to_string())?;
+        Ok(text.len() as u64)
+    }
+}
+
+/// App 2: notes in `.note` files, no engine. The state is a `String`.
+struct Notes;
+
+impl App for Notes {
+    fn id(&self) -> &'static str {
+        "notes"
+    }
+    fn commands(&self, r: &mut AppCommands<'_>) {
+        r.register(
+            CommandSpec::new("notes.append", 1, "Append", Kind::Edit).needs_document().param(ParamSpec::required(
+                "text",
+                ParamKind::Text,
+                "Text",
+            )),
+            |ctx, a: &Args| {
+                let t = a.text("text").to_string();
+                ctx.edit_active(move |s: &mut String| {
+                    let len = s.len();
+                    s.push_str(&t);
+                    Box::new(move |s: &mut String| s.truncate(len))
+                })
+            },
+        );
+    }
+    fn file_types(&self) -> &'static [&'static str] {
+        &["note"]
+    }
+    fn new_doc(&self, _: &Path) -> Box<dyn DocState> {
+        Box::new(String::new())
+    }
+}
+
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new(name: &str) -> TempDir {
+        let p = std::env::temp_dir().join(format!("hadal-seam-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        TempDir(p)
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn shell() -> (Shell, Arc<Mutex<BTreeMap<DocId, u32>>>) {
+    let seen = Arc::new(Mutex::new(BTreeMap::new()));
+    let (s, warn) = Shell::new(Config::default(), vec![Box::new(Counter { seen: seen.clone() }), Box::new(Notes)]);
+    assert!(warn.is_none());
+    (s, seen)
+}
+
+fn open(p: &Path) -> Invocation {
+    Invocation::new("file.open", 1).arg("path", Value::Text(p.display().to_string()))
+}
+
+fn bump(by: i64) -> Invocation {
+    Invocation::new("counter.bump", 1).arg("by", Value::Int(by))
+}
+
+fn count(s: &Shell) -> u32 {
+    *s.active_doc().unwrap().state_as::<u32>().unwrap()
+}
+
+#[test]
+fn two_apps_link_without_editing_core() {
+    let d = TempDir::new("two");
+    let (c, n) = (d.0.join("a.cnt"), d.0.join("b.note"));
+    std::fs::write(&c, "40").unwrap();
+    std::fs::write(&n, "").unwrap();
+    let (mut s, seen) = shell();
+
+    assert_eq!(s.file_types(), vec![("counter", &["cnt"][..]), ("notes", &["note"][..])]);
+    assert!(s.registry().spec("counter.bump").is_some() && s.registry().spec("notes.append").is_some());
+
+    // File types pick the app; new_doc sees the source.
+    s.run(&open(&c)).unwrap();
+    assert_eq!(s.active_doc().unwrap().app(), "counter");
+    assert_eq!(count(&s), 40);
+
+    // Edits, undo and redo; the engine follows each through sync.
+    s.run(&bump(1)).unwrap();
+    s.run(&bump(2)).unwrap();
+    assert_eq!(count(&s), 43);
+    let id = s.active_doc().unwrap().id();
+    assert_eq!(seen.lock().unwrap().get(&id), Some(&43));
+    assert_eq!(s.active_doc().unwrap().image().unwrap().pyramid.pixel(0, 0, 0), [43, 43, 43, 255]);
+    s.run(&Invocation::new("history.undo", 1)).unwrap();
+    assert_eq!(count(&s), 41);
+    assert_eq!(seen.lock().unwrap().get(&id), Some(&41), "undo reaches the engine");
+    s.run(&Invocation::new("history.redo", 1)).unwrap();
+    assert_eq!(count(&s), 43);
+
+    // Export goes through the document's app's engine.
+    let out = d.0.join("out").join("a.txt");
+    let msg = s.run(&Invocation::new("file.export", 1).arg("path", Value::Text(out.display().to_string()))).unwrap();
+    assert!(msg.starts_with("Exported"), "{msg}");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "43");
+
+    // The second app's document; one app's edit refuses the other's.
+    s.run(&open(&n)).unwrap();
+    assert_eq!(s.active_doc().unwrap().app(), "notes");
+    let e = s.run(&bump(1)).unwrap_err().to_string();
+    assert!(e.contains("is a `notes` document"), "{e}");
+    s.run(&Invocation::new("notes.append", 1).arg("text", Value::Text("hi".into()))).unwrap();
+    assert_eq!(s.active_doc().unwrap().state_as::<String>().unwrap(), "hi");
+    let e = s.run(&Invocation::new("file.export", 1).arg("path", Value::Text(d.0.join("x").display().to_string()))).unwrap_err();
+    assert!(e.to_string().contains("has no engine to export it"), "{e}");
+
+    // Histories stay per document.
+    assert_eq!(s.history().0.len(), 1);
+    s.run(&Invocation::new("doc.select", 1).arg("index", Value::Int(0))).unwrap();
+    assert_eq!(s.history().0.len(), 2);
+}
+
+#[test]
+fn recipes_replay_app_edits() {
+    let d = TempDir::new("recipe");
+    let c = d.0.join("a.cnt");
+    std::fs::write(&c, "1").unwrap();
+    let recipe = d.0.join("r.recipe.hcl");
+    let (mut a, _) = shell();
+    a.run(&open(&c)).unwrap();
+    a.run(&bump(5)).unwrap();
+    a.run(&bump(6)).unwrap();
+    a.run(&Invocation::new("history.export_recipe", 1).arg("path", Value::Text(recipe.display().to_string()))).unwrap();
+
+    let (mut b, _) = shell();
+    b.run(&open(&c)).unwrap();
+    b.run(&Invocation::new("recipe.apply", 1).arg("path", Value::Text(recipe.display().to_string()))).unwrap();
+    assert_eq!(count(&b), 12, "1 + 5 + 6");
+    assert_eq!(b.history().0.len(), 2);
+}
+
+#[test]
+fn a_document_the_engine_refuses_is_closed_again() {
+    let d = TempDir::new("refuse");
+    let c = d.0.join("a.cnt");
+    std::fs::write(&c, "13").unwrap();
+    let (mut s, _) = shell();
+    let e = s.run(&open(&c)).unwrap_err();
+    assert!(e.to_string().contains("unlucky"), "{e}");
+    assert!(s.docs().is_empty());
+}

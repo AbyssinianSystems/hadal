@@ -1,50 +1,34 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The shell's command set. Ids are the contract with workflow files: never rename one; add a
-//! new version instead.
+//! The shell's own commands: files, documents, history, recipes, view, palette, layout. Apps
+//! register theirs through [`crate::App::commands`]. Ids are the contract with workflow files:
+//! never rename one; add a new version instead.
 
+use crate::app::SHELL_DOCS;
+use crate::context::{Context, no_doc, read_command_file};
+use crate::docs::{DocId, Load, Zoom, name_of};
 use crate::image_io;
-use crate::workspace::{DocId, GROUPS, Image, Load, PANELS, Workspace, Zoom, default_layout, name_of};
-use command_registry::{Args, CommandSpec, Effect, Kind, ParamKind, ParamSpec, Registry, Value};
-use design_tokens::Rgba;
+use crate::recipe;
+use crate::ui::{GROUPS, PANELS, default_layout};
+use command_registry::{Args, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Registry, Value};
 use dock_layout::Layout;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// Commands whose work needs the shell (history, files of commands); their registry handler is
-/// never called. See `Shell::run`.
-pub(crate) const SHELL_BUILTINS: &[&str] = &["history.undo", "history.redo", "history.export_recipe", "recipe.apply", "file.export"];
+type Done = Result<Effect<Context>, String>;
 
-fn no_doc() -> String {
-    "no open document".into()
-}
-
-/// Edit on the active document; the undo closure finds the same document by id later.
-fn edit_active(
-    ws: &mut Workspace,
-    f: impl FnOnce(&mut crate::Document) -> Box<dyn FnOnce(&mut crate::Document) + Send>,
-) -> Result<Effect<Workspace>, String> {
-    let doc = ws.active_doc_mut().ok_or_else(no_doc)?;
-    let id: DocId = doc.id;
-    let undo = f(doc);
-    Ok(Effect::Undoable(Box::new(move |ws: &mut Workspace| {
-        if let Some(d) = ws.doc_mut(id) {
-            undo(d)
-        }
-    })))
-}
-
-fn zoom(ws: &mut Workspace, f: impl FnOnce(Zoom) -> Zoom) -> Result<Effect<Workspace>, String> {
-    let d = ws.active_doc_mut().ok_or_else(no_doc)?;
+fn zoom(ctx: &mut Context, f: impl FnOnce(Zoom) -> Zoom) -> Done {
+    let d = ctx.docs.active_mut().ok_or_else(no_doc)?;
     d.zoom = f(d.zoom);
     Ok(Effect::Done)
 }
 
 /// Changes the active document's view through `f`, which gets the current view in logical
 /// pixels. Documents without pixels only change scale.
-fn change_view(ws: &mut Workspace, f: impl FnOnce(&mut gpu_canvas::View)) -> Result<Effect<Workspace>, String> {
-    let vp = ws.viewport;
-    let d = ws.active_doc_mut().ok_or_else(no_doc)?;
+fn change_view(ctx: &mut Context, f: impl FnOnce(&mut gpu_canvas::View)) -> Done {
+    let vp = ctx.ui.viewport;
+    let d = ctx.docs.active_mut().ok_or_else(no_doc)?;
     let mut v = d.view(vp).unwrap_or(gpu_canvas::View { center: [0.0, 0.0], zoom: d.scale(vp), size: vp });
     f(&mut v);
     let had_center = d.image.is_some();
@@ -56,33 +40,26 @@ fn change_view(ws: &mut Workspace, f: impl FnOnce(&mut gpu_canvas::View)) -> Res
 }
 
 /// Zooms by `factor` about the viewport centre.
-fn step_zoom(ws: &mut Workspace, factor: f64) -> Result<Effect<Workspace>, String> {
-    let c = [ws.viewport[0] / 2.0, ws.viewport[1] / 2.0];
-    change_view(ws, |v| v.zoom_to((v.zoom * factor).clamp(Zoom::MIN, Zoom::MAX), c))
+fn step_zoom(ctx: &mut Context, factor: f64) -> Done {
+    let c = [ctx.ui.viewport[0] / 2.0, ctx.ui.viewport[1] / 2.0];
+    change_view(ctx, |v| v.zoom_to((v.zoom * factor).clamp(Zoom::MIN, Zoom::MAX), c))
 }
 
-fn open_image(ws: &mut Workspace, id: DocId, pyramid: gpu_canvas::Pyramid) {
-    let image = Image::new(ws.next_image_id(), pyramid);
-    if let Some(d) = ws.doc_mut(id) {
-        d.image = Some(image);
-    }
-}
-
-/// Adds a document whose pixels come from `job`: now, or queued for a background thread when
-/// the shell runs this command deferred (`Shell::run_deferred`). Either way the document appears
-/// only with its pixels, so no command ever sees a half-loaded one.
+/// Adds a shell document whose pixels come from `job`: now, or queued for a background thread
+/// when the shell runs this command deferred (`Shell::run_deferred`). Either way the document
+/// appears only with its pixels, so no command ever sees a half-loaded one.
 fn load(
-    ws: &mut Workspace,
+    ctx: &mut Context,
     source: PathBuf,
     name: String,
     job: impl FnOnce() -> Result<gpu_canvas::Pyramid, String> + Send + 'static,
-) -> Result<Effect<Workspace>, String> {
-    if ws.defer_loads {
-        ws.pending.push(Load { name, source, job: Box::new(job) });
+) -> Done {
+    if ctx.defer_loads {
+        ctx.pending.push(Load { name, source, job: Box::new(job) });
     } else {
         let pyramid = job()?;
-        let id = ws.add_named(source, name);
-        open_image(ws, id, pyramid);
+        let id = ctx.open_in(SHELL_DOCS, source, name, Box::new(()));
+        ctx.docs.set_image(id, Arc::new(pyramid));
     }
     Ok(Effect::Done)
 }
@@ -91,26 +68,44 @@ fn path_arg(a: &Args, name: &str) -> PathBuf {
     PathBuf::from(a.text(name))
 }
 
-pub(crate) fn register(r: &mut Registry<Workspace>) {
+fn create_parent(p: &Path) -> Result<(), String> {
+    match p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(dir) => std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display())),
+        None => Ok(()),
+    }
+}
+
+fn active_id(ctx: &Context) -> Result<DocId, String> {
+    ctx.docs.active_id().ok_or_else(no_doc)
+}
+
+pub(crate) fn register(r: &mut Registry<Context>) {
     use Kind::*;
     let path = |help| ParamSpec::required("path", ParamKind::Path, help);
 
     // File
-    r.register(CommandSpec::new("file.open", 1, "Open file", App).menu("File").shortcut("Mod+O").param(path("File to open")), |ws, a| {
+    r.register(CommandSpec::new("file.open", 1, "Open file", App).menu("File").shortcut("Mod+O").param(path("File to open")), |ctx, a| {
         let p = path_arg(a, "path");
         if !p.is_file() {
             return Err(format!("not a file: {}", p.display()));
         }
         // Absolute, so a recipe names its source the same way from any working folder.
         let abs = std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        // An app that declares the file type owns the document; its engines give it pixels
+        // after this returns.
+        if let Some(app) = ctx.app_for(&abs) {
+            let (id, state) = (app.id, app.app.new_doc(&abs));
+            let name = name_of(&abs);
+            ctx.open_in(id, abs, name, state);
+            return Ok(Effect::Done);
+        }
         // TEMPORARY: PNG pixels decoded in the shell until a raster engine exists.
         if image_io::is_png(&abs) {
             let (src, name) = (abs.clone(), name_of(&abs));
-            return load(ws, src, name, move || image_io::decode_png(&abs));
+            return load(ctx, src, name, move || image_io::decode_png(&abs));
         }
-        // Stub files get their pixels from the stub engine (`engine.rs`) after this returns.
-        ws.add(abs);
-        Ok(Effect::Done)
+        let ext = abs.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_else(|| "extensionless".into());
+        Err(format!("{}: no app opens {ext} files", abs.display()))
     });
     r.register(
         CommandSpec::new("file.export", 1, "Export", App)
@@ -118,28 +113,45 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
             .menu("File")
             .shortcut("Mod+E")
             .param(path("File to write"))
-            .help("Writes the active stub document, with its edits applied, as a stub file (.hstb) through the stub engine"),
-        |_, _| unreachable_builtin(),
+            .help("Writes the active document, with its edits applied, through its app's engine (stub files: .hstb)"),
+        |ctx, a| {
+            let path = path_arg(a, "path");
+            let id = active_id(ctx)?;
+            ctx.sync_engines()?;
+            let doc = ctx.docs.get(id).ok_or_else(no_doc)?;
+            let ports = ctx.app(doc.app).map(|a| a.ports.clone()).unwrap_or_default();
+            let mut why = format!("`{}` has no engine to export it", doc.name);
+            for port in ports {
+                let Some(e) = ctx.engines.get_mut(port) else { continue };
+                create_parent(&path)?;
+                match e.export(id, &path) {
+                    Ok(bytes) => {
+                        ctx.say(format!("Exported {} ({bytes} bytes)", path.display()));
+                        return Ok(Effect::Done);
+                    }
+                    Err(e) => why = e,
+                }
+            }
+            Err(why)
+        },
     );
     r.register(
         CommandSpec::new("doc.new_test", 1, "New test image", App)
             .menu("File")
             .param(ParamSpec::optional("pattern", ParamKind::Text, Value::Text("chart".into()), "chart or large"))
             .help("chart: the colour test chart, 1024x768. large: the 100-megapixel stress image (slow to build)"),
-        |ws, a| {
+        |ctx, a| {
             let (build, name): (fn() -> gpu_canvas::Pyramid, _) = match a.text("pattern") {
                 "chart" => (gpu_canvas::patterns::colour_chart, "Colour chart"),
                 "large" => (gpu_canvas::patterns::large, "Large 100 MP"),
                 other => return Err(format!("unknown pattern {other:?}: use chart or large")),
             };
-            load(ws, PathBuf::from(format!("test:{}", a.text("pattern"))), name.into(), move || Ok(build()))
+            load(ctx, PathBuf::from(format!("test:{}", a.text("pattern"))), name.into(), move || Ok(build()))
         },
     );
-    r.register(CommandSpec::new("file.close", 1, "Close document", App).needs_document().menu("File").shortcut("Mod+W"), |ws, _| {
-        let id = ws.active.ok_or_else(no_doc)?;
-        let i = ws.docs.iter().position(|d| d.id == id).unwrap();
-        ws.docs.remove(i);
-        ws.active = ws.docs.get(i.min(ws.docs.len().saturating_sub(1))).map(|d| d.id);
+    r.register(CommandSpec::new("file.close", 1, "Close document", App).needs_document().menu("File").shortcut("Mod+W"), |ctx, _| {
+        let id = active_id(ctx)?;
+        ctx.docs.remove(id);
         Ok(Effect::Done)
     });
     r.register(
@@ -148,28 +160,53 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
             ParamKind::Int { min: Some(0), max: None },
             "Tab index, from 0",
         )),
-        |ws, a| {
+        |ctx, a| {
             let i = a.int("index") as usize;
-            let d = ws.docs.get(i).ok_or_else(|| format!("no document tab {i}"))?;
-            ws.active = Some(d.id);
+            let id = ctx.docs.by_index(i).ok_or_else(|| format!("no document tab {i}"))?.id;
+            ctx.docs.set_active(Some(id));
             Ok(Effect::Done)
         },
     );
-    r.register(CommandSpec::new("app.quit", 1, "Quit", App).menu("File").shortcut("Mod+Q"), |ws, _| {
-        ws.quit_requested = true;
+    r.register(CommandSpec::new("app.quit", 1, "Quit", App).menu("File").shortcut("Mod+Q"), |ctx, _| {
+        ctx.ui.quit_requested = true;
         Ok(Effect::Done)
     });
 
-    // Edit: history. Run by the shell.
-    r.register(CommandSpec::new("history.undo", 1, "Undo", App).menu("Edit").shortcut("Mod+Z"), |_, _| unreachable_builtin());
-    r.register(CommandSpec::new("history.redo", 1, "Redo", App).menu("Edit").shortcut("Mod+Shift+Z"), |_, _| unreachable_builtin());
+    // Edit: history. History is in the context; each handler takes the active document's out
+    // while it works on the context, then puts it back.
+    r.register(CommandSpec::new("history.undo", 1, "Undo", App).menu("Edit").shortcut("Mod+Z"), |ctx, _| {
+        let doc = ctx.docs.active_id().ok_or("nothing to undo")?;
+        let mut h = ctx.histories.remove(&doc).ok_or("nothing to undo")?;
+        let r = h.undo(ctx);
+        ctx.histories.insert(doc, h);
+        ctx.say(format!("Undo {}", r.map_err(|e| e.to_string())?.title));
+        Ok(Effect::Done)
+    });
+    r.register(CommandSpec::new("history.redo", 1, "Redo", App).menu("Edit").shortcut("Mod+Shift+Z"), |ctx, _| {
+        let doc = ctx.docs.active_id().ok_or("nothing to redo")?;
+        let mut h = ctx.histories.remove(&doc).ok_or("nothing to redo")?;
+        let reg = Arc::clone(&ctx.registry);
+        let r = h.redo(&reg, ctx);
+        ctx.histories.insert(doc, h);
+        ctx.say(format!("Redo {}", r.map_err(|e| e.to_string())?.title));
+        Ok(Effect::Done)
+    });
     r.register(
         CommandSpec::new("history.export_recipe", 1, "Export history as recipe", App)
             .needs_document()
             .menu("Edit")
             .param(path("Recipe file to write"))
             .help("Writes the active document's applied edits as an HCL recipe"),
-        |_, _| unreachable_builtin(),
+        |ctx, a| {
+            let path = path_arg(a, "path");
+            let doc = ctx.docs.active().ok_or_else(no_doc)?;
+            let edits = ctx.histories.get(&doc.id).map(History::applied).unwrap_or_default();
+            let text = recipe::encode_recipe(Some(&doc.source), &edits);
+            create_parent(&path)?;
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            ctx.say(format!("Exported {} edits to {}", edits.len(), path.display()));
+            Ok(Effect::Done)
+        },
     );
     r.register(
         CommandSpec::new("recipe.apply", 1, "Apply recipe", App)
@@ -177,52 +214,43 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
             .menu("Edit")
             .param(path("Recipe file to read"))
             .help("Runs a recipe's edits on the active document; each one lands in history"),
-        |_, _| unreachable_builtin(),
-    );
-
-    // Image: the stub port's state.
-    r.register(CommandSpec::new("stub.invert", 1, "Invert", Edit).needs_document().menu("Image").shortcut("Mod+I"), |ws, _| {
-        edit_active(ws, |d| {
-            d.stub.invert = !d.stub.invert;
-            Box::new(|d| d.stub.invert = !d.stub.invert)
-        })
-    });
-    r.register(
-        CommandSpec::new("stub.set_tint", 1, "Set tint", Edit).needs_document().menu("Image").param(ParamSpec::required(
-            "color",
-            ParamKind::Color,
-            "Tint colour, sRGB #RRGGBB",
-        )),
-        |ws, a| {
-            let c = Rgba::parse(a.text("color")).ok_or("bad colour")?;
-            edit_active(ws, |d| {
-                let before = d.stub.tint.replace(c);
-                Box::new(move |d| d.stub.tint = before)
-            })
+        |ctx, a| {
+            let path = path_arg(a, "path");
+            let file = read_command_file(&path)?;
+            if file.header.is_none() {
+                return Err(format!("{}: not a recipe (no `recipe` block)", path.display()));
+            }
+            // Check every command before running any, so a bad recipe changes nothing.
+            for c in &file.commands {
+                let (spec, _) = ctx.registry.validate(c).map_err(|e| format!("{}: {e}", path.display()))?;
+                if spec.kind != Kind::Edit {
+                    return Err(format!("{}: `{}` is not an edit; recipes hold edits only", path.display(), c.id));
+                }
+            }
+            let dir = path.parent().map(Path::to_path_buf);
+            for c in &file.commands {
+                ctx.run(c, dir.as_deref()).map_err(|e| e.to_string())?;
+            }
+            ctx.say(format!("Applied {} edits from {}", file.commands.len(), path.display()));
+            Ok(Effect::Done)
         },
     );
-    r.register(CommandSpec::new("stub.clear_tint", 1, "Clear tint", Edit).needs_document().menu("Image"), |ws, _| {
-        edit_active(ws, |d| {
-            let before = d.stub.tint.take();
-            Box::new(move |d| d.stub.tint = before)
-        })
-    });
 
     // View
-    r.register(CommandSpec::new("view.zoom_in", 1, "Zoom in", View).needs_document().menu("View").shortcut("Mod+="), |ws, _| {
-        step_zoom(ws, 1.25)
+    r.register(CommandSpec::new("view.zoom_in", 1, "Zoom in", View).needs_document().menu("View").shortcut("Mod+="), |ctx, _| {
+        step_zoom(ctx, 1.25)
     });
-    r.register(CommandSpec::new("view.zoom_out", 1, "Zoom out", View).needs_document().menu("View").shortcut("Mod+-"), |ws, _| {
-        step_zoom(ws, 0.8)
+    r.register(CommandSpec::new("view.zoom_out", 1, "Zoom out", View).needs_document().menu("View").shortcut("Mod+-"), |ctx, _| {
+        step_zoom(ctx, 0.8)
     });
-    r.register(CommandSpec::new("view.fit", 1, "Fit to window", View).needs_document().menu("View").shortcut("Mod+0"), |ws, _| {
-        zoom(ws, |_| Zoom::Fit)
+    r.register(CommandSpec::new("view.fit", 1, "Fit to window", View).needs_document().menu("View").shortcut("Mod+0"), |ctx, _| {
+        zoom(ctx, |_| Zoom::Fit)
     });
     r.register(
         CommandSpec::new("view.actual_size", 1, "Actual size (100%)", View).needs_document().menu("View").shortcut("Mod+1"),
-        |ws, _| {
-            let c = [ws.viewport[0] / 2.0, ws.viewport[1] / 2.0];
-            change_view(ws, |v| v.zoom_to(1.0, c))
+        |ctx, _| {
+            let c = [ctx.ui.viewport[0] / 2.0, ctx.ui.viewport[1] / 2.0];
+            change_view(ctx, |v| v.zoom_to(1.0, c))
         },
     );
     let float = |name, help| ParamSpec::required(name, ParamKind::Float { min: None, max: None }, help);
@@ -231,7 +259,7 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
             .needs_document()
             .param(float("dx", "Horizontal move in screen (logical) pixels; positive moves the image right"))
             .param(float("dy", "Vertical move in screen (logical) pixels; positive moves the image down")),
-        |ws, a| change_view(ws, |v| v.pan_screen(a.float("dx"), a.float("dy"))),
+        |ctx, a| change_view(ctx, |v| v.pan_screen(a.float("dx"), a.float("dy"))),
     );
     r.register(
         CommandSpec::new("view.set", 1, "Set view", View)
@@ -244,9 +272,9 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
                 "Screen pixels per image pixel; 1 is 100%",
             ))
             .help("Places the view exactly: for workflows, screenshots and benchmarks"),
-        |ws, a| {
+        |ctx, a| {
             let (c, z) = ([a.float("x"), a.float("y")], a.float("zoom"));
-            change_view(ws, |v| {
+            change_view(ctx, |v| {
                 v.center = c;
                 v.zoom = z;
             })
@@ -259,17 +287,17 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
             .param(float("x", "Anchor from the canvas left edge, logical pixels"))
             .param(float("y", "Anchor from the canvas top edge, logical pixels"))
             .help("Zooms keeping the image point under the anchor fixed, as the mouse wheel does"),
-        |ws, a| {
+        |ctx, a| {
             let (f, at) = (a.float("factor"), [a.float("x"), a.float("y")]);
-            change_view(ws, |v| v.zoom_to((v.zoom * f).clamp(Zoom::MIN, Zoom::MAX), at))
+            change_view(ctx, |v| v.zoom_to((v.zoom * f).clamp(Zoom::MIN, Zoom::MAX), at))
         },
     );
-    r.register(CommandSpec::new("palette.open", 1, "Command palette", App).menu("View").shortcut("Mod+K"), |ws, _| {
-        ws.palette_open = true;
+    r.register(CommandSpec::new("palette.open", 1, "Command palette", App).menu("View").shortcut("Mod+K"), |ctx, _| {
+        ctx.ui.palette_open = true;
         Ok(Effect::Done)
     });
-    r.register(CommandSpec::new("palette.close", 1, "Close command palette", App).shortcut("Escape"), |ws, _| {
-        ws.palette_open = false;
+    r.register(CommandSpec::new("palette.close", 1, "Close command palette", App).shortcut("Escape"), |ctx, _| {
+        ctx.ui.palette_open = false;
         Ok(Effect::Done)
     });
 
@@ -281,39 +309,38 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
             Value::Text(String::new()),
             "Empty: the user's layout file",
         )),
-        |ws, a| {
+        |ctx, a| {
             let p = match a.text("path") {
-                "" => ws.layout_path.clone().ok_or("no layout file configured")?,
+                "" => ctx.ui.layout_path.clone().ok_or("no layout file configured")?,
                 p => PathBuf::from(p),
             };
-            if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
-            std::fs::write(&p, ws.layout.to_text()).map_err(|e| format!("{}: {e}", p.display()))?;
+            create_parent(&p)?;
+            std::fs::write(&p, ctx.ui.layout.to_text()).map_err(|e| format!("{}: {e}", p.display()))?;
             Ok(Effect::Done)
         },
     );
-    r.register(CommandSpec::new("layout.reset", 1, "Reset panel layout", App).menu("Window"), |ws, _| {
-        ws.layout = default_layout();
+    r.register(CommandSpec::new("layout.reset", 1, "Reset panel layout", App).menu("Window"), |ctx, _| {
+        ctx.ui.layout = default_layout();
         Ok(Effect::Done)
     });
     r.register(
         CommandSpec::new("layout.set", 1, "Set panel layout", App)
             .param(ParamSpec::required("layout", ParamKind::Text, "Layout as TOML"))
             .help("Sent by the GUI after a drag or resize; scripts can set a whole layout"),
-        |ws, a| {
+        |ctx, a| {
             let l = Layout::parse(a.text("layout")).map_err(|e| e.to_string())?;
-            if l.panels().len() != ws.layout.panels().len() || ws.layout.panels().iter().any(|p| l.group_of(p).is_none()) {
+            let cur = &ctx.ui.layout;
+            if l.panels().len() != cur.panels().len() || cur.panels().iter().any(|p| l.group_of(p).is_none()) {
                 return Err("layout must hold the same panels as the current one".into());
             }
-            ws.layout = l;
+            ctx.ui.layout = l;
             Ok(Effect::Done)
         },
     );
     r.register(
         CommandSpec::new("layout.select_tab", 1, "Show panel", App)
             .param(ParamSpec::required("panel", ParamKind::Text, "Panel id").choices(PANELS)),
-        |ws, a| ws.layout.select(a.text("panel")).map(|_| Effect::Done).map_err(|e| e.to_string()),
+        |ctx, a| ctx.ui.layout.select(a.text("panel")).map(|_| Effect::Done).map_err(|e| e.to_string()),
     );
     r.register(
         CommandSpec::new("layout.move_tab", 1, "Move panel to group", App)
@@ -322,33 +349,32 @@ pub(crate) fn register(r: &mut Registry<Workspace>) {
                 ParamSpec::required("group", ParamKind::Int { min: Some(0), max: None }, "Target group, depth-first from 0")
                     .choices(GROUPS),
             ),
-        |ws, a| ws.layout.move_tab(a.text("panel"), a.int("group") as usize).map(|_| Effect::Done).map_err(|e| e.to_string()),
+        |ctx, a| ctx.ui.layout.move_tab(a.text("panel"), a.int("group") as usize).map(|_| Effect::Done).map_err(|e| e.to_string()),
     );
-}
-
-fn unreachable_builtin() -> Result<Effect<Workspace>, String> {
-    Err("bug: shell builtin reached the registry handler".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::SHELL_GROUPS;
+    use crate::ui::Ui;
 
     #[test]
-    fn builtins_are_registered() {
+    fn shell_commands_stay_in_shell_groups() {
         let mut r = Registry::default();
         register(&mut r);
-        for id in SHELL_BUILTINS {
-            assert!(r.spec(id).is_some(), "{id}");
+        for s in r.specs() {
+            let group = s.id.split_once('.').map(|(g, _)| g).unwrap_or("");
+            assert!(SHELL_GROUPS.contains(&group), "{}", s.id);
         }
     }
 
     #[test]
     fn layout_pickers_name_panels_and_groups() {
-        let ws = Workspace::new(default_layout(), None);
-        let panels: Vec<_> = ws.choices(PANELS).into_iter().map(|c| (c.value, c.label)).collect();
+        let ui = Ui::new(default_layout(), None);
+        let panels: Vec<_> = ui.choices(PANELS).into_iter().map(|c| (c.value, c.label)).collect();
         assert_eq!(panels[3], (Value::Text("layers".into()), "Layers".into()));
-        let groups: Vec<_> = ws.choices(GROUPS).into_iter().map(|c| (c.value, c.label)).collect();
+        let groups: Vec<_> = ui.choices(GROUPS).into_iter().map(|c| (c.value, c.label)).collect();
         assert_eq!(
             groups,
             [
@@ -357,24 +383,14 @@ mod tests {
                 (Value::Int(2), "Right, bottom: History, Layers".into()),
             ]
         );
-        assert!(ws.choices("nope").is_empty());
-        // Every source a command names is one the workspace fills.
+        assert!(ui.choices("nope").is_empty());
+        // Every source a command names is one the UI state fills.
         let mut r = Registry::default();
         register(&mut r);
         for p in r.specs().flat_map(|s| &s.params) {
             if let Some(src) = p.choices {
-                assert!(!ws.choices(src).is_empty(), "{src}");
+                assert!(!ui.choices(src).is_empty(), "{src}");
             }
-        }
-    }
-
-    /// Every edit acts on a document, so every edit must say so.
-    #[test]
-    fn edits_need_a_document() {
-        let mut r = Registry::default();
-        register(&mut r);
-        for s in r.specs().filter(|s| s.kind == Kind::Edit) {
-            assert!(s.needs_document, "{} is an edit but not marked needs_document", s.id);
         }
     }
 }

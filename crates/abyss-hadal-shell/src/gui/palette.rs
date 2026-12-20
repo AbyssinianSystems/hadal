@@ -7,7 +7,7 @@
 //! labels (panel titles, group places) and fills in the stable value the command takes.
 
 use super::{App, Message};
-use abyss_hadal_core::{Choice, CommandSpec, Invocation, ParamKind, Value, Workspace};
+use abyss_hadal_core::{Choice, CommandSpec, Invocation, ParamKind, Shell, Value};
 use command_registry::{ParamSpec, filter};
 use iced::advanced::widget::operation::{Focusable, Outcome};
 use iced::advanced::widget::{Id, Operation};
@@ -44,14 +44,14 @@ pub struct Form {
 }
 
 impl Form {
-    pub fn new(spec: &CommandSpec, ws: &Workspace) -> Form {
+    pub fn new(spec: &CommandSpec, shell: &Shell) -> Form {
         Form {
             id: spec.id,
             version: spec.version,
             title: spec.title,
             drafts: spec.params.iter().map(|p| p.default.as_ref().map(draft).unwrap_or_default()).collect(),
             // An empty list would leave nothing to pick, so it falls back to a text field.
-            choices: spec.params.iter().map(|p| p.choices.map(|src| ws.choices(src)).filter(|c| !c.is_empty())).collect(),
+            choices: spec.params.iter().map(|p| p.choices.map(|src| shell.choices(src)).filter(|c| !c.is_empty())).collect(),
             params: spec.params.clone(),
             error: None,
         }
@@ -112,7 +112,7 @@ pub enum Msg {
 }
 
 fn results(app: &App) -> Vec<&CommandSpec> {
-    filter(app.shell.registry.specs(), &app.palette.query).into_iter().take(MAX_ROWS).collect()
+    filter(app.shell.registry().specs(), &app.palette.query).into_iter().take(MAX_ROWS).collect()
 }
 
 pub fn update(app: &mut App, m: Msg) -> Task<Message> {
@@ -222,7 +222,7 @@ impl Operation<Option<usize>> for FocusedField {
 
 fn submit_form(app: &mut App) -> Task<Message> {
     let Some(form) = &mut app.palette.form else { return Task::none() };
-    let checked = form.invocation().and_then(|inv| app.shell.registry.validate(&inv).map(|_| inv).map_err(|e| e.to_string()));
+    let checked = form.invocation().and_then(|inv| app.shell.registry().validate(&inv).map(|_| inv).map_err(|e| e.to_string()));
     match checked {
         Ok(inv) => {
             let close = app.run(Invocation::new("palette.close", 1));
@@ -364,9 +364,9 @@ mod tests {
 
     #[test]
     fn pickers_fill_stable_values() {
-        let (shell, _) = abyss_hadal_core::Shell::new(abyss_hadal_core::Config::default());
-        let spec = shell.registry.spec("layout.move_tab").unwrap();
-        let mut f = Form::new(spec, &shell.ws);
+        let (shell, _) = abyss_hadal_core::Shell::new(abyss_hadal_core::Config::default(), vec![]);
+        let spec = shell.registry().spec("layout.move_tab").unwrap();
+        let mut f = Form::new(spec, &shell);
         assert!(f.choices.iter().all(Option::is_some), "panel and group both get pickers");
         assert_eq!(f.invocation().unwrap_err(), "choose a panel");
         let layers = f.choices[0].as_ref().unwrap().iter().find(|c| c.label == "Layers").unwrap().clone();

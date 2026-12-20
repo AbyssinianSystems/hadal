@@ -32,8 +32,9 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | `command-registry` | standalone | `CommandSpec` (id, version, kind, typed params, shortcut, menu), `Registry` (validation, defaults, dispatch), `History` (undo and redo through commands), palette filter, `Shortcut` (`Mod` = Ctrl or Cmd) |
 | `dock-layout` | standalone | Split tree of tabbed panel groups, with move and select operations, saved as TOML |
 | `gpu-canvas` | standalone | Tiled image pyramid with mips averaged in linear light, view maths, tile cache with per-frame upload budget, test patterns, benchmark path. Feature `wgpu` adds the renderer. It is on in the crate's own defaults, but the workspace entry turns defaults off, so the core gets no GPU dependency and headless mode stays GPU-free; the shell turns `wgpu` on. |
-| `abyss-hadal-core` | suite | Workspace state, the shell's command set, HCL command files and recipes, `Shell::run` (the single entry point). No UI toolkit dependency. |
-| `abyss-hadal-shell` | suite, binary `hadal` | iced GUI and headless front end. The GUI turns every action into an `Invocation` for `Shell::run` (through `Shell::run_deferred`, which moves pixel loads off the UI thread). |
+| `abyss-hadal-core` | suite | The app seam (`App`, `DocState`, `PortEngine`, ADR-003), documents, UI state, the shell's command set, HCL command files and recipes, `Shell::run` (the single entry point, one dispatch path through one `Context`). No UI toolkit, no app, no port dependency. |
+| `abyss-hadal-stub` | suite, app 0 | The stub app behind `App`: `.hstb` files, `StubState`, `stub.invert` / `stub.set_tint` / `stub.clear_tint`, and the stub port's engine (desired-state sync and export). Uses only the core's public API. |
+| `abyss-hadal-shell` | suite, binary `hadal` | iced GUI and headless front end; links every app (`apps()` in `main.rs`). The GUI turns every action into an `Invocation` for `Shell::run` (through `Shell::run_deferred`, which moves pixel loads off the UI thread). |
 | `port-harness` | standalone | Engine port harness: wire format, supervisor, adapter runtime, tile pool, conformance runner |
 | `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance` | suite | The stub port, its adapter (binary `hadal-adapter-stub`) and its conformance suite |
 | `abyss-hadal-tide` | suite, binary `tide` | Workflow orchestrator v0: parse, plan and build HCL workflows against `hadal serve` |
@@ -368,7 +369,7 @@ Second looks:
 - Viewport:
   - PNG decoding lives in `abyss-hadal-core/src/image_io.rs` and is marked temporary. It ignores colour chunks (ICC, gAMA, cHRM) and assumes sRGB. In the GUI, decoding runs on a background thread (below).
   - Background loads: the GUI calls `Shell::run_deferred`. `file.open` on a PNG and `doc.new_test` then queue their pixel work (decode, level-0 build) as a `Load` instead of doing it; the GUI runs each on its own thread and hands the result to `Shell::finish_load`, which adds the document and makes it active. The document appears only with its pixels, so no command ever sees a half-loaded one. The status bar shows "Loading NAME", plus a running count while loads are in flight. These are the first commands that complete after they return. `Shell::run`, `hadal run`, `--run`, recipes, IPC and `--bench` stay synchronous, so a file's next command always sees the document. Second looks: a failed decode reports in the status bar later, not as the command's error; a load cannot be cancelled, and closing the window mid-load drops it; two quick opens finish in whichever order their decodes do.
-  - `Workspace::viewport` (canvas size) is set by the GUI directly, not through a command: it follows the window and is not a user action. Headless runs use 1280x800, so `view.zoom_in` from Fit and `view.zoom_at` anchors give the same result in a file as in a window of that size.
+  - The viewport (canvas size) is set by the GUI through `Shell::set_viewport`, not through a command: it follows the window and is not a user action. Headless runs use 1280x800, so `view.zoom_in` from Fit and `view.zoom_at` anchors give the same result in a file as in a window of that size.
   - View commands are kind View, so they stay out of history and recipes. A drag sends one `view.pan` per mouse move.
   - Tile uploads run on the render thread inside `prepare`, up to 32 tiles a frame. The worst seen is 10.9 ms of CPU, within a 16.7 ms frame but not by much on a slower machine. Gutters now build across cores (see "Pan and zoom without mip stalls"); a time-based budget is in the backlog if the RTX run still shows it.
   - Long frame stalls: the first-frames ones were the render thread building every mip for the root tile; fixed (see "Pan and zoom without mip stalls"). Mid-path ones: `hadal --bench` now says per slow frame whether `prepare` explains it; a quiet-machine run decides.
@@ -380,11 +381,31 @@ Second looks:
 
 ## Stub documents through the engine (2026-12-18)
 
-- `abyss-hadal-core/src/engine.rs`: desired-state sync. The workspace stays the truth (document list, `StubState`); after every command the shell syncs the engine to it: opens new `.hstb` documents, applies the state difference as `StubDelta`s, re-renders and replaces the document's image; closes documents that went away. Undo, redo and `recipe.apply` therefore reach the engine with no engine-specific code in history.
+- `abyss-hadal-stub/src/engine.rs` (moved from `abyss-hadal-core/src/engine.rs` by the app seam, 2026-12-20): desired-state sync. The documents stay the truth (document list, `StubState`); after every command the shell syncs the engine to it: opens new `.hstb` documents, applies the state difference as `StubDelta`s, re-renders and replaces the document's image; closes documents that went away. Undo, redo and `recipe.apply` therefore reach the engine with no engine-specific code in history.
 - A file the engine refuses does not stay open; the command fails with the engine's error.
 - `file.export` (v1, App kind, File menu, `Mod+E`, `path`) syncs, then asks the engine to write the file. It fails clearly for a document with no engine (test images, PNGs).
 - The engine starts on the first stub file, out of process, through the port harness. `hadal` writes the adapter's manifest next to the adapter on start.
 - `examples/stub/photo.hstb` (192x128) replaces `photo.raw`; `edit.hcl` now exports.
+
+## App seam (ADR-003, issue 123, 2026-12-20)
+
+- `App` trait in `abyss-hadal-core` (`src/app.rs`): `id`, `commands` (through `AppCommands`, which refuses any id outside `<app>.`), `file_types`, `new_doc` returning `Box<dyn DocState>`, `engines` (one `PortEngine` per port). Apps are passed to `Shell::new(config, apps)`; the `hadal` binary links them in `main.rs` (`apps()`).
+- `DocState` is blanket-implemented for any `Clone + PartialEq + Debug + Send + 'static` type, so an app's state is a plain struct (the tests use a bare `u32` and `String`). Apps read it back with `Document::state_as::<S>()` and edit it with `Context::edit_active::<S>(..)`, which builds the undo.
+- One dispatch path: every command runs through `Registry::execute` with `&mut Context`. Undo, redo, `history.export_recipe`, `recipe.apply` and `file.export` are ordinary handlers. History lives in the context; a handler (and the edit path) takes the active document's history out while it borrows the context, then puts it back. `SHELL_BUILTINS` and the string match are gone. A handler sets its status line with `Context::say`.
+- Engines: one per port name, kept in the context. The shell syncs every engine after every command. `file.export` asks the engines of the document's app.
+- Visibility: `Shell` and `Document` fields are private, with read accessors. UI state (`layout`, `palette_open`, `quit_requested`, `viewport`) is a `pub(crate)` struct only shell commands reach; `Shell::set_viewport` is the one setter for host state.
+- The stub is app 0 in `crates/abyss-hadal-stub`, keeping `stub.invert`, `stub.set_tint`, `stub.clear_tint` at v1. `abyss-hadal-core` no longer depends on `abyss-hadal-port-stub`, `port-harness`, `tokio` (directly) or `design-tokens`.
+- Proof: `crates/abyss-hadal-core/tests/app_seam.rs` links two dummy apps through the public API only (one with an in-process engine: sync, refuse, export; one without), and the gate test passes unchanged.
+- Second looks:
+  - Behaviour change: `file.open` now refuses a file no app declares ("no app opens .raw files"). Before, any file opened as a pixel-less stub document. PNG files and test images open as shell documents (app `shell`) with no app state, so `stub.*` commands now fail on them instead of silently doing nothing.
+  - Deviation from ADR-003 wording: the stub port's desired-state sync lives in the stub app crate, not the port crate. Putting it in `abyss-hadal-port-stub` would make the port crate depend on the core, and Cargo feature unification would then link the core into the adapter binary in a workspace build. When a second app shares a port, its sync moves to a host-side crate for that port. Owner call if this should be settled now.
+  - The shell's command groups are `app`, `doc`, `file`, `history`, `layout`, `palette`, `recipe`, `view` (`SHELL_GROUPS`). ADR-003 lists six; `app.quit` and `palette.*` already existed, so `app` and `palette` are reserved too, plus `shell` for shell-owned documents.
+  - App bugs (prefix, duplicate id, two apps claiming one file type) panic at `Shell::new`, like the registry's duplicate checks. Every suite start hits them, so CI catches them.
+  - `history.undo` and `history.redo` with nothing to undo now fail as `CommandError::Failed("nothing to undo")` rather than `CommandError::Nothing`: handlers return `String` errors. Same text.
+  - The GUI's Properties panel and the export file dialog still know the stub by name (they downcast to `StubState`; the dialog filters `.hstb`). The app trait has no UI part yet; a toolkit-neutral panel description is future work.
+  - `hadal run` prints each document's app and, for non-stub apps, the state's debug form: `doc 1 photo.hstb (stub): invert=true tint=#FF8800 ...`.
+  - `Shell::engine_pid` now takes a port name.
+  - Merged with #125 (needs-document precondition) and #126 (palette pickers): the precondition check runs in the one dispatch path before any handler, `AppCommands` panics on an app edit not marked `needs_document`, and layout pickers read `Shell::choices` (UI state) instead of the old `Workspace::choices`.
 
 ## Workflow orchestrator v0 (2026-12-18)
 

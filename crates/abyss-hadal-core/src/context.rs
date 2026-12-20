@@ -1,0 +1,167 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The one handler context. Every command, the shell's and every app's, runs through
+//! [`Registry::execute`] with a `&mut Context` (ADR-003, "Handler context").
+//!
+//! Apps see only the public methods: read the documents, edit the active document's own state
+//! with an undo, set the status line. Everything else (UI state, history, engines, other
+//! commands) is `pub(crate)`, so only the shell's commands reach it.
+
+use crate::app::{App, EngineDocs, PortEngine};
+use crate::docs::{DocId, DocState, Document, Documents, Load};
+use crate::recipe;
+use crate::ui::Ui;
+use command_registry::{CommandError, Effect, History, Invocation, Kind, ParamKind, Registry, Value};
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// An app as the shell keeps it.
+pub(crate) struct AppEntry {
+    pub(crate) app: Box<dyn App>,
+    pub(crate) id: &'static str,
+    pub(crate) file_types: &'static [&'static str],
+    /// The ports the app supplied engines for, in its order.
+    pub(crate) ports: Vec<&'static str>,
+}
+
+pub struct Context {
+    /// Built once at start and never changed; shared so a handler can run other commands.
+    pub(crate) registry: Arc<Registry<Context>>,
+    pub(crate) apps: Vec<AppEntry>,
+    pub(crate) docs: Documents,
+    pub(crate) ui: Ui,
+    /// One engine per port name.
+    pub(crate) engines: BTreeMap<&'static str, Box<dyn PortEngine>>,
+    pub(crate) histories: BTreeMap<DocId, History<Context>>,
+    /// The status line a handler set (`say`), instead of the command's title.
+    pub(crate) status: Option<String>,
+    /// Set by `Shell::run_deferred` while its command runs: slow pixel work is queued in
+    /// `pending` instead of done in the handler.
+    pub(crate) defer_loads: bool,
+    pub(crate) pending: Vec<Load>,
+}
+
+pub(crate) fn no_doc() -> String {
+    "no open document".into()
+}
+
+impl Context {
+    /// The open documents.
+    pub fn docs(&self) -> &Documents {
+        &self.docs
+    }
+
+    pub fn active_doc(&self) -> Option<&Document> {
+        self.docs.active()
+    }
+
+    /// Sets the line the command reports (status bar, log), instead of its title.
+    pub fn say(&mut self, msg: impl Into<String>) {
+        self.status = Some(msg.into());
+    }
+
+    /// Edits the active document's app state of type `S`. `f` changes it and returns the undo;
+    /// the undo later finds the same document by id. Fails with no document, or if the active
+    /// document holds another app's state.
+    pub fn edit_active<S: Any>(&mut self, f: impl FnOnce(&mut S) -> Box<dyn FnOnce(&mut S) + Send>) -> Result<Effect<Context>, String> {
+        let doc = self.docs.active_mut().ok_or_else(no_doc)?;
+        let (id, app) = (doc.id, doc.app);
+        let name = doc.name.clone();
+        let state = (*doc.state)
+            .as_any_mut()
+            .downcast_mut::<S>()
+            .ok_or_else(|| format!("`{name}` is a `{app}` document; this command does not apply to it"))?;
+        let undo = f(state);
+        Ok(Effect::Undoable(Box::new(move |ctx: &mut Context| {
+            if let Some(s) = ctx.docs.get_mut(id).and_then(|d| (*d.state).as_any_mut().downcast_mut::<S>()) {
+                undo(s)
+            }
+        })))
+    }
+
+    /// Runs `inv`, then brings every engine to the new desired state (opens, edits, undo, redo,
+    /// closes all land there). Relative path parameters resolve against `base` (a command
+    /// file's folder). The one dispatch path: the GUI, command files, recipes and IPC all end here.
+    pub(crate) fn run(&mut self, inv: &Invocation, base: Option<&Path>) -> Result<String, CommandError> {
+        let msg = self.run_command(inv, base)?;
+        self.sync_engines().map_err(CommandError::Failed)?;
+        // A document an engine refused is gone again; drop its history too.
+        self.prune_histories();
+        Ok(msg)
+    }
+
+    fn run_command(&mut self, inv: &Invocation, base: Option<&Path>) -> Result<String, CommandError> {
+        let inv = self.resolve_paths(inv, base);
+        let reg = Arc::clone(&self.registry);
+        let (spec, _) = reg.validate(&inv)?;
+        // Before any handler or file write: a refused command changes nothing.
+        spec.ready(self.docs.active_id().is_some())?;
+        self.status = None;
+        if spec.kind == Kind::Edit {
+            // History lives in the context the command borrows, so it steps out while the edit runs.
+            let doc = self.docs.active_id().ok_or_else(|| CommandError::Failed(no_doc()))?;
+            let mut h = self.histories.remove(&doc).unwrap_or_default();
+            let r = h.execute(&reg, self, &inv);
+            self.histories.insert(doc, h);
+            r?;
+        } else {
+            reg.execute(self, &inv)?;
+        }
+        self.prune_histories();
+        Ok(self.status.take().unwrap_or_else(|| spec.title.to_string()))
+    }
+
+    /// Syncs every engine. All run even if one fails; the first error is returned.
+    pub(crate) fn sync_engines(&mut self) -> Result<(), String> {
+        let mut first = Ok(());
+        for e in self.engines.values_mut() {
+            let r = e.sync(&mut EngineDocs { docs: &mut self.docs });
+            if first.is_ok() {
+                first = r;
+            }
+        }
+        first
+    }
+
+    fn prune_histories(&mut self) {
+        let docs = &self.docs;
+        self.histories.retain(|id, _| docs.get(*id).is_some());
+    }
+
+    /// The app that opens files with `path`'s extension.
+    pub(crate) fn app_for(&self, path: &Path) -> Option<&AppEntry> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        self.apps.iter().find(|a| a.file_types.contains(&ext.as_str()))
+    }
+
+    pub(crate) fn app(&self, id: &str) -> Option<&AppEntry> {
+        self.apps.iter().find(|a| a.id == id)
+    }
+
+    /// Adds a document owned by `app`, with that app's fresh state, and makes it active.
+    pub(crate) fn open_in(&mut self, app: &'static str, source: PathBuf, name: String, state: Box<dyn DocState>) -> DocId {
+        self.docs.add(source, name, app, state)
+    }
+
+    pub(crate) fn resolve_paths(&self, inv: &Invocation, base: Option<&Path>) -> Invocation {
+        let (Some(base), Some(spec)) = (base, self.registry.spec(&inv.id)) else { return inv.clone() };
+        let mut inv = inv.clone();
+        for p in spec.params.iter().filter(|p| p.kind == ParamKind::Path) {
+            if let Some(Value::Text(s)) = inv.args.get_mut(p.name)
+                && !s.is_empty()
+                && Path::new(s.as_str()).is_relative()
+            {
+                *s = base.join(&*s).display().to_string();
+            }
+        }
+        inv
+    }
+}
+
+pub(crate) fn read_command_file(path: &Path) -> Result<recipe::CommandFile, String> {
+    let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    recipe::parse(&src).map_err(|e| format!("{}:\n{e}", path.display()))
+}

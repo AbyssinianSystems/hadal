@@ -39,7 +39,7 @@ struct Reply {
 
 /// `hadal serve [NAME]`: serves until `app.quit`.
 pub fn serve(config: Config, socket: &str) -> ExitCode {
-    let (mut shell, warning) = Shell::new(config);
+    let (mut shell, warning) = Shell::new(config, crate::apps());
     if let Some(w) = warning {
         tracing::warn!("{w}");
     }
@@ -81,7 +81,7 @@ pub fn serve(config: Config, socket: &str) -> ExitCode {
                 vec!["error".into(), e]
             }
         };
-        if !shell.ws.quit_requested {
+        if !shell.quit_requested() {
             let _ = job.reply.send(Reply { lines, written: None });
             continue;
         }

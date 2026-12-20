@@ -7,22 +7,25 @@
 //! shortcuts, menus, the palette and headless command files all call it. This crate has no UI
 //! toolkit dependency, so the headless path never touches a window system.
 //!
-//! The document here is the shell 0.1 stub: an opened file plus the stub port's desired state
-//! (`invert`, `tint`). Stub files (`.hstb`) get their pixels from the stub adapter, out of
-//! process, kept in step by `engine::Engine::sync` after every command.
+//! Apps link in through [`App`] (ADR-003): each registers commands under its own id prefix,
+//! opens its own file types with its own [`DocState`], and supplies a [`PortEngine`] per port it
+//! uses. Every command, the shell's and every app's, runs through one path with one handler
+//! context, [`Context`]. This crate knows no app and no port.
 
+mod app;
 mod commands;
-mod engine;
+mod context;
+mod docs;
 mod image_io;
 pub mod ipc;
 pub mod recipe;
 mod shell;
-mod workspace;
+mod ui;
 
-pub use command_registry::{CommandError, CommandSpec, Invocation, Kind, ParamKind, Value};
-pub use engine::{EngineLaunch, STUB_EXT};
-pub use gpu_canvas::View;
+pub use app::{App, AppCommands, EngineDocs, PortEngine, SHELL_DOCS, SHELL_GROUPS};
+pub use command_registry::{Args, CommandError, CommandSpec, Effect, Invocation, Kind, ParamKind, ParamSpec, Registry, Value};
+pub use context::Context;
+pub use docs::{DocId, DocState, Document, Documents, Image, Load, Loaded, Zoom};
+pub use gpu_canvas::{Pyramid, View};
 pub use shell::{Config, Shell};
-pub use workspace::{
-    Choice, DocId, Document, GROUPS, Image, Load, Loaded, PANELS, StubState, Workspace, Zoom, default_layout, panel_title,
-};
+pub use ui::{Choice, GROUPS, PANELS, default_layout, panel_title};

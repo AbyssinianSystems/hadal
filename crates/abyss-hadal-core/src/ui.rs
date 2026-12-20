@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! UI state: the shell's, not any document's. Only shell commands change it (the fields are
+//! `pub(crate)`), so an app crate cannot reach it.
+
+use command_registry::Value;
+use dock_layout::{Axis, Group, Layout, Node, Side};
+use std::path::PathBuf;
+
+#[derive(Debug)]
+pub(crate) struct Ui {
+    pub(crate) layout: Layout,
+    /// Where `layout.save` writes when given no path.
+    pub(crate) layout_path: Option<PathBuf>,
+    pub(crate) palette_open: bool,
+    pub(crate) quit_requested: bool,
+    /// Canvas size in logical pixels. The GUI keeps it current through `Shell::set_viewport`;
+    /// headless runs use the default. Not a command: it follows the window, it is not a user
+    /// action.
+    pub(crate) viewport: [f64; 2],
+}
+
+impl Ui {
+    pub(crate) const DEFAULT_VIEWPORT: [f64; 2] = [1280.0, 800.0];
+
+    pub(crate) fn new(layout: Layout, layout_path: Option<PathBuf>) -> Ui {
+        Ui { layout, layout_path, palette_open: false, quit_requested: false, viewport: Ui::DEFAULT_VIEWPORT }
+    }
+}
+
+/// List of open panels, by id. Fills `layout.select_tab` and `layout.move_tab` `panel`.
+pub const PANELS: &str = "layout.panels";
+/// List of panel groups, by depth-first index. Fills `layout.move_tab` `group`.
+pub const GROUPS: &str = "layout.groups";
+
+/// One valid value of a parameter, with the label a UI shows for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub value: Value,
+    pub label: String,
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+impl Ui {
+    /// The valid values of the list named `source` (see `ParamSpec::choices`), for pickers.
+    /// Unknown sources give an empty list.
+    pub(crate) fn choices(&self, source: &str) -> Vec<Choice> {
+        match source {
+            PANELS => self.layout.panels().into_iter().map(|p| Choice { value: Value::Text(p.into()), label: panel_title(p) }).collect(),
+            GROUPS => self
+                .layout
+                .groups()
+                .into_iter()
+                .zip(self.layout.places())
+                .enumerate()
+                .map(|(i, (g, place))| {
+                    let panels: Vec<_> = g.tabs.iter().map(|t| panel_title(t)).collect();
+                    Choice { value: Value::Int(i as i64), label: format!("{}: {}", place_name(&place), panels.join(", ")) }
+                })
+                .collect(),
+            _ => vec![],
+        }
+    }
+}
+
+/// A panel's title, as its tab shows it.
+pub fn panel_title(id: &str) -> String {
+    match id {
+        "canvas" => "Canvas".into(),
+        "properties" => "Properties".into(),
+        "history" => "History".into(),
+        "layers" => "Layers".into(),
+        other => other.into(),
+    }
+}
+
+/// "Right, bottom" for a group reached by going right then down; "Main" for a lone group.
+fn place_name(place: &[Side]) -> String {
+    if place.is_empty() {
+        return "Main".into();
+    }
+    let words: Vec<_> = place
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let w = match s {
+                Side::Left => "left",
+                Side::Right => "right",
+                Side::Top => "top",
+                Side::Bottom => "bottom",
+            };
+            if i == 0 { format!("{}{}", w[..1].to_uppercase(), &w[1..]) } else { w.to_string() }
+        })
+        .collect();
+    words.join(", ")
+}
+
+/// Canvas left; properties above history and layers on the right.
+pub fn default_layout() -> Layout {
+    Layout::new(Node::Split {
+        axis: Axis::Row,
+        ratio: 0.76,
+        a: Box::new(Node::Group(Group::new(&["canvas"]))),
+        b: Box::new(Node::Split {
+            axis: Axis::Column,
+            ratio: 0.45,
+            a: Box::new(Node::Group(Group::new(&["properties"]))),
+            b: Box::new(Node::Group(Group::new(&["history", "layers"]))),
+        }),
+    })
+}

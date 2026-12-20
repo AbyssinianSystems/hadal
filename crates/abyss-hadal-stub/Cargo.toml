@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-stub"
+description = "App 0, the shell 0.1 stub app: stub files (.hstb), invert and tint, behind the App trait (ADR-003)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+abyss-hadal-core.workspace = true
+design-tokens.workspace = true
+gpu-canvas.workspace = true
+# The stub port: host client and supervisor. Never the adapter (it runs out of process).
+port-harness.workspace = true
+abyss-hadal-port-stub.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# In-process stub engine for tests only (design-engine-ports.md 3.6 testing exception).
+abyss-hadal-adapter-stub.workspace = true

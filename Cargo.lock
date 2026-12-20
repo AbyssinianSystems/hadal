@@ -31,19 +31,14 @@ dependencies = [
 name = "abyss-hadal-core"
 version = "0.1.0"
 dependencies = [
- "abyss-hadal-adapter-stub",
- "abyss-hadal-port-stub",
  "command-registry",
- "design-tokens",
  "dock-layout",
  "gpu-canvas",
  "hcl-rs",
  "interprocess",
  "libc",
  "png",
- "port-harness",
  "thiserror 2.0.21",
- "tokio",
  "widestring",
  "windows-sys 0.61.2",
 ]
@@ -84,6 +79,7 @@ version = "0.1.0"
 dependencies = [
  "abyss-hadal-core",
  "abyss-hadal-log",
+ "abyss-hadal-stub",
  "command-registry",
  "design-components",
  "design-tokens",
@@ -95,6 +91,19 @@ dependencies = [
  "rfd",
  "tracing",
  "wgpu",
+]
+
+[[package]]
+name = "abyss-hadal-stub"
+version = "0.1.0"
+dependencies = [
+ "abyss-hadal-adapter-stub",
+ "abyss-hadal-core",
+ "abyss-hadal-port-stub",
+ "design-tokens",
+ "gpu-canvas",
+ "port-harness",
+ "tokio",
 ]
 
 [[package]]

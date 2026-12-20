@@ -28,8 +28,9 @@ mod gui;
 mod headless;
 mod ipc;
 
-use abyss_hadal_core::{Config, EngineLaunch};
+use abyss_hadal_core::{App, Config};
 use abyss_hadal_log::Paths;
+use abyss_hadal_stub::{EngineLaunch, StubApp};
 use design_tokens::Tokens;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -42,7 +43,12 @@ const STUB_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-stub/stub
 const STUB_MANIFEST_NAME: &str = "hadal-adapter-stub.toml";
 
 fn config(paths: &Paths) -> Config {
-    Config { layout_path: paths.layout_file(), engine: engine() }
+    Config { layout_path: paths.layout_file() }
+}
+
+/// Every app the suite links, in link order (ADR-003). App 0 is the stub.
+fn apps() -> Vec<Box<dyn App>> {
+    vec![Box::new(StubApp::new(engine()))]
 }
 
 /// Out-of-process stub engine from the adapter folder. Problems are reported when a stub file

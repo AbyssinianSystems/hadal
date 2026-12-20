@@ -3,28 +3,26 @@
 
 //! The stub engine behind the stub port (`design-engine-ports.md` 2.2, 3.13).
 //!
-//! The workspace owns the truth (each document's `StubState`); the adapter is a rebuildable
-//! cache. After every command the shell calls [`Engine::sync`], which brings the adapter to the
-//! workspace's desired state:
-//! - documents whose source is a stub file (`.hstb`) and that the engine does not hold yet are
-//!   opened, rendered, and get pixels;
+//! The documents own the truth (each stub document's `StubState`); the adapter is a rebuildable
+//! cache. After every command the shell calls [`StubEngine::sync`], which brings the adapter to
+//! the documents' desired state:
+//! - stub documents the engine does not hold yet are opened, rendered, and get pixels;
 //! - documents whose state changed (an edit, undo or redo) get the difference as deltas and are
 //!   re-rendered;
-//! - documents the workspace closed are closed in the engine.
+//! - documents the shell closed are closed in the engine.
 //!
 //! So undo, redo and recipes need no engine code of their own. The adapter starts on first use,
 //! out of process by default. Calls block the caller; stub work takes milliseconds.
 
-use crate::workspace::{DocId, Image, StubState, Workspace};
-use abyss_hadal_port_stub::{StubClient, StubDelta, StubDoc};
+use crate::StubState;
+use abyss_hadal_core::{DocId, EngineDocs, PortEngine, Pyramid};
+use abyss_hadal_port_stub::{Stub, StubClient, StubDelta, StubDoc};
+use port_harness::PortDescriptor;
 use port_harness::manifest::LoadedManifest;
 use port_harness::supervisor::Launch;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-/// Stub file extension. Other files open without an engine.
-pub const STUB_EXT: &str = "hstb";
 
 /// Tile slots in the shared pool (16 KiB each: 64 MiB). Re-rendering holds old and new tiles at
 /// once, so the largest stub image is about half this many tiles (8 megapixels).
@@ -40,7 +38,7 @@ pub enum EngineLaunch {
     Manifest(PathBuf),
     /// Any launch, built fresh on each start. Tests use the in-process adapter here (the
     /// `design-engine-ports.md` 3.6 testing exception).
-    Custom(Arc<dyn Fn() -> Launch<abyss_hadal_port_stub::Stub> + Send + Sync>),
+    Custom(Arc<dyn Fn() -> Launch<Stub> + Send + Sync>),
 }
 
 impl std::fmt::Debug for EngineLaunch {
@@ -60,27 +58,24 @@ struct Running {
 
 struct Synced {
     doc: StubDoc,
-    /// The state the engine has, as the workspace spells it.
+    /// The state the engine has, as the app spells it.
     state: StubState,
 }
 
-pub(crate) struct Engine {
+/// The stub port's engine: the stub app's [`PortEngine`].
+pub struct StubEngine {
     launch: EngineLaunch,
     running: Option<Running>,
     docs: BTreeMap<DocId, Synced>,
-}
-
-pub(crate) fn is_stub_file(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case(STUB_EXT))
 }
 
 fn wire_state(s: &StubState) -> abyss_hadal_port_stub::StubState {
     abyss_hadal_port_stub::StubState { invert: s.invert, tint: s.tint.map(|c| [c.r, c.g, c.b]) }
 }
 
-impl Engine {
-    pub fn new(launch: EngineLaunch) -> Engine {
-        Engine { launch, running: None, docs: BTreeMap::new() }
+impl StubEngine {
+    pub fn new(launch: EngineLaunch) -> StubEngine {
+        StubEngine { launch, running: None, docs: BTreeMap::new() }
     }
 
     fn running(&mut self) -> Result<&Running, String> {
@@ -104,40 +99,7 @@ impl Engine {
         Ok(self.running.as_ref().expect("just set"))
     }
 
-    /// Brings the engine to the workspace's desired state. On a failed open the document is
-    /// removed again, so a file the engine refuses never shows as open.
-    pub fn sync(&mut self, ws: &mut Workspace) -> Result<(), String> {
-        // Closed documents.
-        let gone: Vec<DocId> = self.docs.keys().copied().filter(|id| ws.doc(*id).is_none()).collect();
-        for id in gone {
-            let s = self.docs.remove(&id).expect("listed");
-            if let Some(r) = &self.running {
-                let _ = block(&r.rt, r.client.close(s.doc));
-            }
-        }
-        // New stub documents.
-        let new: Vec<(DocId, PathBuf, StubState)> = ws
-            .docs
-            .iter()
-            .filter(|d| is_stub_file(&d.source) && !self.docs.contains_key(&d.id))
-            .map(|d| (d.id, d.source.clone(), d.stub.clone()))
-            .collect();
-        for (id, source, state) in new {
-            if let Err(e) = self.open(ws, id, &source, &state) {
-                remove_doc(ws, id);
-                return Err(format!("{}: {e}", source.display()));
-            }
-        }
-        // Changed state.
-        let changed: Vec<(DocId, StubState)> =
-            ws.docs.iter().filter_map(|d| self.docs.get(&d.id).filter(|s| s.state != d.stub).map(|_| (d.id, d.stub.clone()))).collect();
-        for (id, want) in changed {
-            self.update(ws, id, &want)?;
-        }
-        Ok(())
-    }
-
-    fn open(&mut self, ws: &mut Workspace, id: DocId, source: &Path, state: &StubState) -> Result<(), String> {
+    fn open(&mut self, docs: &mut EngineDocs<'_>, id: DocId, source: &Path, state: &StubState) -> Result<(), String> {
         let r = self.running()?;
         let source = source.to_str().ok_or("path is not valid UTF-8")?;
         let mut doc = block(&r.rt, r.client.open(source)).map_err(|e| e.to_string())?;
@@ -150,12 +112,12 @@ impl Engine {
             synced = state.clone();
         }
         let img = render(r, &mut doc)?;
-        set_image(ws, id, img, doc.width, doc.height);
+        set_image(docs, id, img, doc.width, doc.height);
         self.docs.insert(id, Synced { doc, state: synced });
         Ok(())
     }
 
-    fn update(&mut self, ws: &mut Workspace, id: DocId, want: &StubState) -> Result<(), String> {
+    fn update(&mut self, docs: &mut EngineDocs<'_>, id: DocId, want: &StubState) -> Result<(), String> {
         self.running()?;
         let r = self.running.as_ref().expect("running");
         let s = self.docs.get_mut(&id).expect("synced doc");
@@ -165,15 +127,58 @@ impl Engine {
         s.state = want.clone();
         let img = render(r, &mut s.doc)?;
         let (w, h) = (s.doc.width, s.doc.height);
-        set_image(ws, id, img, w, h);
+        set_image(docs, id, img, w, h);
+        Ok(())
+    }
+}
+
+impl PortEngine for StubEngine {
+    fn port(&self) -> &'static str {
+        Stub::NAME
+    }
+
+    /// Brings the engine to the documents' desired state. On a failed open the document is
+    /// refused, so a file the engine cannot open never shows as open.
+    fn sync(&mut self, docs: &mut EngineDocs<'_>) -> Result<(), String> {
+        // Closed documents.
+        let gone: Vec<DocId> = self.docs.keys().copied().filter(|id| docs.get(*id).is_none()).collect();
+        for id in gone {
+            let s = self.docs.remove(&id).expect("listed");
+            if let Some(r) = &self.running {
+                let _ = block(&r.rt, r.client.close(s.doc));
+            }
+        }
+        // New stub documents.
+        let new: Vec<(DocId, PathBuf, StubState)> = docs
+            .iter()
+            .filter(|d| !self.docs.contains_key(&d.id()))
+            .filter_map(|d| d.state_as::<StubState>().map(|s| (d.id(), d.source().to_path_buf(), s.clone())))
+            .collect();
+        for (id, source, state) in new {
+            if let Err(e) = self.open(docs, id, &source, &state) {
+                docs.refuse(id);
+                return Err(format!("{}: {e}", source.display()));
+            }
+        }
+        // Changed state.
+        let changed: Vec<(DocId, StubState)> = docs
+            .iter()
+            .filter_map(|d| {
+                let want = d.state_as::<StubState>()?;
+                self.docs.get(&d.id()).filter(|s| s.state != *want).map(|_| (d.id(), want.clone()))
+            })
+            .collect();
+        for (id, want) in changed {
+            self.update(docs, id, &want)?;
+        }
         Ok(())
     }
 
     /// Writes `id`'s rendered image as a stub file. Returns the bytes written.
-    pub fn export(&mut self, ws: &mut Workspace, id: DocId, path: &Path) -> Result<u64, String> {
-        self.sync(ws)?;
-        let r = self.running.as_ref().ok_or("export needs a stub document (.hstb); this one has no engine")?;
-        let s = self.docs.get(&id).ok_or("export needs a stub document (.hstb); this one has no engine")?;
+    fn export(&mut self, id: DocId, path: &Path) -> Result<u64, String> {
+        const NO: &str = "export needs a stub document (.hstb) the stub engine holds";
+        let r = self.running.as_ref().ok_or(NO)?;
+        let s = self.docs.get(&id).ok_or(NO)?;
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -182,18 +187,16 @@ impl Engine {
         block(&r.rt, r.client.export(&s.doc, p, 0)).map_err(|e| format!("stub engine: {e}"))
     }
 
-    /// Restarts so far, for the status bar and tests.
-    pub fn restarts(&self) -> u32 {
+    fn restarts(&self) -> u32 {
         self.running.as_ref().map_or(0, |r| r.client.client.restarts())
     }
 
-    /// The adapter process id, `None` before first use or in process.
-    pub fn pid(&self) -> Option<u32> {
+    fn pid(&self) -> Option<u32> {
         self.running.as_ref().and_then(|r| r.client.client.pid())
     }
 }
 
-impl Drop for Engine {
+impl Drop for StubEngine {
     fn drop(&mut self) {
         if let Some(r) = self.running.take() {
             block(&r.rt, r.client.client.shutdown(std::time::Duration::from_secs(1)));
@@ -220,20 +223,8 @@ fn render(r: &Running, doc: &mut StubDoc) -> Result<Vec<u8>, String> {
     r.client.pixels(doc).map_err(|e| format!("stub engine: {e}"))
 }
 
-fn set_image(ws: &mut Workspace, id: DocId, rgba: Vec<u8>, width: u32, height: u32) {
-    let image = Image::new(ws.next_image_id(), gpu_canvas::Pyramid::from_rgba8(width, height, &rgba));
-    if let Some(d) = ws.doc_mut(id) {
-        d.image = Some(image);
-    }
-}
-
-fn remove_doc(ws: &mut Workspace, id: DocId) {
-    if let Some(i) = ws.docs.iter().position(|d| d.id == id) {
-        ws.docs.remove(i);
-        if ws.active == Some(id) {
-            ws.active = ws.docs.get(i.min(ws.docs.len().saturating_sub(1))).map(|d| d.id);
-        }
-    }
+fn set_image(docs: &mut EngineDocs<'_>, id: DocId, rgba: Vec<u8>, width: u32, height: u32) {
+    docs.set_pixels(id, Pyramid::from_rgba8(width, height, &rgba));
 }
 
 /// Runs `fut` to completion on `rt`, also when the caller is itself inside a tokio runtime

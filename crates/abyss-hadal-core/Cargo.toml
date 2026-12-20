@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [package]
 name = "abyss-hadal-core"
-description = "Hadal shell core: workspace state, the shell's commands, recipes and command files. No UI toolkit."
+description = "Hadal shell core: the app seam, documents, the shell's commands, recipes and command files. No UI toolkit, no app, no port."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,15 +11,10 @@ publish.workspace = true
 [dependencies]
 command-registry.workspace = true
 dock-layout.workspace = true
-design-tokens.workspace = true
 hcl-rs.workspace = true
 thiserror.workspace = true
 # CPU half only: no wgpu in the core.
 gpu-canvas.workspace = true
-# The stub port: host client and supervisor. Never the adapter (it runs out of process).
-port-harness.workspace = true
-abyss-hadal-port-stub.workspace = true
-tokio.workspace = true
 # Local IPC to a headless shell (`ipc.rs`); blocking API.
 interprocess.workspace = true
 # TEMPORARY, see src/image_io.rs.
@@ -31,7 +26,3 @@ libc.workspace = true
 [target."cfg(windows)".dependencies]
 windows-sys = { workspace = true, features = ["Win32_Security_Authorization"] }
 widestring.workspace = true
-
-[dev-dependencies]
-# In-process stub engine for tests only (design-engine-ports.md 3.6 testing exception).
-abyss-hadal-adapter-stub.workspace = true

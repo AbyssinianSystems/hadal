@@ -12,6 +12,7 @@ mod style;
 mod viewport;
 
 use abyss_hadal_core::{Config, Invocation, Load, Loaded, ParamKind, Shell, Value, View, panel_title};
+use abyss_hadal_stub::StubState;
 use command_registry::{Key, Shortcut};
 use design_tokens::Tokens;
 use dock::Panes;
@@ -134,8 +135,8 @@ struct Bench {
 
 impl App {
     fn boot(config: Config, look: Look, opts: Options) -> (App, Task<Message>) {
-        let (shell, warning) = Shell::new(config);
-        let synced = shell.ws.layout.clone();
+        let (shell, warning) = Shell::new(config, crate::apps());
+        let synced = shell.layout().clone();
         let mut app = App {
             panes: dock::to_panes(&synced),
             synced,
@@ -205,7 +206,7 @@ impl App {
 
     /// The one path to the shell. Everything the GUI does that changes state passes here.
     fn run(&mut self, inv: Invocation) -> Task<Message> {
-        let was_open = self.shell.ws.palette_open;
+        let was_open = self.shell.palette_open();
         let mut loads = vec![];
         match self.shell.run_deferred(&inv) {
             Ok((msg, l)) => {
@@ -217,12 +218,12 @@ impl App {
             Err(e) => self.set_status(e.to_string(), true),
         }
         self.sync_layout();
-        if self.shell.ws.quit_requested {
+        if self.shell.quit_requested() {
             return iced::exit();
         }
         self.loading += loads.len();
         let mut tasks: Vec<Task<Message>> = loads.into_iter().map(spawn_load).collect();
-        if self.shell.ws.palette_open && !was_open {
+        if self.shell.palette_open() && !was_open {
             self.palette = Palette::default();
             tasks.push(iced::widget::operation::focus(palette::INPUT_ID));
         }
@@ -231,15 +232,15 @@ impl App {
 
     /// Rebuilds the pane grid when a command changed the layout model.
     fn sync_layout(&mut self) {
-        if self.shell.ws.layout != self.synced {
-            self.synced = self.shell.ws.layout.clone();
+        if *self.shell.layout() != self.synced {
+            self.synced = self.shell.layout().clone();
             self.panes = dock::to_panes(&self.synced);
         }
     }
 
     /// Runs `id` with defaults, or collects its parameters first.
     fn command(&mut self, id: &'static str) -> Task<Message> {
-        let Some(spec) = self.shell.registry.spec(id) else { return Task::none() };
+        let Some(spec) = self.shell.registry().spec(id) else { return Task::none() };
         // Refuse before any dialog or form. Menus and the palette show these disabled; this
         // catches shortcuts and anything else that asks by id.
         if let Err(e) = self.shell.ready(id) {
@@ -248,7 +249,7 @@ impl App {
         }
         let required: Vec<_> = spec.params.iter().filter(|p| p.default.is_none()).collect();
         match required.as_slice() {
-            [] => match self.shell.registry.invocation(id) {
+            [] => match self.shell.registry().invocation(id) {
                 Ok(inv) => self.run(inv),
                 Err(e) => {
                     self.set_status(e.to_string(), true);
@@ -257,7 +258,7 @@ impl App {
             },
             [p] if p.kind == ParamKind::Path && spec.params.len() == 1 => file_dialog(id, SAVE_DIALOG.contains(&id)),
             _ => {
-                let form = palette::Form::new(spec, &self.shell.ws);
+                let form = palette::Form::new(spec, &self.shell);
                 let t = self.run(Invocation::new("palette.open", 1));
                 self.palette.form = Some(form);
                 t.chain(iced::widget::operation::focus(palette::field_id(0)))
@@ -284,7 +285,7 @@ impl App {
             }
             Message::PathChosen(_, None) => Task::none(),
             Message::PathChosen(id, Some(p)) => {
-                let version = self.shell.registry.spec(id).map_or(1, |s| s.version);
+                let version = self.shell.registry().spec(id).map_or(1, |s| s.version);
                 self.run(Invocation::new(id, version).arg("path", Value::Text(p.display().to_string())))
             }
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
@@ -299,10 +300,10 @@ impl App {
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 let Some(sc) = shortcut(&key, modifiers) else { return Task::none() };
                 // Navigation keys arrive through `NavKey` instead, captured or not.
-                if self.shell.ws.palette_open || self.menu_open.is_some() || NAV_KEYS.contains(&sc.key.as_str()) {
+                if self.shell.palette_open() || self.menu_open.is_some() || NAV_KEYS.contains(&sc.key.as_str()) {
                     return Task::none();
                 }
-                match self.shell.registry.by_shortcut(&sc) {
+                match self.shell.registry().by_shortcut(&sc) {
                     Some(spec) => {
                         let id = spec.id;
                         self.command(id)
@@ -317,7 +318,7 @@ impl App {
                     }
                     return Task::none();
                 }
-                if !self.shell.ws.palette_open {
+                if !self.shell.palette_open() {
                     return Task::none();
                 }
                 match k {
@@ -335,7 +336,7 @@ impl App {
                 Task::none()
             }
             Message::CanvasSize([w, h]) => {
-                self.shell.ws.viewport = [w as f64, h as f64];
+                self.shell.set_viewport([w as f64, h as f64]);
                 Task::none()
             }
             Message::Loaded(r) => {
@@ -384,7 +385,7 @@ impl App {
 
     fn bench_frame(&mut self, at: std::time::Instant) -> Task<Message> {
         use gpu_canvas::bench;
-        let vp = self.shell.ws.viewport;
+        let vp = self.shell.viewport();
         let b = self.bench.as_mut().unwrap();
         if let Some(last) = b.last {
             b.intervals.push((at - last).as_secs_f64() * 1000.0);
@@ -468,7 +469,7 @@ impl App {
             p("upload CPU ms (gutter + write_texture) per uploading frame", with_uploads);
             return iced::exit();
         }
-        let Some(img) = self.shell.ws.active_doc().and_then(|d| d.image.clone()) else { return Task::none() };
+        let Some(img) = self.shell.active_doc().and_then(|d| d.image().cloned()) else { return Task::none() };
         let (c, z) = bench::path(b.frame, img.size(), View::fit_zoom(img.size(), vp));
         b.frame += 1;
         let inv = Invocation::new("view.set", 1).arg("x", Value::Float(c[0])).arg("y", Value::Float(c[1])).arg("zoom", Value::Float(z));
@@ -519,7 +520,7 @@ impl App {
             let catcher = mouse_area(container(dropdown).width(Length::Fill).height(Length::Fill)).on_press(Message::MenuClose);
             return stack![base, catcher].into();
         }
-        if self.shell.ws.palette_open {
+        if self.shell.palette_open() {
             let scrim = mouse_area(
                 container(palette::view(self))
                     .width(Length::Fill)
@@ -536,7 +537,7 @@ impl App {
     }
 
     fn shortcut_label(&self, id: &str) -> String {
-        self.shell.registry.spec(id).and_then(|s| s.shortcut.as_ref()).map(Shortcut::label).unwrap_or_else(|| id.to_string())
+        self.shell.registry().spec(id).and_then(|s| s.shortcut.as_ref()).map(Shortcut::label).unwrap_or_else(|| id.to_string())
     }
 
     fn label<'a>(&self, s: impl text::IntoFragment<'a>, spec: &design_tokens::TypeSpec) -> text::Text<'a> {
@@ -566,7 +567,7 @@ impl App {
     fn tip<'a>(&self, content: impl Into<Element<'a, Message>>, id: &'static str) -> Element<'a, Message> {
         let l = &self.look;
         let ty = &l.t.type_;
-        let spec = self.shell.registry.spec(id);
+        let spec = self.shell.registry().spec(id);
         let title = spec.map(|s| s.title).unwrap_or(id);
         let meta = match spec.and_then(|s| s.shortcut.as_ref()) {
             Some(sc) => format!("{} · {id}", sc.label()),
@@ -595,7 +596,7 @@ impl App {
                 .into()
         });
         let trigger_label =
-            self.shell.registry.spec("palette.open").and_then(|s| s.shortcut.as_ref()).map(Shortcut::label).unwrap_or_default();
+            self.shell.registry().spec("palette.open").and_then(|s| s.shortcut.as_ref()).map(Shortcut::label).unwrap_or_default();
         let trigger = button(
             row![
                 self.label("Search commands", &ty.ui).color(l.text_secondary),
@@ -621,7 +622,7 @@ impl App {
     fn menu_dropdown(&self, name: &str) -> Element<'_, Message> {
         let l = &self.look;
         let ty = &l.t.type_;
-        let items = self.shell.registry.menu(name).into_iter().map(|s| {
+        let items = self.shell.registry().menu(name).into_iter().map(|s| {
             let dots = if s.params.iter().any(|p| p.default.is_none()) { "..." } else { "" };
             let sc = s.shortcut.as_ref().map(Shortcut::label).unwrap_or_default();
             let enabled = self.shell.ready(s.id).is_ok();
@@ -648,8 +649,8 @@ impl App {
     fn status_bar(&self) -> Element<'_, Message> {
         let l = &self.look;
         let ty = &l.t.type_;
-        let doc = self.shell.ws.active_doc();
-        let zoom = doc.map(|d| d.zoom_label(self.shell.ws.viewport)).unwrap_or_else(|| "-".into());
+        let doc = self.shell.active_doc();
+        let zoom = doc.map(|d| d.zoom_label(self.shell.viewport())).unwrap_or_else(|| "-".into());
         let cell = |s: String| self.label(s, &ty.mono).color(l.text_secondary);
         let mut bar = row![cell(zoom), cell("sRGB".into()), self.label("No workflow running", &ty.ui).color(l.text_muted)];
         // Stays up while loads run, even after another command replaces the status text.
@@ -713,16 +714,20 @@ impl App {
     fn canvas_panel(&self) -> Element<'_, Message> {
         let l = &self.look;
         let ty = &l.t.type_;
-        let ws = &self.shell.ws;
-        let tabs = self.tab_bar(ws.docs.iter().enumerate().map(|(i, d)| {
-            (d.name.clone(), Some(d.id) == ws.active, Message::Run(Invocation::new("doc.select", 1).arg("index", Value::Int(i as i64))))
+        let docs = self.shell.docs();
+        let tabs = self.tab_bar(docs.iter().enumerate().map(|(i, d)| {
+            (
+                d.name().to_string(),
+                Some(d.id()) == docs.active_id(),
+                Message::Run(Invocation::new("doc.select", 1).arg("index", Value::Int(i as i64))),
+            )
         }));
         let tabs = container(tabs)
             .height(l.t.region.document_tabs_height)
             .width(Length::Fill)
             .align_bottom(l.t.region.document_tabs_height)
             .style(l.fill(l.bg_app));
-        let centre: Element<'_, Message> = match ws.active_doc() {
+        let centre: Element<'_, Message> = match docs.active() {
             None => column![
                 self.label("No document open", &ty.title).color(l.text_secondary),
                 self.label(
@@ -738,9 +743,9 @@ impl App {
             .spacing(l.t.space.s3)
             .align_x(Alignment::Center)
             .into(),
-            Some(d) if d.image.is_some() => {
-                let image = d.image.clone().unwrap();
-                let view = d.view(ws.viewport).unwrap();
+            Some(d) if d.image().is_some() => {
+                let image = d.image().cloned().unwrap();
+                let view = d.view(self.shell.viewport()).unwrap();
                 let [r, g, b, a] = l.t.color.canvas_surround.linear_f32();
                 let surround = [r as f64, g as f64, b as f64, a as f64];
                 let log = self.bench.as_ref().map(|b| b.log.clone());
@@ -752,9 +757,13 @@ impl App {
                 .into();
             }
             Some(d) => column![
-                self.label(d.name.clone(), &ty.title).color(l.text),
+                self.label(d.name().to_string(), &ty.title).color(l.text),
                 self.label(
-                    format!("invert {}   tint {}", on_off(d.stub.invert), d.stub.tint.map(|c| c.hex()).unwrap_or_else(|| "none".into())),
+                    match d.state_as::<StubState>() {
+                        Some(s) =>
+                            format!("invert {}   tint {}", on_off(s.invert), s.tint.map(|c| c.hex()).unwrap_or_else(|| "none".into())),
+                        None => format!("{:?}", d.state()),
+                    },
                     &ty.mono
                 )
                 .color(l.text_secondary),
@@ -770,9 +779,22 @@ impl App {
     fn properties_panel(&self) -> Element<'_, Message> {
         let l = &self.look;
         let ty = &l.t.type_;
-        let Some(d) = self.shell.ws.active_doc() else { return self.note("No document.") };
+        let Some(d) = self.shell.active_doc() else { return self.note("No document.") };
+        let title = column![
+            self.label(d.name().to_string(), &ty.heading).color(l.text),
+            self.label(d.source().display().to_string(), &ty.mono).color(l.text_muted),
+        ]
+        .spacing(l.t.space.s3);
+        // App panels: only the stub's for now. A toolkit-neutral way for an app to describe its
+        // panel is not designed yet (ADR-003 leaves UI out of the app trait).
+        let Some(stub) = d.state_as::<StubState>() else {
+            return column![title, self.label("No properties for this document.", &ty.body).color(l.text_muted)]
+                .spacing(l.t.space.s3)
+                .padding(l.t.space.s5)
+                .into();
+        };
         let heading = |s: &'static str| self.label(s.to_uppercase(), &ty.label).color(l.text_muted);
-        let swatch_color = d.stub.tint.map(style::color).unwrap_or(l.surface_3);
+        let swatch_color = stub.tint.map(style::color).unwrap_or(l.surface_3);
         let swatch = container(Space::new()).width(l.t.space.s6).height(l.t.space.s6).style(move |_| container::Style {
             background: Some(swatch_color.into()),
             border: iced::Border { color: l.border_strong, width: 1.0, radius: l.t.radius.sm.into() },
@@ -797,18 +819,17 @@ impl App {
                 button(self.label("Clear", &ty.ui))
                     .padding([l.t.space.s2, l.t.space.s4])
                     .style(l.ghost())
-                    .on_press_maybe(d.stub.tint.map(|_| Message::Command("stub.clear_tint"))),
+                    .on_press_maybe(stub.tint.map(|_| Message::Command("stub.clear_tint"))),
                 "stub.clear_tint"
             ),
         ]
         .spacing(l.t.space.s3)
         .align_y(Alignment::Center);
         column![
-            self.label(d.name.clone(), &ty.heading).color(l.text),
-            self.label(d.source.display().to_string(), &ty.mono).color(l.text_muted),
+            title,
             heading("Invert"),
             self.tip(
-                button(self.label(format!("Invert: {}", on_off(d.stub.invert)), &ty.ui))
+                button(self.label(format!("Invert: {}", on_off(stub.invert)), &ty.ui))
                     .padding([l.t.space.s2, l.t.space.s4])
                     .style(l.secondary())
                     .on_press(Message::Command("stub.invert")),
@@ -835,7 +856,7 @@ impl App {
                 id,
             )
         };
-        let has_doc = self.shell.ws.active.is_some();
+        let has_doc = self.shell.docs().active_id().is_some();
         let ready = |id| self.shell.ready(id).is_ok();
         let actions = row![
             btn("Undo", "history.undo", !done.is_empty()),
@@ -951,7 +972,7 @@ fn file_dialog(id: &'static str, save: bool) -> Task<Message> {
     if id.contains("recipe") {
         d = d.add_filter("Recipe", &["hcl"]);
     } else if id == "file.export" {
-        d = d.add_filter("Stub file", &[abyss_hadal_core::STUB_EXT]);
+        d = d.add_filter("Stub file", &[abyss_hadal_stub::STUB_EXT]);
     }
     let name = if id == "file.export" { "export.hstb" } else { "history.recipe.hcl" };
     if save {
