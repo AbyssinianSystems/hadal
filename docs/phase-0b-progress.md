@@ -122,6 +122,8 @@ Run the end-to-end suite: `cargo test -p abyss-hadal-port-stub-conformance --tes
 
 Each shared case is also run against deliberately broken in-process adapters (`abyss-hadal-port-stub-conformance/tests/broken.rs`, #61) to prove it can fail for the reason it exists, with an unbroken control. Two cases cannot fail against a harness-based adapter: the `InvalidRequest` reply to an unknown frame comes from the runtime (covered in `port-harness/tests/transport_socket.rs`), and "stale revision dropped" passes because the host drops stale replies itself (#89).
 
+Unix orphan protection: `abyss-hadal-port-stub-conformance/tests/orphan.rs` (#60) starts the real stub adapter under a shell host, completes the handshake, kills the host and checks the adapter leaves within 5 s (about 500 ms, one `getppid` poll). On Linux the test is the child subreaper and also checks exit code 3. This is the only guard on macOS, where it runs in CI.
+
 Numbers (debug build, conformance perf case, 1,000 small round trips):
 
 | | p50 | p99 |

@@ -73,6 +73,7 @@ dependencies = [
  "abyss-hadal-adapter-stub",
  "abyss-hadal-port-stub",
  "atomic-file",
+ "libc",
  "port-harness",
  "tempfile",
  "tokio",
