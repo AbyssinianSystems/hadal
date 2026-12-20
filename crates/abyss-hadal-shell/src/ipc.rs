@@ -58,8 +58,9 @@ struct Reply {
     written: Option<mpsc::Sender<()>>,
 }
 
-/// `hadal serve [NAME]`: serves until `app.quit`.
-pub fn serve(config: Config, socket: &str) -> ExitCode {
+/// `hadal serve [NAME] [--exit-on-stdin-eof]`: serves until `app.quit`, or, with the flag,
+/// until stdin reaches end of file (the parent holding the pipe has gone).
+pub fn serve(config: Config, socket: &str, exit_on_stdin_eof: bool) -> ExitCode {
     let (mut shell, warning) = Shell::new(config, crate::apps());
     if let Some(w) = warning {
         tracing::warn!("{w}");
@@ -83,6 +84,20 @@ pub fn serve(config: Config, socket: &str) -> ExitCode {
             }
         }
     });
+    if exit_on_stdin_eof {
+        let socket = socket.to_string();
+        std::thread::spawn(move || {
+            let mut sink = [0u8; 256];
+            let mut stdin = std::io::stdin();
+            while matches!(std::io::Read::read(&mut stdin, &mut sink), Ok(n) if n > 0) {}
+            tracing::info!(target: STOP_TARGET, "stopping: stdin closed");
+            #[cfg(unix)]
+            if let Ok(p) = ipc::socket_path(&socket) {
+                let _ = std::fs::remove_file(p);
+            }
+            std::process::exit(0);
+        });
+    }
     // Clients wait for this line before connecting.
     println!("listening on {socket}");
     let _ = std::io::stdout().flush();
