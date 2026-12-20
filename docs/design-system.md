@@ -15,6 +15,8 @@ Look: neutral dark greys, zero-chroma canvas surround, one blue accent, Inter fo
 | color.surface.2 | #22252A | Raised: menus, popovers, dialogs |
 | color.surface.3 | #2B2F35 | Controls, hover rows, inputs |
 | color.canvas.surround | #2C2C2C | Around the canvas; zero chroma |
+| color.canvas.checker.light | #4A4A4A | Checkerboard behind transparent pixels, lighter square (format 3, ADR-015, needs Claude Design review) |
+| color.canvas.checker.dark | #3A3A3A | Checkerboard behind transparent pixels, darker square (format 3, ADR-015, needs Claude Design review) |
 | color.selection.bg | #1E3A66 | Selected rows and layers |
 | color.text.primary | #E8EAED | Labels, values, headings |
 | color.text.secondary | #A4A9B0 | Hints, captions, inactive tabs |
@@ -55,6 +57,7 @@ Look: neutral dark greys, zero-chroma canvas surround, one blue accent, Inter fo
 - Focus (format 2): ring 2 px, 2 px outside the control (buttons); glow 2 px of `focus.glow` around a field.
 - Control sizes (format 2, from the component board): button 30, field and select 28, layer row 36, tab 30 with a 2 px indicator, toggle 32 x 18 with a 14 knob, checkbox 16, step dot 10, picker swatch 36, SV square 150 x 120, hue strip 14.
 - opacity.hidden 0.4: a hidden layer's thumbnail.
+- canvas.checker.size 8 px (format 3, ADR-015): checkerboard square, the same on screen at every zoom, anchored at the image's top-left corner.
 - Region sizes (added in Phase 0b, guesses pending Claude Design review): title bar 36, status bar 24, document tabs 32; tool rail 48 as above.
 
 The token file is `assets/tokens/dark.toml`; the names here are its keys.
@@ -66,7 +69,7 @@ Every app fills the same seven regions. Region names are the contract.
 - region.title-bar: app name, menus, command palette trigger (Ctrl K). Fixed.
 - region.document-tabs: open documents.
 - region.tool-rail: 48 px, left. Fixed.
-- region.canvas: centre, color.canvas.surround.
+- region.canvas: centre, color.canvas.surround; a checkerboard (color.canvas.checker.light and .dark) behind the image's transparent pixels.
 - region.properties: right dock, top.
 - region.structure: right dock, bottom (layers, pages, outline). Timeline apps (video, audio, motion, animation) put it at the bottom.
 - region.status-bar: zoom, size, colour space, running workflow status. Fixed.

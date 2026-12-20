@@ -14,9 +14,10 @@ mod viewport;
 use abyss_hadal_core::{Config, Done, Invocation, Job, ParamKind, Shell, Value, View, panel_title};
 use abyss_hadal_stub::StubState;
 use command_registry::{Key, Shortcut};
-use design_tokens::Tokens;
+use design_tokens::{Rgba, Tokens};
 use dock::Panes;
 use dock_layout::Layout;
+use gpu_canvas::render::Checker;
 use iced::widget::{Space, button, column, container, mouse_area, pane_grid, row, scrollable, shader, stack, text, text_input, tooltip};
 use iced::{Alignment, Element, Length, Subscription, Task, keyboard, window};
 use palette::Palette;
@@ -783,11 +784,20 @@ impl App {
                 let view = d.view(self.shell.viewport()).unwrap();
                 let [r, g, b, a] = l.t.color.canvas_surround.linear_f32();
                 let surround = [r as f64, g as f64, b as f64, a as f64];
+                let rgb = |c: Rgba| {
+                    let [r, g, b, _] = c.linear_f32();
+                    [r, g, b]
+                };
+                let checker = Checker {
+                    light: rgb(l.t.color.canvas_checker_light),
+                    dark: rgb(l.t.color.canvas_checker_dark),
+                    size: l.t.canvas.checker_size,
+                };
                 let log = self.bench.as_ref().map(|b| b.log.clone());
                 let pending = self.canvas_pending.clone();
                 return column![
                     tabs,
-                    shader(viewport::Canvas { image, view, surround, log, pending }).width(Length::Fill).height(Length::Fill)
+                    shader(viewport::Canvas { image, view, surround, checker, log, pending }).width(Length::Fill).height(Length::Fill)
                 ]
                 .into();
             }

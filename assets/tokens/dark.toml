@@ -7,8 +7,9 @@
 #
 # Format 2 (ADR-002) adds the component tokens from the canvas's "Shared components and states"
 # board: hover colours, focus ring, control sizes and the hidden-row opacity.
+# Format 3 adds the canvas checkerboard behind transparent pixels (colours and square size).
 
-format = 2
+format = 3
 
 [color]
 "bg.app" = "#121316"
@@ -16,6 +17,8 @@ format = 2
 "surface.2" = "#22252A"
 "surface.3" = "#2B2F35"
 "canvas.surround" = "#2C2C2C"
+"canvas.checker.light" = "#4A4A4A"
+"canvas.checker.dark" = "#3A3A3A"
 "selection.bg" = "#1E3A66"
 "text.primary" = "#E8EAED"
 "text.secondary" = "#A4A9B0"
@@ -96,6 +99,10 @@ blur = 24
 [opacity]
 # Layer row thumbnail when the layer is hidden.
 hidden = 0.4
+
+# Checkerboard behind transparent pixels: square side in px, the same at every zoom.
+[canvas]
+"checker.size" = 8
 
 [region]
 "tool-rail.width" = 48

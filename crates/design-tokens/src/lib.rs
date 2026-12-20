@@ -16,7 +16,9 @@ use std::path::Path;
 
 /// The token file format this crate reads.
 /// Format 2 (ADR-002) adds component tokens: hover colours, focus, control sizes, opacity.
-pub const FORMAT: u32 = 2;
+/// Format 3 adds the canvas checkerboard: `canvas.checker.light`, `canvas.checker.dark` and
+/// `[canvas] checker.size`.
+pub const FORMAT: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -99,6 +101,12 @@ pub struct Colors {
     pub surface_3: Rgba,
     #[serde(rename = "canvas.surround")]
     pub canvas_surround: Rgba,
+    /// Checkerboard behind transparent pixels, the lighter square.
+    #[serde(rename = "canvas.checker.light")]
+    pub canvas_checker_light: Rgba,
+    /// Checkerboard behind transparent pixels, the darker square.
+    #[serde(rename = "canvas.checker.dark")]
+    pub canvas_checker_dark: Rgba,
     #[serde(rename = "selection.bg")]
     pub selection_bg: Rgba,
     #[serde(rename = "text.primary")]
@@ -152,6 +160,8 @@ impl Colors {
             ("surface.2", self.surface_2),
             ("surface.3", self.surface_3),
             ("canvas.surround", self.canvas_surround),
+            ("canvas.checker.light", self.canvas_checker_light),
+            ("canvas.checker.dark", self.canvas_checker_dark),
             ("selection.bg", self.selection_bg),
             ("text.primary", self.text_primary),
             ("text.secondary", self.text_secondary),
@@ -311,6 +321,15 @@ pub struct Opacity {
     pub hidden: f32,
 }
 
+/// The image canvas.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Canvas {
+    /// Side of one checkerboard square, in logical px. The squares keep this size at every zoom.
+    #[serde(rename = "checker.size")]
+    pub checker_size: f32,
+}
+
 /// Fixed sizes of the window regions in `design-system.md`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -339,6 +358,7 @@ pub struct Tokens {
     pub focus: Focus,
     pub control: Controls,
     pub opacity: Opacity,
+    pub canvas: Canvas,
     pub region: Regions,
 }
 
@@ -381,6 +401,8 @@ mod tests {
         assert_eq!(t.focus.ring_width, 2.0);
         assert_eq!(t.control.button_height, 30.0);
         assert_eq!(t.opacity.hidden, 0.4);
+        assert_eq!(t.canvas.checker_size, 8.0);
+        assert_eq!(t.color.canvas_checker_dark.hex(), "#3A3A3A");
     }
 
     #[test]
@@ -413,7 +435,7 @@ mod tests {
     fn bad_colour_and_format_are_errors() {
         let src = DARK.replace("\"#5B9BFF\"", "\"#5B9BF\"");
         assert!(Tokens::parse(&src).unwrap_err().to_string().contains("#5B9BF"));
-        let src = DARK.replace("format = 2", "format = 1");
+        let src = DARK.replace("format = 3", "format = 1");
         assert!(matches!(Tokens::parse(&src), Err(Error::Format { found: 1 })));
     }
 
