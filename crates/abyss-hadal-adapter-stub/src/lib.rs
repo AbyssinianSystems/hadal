@@ -224,7 +224,7 @@ impl StubEngine {
                         sleep_in_chunks(ctx, ms)?;
                         Ok(Reply::Done)
                     }
-                    DebugOp::Probe { path } => Ok(Reply::Probe { results: probe(&path) }),
+                    DebugOp::Probe { path, port } => Ok(Reply::Probe { results: probe(&path, port) }),
                 }
             }
         }
@@ -302,16 +302,15 @@ impl Ctx for RequestCtx<'_, Stub> {
 }
 
 /// The sandbox probe (`DebugOp::Probe`): each step reports whether the OS allowed it.
-fn probe(path: &str) -> Vec<(String, bool)> {
+fn probe(path: &str, port: u16) -> Vec<(String, bool)> {
     let read = std::fs::read(path).is_ok();
     let write_beside = std::fs::write(format!("{path}.probe"), b"x").is_ok();
     let write_temp = std::fs::write(std::env::temp_dir().join("probe"), b"x").is_ok();
-    // Port 9 (discard) is almost never listening: refused means the socket was allowed and the
-    // connect got as far as the network; permission denied means the sandbox stopped it.
-    let tcp = match std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], 9).into(), Duration::from_millis(200)) {
-        Ok(_) => true,
-        Err(e) => e.kind() != std::io::ErrorKind::PermissionDenied,
-    };
+    // The caller listens on `port`: a connection is proof the network was reachable. Any
+    // failure (refused by the sandbox, or dropped by Windows loopback isolation) counts as
+    // stopped. A loopback connect that is allowed completes at once; the short timeout keeps
+    // the probe inside the request deadline (2 s) when Windows silently drops it.
+    let tcp = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500)).is_ok();
     #[cfg(windows)]
     let exec = std::process::Command::new(r"C:\Windows\System32\cmd.exe").args(["/d", "/c", "exit 0"]).status();
     #[cfg(not(windows))]

@@ -126,10 +126,15 @@ pub(crate) fn appcontainer_sid(name: &str) -> io::Result<String> {
     sid_string(sid.0)
 }
 
-/// Adds an allow ACE for `sid` with `rights` to the object at `path`. A folder's ACE is
-/// inherited by everything below it.
-fn grant(path: &Path, sid: PSID, rights: u32) -> io::Result<()> {
-    let inherit = if path.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
+/// Adds an allow ACE for `sid` with `rights` to the object at `path`. With `inherit`, a
+/// folder's ACE also reaches everything below it.
+fn grant(path: &Path, sid: PSID, rights: u32, inherit: bool) -> io::Result<()> {
+    grant_inner(path, sid, rights, inherit)
+        .map_err(|e| io::Error::new(e.kind(), format!("grant container access to {}: {e}", path.display())))
+}
+
+fn grant_inner(path: &Path, sid: PSID, rights: u32, inherit: bool) -> io::Result<()> {
+    let inherit = if inherit && path.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
     let p = wide(path.as_os_str());
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
@@ -241,18 +246,37 @@ pub(crate) fn relaunch_confined(policy: &Policy) -> Option<ExitCode> {
     }
 }
 
+/// `CreateProcessW` with AppContainer security capabilities builds the container's own
+/// environment from the profile variables and fails with `ERROR_ENVVAR_NOT_FOUND` (203) when
+/// they are missing, which they are: the host scrubs the adapter's environment (`spawn.rs`).
+/// Put them back for the confined copy. They are folder paths, not secrets; inside the
+/// container Windows points them at the container's own folders.
+fn restore_profile_env() {
+    let vars = [("USERPROFILE", dirs::home_dir()), ("LOCALAPPDATA", dirs::data_local_dir()), ("APPDATA", dirs::data_dir())];
+    for (name, dir) in vars {
+        if std::env::var_os(name).is_none()
+            && let Some(dir) = dir
+        {
+            // SAFETY: the outer copy is single-threaded here (adapter_main runs this first).
+            unsafe { std::env::set_var(name, dir) };
+        }
+    }
+}
+
 fn relaunch(policy: &Policy) -> io::Result<ExitCode> {
+    restore_profile_env();
     let sid = container(&policy.container)?;
     let exe = std::env::current_exe()?;
     let dir = exe.parent().ok_or_else(|| io::Error::other("adapter binary has no folder"))?.to_path_buf();
-    grant(&exe, sid.0, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)?;
-    grant(&dir, sid.0, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)?;
+    grant(&exe, sid.0, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, false)?;
+    // The binary's folder only, not inherited: it can be a whole cargo target dir.
+    grant(&dir, sid.0, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, false)?;
     for f in &policy.read {
-        grant(f, sid.0, FILE_GENERIC_READ)?;
+        grant(f, sid.0, FILE_GENERIC_READ, true)?;
     }
     if let Some(dir) = &policy.scratch {
-        grant(dir, sid.0, FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE)?;
-        low_label(dir)?;
+        grant(dir, sid.0, FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE, true)?;
+        low_label(dir).map_err(|e| io::Error::new(e.kind(), format!("low label on {}: {e}", dir.display())))?;
     }
 
     // Capabilities: internetClient only if the network is declared.
@@ -359,7 +383,7 @@ fn relaunch(policy: &Policy) -> io::Result<ExitCode> {
         cleanup(list);
         drop(buf);
         if ok == 0 {
-            return Err(err);
+            return Err(io::Error::new(err.kind(), format!("CreateProcessW into the AppContainer: {err}")));
         }
         CloseHandle(pi.hThread);
         let w = WaitForSingleObject(pi.hProcess, INFINITE);

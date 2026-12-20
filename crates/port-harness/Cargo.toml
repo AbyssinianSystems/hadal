@@ -21,6 +21,7 @@ toml.workspace = true
 tracing.workspace = true
 
 [target."cfg(windows)".dependencies]
+dirs.workspace = true
 # Slice 2: ToolHelp to resume an adapter created suspended once it is in its job object.
 windows-sys = { workspace = true, features = [
     "Win32_System_Diagnostics_ToolHelp",

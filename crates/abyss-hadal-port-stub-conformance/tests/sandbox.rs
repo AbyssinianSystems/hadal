@@ -14,8 +14,17 @@ use abyss_hadal_port_stub_conformance::launch;
 use port_harness::supervisor::CallOptions;
 use std::collections::BTreeMap;
 
+/// Shows the adapter's own output (its `sandbox:` line, or why it could not confine itself)
+/// in the test output: the supervisor forwards adapter stderr as `tracing` events.
+fn log_to_test_output() {
+    let _ = tracing_subscriber::fmt().with_test_writer().with_ansi(false).try_init();
+}
+
 async fn probe(client: &StubClient, path: &str) -> BTreeMap<String, bool> {
-    match client.client.call(Request::Debug(DebugOp::Probe { path: path.into() }), CallOptions::default()).await {
+    // Something to connect to, so the TCP step tells "allowed" from "nothing listening".
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    match client.client.call(Request::Debug(DebugOp::Probe { path: path.into(), port }), CallOptions::default()).await {
         Ok(Reply::Probe { results }) => results.into_iter().collect(),
         other => panic!("probe: {other:?}"),
     }
@@ -31,6 +40,7 @@ fn user_file() -> (tempfile::TempDir, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sandboxed_adapter_cannot_reach_user_files_network_or_exec() {
+    log_to_test_output();
     // `require` needs every layer. Linux kernels before 6.12 (Landlock ABI < 6, for example
     // Ubuntu 24.04 runners) lack the Landlock scopes, so there the test runs best effort: the
     // probes below are still all stopped by Landlock filesystem rules and seccomp.
@@ -58,7 +68,7 @@ async fn in_process_probe_is_unconfined() {
     let (_dir, path) = user_file();
     let client = StubClient::start(launch::in_process_launch(None), 4).await.unwrap();
     let got = probe(&client, &path).await;
-    for step in ["read", "write beside", "write temp", "exec"] {
+    for step in ["read", "write beside", "write temp", "tcp", "exec"] {
         assert_eq!(got.get(step), Some(&true), "{step}: {got:?}");
     }
     client.client.shutdown(std::time::Duration::from_secs(2)).await;
