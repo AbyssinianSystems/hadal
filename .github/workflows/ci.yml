@@ -212,9 +212,11 @@ jobs:
             cp "target/release/$b$ext" dist/
           done
           # The build must name its own commit.
-          "dist/hadal$ext" --version | tee /dev/stderr | grep -q "(commit $GITHUB_SHA, "
-          "dist/tide$ext" --version | grep -q "(commit $GITHUB_SHA, "
-          "dist/hadal-adapter-stub$ext" --version | grep -q "(commit $GITHUB_SHA, "
+          for b in hadal hadal-adapter-stub tide; do
+            line=$("dist/$b$ext" --version)
+            echo "$line"
+            grep -q "(commit $GITHUB_SHA, " <<<"$line"
+          done
           cp crates/abyss-hadal-adapter-stub/stub.toml dist/hadal-adapter-stub.toml
           cp -r examples dist/
           cp LICENSES/GPL-3.0-or-later.txt dist/
