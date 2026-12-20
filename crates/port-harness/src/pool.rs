@@ -72,9 +72,11 @@
 //!   and the adapter opens `/proc/<pid>/fd/<fd>` (same user; needs `/proc`, which a future
 //!   sandbox must keep). Restarted adapters reopen it the same way. Host crash: the fd dies
 //!   with the host, the memory with the last adapter mapping. Nothing to sweep.
-//! - Other Unix (macOS): POSIX `shm_open("/hadal-<pid>-<n>")`, unlinked when the `HostPool`
-//!   drops. Host crash: the name leaks until reboot; macOS cannot list shm names, so no sweep
-//!   is possible. Untested (no macOS run yet). A Mach-port or fd-passing transport is the fix.
+//! - Other Unix (macOS): POSIX `shm_open("/hadal-<pid>-<n>")`, unlinked in the same call
+//!   that creates it (#11), so no name outlives creation. The fd is the only reference: a
+//!   spawned adapter inherits it as `POOL_FD` (`spawn.rs`, `PoolSpec::id` is `fd:<POOL_FD>`), an
+//!   in-process one dups the host's. Restarted adapters inherit it again. Host crash: the memory
+//!   lives while an adapter still maps it and goes with it. Nothing to sweep.
 //!
 //! # Unmapping
 //!
@@ -118,6 +120,11 @@ pub struct PoolSpec {
     pub slot_bytes: u64,
     pub slots: u32,
 }
+
+/// macOS (other Unix): the fd number a spawned adapter inherits the pool as (`spawn.rs`), next
+/// to the grant channel's 3.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub const POOL_FD: i32 = 4;
 
 const MAGIC: u64 = u64::from_le_bytes(*b"HADALPL\0");
 const LAYOUT_VERSION: u32 = 1;
@@ -311,6 +318,15 @@ impl HostPool {
 
     pub fn spec(&self) -> PoolSpec {
         PoolSpec { id: self.id.clone(), slot_bytes: self.layout.slot_bytes as u64, slots: self.layout.slots }
+    }
+
+    /// macOS (other Unix): the fd a spawned adapter inherits as [`POOL_FD`], and the spec that
+    /// names it there. The supervisor does this itself; for a child started by hand, make the fd
+    /// the child's `POOL_FD` (`dup2` between fork and exec) and send it this spec.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    pub fn inherit(&self) -> (i32, PoolSpec) {
+        let id = format!("fd:{POOL_FD}");
+        (self._region.raw_fd(), PoolSpec { id, slot_bytes: self.layout.slot_bytes as u64, slots: self.layout.slots })
     }
 
     /// Windows: a spec whose id is the section handle duplicated into `process` (a handle
