@@ -39,6 +39,8 @@ pub struct Look {
     pub text: Color,
     pub text_secondary: Color,
     pub text_muted: Color,
+    /// Label of a disabled menu item or palette row (`menu-item.disabled`).
+    pub text_disabled: Color,
     pub border_subtle: Color,
     pub border_strong: Color,
     pub accent: Color,
@@ -62,6 +64,7 @@ impl Look {
             text: color(c.text_primary),
             text_secondary: color(c.text_secondary),
             text_muted: color(c.text_muted),
+            text_disabled: color(dc::menu_item(&t, dc::MenuItem::Disabled).text),
             border_subtle: color(c.border_subtle),
             border_strong: color(c.border_strong),
             accent: color(c.accent),
@@ -167,9 +170,16 @@ impl Look {
     pub fn menu_item(&self) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
         let t = self.t.clone();
         move |_, status| {
-            let mut s = button_style(&dc::menu_item(&t, matches!(status, button::Status::Hovered | button::Status::Pressed)));
-            // Menu items run commands: full-strength text, the shortcut column stays muted.
-            s.text_color = color(t.color.text_primary);
+            let item = match status {
+                button::Status::Hovered | button::Status::Pressed => dc::MenuItem::Hover,
+                button::Status::Disabled => dc::MenuItem::Disabled,
+                button::Status::Active => dc::MenuItem::Idle,
+            };
+            let mut s = button_style(&dc::menu_item(&t, item));
+            if item != dc::MenuItem::Disabled {
+                // Menu items run commands: full-strength text, the shortcut column stays muted.
+                s.text_color = color(t.color.text_primary);
+            }
             s
         }
     }
@@ -279,8 +289,8 @@ impl Look {
 
     /// The open list of a pick list.
     pub fn pick_menu(&self) -> impl Fn(&Theme) -> menu::Style + use<> {
-        let (p, item) = (dc::panel(&self.t), dc::menu_item(&self.t, true));
-        let idle = dc::menu_item(&self.t, false);
+        let (p, item) = (dc::panel(&self.t), dc::menu_item(&self.t, dc::MenuItem::Selected));
+        let idle = dc::menu_item(&self.t, dc::MenuItem::Idle);
         let shadow = self.float_shadow;
         move |_| menu::Style {
             background: bg(p.look.fill).unwrap_or(Background::Color(Color::TRANSPARENT)),
