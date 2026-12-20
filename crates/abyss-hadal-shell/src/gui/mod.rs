@@ -1098,7 +1098,7 @@ fn save_png(path: &std::path::Path, img: &window::Screenshot) -> Result<(), Stri
 
 #[cfg(test)]
 mod tests {
-    use super::run_failure_line;
+    use super::*;
 
     #[test]
     fn run_failure_shows_the_fail_line_or_the_first_parse_error() {
@@ -1107,5 +1107,172 @@ mod tests {
         let parse = "/tmp/edit.hcl:\n  line 3: expected `}`\n  line 7: unknown block\n";
         assert_eq!(run_failure_line(parse), "/tmp/edit.hcl: line 3: expected `}`");
         assert_eq!(run_failure_line("cannot read x: no such file"), "cannot read x: no such file");
+    }
+
+    /// The GUI's source, for the static check below. Add a file here when the GUI gains one.
+    const SOURCES: &[(&str, &str)] = &[
+        ("mod.rs", include_str!("mod.rs")),
+        ("palette.rs", include_str!("palette.rs")),
+        ("viewport.rs", include_str!("viewport.rs")),
+        ("dock.rs", include_str!("dock.rs")),
+        ("tabdrag.rs", include_str!("tabdrag.rs")),
+        ("sheet.rs", include_str!("sheet.rs")),
+        ("style.rs", include_str!("style.rs")),
+    ];
+
+    /// Dotted string literals in the GUI source that are not command ids.
+    const NOT_COMMANDS: &[&str] = &["export.hstb"];
+
+    /// Every `"word.word"` string literal in `src`, with the integer that follows it when the
+    /// literal is the first argument of `Invocation::new` (the version the GUI asks for).
+    fn dotted_literals(src: &str) -> Vec<(String, Option<u32>)> {
+        let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+        let mut found = vec![];
+        let mut rest = src;
+        while let Some(open) = rest.find('"') {
+            let before = &rest[..open];
+            let after = &rest[open + 1..];
+            let Some(close) = after.find('"') else { break };
+            let lit = &after[..close];
+            rest = &after[close + 1..];
+            if lit.split_once('.').is_some_and(|(a, b)| word(a) && word(b)) {
+                let version = before
+                    .ends_with("Invocation::new(")
+                    .then(|| rest.trim_start_matches([',', ' ']).split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok()))
+                    .flatten();
+                found.push((lit.to_string(), version));
+            }
+        }
+        found
+    }
+
+    /// #62: every command id the GUI names in its source is registered, at the version the GUI
+    /// asks for. A renamed or bumped command fails here instead of at a click.
+    #[test]
+    fn every_command_the_gui_names_is_registered() {
+        let (shell, _) = Shell::new(Config::default(), crate::apps());
+        let mut seen = 0;
+        for (file, src) in SOURCES {
+            // The GUI code only: each file's own tests name files and made-up ids.
+            let code = src.split("#[cfg(test)]").next().unwrap();
+            for (id, version) in dotted_literals(code) {
+                if NOT_COMMANDS.contains(&id.as_str()) {
+                    continue;
+                }
+                let spec = shell.registry().spec(&id).unwrap_or_else(|| panic!("{file} names `{id}`, which is not a registered command"));
+                if let Some(v) = version {
+                    assert_eq!(v, spec.version, "{file} invokes `{id}` at version {v}");
+                }
+                seen += 1;
+            }
+        }
+        // The scan itself works: these are in the source today.
+        assert!(seen > 20, "only {seen} command ids found; did the scan break?");
+        let lits = dotted_literals(r#"x(Invocation::new("view.set", 3).arg("a.b", 1)); "Not.this" "nor this.""#);
+        assert_eq!(lits, [("view.set".to_string(), Some(3)), ("a.b".to_string(), None)]);
+    }
+
+    /// A booted GUI with no window: the shell, the real apps and the built-in tokens.
+    fn app() -> App {
+        let look = Look::new(crate::tokens().unwrap());
+        App::boot(Config::default(), look, Options::default()).0
+    }
+
+    /// Clicks the widget showing `label` in the current view and feeds the messages it produces
+    /// back through `update`, as the runtime would. Returns how many of them did something
+    /// (a click that lands on the open menu's panel sends `Noop`). Tasks are dropped: nothing
+    /// here needs a job to finish.
+    fn click(app: &mut App, label: &str) -> usize {
+        let mut ui = iced_test::simulator(app.view());
+        ui.click(label).unwrap_or_else(|e| panic!("cannot click {label:?}: {e}"));
+        let messages: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::Noop)).collect();
+        let n = messages.len();
+        for m in messages {
+            let _ = app.update(m);
+        }
+        n
+    }
+
+    fn shows(app: &App, label: &str) -> bool {
+        iced_test::simulator(app.view()).find(label).is_ok()
+    }
+
+    /// Opens a stub document without waiting for its engine (no adapter runs in this test).
+    fn open_stub(app: &mut App) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hadal-gui-test-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("in.hstb");
+        std::fs::write(&file, b"not read here").unwrap();
+        let _ = app.update(Message::Run(Invocation::new("file.open", 1).arg("path", Value::Text(file.display().to_string()))));
+        assert!(app.shell.active_doc().is_some(), "{}", app.status);
+        dir
+    }
+
+    fn history(app: &App) -> (Vec<String>, Vec<String>) {
+        let (done, undone) = app.shell.history();
+        (done.iter().map(|e| e.invocation.id.clone()).collect(), undone.iter().map(|e| e.invocation.id.clone()).collect())
+    }
+
+    /// #62: menus drive the same commands as everything else, and disabled items do nothing.
+    #[test]
+    fn menu_clicks_run_commands_and_land_in_history() {
+        let mut app = app();
+        let dir = open_stub(&mut app);
+        // The History panel has its own Undo and Redo buttons; show Layers instead, so those
+        // labels name the menu items only.
+        let _ = app.update(Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text("layers".into()))));
+
+        assert_eq!(click(&mut app, "Edit"), 1);
+        assert!(shows(&app, "Undo"), "Edit menu is open");
+        // Nothing to undo yet: the item is there but pressing it sends nothing.
+        assert_eq!(click(&mut app, "Undo"), 0);
+        assert_eq!(app.menu_open, Some(1), "a disabled item leaves the menu open");
+        assert_eq!(click(&mut app, "Edit"), 1, "closes the menu");
+
+        click(&mut app, "Image");
+        assert_eq!(click(&mut app, "Invert"), 1);
+        assert_eq!(history(&app), (vec!["stub.invert".to_string()], vec![]));
+        assert_eq!(app.menu_open, None, "picking an item closes the menu");
+
+        click(&mut app, "Edit");
+        assert_eq!(click(&mut app, "Undo"), 1);
+        assert_eq!(history(&app), (vec![], vec!["stub.invert".to_string()]));
+        click(&mut app, "Edit");
+        assert_eq!(click(&mut app, "Redo"), 1);
+        assert_eq!(history(&app).0, ["stub.invert"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #62: the palette filters, runs the picked command and closes.
+    #[test]
+    fn palette_filters_and_runs_a_command() {
+        let mut app = app();
+        let dir = open_stub(&mut app);
+        click(&mut app, "View");
+        assert_eq!(click(&mut app, "Command palette"), 1);
+        assert!(app.shell.palette_open());
+
+        let _ = app.update(Message::Palette(palette::Msg::Query("invert".into())));
+        assert!(shows(&app, "stub.invert"), "the filtered row shows its id");
+        assert!(!shows(&app, "Fit to window"), "other commands are filtered out");
+        assert_eq!(click(&mut app, "stub.invert"), 1);
+        assert_eq!(history(&app).0, ["stub.invert"]);
+        assert!(!app.shell.palette_open(), "running a command closes the palette");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #62: the history panel's buttons follow the same readiness as the menus.
+    #[test]
+    fn history_panel_buttons_follow_readiness() {
+        let mut app = app();
+        // No document: the Layers and History tabs share a group; show History.
+        let _ = app.update(Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text("history".into()))));
+        assert!(shows(&app, "No document."));
+        assert_eq!(click(&mut app, "Export recipe"), 0, "disabled without a document");
+        let dir = open_stub(&mut app);
+        assert!(shows(&app, "No edits yet."));
+        let _ = app.update(Message::Run(Invocation::new("stub.invert", 1)));
+        assert!(shows(&app, "stub.invert"), "the edit is listed");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

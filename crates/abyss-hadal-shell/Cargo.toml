@@ -29,3 +29,6 @@ rfd.workspace = true
 png.workspace = true
 gpu-canvas = { workspace = true, features = ["wgpu"] }
 wgpu.workspace = true
+
+[dev-dependencies]
+iced_test.workspace = true
