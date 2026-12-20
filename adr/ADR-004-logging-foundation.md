@@ -4,6 +4,7 @@ Status: Approved
 Date: 2026-12-20
 Owners: Rihoj
 Approvers: Rihoj
+Partly superseded by: ADR-013 (stderr's default filter lets `hadal serve`'s stop line through); the rest stands.
 
 ## Context
 

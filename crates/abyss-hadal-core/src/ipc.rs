@@ -62,6 +62,12 @@ pub fn check_peer(s: &Stream) -> io::Result<()> {
     if sys::same_user(s)? { Ok(()) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, "peer runs as another user")) }
 }
 
+/// The process id at the other end of `s`, when the platform reports it (Windows, Linux and
+/// macOS do; some BSDs do not). For logs only: a pid can be reused once that process exits.
+pub fn peer_pid(s: &Stream) -> Option<u32> {
+    sys::peer_pid(s)
+}
+
 /// The socket file for `n` (Unix only): `<private dir>/<n>.sock`. Does not create anything.
 #[cfg(unix)]
 pub fn socket_path(n: &str) -> io::Result<std::path::PathBuf> {
@@ -143,6 +149,25 @@ mod sys {
     pub fn same_user(s: &Stream) -> io::Result<bool> {
         Ok(s.peer_creds()?.euid() == Some(euid()))
     }
+
+    #[cfg(not(target_vendor = "apple"))]
+    pub fn peer_pid(s: &Stream) -> Option<u32> {
+        u32::try_from(s.peer_creds().ok()?.pid()?).ok()
+    }
+
+    /// `interprocess` reports no pid on macOS (`LOCAL_PEERCRED` has none), so ask for
+    /// `LOCAL_PEERPID` directly.
+    #[cfg(target_vendor = "apple")]
+    pub fn peer_pid(s: &Stream) -> Option<u32> {
+        use std::os::fd::{AsFd, AsRawFd};
+        let Stream::UdSocket(s) = s;
+        let mut pid: libc::pid_t = 0;
+        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+        // SAFETY: the fd is a live Unix socket borrowed from `s`; `pid` and `len` are valid for
+        // writes and `len` holds `pid`'s size.
+        let r = unsafe { libc::getsockopt(s.as_fd().as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut pid).cast(), &mut len) };
+        if r == 0 { u32::try_from(pid).ok().filter(|&p| p != 0) } else { None }
+    }
 }
 
 #[cfg(windows)]
@@ -213,6 +238,11 @@ mod sys {
 
     pub fn connect(n: &str) -> io::Result<Stream> {
         Stream::connect(n.to_ns_name::<GenericNamespaced>()?)
+    }
+
+    /// Named pipes report the client's pid (`GetNamedPipeClientProcessId`).
+    pub fn peer_pid(s: &Stream) -> Option<u32> {
+        s.peer_creds().ok()?.pid()
     }
 
     pub fn same_user(s: &Stream) -> io::Result<bool> {

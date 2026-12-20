@@ -144,10 +144,31 @@ fn requests_are_logged_to_the_log_file() {
     assert!(logs[0].file_name().unwrap().to_string_lossy().starts_with("hadal."), "{logs:?}");
     let text = std::fs::read_to_string(&logs[0]).unwrap();
     let pid = format!("pid={} ", server_pid(&text));
-    for want in ["abyss_hadal_log: started", "serving", "request failed", "request=1", "request ok", "quit requested"] {
+    for want in
+        ["abyss_hadal_log: started", "serving", "request failed", "request=1", "request ok", "client=pid ", "stopping: app.quit from pid "]
+    {
         assert!(text.contains(want), "{want:?} missing:\n{text}");
     }
     assert!(text.lines().all(|l| l.starts_with(&pid) || !l.starts_with("pid=")), "{text}");
+}
+
+#[test]
+fn quitting_says_why_and_who_on_stderr() {
+    let n = name("stop");
+    let mut child = hadal(&n).args(["serve", &n]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert!(line.starts_with("listening on"), "got {line:?}");
+    let (ok, log) = Client::connect(&n).unwrap().request(None, QUIT).unwrap();
+    assert!(ok, "{log:?}");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    // This test process is the client. Default filters: no HADAL_LOG or RUST_LOG.
+    let want = format!("stopping: app.quit from pid {}", std::process::id());
+    assert!(err.contains(&want), "{want:?} missing from stderr:\n{err}");
+    // Request lines stay in the log file unless HADAL_LOG asks for them.
+    assert!(!err.contains("request ok"), "{err}");
 }
 
 /// The pid on the first line of a log file.

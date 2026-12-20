@@ -41,8 +41,11 @@ use tracing_subscriber::{EnvFilter, Layer};
 /// modules are `hadal::...` and `tide::...` (the binary name, not the package name).
 pub const DEFAULT_FILE_FILTER: &str = "warn,abyss_hadal=info,port_harness=info,hadal=info,tide=info";
 /// stderr's filter when `HADAL_LOG` and `RUST_LOG` are unset: warnings and errors only, so
-/// command-line output stays readable.
-pub const DEFAULT_STDERR_FILTER: &str = "warn";
+/// command-line output stays readable, plus `hadal serve`'s stop line ([`SERVE_STOP_TARGET`]).
+pub const DEFAULT_STDERR_FILTER: &str = "warn,hadal::serve_stop=info";
+/// Target of the one line `hadal serve` logs when it stops, with the reason and the client that
+/// asked. stderr shows it by default so a server never stops silently.
+pub const SERVE_STOP_TARGET: &str = "hadal::serve_stop";
 /// Daily log files kept per binary.
 pub const KEEP_FILES: usize = 14;
 

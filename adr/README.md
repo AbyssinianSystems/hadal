@@ -14,7 +14,7 @@ Rules:
 | [ADR-001](ADR-001-repo-per-app.md) | One repo per app; shell and services stay in hadal | Approved |
 | [ADR-002](ADR-002-component-state-table.md) | Shared component states as a toolkit-neutral table from tokens | Approved |
 | [ADR-003](ADR-003-app-link-model.md) | Apps link into one suite binary through an app trait | Approved (engine clause superseded by ADR-005) |
-| [ADR-004](ADR-004-logging-foundation.md) | Logging through tracing, one directory layout, adapter output in the host log | Approved |
+| [ADR-004](ADR-004-logging-foundation.md) | Logging through tracing, one directory layout, adapter output in the host log | Approved (stderr default superseded by ADR-013) |
 | [ADR-005](ADR-005-port-engine-placement.md) | A port's host-side engine lives outside the port crate | Approved |
 | [ADR-006](ADR-006-command-file-recipe-grammar.md) | Command files and recipes share one HCL grammar | Approved |
 | [ADR-007](ADR-007-provider-style-command-versions.md) | Command versions are pinned once per command set, provider style | Approved |
@@ -22,3 +22,4 @@ Rules:
 | [ADR-009](ADR-009-image-codec-port.md) | Image file decoding moves to a shared image codec port; PNG stays in the core until it lands | Approved |
 | [ADR-010](ADR-010-fit-caps-at-actual-size.md) | Fit never enlarges past 100% | Approved |
 | [ADR-011](ADR-011-crate-naming.md) | Crate and binary naming | Approved |
+| [ADR-013](ADR-013-serve-stop-line-on-stderr.md) | hadal serve says why it stopped, on stderr by default | Approved |

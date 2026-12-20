@@ -11,7 +11,10 @@
 //!
 //! The server's stdout carries only the "listening on" line; everything after it goes to the log
 //! (stderr and the log file), so a client that stops reading stdout after that line, as Tide
-//! does, never breaks a later write. Each request is logged with its number, outcome and time.
+//! does, never breaks a later write. Each request is logged with its number, client pid, outcome
+//! and time. The line saying why the server stopped also reaches stderr by default (target
+//! [`STOP_TARGET`]), so a server stopped by `app.quit` from another terminal says so and who sent
+//! it.
 
 use abyss_hadal_core::ipc::{self, Client};
 use abyss_hadal_core::{Config, Shell};
@@ -24,10 +27,28 @@ use std::time::{Duration, Instant};
 
 pub use ipc::DEFAULT_NAME;
 
+/// Log target of the stop line. `abyss_hadal_log`'s default stderr filter lets it through at
+/// info, so it shows without `HADAL_LOG`.
+pub const STOP_TARGET: &str = abyss_hadal_log::SERVE_STOP_TARGET;
+
+/// The client process, for log lines: its pid when the platform reports one.
+#[derive(Clone, Copy)]
+struct Peer(Option<u32>);
+
+impl std::fmt::Display for Peer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(pid) => write!(f, "pid {pid}"),
+            None => f.write_str("an unknown pid"),
+        }
+    }
+}
+
 /// One request from a connection thread to the thread that owns the shell.
 struct Job {
     base: Option<PathBuf>,
     text: String,
+    peer: Peer,
     reply: mpsc::Sender<Reply>,
 }
 
@@ -72,12 +93,12 @@ pub fn serve(config: Config, socket: &str) -> ExitCode {
         let elapsed = started.elapsed();
         let lines: Vec<String> = match result {
             Ok(log) => {
-                tracing::info!(request = n, commands = log.len(), elapsed = ?elapsed, "request ok");
+                tracing::info!(request = n, client = %job.peer, commands = log.len(), elapsed = ?elapsed, "request ok");
                 std::iter::once("ok".to_string()).chain(log).collect()
             }
             Err(e) => {
                 // Debug format keeps the multi-line error on one log line.
-                tracing::info!(request = n, elapsed = ?elapsed, error = ?e, "request failed");
+                tracing::info!(request = n, client = %job.peer, elapsed = ?elapsed, error = ?e, "request failed");
                 vec!["error".into(), e]
             }
         };
@@ -89,7 +110,8 @@ pub fn serve(config: Config, socket: &str) -> ExitCode {
         if job.reply.send(Reply { lines, written: Some(written) }).is_ok() {
             let _ = done.recv_timeout(Duration::from_secs(5));
         }
-        tracing::info!(request = n, "quit requested; stopping");
+        // Only `app.quit` sets the flag today; name the request so the log shows which one.
+        tracing::info!(target: STOP_TARGET, request = n, "stopping: app.quit from {}", job.peer);
         break;
     }
     // The listener lives on the accept thread, which ends with the process; remove the socket
@@ -103,8 +125,9 @@ pub fn serve(config: Config, socket: &str) -> ExitCode {
 
 /// Reads requests from one client, hands each to the shell thread and writes the response.
 fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
+    let peer = Peer(ipc::peer_pid(&conn));
     if let Err(e) = ipc::check_peer(&conn) {
-        tracing::warn!("refused a connection: {e}");
+        tracing::warn!("refused a connection from {peer}: {e}");
         return;
     }
     let mut reader = BufReader::new(&conn);
@@ -113,7 +136,7 @@ fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
             Ok(Some(r)) => r,
             Ok(None) => return,
             Err(e) => {
-                tracing::warn!("read: {e}");
+                tracing::warn!("request from {peer} rejected: {e}");
                 // Tell the client why, then drop it: after an over-long message the stream is
                 // out of step.
                 if e.kind() == std::io::ErrorKind::InvalidData {
@@ -124,14 +147,14 @@ fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
         };
         let (base, text) = ipc::split_request(request);
         let (reply, answer) = mpsc::channel();
-        if jobs.send(Job { base, text, reply }).is_err() {
+        if jobs.send(Job { base, text, peer, reply }).is_err() {
             return;
         }
         let Ok(Reply { lines, written }) = answer.recv() else { return };
         let result = ipc::write_message(&mut &conn, &lines);
         drop(written);
         if let Err(e) = result {
-            tracing::warn!("write: {e}");
+            tracing::warn!("cannot answer {peer}: {e}");
             return;
         }
     }

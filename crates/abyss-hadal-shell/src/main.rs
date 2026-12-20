@@ -20,7 +20,8 @@
 //! `HADAL_ADAPTER_DIR` is where the stub adapter binary (`hadal-adapter-stub`) lives, by default
 //! next to `hadal`.
 //!
-//! Diagnostics go through `tracing` to stderr (warnings and up by default) and to a daily log
+//! Diagnostics go through `tracing` to stderr (warnings and up by default, plus `hadal serve`'s
+//! stop line, ADR-013) and to a daily log
 //! file under the state folder (ADR-004). Command output and usage text stay plain stdout and
 //! stderr.
 
