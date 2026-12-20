@@ -12,9 +12,10 @@
 //! It is a sampled cap, not a hard one: an adapter can overshoot between samples, by as much as
 //! it allocates in one interval.
 //!
-//! Caveat: Linux sends the parent-death signal when the *thread* that forked exits. The
-//! supervisor spawns from tokio worker threads, which live as long as the runtime; do not
-//! spawn adapters from `spawn_blocking` threads, which are reaped when idle.
+//! Linux sends the parent-death signal when the *thread* that forked exits, not the process
+//! (#59). So every adapter is forked from one spawner thread that lives as long as the process,
+//! whatever thread asked: a short-lived helper, a `spawn_blocking` thread or a runtime's
+//! block_on caller can all start adapters safely.
 //!
 //! Slice 2.
 
@@ -118,12 +119,58 @@ fn inherit(fds: &[Option<(i32, i32)>; 2]) -> io::Result<()> {
 }
 
 pub(crate) fn spawn(cmd: &mut tokio::process::Command, spec: &SpawnSpec) -> io::Result<(tokio::process::Child, Guard)> {
+    #[cfg(target_os = "linux")]
+    let child = spawner::spawn(cmd)?;
+    #[cfg(not(target_os = "linux"))]
     let child = cmd.spawn()?;
     #[cfg(target_os = "macos")]
     let guard = Guard { watchdog: memory::watch(&child, spec) };
     #[cfg(not(target_os = "macos"))]
     let (guard, _) = (Guard {}, spec);
     Ok((child, guard))
+}
+
+/// Linux: the one thread adapters are forked from (see the module docs).
+#[cfg(target_os = "linux")]
+mod spawner {
+    use std::io;
+    use std::sync::mpsc::{Sender, channel};
+    use std::sync::{Mutex, OnceLock};
+
+    type Task = Box<dyn FnOnce() + Send>;
+
+    fn queue() -> &'static Mutex<Sender<Task>> {
+        static QUEUE: OnceLock<Mutex<Sender<Task>>> = OnceLock::new();
+        QUEUE.get_or_init(|| {
+            let (tx, rx) = channel::<Task>();
+            // Never joined: it must outlive every adapter, so it lives as long as the process.
+            std::thread::Builder::new()
+                .name("hadal-adapter-spawner".into())
+                .spawn(move || {
+                    for task in rx {
+                        task();
+                    }
+                })
+                .expect("cannot start the adapter spawner thread");
+            Mutex::new(tx)
+        })
+    }
+
+    /// Runs `cmd.spawn()` on the spawner thread, inside the caller's tokio runtime (the child
+    /// registers with its process driver), and waits for it. Fork and exec take microseconds, so
+    /// blocking the caller that long is fine. Must be called inside a tokio runtime.
+    pub(super) fn spawn(cmd: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+        let handle = tokio::runtime::Handle::current();
+        // The spawner needs an owned command; the caller never uses `cmd` after spawning.
+        let mut owned = std::mem::replace(cmd, tokio::process::Command::new("/"));
+        let (tx, rx) = channel();
+        let task: Task = Box::new(move || {
+            let _rt = handle.enter();
+            let _ = tx.send(owned.spawn());
+        });
+        queue().lock().unwrap_or_else(|e| e.into_inner()).send(task).map_err(|_| io::Error::other("adapter spawner thread is gone"))?;
+        rx.recv().map_err(|_| io::Error::other("adapter spawner thread dropped the spawn"))?
+    }
 }
 
 /// How often the macOS memory watchdog samples the adapter.

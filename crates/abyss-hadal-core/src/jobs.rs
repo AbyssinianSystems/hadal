@@ -228,8 +228,9 @@ impl EngineSlot {
         let restarts = Arc::new(AtomicU32::new(0));
         let pid = Arc::new(AtomicU32::new(0));
         let (r, p) = (restarts.clone(), pid.clone());
-        // Long-lived on purpose: an adapter the engine spawns is tied to this thread on Linux
-        // (PR_SET_PDEATHSIG), so it must outlive every request.
+        // One thread per engine, alive as long as the slot: requests to an engine run in order.
+        // (Adapters no longer depend on it on Linux: port-harness forks them from its own
+        // spawner thread, #59.)
         let thread = std::thread::Builder::new()
             .name(format!("hadal-engine-{port}"))
             .spawn(move || worker(engine, rx, r, p))
