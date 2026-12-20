@@ -35,7 +35,7 @@ png = "0.18"
 # Must match the wgpu that iced uses (iced 0.14: wgpu 27).
 wgpu = "27"
 bytemuck = { version = "1", features = ["derive"] }
-pollster = "0.4"
+pollster = "1.0"
 # Port harness (design-engine-ports.md 3.10): tokio on the host, plain threads in adapters.
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "macros", "io-util"] }
 interprocess = { version = "2", features = ["tokio"] }
