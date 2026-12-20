@@ -171,3 +171,87 @@ fn without_an_engine_stub_files_fail_clearly() {
     assert!(err.to_string().contains(&format!("no stub engine: {why}")), "{err}");
     assert!(s.docs().is_empty());
 }
+
+/// The in-process stub adapter with two switches: `hang` makes the next request outlive its
+/// deadline (the supervisor then restarts the adapter), and while `broken` every adapter that
+/// starts reports a port version the host rejects, so restarts run out.
+struct Flaky {
+    inner: abyss_hadal_adapter_stub::StubEngine,
+    hang: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl port_harness::adapter::Handler<abyss_hadal_port_stub::Stub> for Flaky {
+    fn hello(&self) -> port_harness::Hello {
+        self.inner.hello()
+    }
+    fn handle(
+        &self,
+        req: abyss_hadal_port_stub::Request,
+        ctx: &port_harness::adapter::RequestCtx<'_, abyss_hadal_port_stub::Stub>,
+    ) -> Result<abyss_hadal_port_stub::Reply, port_harness::PortError> {
+        if self.hang.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+        }
+        self.inner.handle(req, ctx)
+    }
+}
+
+// Issue #52: once restarts run out the engine is down, says so, keeps its documents open, and
+// the next command starts a new adapter and brings every document back.
+#[test]
+fn a_dead_engine_reports_down_and_recovers_on_the_next_command() {
+    use abyss_hadal_core::EngineState;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let d = TempDir::new("health");
+    let src = stub_file(&d.0);
+    let (hang, broken) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (h, b) = (hang.clone(), broken.clone());
+    let launch = EngineLaunch::Custom(Arc::new(move || {
+        let (h, b) = (h.clone(), b.clone());
+        port_harness::supervisor::Launch::InProcess(Arc::new(move || {
+            let fake_major = b.load(Ordering::SeqCst).then_some(99);
+            Box::new(Flaky { inner: abyss_hadal_adapter_stub::StubEngine::new(false, fake_major), hang: h.clone() })
+                as Box<dyn port_harness::adapter::Handler<abyss_hadal_port_stub::Stub>>
+        }))
+    }));
+    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(launch))]);
+    let status = |s: &Shell| s.engines().into_iter().next().unwrap();
+
+    assert_eq!(status(&s).health.state, EngineState::NotStarted);
+    assert_eq!(s.run(&inv("app.engine_status")).unwrap(), "stub: not started");
+    s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
+    s.run(&inv("stub.invert")).unwrap();
+    let up = status(&s);
+    assert_eq!((up.health.state, up.health.restarts, up.out_of_sync), (EngineState::Up, 0, false));
+    let line = s.run(&inv("app.engine_status")).unwrap();
+    assert!(line.starts_with("stub: up, ") && line.contains("engine"), "{line}");
+
+    // The adapter hangs and every restart is rejected: the edit fails and is rolled back
+    // (ADR-016), the document stays open, and the engine reads as down with the reason.
+    hang.store(true, Ordering::SeqCst);
+    broken.store(true, Ordering::SeqCst);
+    let e = s.run(&with("stub.set_tint", "color", "#808080")).unwrap_err().to_string();
+    assert!(e.contains("restarts exhausted"), "{e}");
+    assert_eq!(s.docs().len(), 1, "the document outlives its engine");
+    assert_eq!(state(&s), StubState { invert: true, tint: None });
+    let down = status(&s);
+    assert_eq!((down.health.state, down.health.restarts, down.out_of_sync), (EngineState::Down, 3, true));
+    // The rollback already tried a new adapter, so the reason is that attempt's.
+    assert!(down.health.last_loss.as_deref().is_some_and(|w| w.contains("rejected")), "{down:?}");
+    // Asking retries the engine, like any command, and answers with the state after that.
+    let line = s.run(&inv("app.engine_status")).unwrap();
+    assert!(line.starts_with("stub: down, out of sync, 3 restarts; last loss: ") && line.contains("rejected"), "{line}");
+    assert_eq!(s.docs().len(), 1, "a document the engine held is not refused when it cannot come back");
+
+    // Mended: the next command starts a new adapter, which reopens the document with its state.
+    broken.store(false, Ordering::SeqCst);
+    let line = s.run(&inv("app.engine_status")).unwrap();
+    assert!(line.starts_with("stub: up, ") && line.contains("last loss: "), "{line}");
+    let back = status(&s);
+    assert_eq!((back.health.state, back.out_of_sync), (EngineState::Up, false));
+    assert!(back.health.restarts >= 3, "restarts count over the session: {back:?}");
+    assert_eq!(pixel(&s, 10, 2), [225, 215, 55, 255], "inverted, as the document says");
+    s.run(&with("stub.set_tint", "color", "#808080")).unwrap();
+    s.run(&inv("history.undo")).unwrap();
+    assert_eq!(pixel(&s, 10, 2), [225, 215, 55, 255]);
+}

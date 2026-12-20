@@ -3,7 +3,7 @@
 
 //! The one entry point for commands.
 
-use crate::app::{App, AppCommands, check_app_id};
+use crate::app::{App, AppCommands, EngineHealth, EngineState, check_app_id};
 use crate::commands;
 use crate::context::{AppEntry, Context};
 use crate::docs::{DocId, Document, Documents};
@@ -82,6 +82,7 @@ impl Shell {
             histories: BTreeMap::new(),
             status: None,
             jobs: vec![],
+            status_after: None,
         };
         (Shell { ctx }, warning)
     }
@@ -95,8 +96,14 @@ impl Shell {
 
     fn run_at(&mut self, inv: &Invocation, base: Option<&Path>) -> Result<String, CommandError> {
         let (r, jobs) = self.start(inv, base);
+        let after = self.ctx.status_after.take();
         // Wait even if the command failed: engines follow the documents as they are now.
         let (line, failed) = self.wait(jobs);
+        if let (Ok(_), Some(say)) = (&r, after) {
+            // The command reports on the engines: its answer is their state now, and an
+            // engine that is still down is in that answer, not an error of this command.
+            return Ok(say(&self.ctx));
+        }
         let Some(e) = failed else {
             return r.map(|msg| line.unwrap_or(msg));
         };
@@ -152,6 +159,7 @@ impl Shell {
     /// [`Shell::finish`] here. A document that needs a load appears only when its job finishes.
     pub fn submit(&mut self, inv: &Invocation) -> (Result<String, CommandError>, Vec<Job>) {
         let (r, jobs) = self.start(inv, None);
+        self.ctx.status_after = None;
         let loads: Vec<&Job> = jobs.iter().filter(|j| j.is_load()).collect();
         let r = r.map(|msg| match loads.as_slice() {
             [] => msg,
@@ -270,12 +278,18 @@ impl Shell {
 
     /// Engine restarts so far, over every port.
     pub fn engine_restarts(&self) -> u32 {
-        self.ctx.engines.values().map(EngineSlot::restarts).sum()
+        self.ctx.engines.values().map(|e| e.health().restarts).sum()
     }
 
     /// The adapter process id behind `port`, once started out of process.
     pub fn engine_pid(&self, port: &str) -> Option<u32> {
-        self.ctx.engines.get(port).and_then(|e| e.pid())
+        self.ctx.engines.get(port).and_then(|e| e.health().pid)
+    }
+
+    /// Every engine's condition, by port name. Each is as the engine reported it after its
+    /// last request, so an adapter that dies while idle shows on the next request.
+    pub fn engines(&self) -> Vec<EngineStatus> {
+        self.ctx.engine_statuses()
     }
 
     /// The active document's history: applied edits oldest first, then undone ones in redo order.
@@ -284,6 +298,49 @@ impl Shell {
             Some(h) => (h.done().collect(), h.undone().collect()),
             None => (vec![], vec![]),
         }
+    }
+}
+
+/// One engine, for `app.engine_status` and the status bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineStatus {
+    pub port: &'static str,
+    /// A request is with the engine now.
+    pub busy: bool,
+    /// Its last sync was refused (ADR-016): its documents are ahead of it.
+    pub out_of_sync: bool,
+    pub health: EngineHealth,
+}
+
+impl std::fmt::Display for EngineStatus {
+    /// One line: `stub: up, pid 4242, 1 restart, stub adapter 0.1.0; last loss: ...`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let h = &self.health;
+        write!(f, "{}: ", self.port)?;
+        match h.state {
+            EngineState::NotStarted => write!(f, "not started")?,
+            EngineState::Up => write!(f, "up")?,
+            EngineState::Down => write!(f, "down")?,
+        }
+        if self.busy {
+            write!(f, ", busy")?;
+        }
+        if self.out_of_sync {
+            write!(f, ", out of sync")?;
+        }
+        if let Some(pid) = h.pid {
+            write!(f, ", pid {pid}")?;
+        }
+        if h.restarts > 0 {
+            write!(f, ", {} restart{}", h.restarts, if h.restarts == 1 { "" } else { "s" })?;
+        }
+        if let Some(v) = &h.version {
+            write!(f, ", {v}")?;
+        }
+        if let Some(why) = &h.last_loss {
+            write!(f, "; last loss: {why}")?;
+        }
+        Ok(())
     }
 }
 

@@ -11,13 +11,12 @@
 //! [`Done`] to `Shell::finish`; headless runs wait on each job in turn, so scripts stay
 //! sequential.
 
-use crate::app::{EngineDocs, PortEngine};
+use crate::app::{EngineDocs, EngineHealth, PortEngine};
 use crate::docs::{DocId, DocState, Documents};
 use gpu_canvas::Pyramid;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// Engine requests slower than this are logged as warnings with their kind and duration. The
@@ -206,9 +205,8 @@ pub(crate) struct EngineSlot {
     port: &'static str,
     tx: Option<mpsc::Sender<Request>>,
     thread: Option<std::thread::JoinHandle<()>>,
-    restarts: Arc<AtomicU32>,
-    /// 0 until the adapter runs out of process.
-    pid: Arc<AtomicU32>,
+    /// As the engine reported it after its last request.
+    health: Arc<Mutex<EngineHealth>>,
     /// A request is with the worker. At most one is: later work waits here, so a burst of
     /// edits coalesces into one sync of the latest state.
     pub(crate) busy: bool,
@@ -225,35 +223,20 @@ impl EngineSlot {
     pub(crate) fn start(engine: Box<dyn PortEngine>) -> EngineSlot {
         let port = engine.port();
         let (tx, rx) = mpsc::channel::<Request>();
-        let restarts = Arc::new(AtomicU32::new(0));
-        let pid = Arc::new(AtomicU32::new(0));
-        let (r, p) = (restarts.clone(), pid.clone());
+        let health = Arc::new(Mutex::new(engine.health()));
+        let h = health.clone();
         // One thread per engine, alive as long as the slot: requests to an engine run in order.
         // (Adapters no longer depend on it on Linux: port-harness forks them from its own
         // spawner thread, #59.)
         let thread = std::thread::Builder::new()
             .name(format!("hadal-engine-{port}"))
-            .spawn(move || worker(engine, rx, r, p))
+            .spawn(move || worker(engine, rx, h))
             .expect("cannot start an engine thread");
-        EngineSlot {
-            port,
-            tx: Some(tx),
-            thread: Some(thread),
-            restarts,
-            pid,
-            busy: false,
-            sent: None,
-            failed: false,
-            exports: VecDeque::new(),
-        }
+        EngineSlot { port, tx: Some(tx), thread: Some(thread), health, busy: false, sent: None, failed: false, exports: VecDeque::new() }
     }
 
-    pub(crate) fn restarts(&self) -> u32 {
-        self.restarts.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn pid(&self) -> Option<u32> {
-        Some(self.pid.load(Ordering::Relaxed)).filter(|p| *p != 0)
+    pub(crate) fn health(&self) -> EngineHealth {
+        self.health.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Starts the next request this slot owes, if it is idle: queued exports first (each
@@ -299,7 +282,7 @@ impl Drop for EngineSlot {
     }
 }
 
-fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, restarts: Arc<AtomicU32>, pid: Arc<AtomicU32>) {
+fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: Arc<Mutex<EngineHealth>>) {
     let port = engine.port();
     while let Ok(Request { work, reply }) = rx.recv() {
         let kind = work.kind();
@@ -317,8 +300,7 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, restarts
         } else {
             tracing::debug!(port, request = kind, ms = took.as_secs_f64() * 1000.0, "engine request");
         }
-        restarts.store(engine.restarts(), Ordering::Relaxed);
-        pid.store(engine.pid().unwrap_or(0), Ordering::Relaxed);
+        *health.lock().unwrap_or_else(|e| e.into_inner()) = engine.health();
         // The shell may be gone (window closed mid-request); nothing to tell then.
         let _ = reply.send(Done(Finished::Engine(done)));
     }

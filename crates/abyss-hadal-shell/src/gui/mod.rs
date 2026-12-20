@@ -740,6 +740,17 @@ impl App {
             };
             bar = bar.push(self.label(format!("{first}{more}"), &ty.ui).color(l.text_secondary));
         }
+        // Engine health (issue #52), as each engine last reported it: down, or how often it has
+        // restarted. `app.engine_status` gives the reason. Stand-in cells, not on the component board.
+        for e in self.shell.engines() {
+            let restarts = e.health.restarts;
+            if e.health.state == abyss_hadal_core::EngineState::Down {
+                bar = bar.push(self.label(format!("{} engine down", e.port), &ty.ui).color(l.error));
+            } else if restarts > 0 {
+                let s = if restarts == 1 { "" } else { "s" };
+                bar = bar.push(self.label(format!("{} engine: {restarts} restart{s}", e.port), &ty.ui).color(l.text_muted));
+            }
+        }
         // Stays up until the engine accepts the document again, whatever the status text says.
         if doc.is_some_and(|d| self.shell.out_of_sync(d.id())) {
             bar = bar.push(self.label(OUT_OF_SYNC, &ty.ui).color(l.warn));

@@ -24,11 +24,11 @@ pub mod recipe;
 mod shell;
 mod ui;
 
-pub use app::{App, AppCommands, EngineDocs, PortEngine, SHELL_DOCS, SHELL_GROUPS};
+pub use app::{App, AppCommands, EngineDocs, EngineHealth, EngineState, PortEngine, SHELL_DOCS, SHELL_GROUPS};
 pub use command_registry::{Args, CommandError, CommandSpec, Effect, Invocation, Kind, ParamKind, ParamSpec, Registry, Value};
 pub use context::Context;
 pub use docs::{DocId, DocState, Document, Documents, Image, Zoom};
 pub use gpu_canvas::{Pyramid, View};
 pub use jobs::{Done, EngineDoc, Job};
-pub use shell::{Config, Shell};
+pub use shell::{Config, EngineStatus, Shell};
 pub use ui::{Choice, GROUPS, PANELS, default_layout, panel_title};

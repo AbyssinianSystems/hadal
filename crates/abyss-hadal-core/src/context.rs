@@ -42,6 +42,10 @@ pub struct Context {
     /// Slow work handlers queued while the current command ran (loads). The shell hands these
     /// out with the engine work the command caused.
     pub(crate) jobs: Vec<Job>,
+    /// A status line to work out once the command's jobs have finished, for a command that
+    /// reports on what those jobs do (`app.engine_status`). Headless runs use it; the GUI, which
+    /// does not wait, shows the line the handler set.
+    pub(crate) status_after: Option<fn(&Context) -> String>,
 }
 
 pub(crate) fn no_doc() -> String {
@@ -202,6 +206,10 @@ impl Context {
         }
         self.docs.set_active(was_active);
         r
+    }
+
+    pub(crate) fn engine_statuses(&self) -> Vec<crate::EngineStatus> {
+        self.engines.iter().map(|(port, e)| crate::EngineStatus { port, busy: e.busy, out_of_sync: e.failed, health: e.health() }).collect()
     }
 
     fn prune_histories(&mut self) {

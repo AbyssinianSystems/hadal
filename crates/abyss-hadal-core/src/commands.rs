@@ -170,6 +170,21 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             Ok(Effect::Done)
         },
     );
+    r.register(
+        CommandSpec::new("app.engine_status", 1, "Engine status", App)
+            .help("Reports each engine: up or down, adapter process id, restarts, version, and why it last went down"),
+        |ctx, _| {
+            fn report(ctx: &Context) -> String {
+                let lines: Vec<String> = ctx.engine_statuses().iter().map(ToString::to_string).collect();
+                if lines.is_empty() { "No engines".to_string() } else { lines.join(" | ") }
+            }
+            ctx.say(report(ctx));
+            // Like any command this one retries an engine whose last request failed; a headless
+            // run reports the state after that retry.
+            ctx.status_after = Some(report);
+            Ok(Effect::Done)
+        },
+    );
     r.register(CommandSpec::new("app.quit", 1, "Quit", App).menu("File").shortcut("Mod+Q"), |ctx, _| {
         ctx.ui.quit_requested = true;
         Ok(Effect::Done)

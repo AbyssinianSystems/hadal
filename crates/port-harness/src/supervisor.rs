@@ -221,6 +221,12 @@ impl<P: PortDescriptor> Client<P> {
         self.state.clone()
     }
 
+    /// Why the supervisor ended (restarts exhausted, shut down), once it has. Calls fail with
+    /// this from then on; only a new supervisor brings the adapter back.
+    pub fn ended(&self) -> Option<String> {
+        self.shared.ended.lock().unwrap().clone()
+    }
+
     /// Number of restarts so far.
     pub fn restarts(&self) -> u32 {
         self.shared.restarts.load(Ordering::Relaxed)
@@ -1640,6 +1646,7 @@ mod tests {
         assert!(matches!(r, Err(PortError::AdapterLost(ref m)) if m.contains("restarts exhausted")), "{r:?}");
         wait_state(&c, AdapterState::Unavailable).await;
         assert_eq!(c.restarts(), 2);
+        assert!(c.ended().is_some_and(|why| why.contains("restarts exhausted")));
         let r = c.call(work(1, false), opts()).await;
         assert!(matches!(r, Err(PortError::AdapterLost(ref m)) if m.contains("restarts exhausted")), "{r:?}");
         // Shutdown after the end returns at once, not after the 60 s grace.

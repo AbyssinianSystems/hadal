@@ -16,12 +16,12 @@
 //! thread (ADR-012), so they never block the window.
 
 use crate::StubState;
-use abyss_hadal_core::{DocId, EngineDocs, PortEngine, Pyramid};
+use abyss_hadal_core::{DocId, EngineDocs, EngineHealth, EngineState, PortEngine, Pyramid};
 use abyss_hadal_port_stub::{Stub, StubClient, StubDelta, StubDoc};
 use port_harness::PortDescriptor;
 use port_harness::manifest::LoadedManifest;
-use port_harness::supervisor::Launch;
-use std::collections::BTreeMap;
+use port_harness::supervisor::{AdapterState, Launch};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -73,6 +73,13 @@ pub struct StubEngine {
     launch: EngineLaunch,
     running: Option<Running>,
     docs: BTreeMap<DocId, Synced>,
+    /// Documents the engine has opened at least once. One of these that cannot be opened again
+    /// after the adapter was replaced stays open in the shell: only a first open is refused.
+    opened: BTreeSet<DocId>,
+    /// Restarts by adapters this engine has already replaced.
+    restarts_before: u32,
+    /// Why the adapter last went down for good or could not start.
+    last_loss: Option<String>,
 }
 
 fn wire_state(s: &StubState) -> abyss_hadal_port_stub::StubState {
@@ -81,28 +88,54 @@ fn wire_state(s: &StubState) -> abyss_hadal_port_stub::StubState {
 
 impl StubEngine {
     pub fn new(launch: EngineLaunch) -> StubEngine {
-        StubEngine { launch, running: None, docs: BTreeMap::new() }
+        StubEngine { launch, running: None, docs: BTreeMap::new(), opened: BTreeSet::new(), restarts_before: 0, last_loss: None }
     }
 
     fn running(&mut self) -> Result<&Running, String> {
         if self.running.is_none() {
-            let launch = match &self.launch {
-                EngineLaunch::Off(why) => return Err(format!("no stub engine: {why}")),
-                EngineLaunch::Manifest(p) => {
-                    Launch::Process(Box::new(LoadedManifest::load(p).map_err(|e| format!("stub engine manifest: {e}"))?))
-                }
-                EngineLaunch::Custom(f) => f(),
-            };
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .thread_name("hadal-engine")
-                .enable_all()
-                .build()
-                .map_err(|e| format!("engine runtime: {e}"))?;
-            let client = block(&rt, StubClient::start(launch, POOL_SLOTS)).map_err(|e| format!("stub engine: {e}"))?;
-            self.running = Some(Running { rt, client });
+            let started = self.start();
+            if let Err(why) = &started {
+                self.last_loss = Some(why.clone());
+            }
+            self.running = Some(started?);
         }
         Ok(self.running.as_ref().expect("just set"))
+    }
+
+    fn start(&self) -> Result<Running, String> {
+        let launch = match &self.launch {
+            EngineLaunch::Off(why) => return Err(format!("no stub engine: {why}")),
+            EngineLaunch::Manifest(p) => {
+                Launch::Process(Box::new(LoadedManifest::load(p).map_err(|e| format!("stub engine manifest: {e}"))?))
+            }
+            EngineLaunch::Custom(f) => f(),
+        };
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("hadal-engine")
+            .enable_all()
+            .build()
+            .map_err(|e| format!("engine runtime: {e}"))?;
+        let client = block(&rt, StubClient::start(launch, POOL_SLOTS)).map_err(|e| format!("stub engine: {e}"))?;
+        Ok(Running { rt, client })
+    }
+
+    /// Lets go of an adapter whose supervisor has ended (restarts exhausted), so the next use
+    /// starts a new one with a fresh restart budget (issue #52). The new adapter holds nothing:
+    /// every document is opened in it again from its source and current state.
+    fn drop_if_ended(&mut self) {
+        let ended = self.running.as_ref().and_then(|r| {
+            let state = *r.client.client.state().borrow();
+            matches!(state, AdapterState::Unavailable | AdapterState::Stopped)
+                .then(|| r.client.client.ended().unwrap_or_else(|| "stub adapter stopped".into()))
+        });
+        let Some(why) = ended else { return };
+        let r = self.running.take().expect("checked above");
+        tracing::warn!(port = Stub::NAME, documents = self.docs.len(), "replacing the stub adapter: {why}");
+        self.restarts_before += r.client.client.restarts();
+        self.last_loss = Some(why);
+        self.docs.clear();
+        r.rt.shutdown_timeout(std::time::Duration::from_secs(1));
     }
 
     fn open(&mut self, docs: &mut EngineDocs, id: DocId, source: &Path, state: &StubState) -> Result<(), String> {
@@ -120,6 +153,7 @@ impl StubEngine {
         let img = render(r, &mut doc)?;
         set_image(docs, id, img, doc.width, doc.height);
         self.docs.insert(id, Synced { doc, state: synced });
+        self.opened.insert(id);
         Ok(())
     }
 
@@ -146,6 +180,8 @@ impl PortEngine for StubEngine {
     /// Brings the engine to the documents' desired state. On a failed open the document is
     /// refused, so a file the engine cannot open never shows as open.
     fn sync(&mut self, docs: &mut EngineDocs) -> Result<(), String> {
+        self.drop_if_ended();
+        self.opened.retain(|id| docs.get(*id).is_some());
         // Closed documents.
         let gone: Vec<DocId> = self.docs.keys().copied().filter(|id| docs.get(*id).is_none()).collect();
         for id in gone {
@@ -166,7 +202,11 @@ impl PortEngine for StubEngine {
             .collect();
         for (id, source, state) in new {
             if let Err(e) = self.open(docs, id, &source, &state) {
-                docs.refuse(id);
+                // A document the engine held before stays open with its edits: the engine is
+                // what failed, not the file.
+                if !self.opened.contains(&id) {
+                    docs.refuse(id);
+                }
                 return Err(format!("{}: {e}", source.display()));
             }
         }
@@ -197,12 +237,22 @@ impl PortEngine for StubEngine {
         block(&r.rt, r.client.export(&s.doc, p, 0)).map_err(|e| format!("stub engine: {e}"))
     }
 
-    fn restarts(&self) -> u32 {
-        self.running.as_ref().map_or(0, |r| r.client.client.restarts())
-    }
-
-    fn pid(&self) -> Option<u32> {
-        self.running.as_ref().and_then(|r| r.client.client.pid())
+    fn health(&self) -> EngineHealth {
+        let Some(r) = &self.running else {
+            // Never started, or it could not start (the reason is the last loss).
+            let state = if self.last_loss.is_some() { EngineState::Down } else { EngineState::NotStarted };
+            return EngineHealth { state, pid: None, restarts: self.restarts_before, last_loss: self.last_loss.clone(), version: None };
+        };
+        let c = &r.client.client;
+        let ended = c.ended();
+        let down = matches!(*c.state().borrow(), AdapterState::Unavailable | AdapterState::Stopped);
+        EngineHealth {
+            state: if down { EngineState::Down } else { EngineState::Up },
+            pid: c.pid(),
+            restarts: self.restarts_before + c.restarts(),
+            last_loss: ended.or_else(|| self.last_loss.clone()),
+            version: c.hello().map(|h| format!("{} {} (engine {} {})", h.adapter, h.adapter_version, h.engine, h.engine_version)),
+        }
     }
 }
 
