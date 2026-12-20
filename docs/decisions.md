@@ -25,7 +25,7 @@ Decisions settled up to 2026-12-18. From 2026-12-19 every decision is a per-file
 | 2026-12-13 | Money model when allowed: sponsors and grants, optional paid store builds; fiscal host for funds | Fits a project-sustaining goal without forming a company |
 | 2026-12-13 | Contributor terms: DCO, not CLA | No relicensing or commercial licences planned |
 | 2026-12-13 | Owner: Rihoj personally under the Abyssinian Systems label; no entity, no funds for now | Abyssinian Systems is not a registered business; owner does not want monetary assets now |
-| 2026-12-13 | Repo stays private, no outside contributions, until licence and DCO are in place | Avoids IP ambiguity while the licence is deferred |
+| 2026-12-13 | Repo stays private, no outside contributions, until licence and DCO are in place (superseded 2026-12-20 by BDR-010 in AbyssinianSystems: repo public, contributions still closed) | Avoids IP ambiguity while the licence is deferred |
 | 2026-12-13 | Suite name: Hadal | Deep-sea theme, one word, no clash with Abyssinian Systems products; AbyssForge rejected because an existing project uses it |
 | 2026-12-13 | Deep-sea working names for apps and services (see names.md) | Owner's preference; consistent identity |
 | 2026-12-13 | Adobe file interop, Adobe-style shortcuts and migration guides move into post-0.1 work | Needed to compete; users can't switch with trapped files |

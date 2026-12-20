@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Rihoj owns everything: the main ruleset requires a code-owner approval before any merge.
+* @Rihoj
