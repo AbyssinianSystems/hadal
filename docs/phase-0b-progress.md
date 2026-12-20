@@ -200,7 +200,17 @@ Smoke numbers (lavapipe, Vulkan software rasteriser, 4 CPUs in a cloud container
 
 Second look: at zoomed-out views the cost is the mip rebuild, not the upload. `downsample` took about 2.4 ms per tile on the cloud box (roughly 40% less on the RTX box) and runs on the calling thread inside `prepare`, so a large edit at Fit stalled a frame for 60 ms (RTX box) to 100 ms (cloud). The ~6 ms floor in the frame column is lavapipe rasterising 1920x1080, not uploads.
 
-Windows numbers are in. The Phase 0a dirty-tile item stays open for the macOS run (same command).
+macOS, Apple M4 Max (Metal, integrated GPU), macOS 26.4.1, release, 30 edits each, run 2026-12-19 by a friend of the owner on the PR 3 branch (before the downsample and off-thread rebuild changes below; the output's labels confirm it). p50 upload CPU per frame / p50 prepare + GPU wait (p99 of the latter in brackets):
+- 100%, 32 px dab inside a tile (1 tile): 0.16 / 1.48 ms (1.54), one frame.
+- 100%, 32 px dab on a tile corner (4 tiles): 0.61 / 1.93 ms (2.05), one frame.
+- 100%, 1024x16 stroke (5 tiles): 0.81 / 2.13 ms (3.42), one frame.
+- 100%, fill the visible area (45 tiles): 3.96 / 5.29 ms (8.10) per frame, two frames (budget 32), 9.2 ms p50 to clean (p99 12.4).
+- Fit (level 3), 32 px dab: 1.49 / 2.79 ms (2.90), one frame.
+- Fit, 2000x2000 fill: 17.4 / 18.7 ms (19.7) in one frame. Mip rebuild on the calling thread, as on the RTX box before the changes below; the M4 Max's CPU rebuilds about 3x faster.
+
+Upload CPU at 100% matches the RTX box within 20% (0.16 vs 0.15 ms per dab, 3.96 vs 3.26 ms per 32-tile frame); the frame column is lower because the M4 Max finishes the GPU work sooner.
+
+Phase 0a dirty-tile item: closed. Windows and macOS both re-upload every 100% edit, up to a full-viewport fill, within one 16.7 ms frame. The later changes touch only mip rebuilds and gutter building; their lavapipe before/after runs left the 100% rows unchanged within noise, so the item does not need a rerun on current main. A macOS rerun of `dirty_bench` on current main would still be worth having for the off-thread rebuild path (the Fit rows), which has no hardware numbers on macOS yet.
 
 #### Faster `downsample` (issue 4 part 2, 2026-12-19)
 
@@ -241,7 +251,14 @@ dirty_bench on lavapipe (same box), Fit 2000x2000 fill, p50 (p95, max):
 - Background job: 27.7 ms wall time.
 - Fit dab: frame 5.1 ms p50, new pixels after 2 frames (10.4 ms). 100% scenarios: unchanged (no mips rebuilt).
 
-Second look: the frame p95 and max on lavapipe come from the rebuild threads competing with the software rasteriser for the same 4 cores; a hardware GPU does not rasterise on the CPU. RTX numbers pending (owner run, same command). The host must keep calling `prepare` while `FrameInfo::stale > 0`; the shell does not request redraws on that yet, and nothing in the shell edits pixels yet (backlog).
+Second look: the frame p95 and max on lavapipe come from the rebuild threads competing with the software rasteriser for the same 4 cores; a hardware GPU does not rasterise on the CPU. The host must keep calling `prepare` while `FrameInfo::stale > 0` (the shell now does: see "Pan and zoom without mip stalls"); nothing in the shell edits pixels yet (backlog).
+
+RTX run on main (owner, 2026-12-20; Windows, RTX 5060 Ti, Vulkan, driver 610.88, release, 30 edits each). p50 calling-thread upload CPU / frame prepare + GPU wait p50 (p99, max) / edit to new pixels drawn p50 (p99):
+- Fit, 2000x2000 fill: 0.01 / 2.86 (3.39, 4.04) / 14.6 (15.3) ms, 4 to 5 frames, background job 9.19 ms p50 (max 10.2). Was one 60.8 ms frame (p99 69.4) at PR 3, 17.6 ms (p99 20.1) after the faster `downsample`.
+- Fit, 32 px dab: 0.06 / 2.78 (2.92) / 5.59 (5.77) ms, 2 frames, background job 1.23 ms p50.
+- 100% rows (no mips rebuilt): dab 0.08 / 2.73 (4.07), corner dab 0.25 / 3.01 (3.37), stroke 0.25 / 3.02 (3.37), visible-area fill 1.37 / 4.76 (5.62) per frame, 2 frames, 8.9 ms to clean (p99 9.6). At or below the PR 3 numbers (gutter building is faster and spread across cores since PR 12).
+
+No frame on the RTX box exceeds 4.1 ms in any scenario: edits no longer cost frame time, only latency to new pixels (at most 15.3 ms p99 here, old pixels drawn meanwhile). Issue 4 is done.
 
 ### Pan and zoom without mip stalls (2026-12-19)
 

@@ -77,7 +77,7 @@ Findings:
 Not measured yet:
 - macOS (no machine).
 - Bare-metal Linux.
-- wgpu upload of dirty tiles (belongs with the GPU canvas in spike 1).
+- wgpu upload of dirty tiles (belongs with the GPU canvas in spike 1). Measured later in Phase 0b on Windows and macOS: `docs/phase-0b-progress.md`, "Dirty-tile invalidation".
 - Real engines: batch export throughput and restart-plus-replay stay Phase 1 measurements, as the design doc says.
 - `ipc-channel` as an alternative transport. `interprocess` already passes with a wide margin, so this is low priority.
 - 512 px tiles (only 256 px tested).
