@@ -177,6 +177,10 @@ fn fresh_image_draws_without_waiting_for_mips() {
 /// The renderer lowers the tile count for the frames after uploads ran over its time target, and
 /// still loads everything. A zero target makes every upload frame count as too slow, so the test
 /// does not depend on the machine's speed.
+///
+/// Each frame waits for the GPU, as a presented frame does. Twelve 2048 x 2048 frames submitted
+/// with no wait between them are more than a software renderer finishes in the 6.3 s wgpu allows
+/// when the queue drops, and wgpu panics there (#108).
 #[test]
 fn slow_uploads_lower_the_next_frames_tile_count() {
     let Some((device, queue)) = gpu("slow_uploads_lower_the_next_frames_tile_count") else { return };
@@ -184,18 +188,21 @@ fn slow_uploads_lower_the_next_frames_tile_count() {
     let pyr = Pyramid::from_rgba8(2560, 2560, &vec![128u8; 2560 * 2560 * 4]);
     pyr.build_all_levels();
     let view = View { center: [1024.0, 1024.0], zoom: 1.0, size: [2048.0, 2048.0] };
-    let surround = [0.0, 0.0, 0.0, 1.0];
+    let frame = |r: &mut CanvasRenderer| {
+        r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+        device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("poll");
+    };
 
     let mut r = CanvasRenderer::new(&device, FORMAT);
     r.uploads = gpu_canvas::UploadBudget::new(32, 0.0);
-    r.prepare(&device, &queue, &pyr, 1, &view, surround);
+    frame(&mut r);
     assert_eq!((r.last.upload_budget, r.last.uploads), (32, 32), "nothing measured yet: {:?}", r.last);
-    r.prepare(&device, &queue, &pyr, 1, &view, surround);
+    frame(&mut r);
     assert_eq!((r.last.upload_budget, r.last.uploads), (4, 4), "held to the floor: {:?}", r.last);
     assert!(r.last.deferred > 0, "the rest wait on coarser tiles: {:?}", r.last);
     let mut frames = 2;
     while r.last.deferred > 0 {
-        r.prepare(&device, &queue, &pyr, 1, &view, surround);
+        frame(&mut r);
         frames += 1;
         assert!(frames < 100, "never loaded: {:?}", r.last);
     }
@@ -205,7 +212,7 @@ fn slow_uploads_lower_the_next_frames_tile_count() {
     // With no time limit the count stays at the cap.
     let mut r = CanvasRenderer::new(&device, FORMAT);
     r.uploads = gpu_canvas::UploadBudget::new(32, f64::INFINITY);
-    r.prepare(&device, &queue, &pyr, 1, &view, surround);
-    r.prepare(&device, &queue, &pyr, 1, &view, surround);
+    frame(&mut r);
+    frame(&mut r);
     assert_eq!((r.last.upload_budget, r.last.uploads), (32, 32), "{:?}", r.last);
 }
