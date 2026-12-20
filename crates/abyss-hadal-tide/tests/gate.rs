@@ -16,11 +16,17 @@ use std::process::{Command, Output};
 
 fn tide(args: &[&str], dir: &Path) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_tide"));
-    c.args(args).current_dir(dir);
+    // Keep tide's and the shell's log files out of the real state folder.
+    c.args(args).current_dir(dir).env("HADAL_STATE_DIR", test_state());
     if args.first() == Some(&"build") {
         c.arg("-hadal").arg(hadal());
     }
     c.output().expect("run tide")
+}
+
+/// State folder (logs) for every process these tests start.
+fn test_state() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("hadal-tide-gate-state-{}", std::process::id()))
 }
 
 fn text(o: &Output) -> String {
@@ -96,7 +102,12 @@ command "file.export" {{
 "##
         );
         std::fs::write(d.0.join(format!("{name}.hcl")), cmds).unwrap();
-        let o = Command::new(hadal()).args(["run", &format!("{name}.hcl")]).current_dir(&d.0).output().unwrap();
+        let o = Command::new(hadal())
+            .env("HADAL_STATE_DIR", test_state())
+            .args(["run", &format!("{name}.hcl")])
+            .current_dir(&d.0)
+            .output()
+            .unwrap();
         assert!(o.status.success(), "{}", text(&o));
         let via_workflow = std::fs::read(d.0.join(format!("out/{name}.hstb"))).unwrap();
         let via_commands = std::fs::read(d.0.join(format!("direct/{name}.hstb"))).unwrap();

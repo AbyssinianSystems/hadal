@@ -4,7 +4,7 @@
 //! `hadal serve` access and robustness (issue #70): an idle or half-sent client does not block
 //! others, over-long requests are refused without taking the server down, the socket folder is
 //! private, stale socket files are reclaimed, a live name is not stolen, and `app.quit` ends the
-//! server.
+//! server. Also: each request is logged to the log file under `HADAL_STATE_DIR` (issue #87).
 
 use abyss_hadal_core::ipc::{self, Client, MAX_MESSAGE_BYTES};
 use std::io::{BufRead, BufReader, Write};
@@ -18,18 +18,23 @@ fn name(tag: &str) -> String {
     format!("serve-test-{tag}-{}", std::process::id())
 }
 
+/// Per-test config and state folder, so tests never touch the real ones.
+fn scratch(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("hadal-serve-test-cfg-{name}"))
+}
+
+/// `hadal` with config and state pointed at the test's scratch folder.
+fn hadal(name: &str) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hadal"));
+    c.env("HADAL_CONFIG_DIR", scratch(name)).env("HADAL_STATE_DIR", scratch(name)).env_remove("HADAL_LOG").env_remove("RUST_LOG");
+    c
+}
+
 struct Server(Child);
 
 impl Server {
     fn start(name: &str) -> Server {
-        let cfg = std::env::temp_dir().join(format!("hadal-serve-test-cfg-{name}"));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hadal"))
-            .args(["serve", name])
-            .env("HADAL_CONFIG_DIR", &cfg)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("start hadal serve");
+        let mut child = hadal(name).args(["serve", name]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().expect("start hadal serve");
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
         assert!(line.starts_with("listening on"), "got {line:?}");
@@ -93,7 +98,7 @@ fn names_cannot_be_paths() {
     for bad in ["", "../x", "a/b", "a\\b", ".hidden", &"x".repeat(65)] {
         assert!(ipc::check_name(bad).is_err(), "{bad:?}");
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_hadal")).args(["serve", "../x"]).stdin(Stdio::null()).output().unwrap();
+    let out = hadal("bad-name").args(["serve", "../x"]).stdin(Stdio::null()).output().unwrap();
     assert!(!out.status.success());
 }
 
@@ -108,7 +113,7 @@ fn stale_socket_files_are_reclaimed_and_live_ones_are_not() {
     assert!(path.exists());
     let server = Server::start(&n);
     // A second server on a live name must fail, not displace it.
-    let out = Command::new(env!("CARGO_BIN_EXE_hadal")).args(["serve", &n]).stdin(Stdio::null()).output().unwrap();
+    let out = hadal(&n).args(["serve", &n]).stdin(Stdio::null()).output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("already listening"), "{out:?}");
     server.quit(&n);
@@ -124,4 +129,29 @@ fn the_socket_folder_is_private() {
     let dir = ipc::socket_path(&n).unwrap().parent().unwrap().to_path_buf();
     assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
     server.quit(&n);
+}
+
+#[test]
+fn requests_are_logged_to_the_log_file() {
+    let n = name("log");
+    let _ = std::fs::remove_dir_all(scratch(&n).join("logs"));
+    let server = Server::start(&n);
+    let (ok, _) = Client::connect(&n).unwrap().request(None, "command \"no.such\" {\n  version = 1\n}\n").unwrap();
+    assert!(!ok);
+    server.quit(&n);
+    let logs: Vec<_> = std::fs::read_dir(scratch(&n).join("logs")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(logs[0].file_name().unwrap().to_string_lossy().starts_with("hadal."), "{logs:?}");
+    let text = std::fs::read_to_string(&logs[0]).unwrap();
+    let pid = format!("pid={} ", server_pid(&text));
+    for want in ["abyss_hadal_log: started", "serving", "request failed", "request=1", "request ok", "quit requested"] {
+        assert!(text.contains(want), "{want:?} missing:\n{text}");
+    }
+    assert!(text.lines().all(|l| l.starts_with(&pid) || !l.starts_with("pid=")), "{text}");
+}
+
+/// The pid on the first line of a log file.
+fn server_pid(text: &str) -> u32 {
+    let first = text.lines().next().expect("a line");
+    first.strip_prefix("pid=").and_then(|r| r.split(' ').next()).and_then(|p| p.parse().ok()).expect("pid prefix")
 }

@@ -15,6 +15,8 @@ thiserror.workspace = true
 tokio.workspace = true
 interprocess.workspace = true
 toml.workspace = true
+# Diagnostics as events; the binary decides where they go (ADR-004).
+tracing.workspace = true
 
 [target."cfg(windows)".dependencies]
 # Slice 2: ToolHelp to resume an adapter created suspended once it is in its job object.
@@ -22,3 +24,6 @@ windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_ToolHelp
 
 [target."cfg(unix)".dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

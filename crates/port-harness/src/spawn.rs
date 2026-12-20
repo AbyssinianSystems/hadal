@@ -10,6 +10,11 @@
 //! Other Unix: `RLIMIT_AS` only (macOS adapters watch the parent pid themselves).
 //! Declared only: network and folders, logged once at spawn.
 //!
+//! The adapter's stdout and stderr are piped, not inherited: each line becomes a `tracing`
+//! event (target `port_harness::adapter`, info level) tagged with the adapter label, pid and
+//! stream, so adapter output and panics land in the host's log instead of interleaving with the
+//! host's own output untagged.
+//!
 //! Slice 2. Private to the supervisor.
 
 use std::ffi::OsString;
@@ -17,6 +22,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 
 #[cfg(windows)]
 #[path = "spawn_windows.rs"]
@@ -98,7 +104,7 @@ impl Drop for TempDir {
                 Ok(()) => return,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return,
                 Err(e) if !cfg!(windows) || attempt == 5 => {
-                    eprintln!("port-harness: could not remove adapter temp dir {}: {e}", self.0.display());
+                    tracing::warn!(dir = %self.0.display(), "could not remove adapter temp dir: {e}");
                     return;
                 }
                 Err(_) => {
@@ -139,36 +145,68 @@ pub(crate) fn build_command(spec: &SpawnSpec, temp: &Path) -> tokio::process::Co
         .envs(scrubbed_env(temp))
         .current_dir(temp)
         .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     platform::configure(&mut cmd, spec);
     cmd
 }
 
-/// Starts the adapter inside its sandbox. Logs the declared (not enforced) access once.
+/// Starts the adapter inside its sandbox and forwards its output to the log. Logs the declared
+/// (not enforced) access once. Must run inside a tokio runtime (the forwarders are tasks).
 pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
     let temp_dir = make_temp_dir(&spec.label)?;
     let mut cmd = build_command(spec, &temp_dir.0);
-    let (child, guard) = platform::spawn(&mut cmd, spec)?;
+    let (mut child, guard) = platform::spawn(&mut cmd, spec)?;
     let pid = child.id().unwrap_or(0);
-    eprintln!(
-        "port-harness: started adapter {} pid {pid}: memory {} MB, processes {}; declared (not enforced in 0.1): network {}, folders [{}]",
-        spec.label,
-        spec.memory_mb,
-        spec.processes,
+    if let Some(out) = child.stdout.take() {
+        forward(out, spec.label.clone(), pid, "stdout");
+    }
+    if let Some(err) = child.stderr.take() {
+        forward(err, spec.label.clone(), pid, "stderr");
+    }
+    tracing::info!(
+        adapter = %spec.label,
+        pid,
+        memory_mb = spec.memory_mb,
+        processes = spec.processes,
+        "started adapter; declared (not enforced in 0.1): network {}, folders [{}]",
         spec.declared_network,
         spec.declared_folders.join(", ")
     );
     #[cfg(unix)]
     if spec.processes > 0 {
-        eprintln!("port-harness: adapter {}: process limit {} is declared only on Unix", spec.label, spec.processes);
+        tracing::info!(adapter = %spec.label, "process limit {} is declared only on Unix", spec.processes);
     }
     #[cfg(target_os = "macos")]
     if spec.memory_mb > 0 {
-        eprintln!("port-harness: adapter {}: memory limit {} MB is declared only on macOS", spec.label, spec.memory_mb);
+        tracing::info!(adapter = %spec.label, "memory limit {} MB is declared only on macOS", spec.memory_mb);
     }
     Ok(Spawned { child, pid, temp_dir, guard })
+}
+
+/// Longest line forwarded as one event; longer output is split. Bounds memory when an adapter
+/// writes without newlines.
+const MAX_LINE: u64 = 16 * 1024;
+
+/// Reads `stream` until EOF and logs each line, tagged with the adapter. Invalid UTF-8 is
+/// replaced, not dropped. The task ends when the adapter (and any child holding the pipe) exits.
+fn forward(stream: impl AsyncRead + Unpin + Send + 'static, label: String, pid: u32, name: &'static str) {
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stream);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match (&mut reader).take(MAX_LINE).read_until(b'\n', &mut line).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    let text = String::from_utf8_lossy(&line);
+                    let text = text.trim_end_matches(['\r', '\n']);
+                    tracing::info!(target: "port_harness::adapter", adapter = %label, pid, stream = name, "{text}");
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -296,5 +334,59 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), sp.kill()).await.unwrap();
         drop(sp);
         assert!(!temp.exists());
+    }
+
+    /// Collects formatted events in memory.
+    #[cfg(unix)]
+    #[derive(Clone, Default)]
+    struct Buf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    #[cfg(unix)]
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn adapter_output_is_forwarded_as_tagged_events() {
+        use tracing_subscriber::layer::SubscriberExt;
+        let buf = Buf::default();
+        let sink = buf.clone();
+        let sub = tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer().with_ansi(false).without_time().with_writer(move || sink.clone()));
+        // Current-thread runtime: the forwarder tasks run on this thread, under this default.
+        let _default = tracing::subscriber::set_default(sub);
+        let s = SpawnSpec {
+            label: "fwd".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "echo to-out; echo to-err >&2; printf 'no-newline' >&2".into()],
+            memory_mb: 0,
+            processes: 0,
+            declared_network: false,
+            declared_folders: vec![],
+        };
+        let mut sp = spawn(&s).unwrap();
+        let pid = sp.pid();
+        tokio::time::timeout(Duration::from_secs(5), sp.child.wait()).await.unwrap().unwrap();
+        // Let the forwarders drain to EOF.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let text = loop {
+            let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+            if text.contains("no-newline") || tokio::time::Instant::now() > deadline {
+                break text;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        for (msg, stream) in [("to-out", "stdout"), ("to-err", "stderr"), ("no-newline", "stderr")] {
+            let line = text.lines().find(|l| l.contains(msg)).unwrap_or_else(|| panic!("{msg} missing:\n{text}"));
+            assert!(line.contains("port_harness::adapter"), "{line}");
+            assert!(line.contains(&format!("adapter=fwd pid={pid} stream=\"{stream}\"")), "{line}");
+        }
     }
 }

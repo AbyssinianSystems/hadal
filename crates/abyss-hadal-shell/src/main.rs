@@ -9,19 +9,27 @@
 //! hadal serve [NAME]                                                headless: run commands sent over local IPC
 //! hadal send [--to NAME] FILE                                       send a command file (`-`: stdin) to `hadal serve`
 //! hadal commands                                                    list every command
+//! hadal paths                                                       print the config, state, log and cache folders
 //! ```
 //!
 //! The headless paths return before any window or GPU code runs, so they work with no display.
 //!
-//! Environment: `HADAL_CONFIG_DIR` overrides where the layout file lives; `HADAL_TOKENS` loads a
-//! token file from disk instead of the built-in dark set; `HADAL_ADAPTER_DIR` is where the stub
-//! adapter binary (`hadal-adapter-stub`) lives, by default next to `hadal`.
+//! Environment: `HADAL_CONFIG_DIR`, `HADAL_STATE_DIR` and `HADAL_CACHE_DIR` override the folders
+//! (`abyss_hadal_log::Paths`; `hadal paths` prints them); `HADAL_LOG` (else `RUST_LOG`) sets the
+//! log filter; `HADAL_TOKENS` loads a token file from disk instead of the built-in dark set;
+//! `HADAL_ADAPTER_DIR` is where the stub adapter binary (`hadal-adapter-stub`) lives, by default
+//! next to `hadal`.
+//!
+//! Diagnostics go through `tracing` to stderr (warnings and up by default) and to a daily log
+//! file under the state folder (ADR-004). Command output and usage text stay plain stdout and
+//! stderr.
 
 mod gui;
 mod headless;
 mod ipc;
 
 use abyss_hadal_core::{Config, EngineLaunch};
+use abyss_hadal_log::Paths;
 use design_tokens::Tokens;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -33,9 +41,8 @@ const BUILTIN_TOKENS: &str = include_str!("../../../assets/tokens/dark.toml");
 const STUB_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-stub/stub.toml");
 const STUB_MANIFEST_NAME: &str = "hadal-adapter-stub.toml";
 
-fn config() -> Config {
-    let dir = std::env::var_os("HADAL_CONFIG_DIR").map(PathBuf::from).or_else(|| dirs::config_dir().map(|d| d.join("Hadal")));
-    Config { layout_path: dir.map(|d| d.join("layout.toml")), engine: engine() }
+fn config(paths: &Paths) -> Config {
+    Config { layout_path: paths.layout_file(), engine: engine() }
 }
 
 /// Out-of-process stub engine from the adapter folder. Problems are reported when a stub file
@@ -52,7 +59,7 @@ fn engine() -> EngineLaunch {
     if std::fs::read(&manifest).ok().as_deref() != Some(STUB_MANIFEST)
         && let Err(e) = std::fs::write(&manifest, STUB_MANIFEST)
     {
-        eprintln!("warning: cannot write {}: {e}; stub files will not open", manifest.display());
+        tracing::warn!("cannot write {}: {e}; stub files will not open", manifest.display());
         return EngineLaunch::Off;
     }
     EngineLaunch::Manifest(manifest)
@@ -67,13 +74,22 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME]\n  hadal send [--to NAME] FILE\n  hadal commands"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME]\n  hadal send [--to NAME] FILE\n  hadal commands\n  hadal paths"
     );
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
+    let paths = Paths::from_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 1 && args[0] == "paths" {
+        // Before logging starts, so printing the folders never creates or writes to them.
+        println!("{}", paths.report());
+        return ExitCode::SUCCESS;
+    }
+    // Held until main returns: dropping it flushes the log file.
+    let _log = abyss_hadal_log::init("hadal", &paths);
+    let config = || config(&paths);
     match args.first().map(String::as_str) {
         Some("run") => match args.get(1) {
             Some(f) if args.len() == 2 => headless::run(config(), f.as_ref()),
@@ -122,14 +138,14 @@ fn main() -> ExitCode {
             let tokens = match tokens() {
                 Ok(t) => t,
                 Err(e) => {
-                    eprintln!("hadal: {e}");
+                    tracing::error!("{e}");
                     return ExitCode::FAILURE;
                 }
             };
             match gui::run(config(), tokens, opts) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("hadal: {e}");
+                    tracing::error!("{e}");
                     ExitCode::FAILURE
                 }
             }

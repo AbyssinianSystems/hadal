@@ -151,7 +151,7 @@ async fn host_writer<P: PortDescriptor>(stream: Arc<TokioStream>, mut from: Unbo
             // A frame this side built cannot be encoded: a bug, but not a reason to drop the
             // link. Skip it; the request it answered times out on the other side.
             Err(e) => {
-                eprintln!("port-harness: host could not encode a frame: {e}");
+                tracing::error!("host could not encode a frame: {e}");
                 continue;
             }
         };

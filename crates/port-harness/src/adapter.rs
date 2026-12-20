@@ -11,6 +11,9 @@
 //! - `max_concurrency` worker threads call [`Handler::handle`].
 //! - The adapter watches its parent pid and exits if the host dies (macOS has no parent-death
 //!   signal; harmless elsewhere).
+//! - Diagnostics go to stderr as plain lines (`eprintln!`), not `tracing`: the adapter has no
+//!   subscriber, and the host pipes its stderr into the host log tagged with label and pid
+//!   (`spawn.rs`).
 //!
 //! Slice 1.
 

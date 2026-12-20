@@ -14,6 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 abyss-hadal-core.workspace = true
+abyss-hadal-log.workspace = true
+tracing.workspace = true
 command-registry.workspace = true
 design-tokens.workspace = true
 design-components.workspace = true
@@ -21,7 +23,6 @@ dock-layout.workspace = true
 iced.workspace = true
 # Headless local IPC (`hadal serve`, `hadal send`); blocking API, no tokio.
 interprocess.workspace = true
-dirs.workspace = true
 rfd.workspace = true
 png.workspace = true
 gpu-canvas = { workspace = true, features = ["wgpu"] }

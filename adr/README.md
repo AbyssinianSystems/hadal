@@ -14,3 +14,4 @@ Rules:
 | [ADR-001](ADR-001-repo-per-app.md) | One repo per app; shell and services stay in hadal | Approved |
 | [ADR-002](ADR-002-component-state-table.md) | Shared component states as a toolkit-neutral table from tokens | Approved |
 | [ADR-003](ADR-003-app-link-model.md) | Apps link into one suite binary through an app trait | Approved |
+| [ADR-004](ADR-004-logging-foundation.md) | Logging through tracing, one directory layout, adapter output in the host log | Approved |

@@ -8,6 +8,10 @@
 //! commands still run one at a time on this thread, and requests on one connection run in
 //! order. Only the serving user can connect (see `abyss_hadal_core::ipc`). Relative paths in a
 //! request resolve against the client's folder. `app.quit` ends the server after its response.
+//!
+//! The server's stdout carries only the "listening on" line; everything after it goes to the log
+//! (stderr and the log file), so a client that stops reading stdout after that line, as Tide
+//! does, never breaks a later write. Each request is logged with its number, outcome and time.
 
 use abyss_hadal_core::ipc::{self, Client};
 use abyss_hadal_core::{Config, Shell};
@@ -16,7 +20,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use ipc::DEFAULT_NAME;
 
@@ -37,12 +41,12 @@ struct Reply {
 pub fn serve(config: Config, socket: &str) -> ExitCode {
     let (mut shell, warning) = Shell::new(config);
     if let Some(w) = warning {
-        eprintln!("warning: {w}");
+        tracing::warn!("{w}");
     }
     let listener = match ipc::listen(socket) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("cannot listen on {socket:?}: {e}");
+            tracing::error!("cannot listen on {socket:?}: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -54,17 +58,28 @@ pub fn serve(config: Config, socket: &str) -> ExitCode {
                     let jobs = jobs.clone();
                     std::thread::spawn(move || connection(c, jobs));
                 }
-                Err(e) => eprintln!("accept: {e}"),
+                Err(e) => tracing::warn!("accept: {e}"),
             }
         }
     });
     // Clients wait for this line before connecting.
     println!("listening on {socket}");
     let _ = std::io::stdout().flush();
-    for job in queue {
-        let lines: Vec<String> = match shell.run_text(&job.text, job.base.as_deref()) {
-            Ok(log) => std::iter::once("ok".to_string()).chain(log).collect(),
-            Err(e) => vec!["error".into(), e],
+    tracing::info!(socket, pid = std::process::id(), "serving");
+    for (n, job) in (1u64..).zip(queue) {
+        let started = Instant::now();
+        let result = shell.run_text(&job.text, job.base.as_deref());
+        let elapsed = started.elapsed();
+        let lines: Vec<String> = match result {
+            Ok(log) => {
+                tracing::info!(request = n, commands = log.len(), elapsed = ?elapsed, "request ok");
+                std::iter::once("ok".to_string()).chain(log).collect()
+            }
+            Err(e) => {
+                // Debug format keeps the multi-line error on one log line.
+                tracing::info!(request = n, elapsed = ?elapsed, error = ?e, "request failed");
+                vec!["error".into(), e]
+            }
         };
         if !shell.ws.quit_requested {
             let _ = job.reply.send(Reply { lines, written: None });
@@ -74,6 +89,7 @@ pub fn serve(config: Config, socket: &str) -> ExitCode {
         if job.reply.send(Reply { lines, written: Some(written) }).is_ok() {
             let _ = done.recv_timeout(Duration::from_secs(5));
         }
+        tracing::info!(request = n, "quit requested; stopping");
         break;
     }
     // The listener lives on the accept thread, which ends with the process; remove the socket
@@ -88,7 +104,7 @@ pub fn serve(config: Config, socket: &str) -> ExitCode {
 /// Reads requests from one client, hands each to the shell thread and writes the response.
 fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
     if let Err(e) = ipc::check_peer(&conn) {
-        eprintln!("refused a connection: {e}");
+        tracing::warn!("refused a connection: {e}");
         return;
     }
     let mut reader = BufReader::new(&conn);
@@ -97,7 +113,7 @@ fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
             Ok(Some(r)) => r,
             Ok(None) => return,
             Err(e) => {
-                eprintln!("read: {e}");
+                tracing::warn!("read: {e}");
                 // Tell the client why, then drop it: after an over-long message the stream is
                 // out of step.
                 if e.kind() == std::io::ErrorKind::InvalidData {
@@ -115,7 +131,7 @@ fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
         let result = ipc::write_message(&mut &conn, &lines);
         drop(written);
         if let Err(e) = result {
-            eprintln!("write: {e}");
+            tracing::warn!("write: {e}");
             return;
         }
     }

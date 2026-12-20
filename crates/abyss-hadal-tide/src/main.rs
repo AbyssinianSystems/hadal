@@ -11,6 +11,10 @@
 //!
 //! `build` finds `hadal` from `-hadal`, then `HADAL_BIN`, then next to `tide`. Exit codes: 0 done,
 //! 1 error, 2 usage, 3 waiting at a pause.
+//!
+//! Logging (ADR-004): `tide.YYYY-MM-DD.log` in the Hadal log folder (`hadal paths`), filtered
+//! by `HADAL_LOG`. The `hadal serve` it starts logs to `hadal.YYYY-MM-DD.log` and to the same
+//! stderr. Results and errors for the user stay plain stdout and stderr.
 
 use abyss_hadal_tide::{apply, default_state_path, load, state::State};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +31,7 @@ fn usage() -> ExitCode {
 fn fail(errs: &[String]) -> ExitCode {
     for e in errs {
         eprintln!("error: {e}");
+        tracing::info!("error: {e}");
     }
     ExitCode::FAILURE
 }
@@ -38,6 +43,8 @@ fn hadal_bin(flag: Option<PathBuf>) -> PathBuf {
 }
 
 fn main() -> ExitCode {
+    // Held until main returns: dropping it flushes the log file.
+    let _log = abyss_hadal_log::init("tide", &abyss_hadal_log::Paths::from_env());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(verb), Some(file)) = (args.first(), args.get(1)) else { return usage() };
     if !matches!(verb.as_str(), "validate" | "plan" | "build") {

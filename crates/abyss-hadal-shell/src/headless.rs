@@ -11,7 +11,7 @@ use std::process::ExitCode;
 pub fn run(config: Config, file: &Path) -> ExitCode {
     let (mut shell, warning) = Shell::new(config);
     if let Some(w) = warning {
-        eprintln!("warning: {w}");
+        tracing::warn!("{w}");
     }
     let result = shell.run_file(file);
     let code = match &result {

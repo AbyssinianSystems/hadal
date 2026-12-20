@@ -73,7 +73,7 @@ impl Drop for Guard {
         let mut nap = Duration::from_millis(1);
         while self.active_processes().is_some_and(|n| n > 0) {
             if Instant::now() >= until {
-                eprintln!("port-harness: adapter job still has processes after {EXIT_WAIT:?}; closing it anyway");
+                tracing::warn!("adapter job still has processes after {EXIT_WAIT:?}; closing it anyway");
                 break;
             }
             std::thread::sleep(nap);

@@ -15,10 +15,13 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 - Colour gate: `cargo test -p gpu-canvas --test colour -- --nocapture`. Set `HADAL_REQUIRE_GPU=1` to fail instead of skip when no GPU adapter exists.
 - Environment variables:
   - `HADAL_CONFIG_DIR`: where `layout.toml` lives. The default is the OS config folder plus `Hadal`.
+  - `HADAL_STATE_DIR`, `HADAL_CACHE_DIR`: the state folder (logs, crashes) and cache folder. `hadal paths` prints every folder (ADR-004).
+  - `HADAL_LOG` (else `RUST_LOG`): log filter in `EnvFilter` syntax, for example `info` or `warn,port_harness=debug`. Default: warnings on stderr; Hadal's own crates at info in the log file.
   - `HADAL_TOKENS`: loads a token file from disk instead of the built-in dark set.
-- `hadal --components`: the component sheet, every shared component in every state, for token review (ADR-002). Add `--shot PNG` to capture it.
   - `HADAL_ADAPTER_DIR`: where `hadal` finds the stub adapter. The default is the folder `hadal` runs from.
   - `HADAL_BIN`: the `hadal` that `tide build` starts (or `-hadal PATH`). The default is the one next to `tide`.
+- Logs: `<state>/logs/hadal.YYYY-MM-DD.log` and `tide.YYYY-MM-DD.log`, daily, 14 kept; each line starts with the pid. Adapter stdout and stderr go there too, tagged with adapter label and pid. `hadal paths` shows the folder.
+- `hadal --components`: the component sheet, every shared component in every state, for token review (ADR-002). Add `--shot PNG` to capture it.
 
 ## Crates
 
@@ -34,6 +37,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | `port-harness` | standalone | Engine port harness: wire format, supervisor, adapter runtime, tile pool, conformance runner |
 | `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance` | suite | The stub port, its adapter (binary `hadal-adapter-stub`) and its conformance suite |
 | `abyss-hadal-tide` | suite, binary `tide` | Workflow orchestrator v0: parse, plan and build HCL workflows against `hadal serve` |
+| `abyss-hadal-log` | suite | Directory layout (`Paths`) and log setup for the binaries: stderr plus a daily log file, `HADAL_LOG` filter, panic logging (ADR-004). Libraries only emit `tracing` events. |
 
 Standalone crates import no suite code, and none depends on iced.
 

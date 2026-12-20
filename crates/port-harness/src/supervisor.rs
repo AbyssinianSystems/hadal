@@ -583,7 +583,7 @@ impl<P: PortDescriptor> Sup<P> {
                     .name(format!("adapter-{}", P::NAME))
                     .spawn(move || {
                         if let Err(e) = adapter::serve(adapter, handler) {
-                            eprintln!("port-harness: in-process {} adapter ended: {e}", P::NAME);
+                            tracing::warn!(port = P::NAME, "in-process adapter ended: {e}");
                         }
                     })
                     .map_err(|e| PortError::AdapterLost(format!("adapter thread: {e}")))?;
@@ -729,7 +729,7 @@ impl<P: PortDescriptor> Sup<P> {
                     let _ = tx.send(event);
                 }
             }
-            other => eprintln!("port-harness: {} adapter sent an unexpected {} frame; ignored", P::NAME, frame_kind(&other)),
+            other => tracing::warn!(port = P::NAME, "adapter sent an unexpected {} frame; ignored", frame_kind(&other)),
         }
     }
 
@@ -761,7 +761,7 @@ impl<P: PortDescriptor> Sup<P> {
     /// in-flight requests once. Returns false when restarts are exhausted (state
     /// `Unavailable`; the task then ends and every call fails `AdapterLost`).
     async fn recover(&mut self, reason: String) -> bool {
-        eprintln!("port-harness: {} adapter lost: {reason}", P::NAME);
+        tracing::warn!(port = P::NAME, "adapter lost: {reason}");
         self.set_state(AdapterState::Lost);
         if let Some(conn) = self.conn.take() {
             kill(conn).await;
@@ -793,7 +793,7 @@ impl<P: PortDescriptor> Sup<P> {
             if self.restarts_used >= self.policy.attempts {
                 let why =
                     format!("{} adapter unavailable: restarts exhausted ({} attempts); last error: {last}", P::NAME, self.policy.attempts);
-                eprintln!("port-harness: {why}");
+                tracing::error!(port = P::NAME, "{why}");
                 self.end(why.clone());
                 for (_, p) in retry {
                     let _ = p.reply.send(Err(PortError::AdapterLost(why.clone())));
@@ -854,7 +854,7 @@ impl<P: PortDescriptor> Sup<P> {
                 match f {
                     Some(Ok(Frame::Reply { id: rid, result, .. })) if rid == id => {
                         if let Err(e) = result {
-                            eprintln!("port-harness: {} restore request {} failed: {e}", P::NAME, id.0);
+                            tracing::warn!(port = P::NAME, request = id.0, "restore request failed: {e}");
                         }
                         break;
                     }

@@ -23,6 +23,7 @@ abyss-hadal-core = { path = "crates/abyss-hadal-core" }
 port-harness = { path = "crates/port-harness" }
 abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
 abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }
+abyss-hadal-log = { path = "crates/abyss-hadal-log" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 hcl-rs = "0.20"
@@ -41,6 +42,11 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_JobObjects"] }
 rfd = "0.15"
+# Logging (ADR-004): libraries emit `tracing` events; only binaries install a subscriber
+# (`abyss-hadal-log`), so standalone crates stay free of output choices.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "registry"] }
+tracing-appender = "0.2"
 # Windows wide strings for named pipe security descriptors (interprocess takes `U16CStr`).
 widestring = "1"
 

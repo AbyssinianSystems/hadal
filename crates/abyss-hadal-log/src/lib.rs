@@ -1,0 +1,301 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Logging for Hadal's binaries (ADR-004), and the suite's directory layout ([`Paths`]).
+//!
+//! Libraries only emit `tracing` events. A binary calls [`init`] once at the top of `main` and
+//! keeps the returned [`Logging`] alive until it exits, so buffered lines reach the file.
+//!
+//! - **Log file**: `<state>/logs/<app>.YYYY-MM-DD.log`, rolled daily, the newest
+//!   [`KEEP_FILES`] kept. Each line starts with the process id, then UTC time, level and
+//!   component (`pid=4242 2026-12-20T03:52:48.123456Z  INFO port_harness::spawn: ...`). Several
+//!   processes of one binary on one day append to the same file; the pid tells them apart.
+//! - **stderr**: level, component and message, no time.
+//! - **Filter**: `HADAL_LOG`, else `RUST_LOG`, in `tracing_subscriber::EnvFilter` syntax (for
+//!   example `info` or `warn,port_harness=debug`), applied to both outputs. Unset, the file
+//!   takes [`DEFAULT_FILE_FILTER`] and stderr [`DEFAULT_STDERR_FILTER`].
+//! - **Panics** are logged at error level with a backtrace (file only; the standard panic
+//!   message still prints on stderr).
+//!
+//! If the log folder cannot be created or opened, logging carries on with stderr only and says
+//! so once.
+
+mod paths;
+
+pub use paths::Paths;
+
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use tracing::{Event, Subscriber};
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::rolling::{Builder, Rotation};
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::{self, FmtContext, FormatEvent, FormatFields, MakeWriter};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer};
+
+/// The file's filter when `HADAL_LOG` and `RUST_LOG` are unset: Hadal's own crates at info,
+/// everything else (iced, wgpu, tokio) at warn. Targets match by prefix; the binaries' own
+/// modules are `hadal::...` and `tide::...` (the binary name, not the package name).
+pub const DEFAULT_FILE_FILTER: &str = "warn,abyss_hadal=info,port_harness=info,hadal=info,tide=info";
+/// stderr's filter when `HADAL_LOG` and `RUST_LOG` are unset: warnings and errors only, so
+/// command-line output stays readable.
+pub const DEFAULT_STDERR_FILTER: &str = "warn";
+/// Daily log files kept per binary.
+pub const KEEP_FILES: usize = 14;
+
+/// The target panic events use; stderr leaves it out because the standard hook prints there.
+const PANIC_TARGET: &str = "abyss_hadal_log::panic";
+
+/// Keeps the log file's writer thread alive. Drop it last: dropping flushes buffered lines.
+#[must_use = "dropping this stops file logging; keep it until main returns"]
+pub struct Logging {
+    _guard: Option<WorkerGuard>,
+    log_dir: Option<PathBuf>,
+}
+
+impl Logging {
+    /// The folder the log file is in, when file logging is on.
+    pub fn log_dir(&self) -> Option<&Path> {
+        self.log_dir.as_deref()
+    }
+}
+
+/// Installs the global subscriber for binary `app` (`hadal`, `tide`): stderr plus the log file
+/// under `paths`. Also installs the panic hook and logs one start line. Calling it again in the
+/// same process does nothing beyond returning a second, inert [`Logging`].
+pub fn init(app: &'static str, paths: &Paths) -> Logging {
+    let (filters, bad_spec) = Filters::from_env();
+    let (writer, guard, log_dir, file_error) = match open_file(app, paths) {
+        Ok(Some((w, g, d))) => (Some(w), Some(g), Some(d), None),
+        Ok(None) => (None, None, None, Some("no state folder (no home directory and HADAL_STATE_DIR unset)".to_string())),
+        Err(e) => (None, None, None, Some(e)),
+    };
+    let stderr_layer =
+        fmt::layer().with_writer(std::io::stderr).without_time().with_ansi(std::io::stderr().is_terminal()).with_filter(filters.stderr);
+    let file_layer = writer.map(|w| file_layer(w, filters.file));
+    if tracing_subscriber::registry().with(stderr_layer).with(file_layer).try_init().is_err() {
+        return Logging { _guard: None, log_dir: None };
+    }
+    install_panic_hook();
+    if let Some(e) = bad_spec {
+        tracing::warn!("{e}; using the default filters");
+    }
+    if let Some(e) = file_error {
+        tracing::warn!("log file off: {e}");
+    }
+    tracing::info!(
+        target: "abyss_hadal_log",
+        app,
+        version = env!("CARGO_PKG_VERSION"),
+        pid = std::process::id(),
+        os = std::env::consts::OS,
+        arch = std::env::consts::ARCH,
+        args = ?std::env::args().skip(1).collect::<Vec<_>>(),
+        "started"
+    );
+    Logging { _guard: guard, log_dir }
+}
+
+type FileParts = (tracing_appender::non_blocking::NonBlocking, WorkerGuard, PathBuf);
+
+/// Creates the log folder and opens today's file. `Ok(None)` when there is no state folder.
+fn open_file(app: &str, paths: &Paths) -> Result<Option<FileParts>, String> {
+    let Some(dir) = paths.log_dir() else { return Ok(None) };
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let appender = Builder::new()
+        .rotation(Rotation::DAILY)
+        .filename_prefix(app)
+        .filename_suffix("log")
+        .max_log_files(KEEP_FILES)
+        .build(&dir)
+        .map_err(|e| format!("cannot open a log file in {}: {e}", dir.display()))?;
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+    Ok(Some((writer, guard, dir)))
+}
+
+/// The file layer: no colour, pid first, full format with UTC time.
+fn file_layer<S, W>(writer: W, filter: EnvFilter) -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'w> MakeWriter<'w> + 'static,
+{
+    fmt::layer()
+        .with_writer(writer)
+        .with_ansi(false)
+        .event_format(WithPid { pid: std::process::id(), inner: fmt::format().with_ansi(false) })
+        .with_filter(filter)
+}
+
+/// The two outputs' filters.
+struct Filters {
+    file: EnvFilter,
+    stderr: EnvFilter,
+}
+
+impl Filters {
+    fn from_env() -> (Self, Option<String>) {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let spec = var("HADAL_LOG").map(|v| ("HADAL_LOG", v)).or_else(|| var("RUST_LOG").map(|v| ("RUST_LOG", v)));
+        Self::parse(spec.as_ref().map(|(k, v)| (*k, v.as_str())))
+    }
+
+    /// `spec` is `(variable name, value)`. A bad value falls back to the defaults and returns
+    /// why, for a warning once the subscriber is up.
+    fn parse(spec: Option<(&str, &str)>) -> (Self, Option<String>) {
+        let mut bad = None;
+        if let Some((name, value)) = spec {
+            match (EnvFilter::try_new(value), EnvFilter::try_new(value)) {
+                (Ok(file), Ok(stderr)) => return (Filters { file, stderr: without_panics(stderr) }, None),
+                (Err(e), _) | (_, Err(e)) => bad = Some(format!("{name}={value:?} is not a valid filter: {e}")),
+            }
+        }
+        let file = EnvFilter::new(DEFAULT_FILE_FILTER);
+        let stderr = without_panics(EnvFilter::new(DEFAULT_STDERR_FILTER));
+        (Filters { file, stderr }, bad)
+    }
+}
+
+fn without_panics(f: EnvFilter) -> EnvFilter {
+    f.add_directive(format!("{PANIC_TARGET}=off").parse().expect("static directive"))
+}
+
+/// Logs panics (with a backtrace) before the standard hook prints them.
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!(target: PANIC_TARGET, thread = thread.name().unwrap_or("unnamed"), "{info}\n{backtrace}");
+        previous(info);
+    }));
+}
+
+/// Prefixes each line with `pid=N ` so several processes can share one file.
+struct WithPid<F> {
+    pid: u32,
+    inner: F,
+}
+
+impl<S, N, F> FormatEvent<S, N> for WithPid<F>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
+    F: FormatEvent<S, N>,
+{
+    fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> std::fmt::Result {
+        write!(writer, "pid={} ", self.pid)?;
+        self.inner.format_event(ctx, writer, event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// Collects formatted lines in memory.
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'w> MakeWriter<'w> for Buf {
+        type Writer = Buf;
+        fn make_writer(&'w self) -> Buf {
+            self.clone()
+        }
+    }
+
+    fn capture(filter: EnvFilter, f: impl FnOnce()) -> String {
+        let buf = Buf::default();
+        let sub = tracing_subscriber::registry().with(file_layer(buf.clone(), filter));
+        tracing::subscriber::with_default(sub, f);
+        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn file_lines_carry_pid_level_component_and_fields() {
+        let out = capture(Filters::parse(None).0.file, || {
+            tracing::info!(target: "port_harness::spawn", adapter = "stub", pid = 7, "started");
+        });
+        let line = out.lines().next().expect("one line");
+        assert!(line.starts_with(&format!("pid={} ", std::process::id())), "{line}");
+        assert!(line.contains(" INFO port_harness::spawn: started adapter=\"stub\" pid=7"), "{line}");
+        assert!(!line.contains('\x1b'), "no colour codes in the file: {line:?}");
+    }
+
+    #[test]
+    fn default_file_filter_keeps_hadal_info_and_drops_dependency_info() {
+        let out = capture(Filters::parse(None).0.file, || {
+            tracing::info!(target: "abyss_hadal_core::shell", "ours");
+            tracing::info!(target: "hadal::ipc", "binary");
+            tracing::info!(target: "tide", "tide binary");
+            tracing::info!(target: "wgpu_core::device", "theirs");
+            tracing::warn!(target: "wgpu_core::device", "their warning");
+            tracing::debug!(target: "port_harness::link", "too fine");
+        });
+        assert!(out.contains("ours") && out.contains("binary") && out.contains("tide binary"), "{out}");
+        assert!(!out.contains("theirs"), "{out}");
+        assert!(out.contains("their warning"), "{out}");
+        assert!(!out.contains("too fine"), "{out}");
+    }
+
+    #[test]
+    fn a_spec_applies_to_both_outputs_and_stderr_never_shows_panics() {
+        let (f, bad) = Filters::parse(Some(("HADAL_LOG", "debug")));
+        assert!(bad.is_none());
+        let file = capture(f.file, || tracing::debug!(target: "port_harness::link", "fine"));
+        assert!(file.contains("fine"), "{file}");
+        let stderr = capture(f.stderr, || {
+            tracing::debug!(target: "port_harness::link", "fine");
+            tracing::error!(target: PANIC_TARGET, "boom");
+        });
+        assert!(stderr.contains("fine") && !stderr.contains("boom"), "{stderr}");
+    }
+
+    #[test]
+    fn a_bad_spec_falls_back_to_defaults_and_says_why() {
+        let (f, bad) = Filters::parse(Some(("HADAL_LOG", "port_harness=loud")));
+        let bad = bad.expect("reported");
+        assert!(bad.starts_with("HADAL_LOG=\"port_harness=loud\" is not a valid filter"), "{bad}");
+        let stderr = capture(f.stderr, || {
+            tracing::info!(target: "abyss_hadal_shell", "chatter");
+            tracing::warn!(target: "abyss_hadal_shell", "problem");
+        });
+        assert!(!stderr.contains("chatter") && stderr.contains("problem"), "{stderr}");
+    }
+
+    #[test]
+    fn open_file_creates_the_folder_and_writes_a_daily_file() {
+        let root = std::env::temp_dir().join(format!("hadal-log-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths { config: None, state: Some(root.clone()), cache: None };
+        let (writer, guard, dir) = open_file("unit", &paths).unwrap().unwrap();
+        assert_eq!(dir, root.join("logs"));
+        let sub = tracing_subscriber::registry().with(file_layer(writer, EnvFilter::new("info")));
+        tracing::subscriber::with_default(sub, || tracing::info!(target: "abyss_hadal_log", "hello file"));
+        drop(guard);
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        let name = files[0].file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("unit.") && name.ends_with(".log"), "{name}");
+        assert!(std::fs::read_to_string(&files[0]).unwrap().contains("hello file"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn no_state_folder_means_no_file() {
+        assert!(open_file("unit", &Paths { config: None, state: None, cache: None }).unwrap().is_none());
+    }
+}

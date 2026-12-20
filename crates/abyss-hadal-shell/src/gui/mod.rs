@@ -193,7 +193,12 @@ impl App {
         (app, Task::batch(tasks))
     }
 
+    /// Errors also go to the log: the status bar shows only the latest message.
     fn set_status(&mut self, s: String, error: bool) {
+        if error {
+            // Debug format keeps a multi-line error on one log line.
+            tracing::warn!(status = ?s, "error shown in the status bar");
+        }
         self.status = s;
         self.status_error = error;
     }

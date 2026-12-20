@@ -48,7 +48,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | globset | 0.4 | Unlicense OR MIT | abyss-hadal-tide (source globs). Use it under MIT. |
 | sha2 | 0.10 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes) |
 | iced | 0.14 | MIT | abyss-hadal-shell |
-| dirs | 6 | MIT OR Apache-2.0 | abyss-hadal-shell |
+| dirs | 6 | MIT OR Apache-2.0 | abyss-hadal-log (directory layout) |
 | rfd | 0.15 | MIT | abyss-hadal-shell (file dialogs) |
 | png | 0.18 | MIT OR Apache-2.0 | abyss-hadal-shell (`--shot` screenshots); abyss-hadal-core (TEMPORARY PNG decoding, see `image_io.rs`) |
 | wgpu | 27 | MIT OR Apache-2.0 | gpu-canvas (feature `wgpu`), abyss-hadal-shell. Pinned to the major iced 0.14 uses. |
@@ -59,10 +59,14 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | postcard | 1 | MIT OR Apache-2.0 | port-harness (wire format) |
 | libc | 0.2 | MIT OR Apache-2.0 | port-harness (Unix: shared memory, rlimits, parent-death signal, parent watch); abyss-hadal-adapter-stub (Unix: `SIGSTOP` debug op) |
 | windows-sys | 0.61 | MIT OR Apache-2.0 | port-harness (Windows: file mappings, job objects, ToolHelp, parent watch). The stub adapter declares `NtSuspendProcess` (ntdll) itself for its hang debug op. |
+| tracing | 0.1 | MIT | port-harness, abyss-hadal-shell, abyss-hadal-tide, abyss-hadal-log (diagnostic events, ADR-004). Already in the tree through iced and wgpu. |
+| tracing-subscriber | 0.3 | MIT | abyss-hadal-log (stderr and file output, `HADAL_LOG` filter); port-harness tests. Features `std`, `fmt`, `ansi`, `env-filter`, `registry`. |
+| tracing-appender | 0.2 | MIT | abyss-hadal-log (daily rolling log file, background writer) |
 
 ### Transitive licences (root workspace, `cargo metadata`, 2026-12-18)
 
 About 488 packages (rechecked after tide for GPL-3.0 licences and crates with no declared licence: none). Tide added globset, sha2 and their dependencies: MIT, `MIT OR Apache-2.0`, or `Unlicense OR MIT` (`globset`, `aho-corasick`). By declared licence expression:
+Logging (2026-12-20, issue 87) added tracing-subscriber, tracing-appender and their dependencies: MIT (`matchers`, `nu-ansi-term`, `sharded-slab`) or `MIT OR Apache-2.0` (`time`, `time-core`, `time-macros`, `deranged`, `powerfmt`, `num-conv`, `thread_local`, `lazy_static`, `crossbeam-channel`, `symlink`).
 - Permissive, most of the tree: MIT, Apache-2.0, or a choice between them (with Zlib, 0BSD, BSD-2-Clause, BSD-3-Clause or BSL-1.0 as extra options in some).
 - Single permissive licences: Zlib (`foldhash`, `slotmap`, `zlib-rs`), BSD-3-Clause (`tiny-skia`, `tiny-skia-path`), BSD-2-Clause (`arrayref`), ISC (`libloading`), BSL-1.0 (`clipboard-win`, `error-code`), CC0-1.0 (`hexf-parse`).
 - Unicode-3.0 (ICU data crates), Apache-2.0 alone (14 crates), `Apache-2.0 WITH LLVM-exception` options (`rustix`, `linux-raw-sys`, `wasip2`, `wit-bindgen`).
