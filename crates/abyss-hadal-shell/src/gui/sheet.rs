@@ -346,8 +346,9 @@ fn controls(app: &App) -> Element<'_, Message> {
     ]
     .spacing(s.s4);
 
-    let tabs =
-        app.tab_bar([("Layers", true), ("History", false), ("Recipe", false)].into_iter().map(|(n, a)| (n.to_string(), a, Message::Noop)));
+    let tabs = app.tab_bar(
+        [("Layers", true), ("History", false), ("Recipe", false)].into_iter().map(|(n, a)| (n.to_string(), a, Message::Noop, None)),
+    );
     let chip = container(
         row![app.label("Brush", &ty.ui), app.label("B · raster.tool.brush", &ty.mono).color(l.tooltip_meta())]
             .spacing(s.s3)
