@@ -24,6 +24,7 @@ abyss-hadal-stub = { path = "crates/abyss-hadal-stub" }
 port-harness = { path = "crates/port-harness" }
 abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
 abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }
+abyss-hadal-port-stub-conformance = { path = "crates/abyss-hadal-port-stub-conformance" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
 atomic-file = { path = "crates/atomic-file" }
 serde = { version = "1", features = ["derive"] }

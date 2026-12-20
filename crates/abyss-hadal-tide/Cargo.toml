@@ -28,3 +28,6 @@ sha2 = "0.10"
 [dev-dependencies]
 # Unit tests stand up a fake shell socket.
 interprocess.workspace = true
+# The CPU reference renderer the gate test compares exports with (issue #57).
+abyss-hadal-port-stub.workspace = true
+abyss-hadal-port-stub-conformance.workspace = true
