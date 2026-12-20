@@ -36,8 +36,6 @@ env:
   # cargo-deny for the `deny` job. Bump version and checksum together (release .sha256 file).
   CARGO_DENY_VERSION: "0.22.3"
   CARGO_DENY_SHA256: "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
-  # The GPU colour gate skips when the runner has no adapter (most hosted runners); it fails
-  # only with HADAL_REQUIRE_GPU=1, which is not set here.
 
 jobs:
   reuse:
@@ -97,9 +95,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Linux GUI build dependencies
+      # mesa-vulkan-drivers gives the Linux runner lavapipe, a CPU Vulkan driver, so the GPU tests
+      # (colour gate, dirty tiles) run there too (#56). Windows and macOS runners have an adapter.
+      - name: Linux GUI build dependencies and software Vulkan
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev mesa-vulkan-drivers
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -115,7 +115,11 @@ jobs:
       # runs on purpose (stub port conformance on both transports, the adapter build-and-find
       # test). nextest runs test binaries in parallel; `cargo test` runs them one after another.
       # `sleeper` is excluded: it is a child process for the tide Server tests, not a test.
+      # HADAL_REQUIRE_GPU=1: a GPU test with no adapter fails instead of skipping. Each GPU test
+      # writes the adapter it ran on to the job summary.
       - name: Unit, gate and conformance tests
+        env:
+          HADAL_REQUIRE_GPU: "1"
         run: cargo nextest run --workspace --locked --no-fail-fast --run-ignored all -E 'not test(/sleeper$/)'
       - name: Headless smoke (no window system)
         shell: bash

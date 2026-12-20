@@ -12,7 +12,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 - Stub files (`.hstb`) open through the out-of-process stub engine; `file.export` (File menu, `Mod+E`) writes one. Build `abyss-hadal-adapter-stub` first: `hadal` looks for `hadal-adapter-stub` next to itself (or in `HADAL_ADAPTER_DIR`) and writes its manifest there on start.
 - GUI flags: `--open FILE`, `--run FILE` (the same command file, run inside the GUI), `--palette QUERY`, `--menu NAME`, `--shot PNG` (in-app screenshot, then exit), `--bench` (100 MP pan and zoom path, prints timings, then exits; use a release build).
 - Pixels: `doc.new_test` (palette or command file; `pattern = "chart"` or `"large"`) or open a PNG. Drag with the left button to pan, wheel to zoom.
-- Colour gate: `cargo test -p gpu-canvas --test colour -- --nocapture`. Set `HADAL_REQUIRE_GPU=1` to fail instead of skip when no GPU adapter exists.
+- Colour gate: `cargo test -p gpu-canvas --test colour -- --nocapture`. Set `HADAL_REQUIRE_GPU=1` to fail instead of skip when no GPU adapter exists. CI sets it on all three OSes and installs lavapipe (`mesa-vulkan-drivers`) on Linux; each GPU test writes the adapter it ran on, or its skip, to the job summary (#56).
 - Environment variables:
   - `HADAL_CONFIG_DIR`: where `layout.toml` lives. The default is the OS config folder plus `Hadal`.
   - `HADAL_STATE_DIR`, `HADAL_CACHE_DIR`: the state folder (logs, crashes) and cache folder. `hadal paths` prints every folder (ADR-004).

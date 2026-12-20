@@ -6,23 +6,19 @@
 //! seam sees the new pixels from both sides. Missing mips (a fresh image, an edit zoomed out)
 //! build off the calling thread while frames keep drawing.
 //!
-//! With no GPU adapter the test prints SKIPPED and passes, unless `HADAL_REQUIRE_GPU=1`.
+//! With no GPU adapter the test records SKIPPED and passes, unless `HADAL_REQUIRE_GPU=1`
+//! (`common/mod.rs`).
 
 use gpu_canvas::render::CanvasRenderer;
 use gpu_canvas::{Pyramid, View};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-    match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
-        Ok(a) => Some(pollster::block_on(a.request_device(&wgpu::DeviceDescriptor::default())).expect("device")),
-        Err(e) => {
-            assert!(std::env::var("HADAL_REQUIRE_GPU").as_deref() != Ok("1"), "no GPU adapter: {e}");
-            eprintln!("SKIPPED: no GPU adapter ({e}); dirty-tile upload is unverified on this machine");
-            None
-        }
-    }
+mod common;
+
+/// The test GPU's device and queue, or `None` when the test skips.
+fn gpu(test: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
+    common::gpu(test).map(|g| (g.device, g.queue))
 }
 
 /// Prepares frames until the cache is clean, then reads back one row of red values.
@@ -96,7 +92,7 @@ fn read_row(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut CanvasRenderer, 
 
 #[test]
 fn edit_shows_after_invalidate_on_both_sides_of_a_seam() {
-    let Some((device, queue)) = gpu() else { return };
+    let Some((device, queue)) = gpu("edit_shows_after_invalidate_on_both_sides_of_a_seam") else { return };
     let (w, h) = (512u32, 256u32); // two tiles side by side
     let mut pyr = Pyramid::from_rgba8(w, h, &[128u8, 128, 128, 255].repeat((w * h) as usize));
     let mut r = CanvasRenderer::new(&device, FORMAT);
@@ -127,7 +123,7 @@ fn edit_shows_after_invalidate_on_both_sides_of_a_seam() {
 /// over the first: the rebuild's stale result is dropped, not uploaded.
 #[test]
 fn zoomed_out_edit_rebuilds_in_the_background() {
-    let Some((device, queue)) = gpu() else { return };
+    let Some((device, queue)) = gpu("zoomed_out_edit_rebuilds_in_the_background") else { return };
     let (w, h) = (4096u32, 4096u32); // levels 0..=4; at 1/8 zoom level 3 draws, 2x2 tiles
     let mut pyr = Pyramid::from_rgba8(w, h, &[128u8, 128, 128, 255].repeat((w * h) as usize));
     let mut r = CanvasRenderer::new(&device, FORMAT);
@@ -166,7 +162,7 @@ fn zoomed_out_edit_rebuilds_in_the_background() {
 /// image shows once the mips land.
 #[test]
 fn fresh_image_draws_without_waiting_for_mips() {
-    let Some((device, queue)) = gpu() else { return };
+    let Some((device, queue)) = gpu("fresh_image_draws_without_waiting_for_mips") else { return };
     let (w, h) = (4096u32, 4096u32);
     let pyr = Pyramid::from_rgba8(w, h, &[200u8, 200, 200, 255].repeat((w * h) as usize));
     let mut r = CanvasRenderer::new(&device, FORMAT);

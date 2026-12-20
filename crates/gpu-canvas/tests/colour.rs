@@ -7,7 +7,8 @@
 //! and checks them against values computed on the CPU in linear light. Gamma-space filtering
 //! fails these checks by a wide margin (128 where 188 is expected).
 //!
-//! With no GPU adapter the test prints SKIPPED and passes, unless `HADAL_REQUIRE_GPU=1`.
+//! With no GPU adapter the test records SKIPPED and passes, unless `HADAL_REQUIRE_GPU=1`
+//! (`common/mod.rs`).
 
 use gpu_canvas::patterns::{chart, chart_pixel, colour_chart};
 use gpu_canvas::render::{CanvasRenderer, Checker};
@@ -16,26 +17,8 @@ use gpu_canvas::{View, linear_to_srgb, srgb_to_linear};
 const SURROUND: u8 = 0x2C;
 const FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb];
 
-struct Gpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    name: String,
-}
-
-fn gpu() -> Option<Gpu> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
-        Ok(a) => a,
-        Err(e) => {
-            assert!(std::env::var("HADAL_REQUIRE_GPU").as_deref() != Ok("1"), "no GPU adapter: {e}");
-            eprintln!("SKIPPED: no GPU adapter ({e}); the colour gate is unverified on this machine");
-            return None;
-        }
-    };
-    let info = adapter.get_info();
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
-    Some(Gpu { device, queue, name: format!("{} ({:?})", info.name, info.backend) })
-}
+mod common;
+use common::{Gpu, gpu};
 
 /// Renders `view` (physical pixels) into a fresh target of `format` and returns RGBA8 rows.
 fn render(gpu: &Gpu, format: wgpu::TextureFormat, view: View) -> Vec<[u8; 4]> {
@@ -163,7 +146,7 @@ fn close(a: [u8; 4], b: [u8; 3], tol: i32) -> bool {
 
 #[test]
 fn colour_gate() {
-    let Some(gpu) = gpu() else { return };
+    let Some(gpu) = gpu("colour_gate") else { return };
     eprintln!("adapter: {}", gpu.name);
     for format in FORMATS {
         // 1. Minified checker. At 50% the planner uses mip level 1, built on the CPU in linear.
@@ -247,7 +230,7 @@ fn colour_gate() {
 #[test]
 fn checker_behind_transparent_pixels() {
     use chart::*;
-    let Some(gpu) = gpu() else { return };
+    let Some(gpu) = gpu("checker_behind_transparent_pixels") else { return };
     let (light, dark) = (0x4Au8, 0x3Au8);
     let lin = |v: u8| srgb_to_linear(v as f32 / 255.0);
     let checker = Checker { light: [lin(light); 3], dark: [lin(dark); 3], size: 8.0 };
