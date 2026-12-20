@@ -9,6 +9,7 @@
 //! Parsing, expressions and planning started from the Phase 0a spike (`spikes/hcl-workflow`).
 
 pub mod apply;
+pub mod check;
 pub mod expr;
 pub mod model;
 pub mod parse;
@@ -18,7 +19,8 @@ pub mod state;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Loads, validates and plans a workflow file. Every error, not just the first.
+/// Loads, validates and plans a workflow file. Every error, not just the first. The step
+/// commands themselves are the shell's to judge: [`check::commands`].
 pub fn load(file: &Path, vars: &BTreeMap<String, String>, state: &state::State) -> Result<plan::Plan, Vec<String>> {
     let src = std::fs::read_to_string(file).map_err(|e| vec![format!("{}: {e}", file.display())])?;
     let wf = parse::parse_workflow(&src)?;

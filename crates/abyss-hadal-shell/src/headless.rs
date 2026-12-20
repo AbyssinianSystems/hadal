@@ -37,6 +37,43 @@ pub fn run(config: Config, file: &Path) -> ExitCode {
     code
 }
 
+/// `hadal check FILE`: checks every command in a command file (`-`: stdin) against the registry
+/// without running any: the id, the version, and each argument's name and type. Prints one
+/// line per refused command, `command N: reason` (N from 1, in file order). Exits 0 when every
+/// command passes and 1 when any is refused or the file does not parse (that error goes to
+/// stderr). Tide's `validate`, `plan` and `build` call this (issue #101), so the line format is
+/// read by a program.
+///
+/// Not checked, because they depend on what is open when the command runs: whether a document
+/// is open, a command's own precondition, and values a handler looks up (a panel id, a path
+/// that must exist).
+pub fn check(config: Config, file: &str) -> ExitCode {
+    let src = if file == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map(|_| s).map_err(|e| format!("stdin: {e}"))
+    } else {
+        std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))
+    };
+    let commands = match src.and_then(|s| abyss_hadal_core::recipe::parse(&s).map_err(|e| format!("{file}:\n{e}"))) {
+        Ok(f) => f.commands,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (shell, _) = Shell::new(config, crate::apps());
+    let refused: Vec<String> = commands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, inv)| shell.registry().validate(inv).err().map(|e| format!("command {}: {e}", i + 1)))
+        .collect();
+    if refused.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    println!("{}", refused.join("\n"));
+    ExitCode::FAILURE
+}
+
 /// Prints every command: id, version, kind, shortcut, parameters.
 pub fn list(config: Config) -> ExitCode {
     let (shell, _) = Shell::new(config, crate::apps());
