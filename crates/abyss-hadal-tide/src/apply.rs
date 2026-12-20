@@ -78,8 +78,7 @@ struct Server {
 
 impl Server {
     fn start(hadal: &Path, base: &Path) -> Result<Server, String> {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!("tide-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let name = socket_name();
         let mut child = Command::new(hadal)
             .args(["serve", &name])
             .stdin(Stdio::null())
@@ -105,6 +104,18 @@ impl Server {
         };
         Ok(Server { child, client, base: base.to_path_buf() })
     }
+}
+
+/// A fresh, unguessable socket name for one build's shell. Unix sockets already sit in a
+/// private folder; on Windows pipe names are global, so a guessable one could be taken first by
+/// another user (the shell would then fail to start, and the peer check stops `Client` from
+/// talking to the squatter). 64 bits from std's randomly seeded SipHash keys; a counter keeps
+/// names within one process distinct.
+fn socket_name() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("tide-{:016x}-{n}", RandomState::new().hash_one((std::process::id(), n)))
 }
 
 impl Shell for Server {

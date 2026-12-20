@@ -25,6 +25,13 @@ interprocess.workspace = true
 # TEMPORARY, see src/image_io.rs.
 png.workspace = true
 
+[target."cfg(unix)".dependencies]
+libc.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { workspace = true, features = ["Win32_Security_Authorization"] }
+widestring.workspace = true
+
 [dev-dependencies]
 # In-process stub engine for tests only (design-engine-ports.md 3.6 testing exception).
 abyss-hadal-adapter-stub.workspace = true

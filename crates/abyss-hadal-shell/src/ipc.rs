@@ -4,17 +4,34 @@
 //! Headless local IPC front end: `hadal serve` runs commands sent over a local socket; `hadal
 //! send` is a small client. The wire format is in `abyss_hadal_core::ipc`.
 //!
-//! One connection is served at a time; requests on it run in order. Relative paths in a request
-//! resolve against the client's folder. `app.quit` ends the server after its response.
+//! Each connection gets its own reader thread, so an idle or slow client never blocks another;
+//! commands still run one at a time on this thread, and requests on one connection run in
+//! order. Only the serving user can connect (see `abyss_hadal_core::ipc`). Relative paths in a
+//! request resolve against the client's folder. `app.quit` ends the server after its response.
 
 use abyss_hadal_core::ipc::{self, Client};
 use abyss_hadal_core::{Config, Shell};
-use interprocess::local_socket::{ListenerOptions, prelude::*};
+use interprocess::local_socket::{Stream, prelude::*};
 use std::io::{BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::Duration;
 
 pub use ipc::DEFAULT_NAME;
+
+/// One request from a connection thread to the thread that owns the shell.
+struct Job {
+    base: Option<PathBuf>,
+    text: String,
+    reply: mpsc::Sender<Reply>,
+}
+
+struct Reply {
+    lines: Vec<String>,
+    /// Set when the server is quitting: dropped once the response is written.
+    written: Option<mpsc::Sender<()>>,
+}
 
 /// `hadal serve [NAME]`: serves until `app.quit`.
 pub fn serve(config: Config, socket: &str) -> ExitCode {
@@ -22,49 +39,86 @@ pub fn serve(config: Config, socket: &str) -> ExitCode {
     if let Some(w) = warning {
         eprintln!("warning: {w}");
     }
-    let listener = match ipc::name(socket).and_then(|n| ListenerOptions::new().name(n).create_sync()) {
+    let listener = match ipc::listen(socket) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("cannot listen on {socket:?}: {e}");
             return ExitCode::FAILURE;
         }
     };
+    let (jobs, queue) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            match conn {
+                Ok(c) => {
+                    let jobs = jobs.clone();
+                    std::thread::spawn(move || connection(c, jobs));
+                }
+                Err(e) => eprintln!("accept: {e}"),
+            }
+        }
+    });
     // Clients wait for this line before connecting.
     println!("listening on {socket}");
     let _ = std::io::stdout().flush();
-    for conn in listener.incoming() {
-        let conn = match conn {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("accept: {e}");
-                continue;
-            }
+    for job in queue {
+        let lines: Vec<String> = match shell.run_text(&job.text, job.base.as_deref()) {
+            Ok(log) => std::iter::once("ok".to_string()).chain(log).collect(),
+            Err(e) => vec!["error".into(), e],
         };
-        let mut reader = BufReader::new(&conn);
-        loop {
-            let request = match ipc::read_message(&mut reader) {
-                Ok(Some(r)) => r,
-                Ok(None) => break,
-                Err(e) => {
-                    eprintln!("read: {e}");
-                    break;
-                }
-            };
-            let (base, text) = ipc::split_request(request);
-            let response: Vec<String> = match shell.run_text(&text, base.as_deref()) {
-                Ok(log) => std::iter::once("ok".to_string()).chain(log).collect(),
-                Err(e) => vec!["error".into(), e],
-            };
-            if let Err(e) = ipc::write_message(&mut &conn, &response) {
-                eprintln!("write: {e}");
-                break;
-            }
-            if shell.ws.quit_requested {
-                return ExitCode::SUCCESS;
-            }
+        if !shell.ws.quit_requested {
+            let _ = job.reply.send(Reply { lines, written: None });
+            continue;
         }
+        let (written, done) = mpsc::channel();
+        if job.reply.send(Reply { lines, written: Some(written) }).is_ok() {
+            let _ = done.recv_timeout(Duration::from_secs(5));
+        }
+        break;
+    }
+    // The listener lives on the accept thread, which ends with the process; remove the socket
+    // file here so the next server does not find a stale one.
+    #[cfg(unix)]
+    if let Ok(p) = ipc::socket_path(socket) {
+        let _ = std::fs::remove_file(p);
     }
     ExitCode::SUCCESS
+}
+
+/// Reads requests from one client, hands each to the shell thread and writes the response.
+fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
+    if let Err(e) = ipc::check_peer(&conn) {
+        eprintln!("refused a connection: {e}");
+        return;
+    }
+    let mut reader = BufReader::new(&conn);
+    loop {
+        let request = match ipc::read_message(&mut reader) {
+            Ok(Some(r)) => r,
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!("read: {e}");
+                // Tell the client why, then drop it: after an over-long message the stream is
+                // out of step.
+                if e.kind() == std::io::ErrorKind::InvalidData {
+                    let _ = ipc::write_message(&mut &conn, &["error".into(), format!("request rejected: {e}")]);
+                }
+                return;
+            }
+        };
+        let (base, text) = ipc::split_request(request);
+        let (reply, answer) = mpsc::channel();
+        if jobs.send(Job { base, text, reply }).is_err() {
+            return;
+        }
+        let Ok(Reply { lines, written }) = answer.recv() else { return };
+        let result = ipc::write_message(&mut &conn, &lines);
+        drop(written);
+        if let Err(e) = result {
+            eprintln!("write: {e}");
+            return;
+        }
+    }
 }
 
 /// `hadal send [--to NAME] FILE`: sends a command file (`-` for stdin) and prints the response.

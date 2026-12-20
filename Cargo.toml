@@ -41,6 +41,8 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_JobObjects"] }
 rfd = "0.15"
+# Windows wide strings for named pipe security descriptors (interprocess takes `U16CStr`).
+widestring = "1"
 
 [profile.release]
 # Line tables for backtraces and profiling. CI strips them from the artifact (ci.yml, build job).
