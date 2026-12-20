@@ -60,5 +60,6 @@ tracing-appender = "0.2"
 widestring = "1"
 
 [profile.release]
-# Line tables for backtraces and profiling. CI strips them from the artifact (ci.yml, build job).
+# Line tables for backtraces and profiling. CI keeps them out of the artifact and uploads them
+# as a separate symbols artifact (ci.yml, build job).
 debug = 1

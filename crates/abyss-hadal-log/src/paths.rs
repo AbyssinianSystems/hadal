@@ -52,7 +52,7 @@ impl Paths {
         self.state.as_ref().map(|d| d.join("logs"))
     }
 
-    /// Crash reports. Defined now; nothing writes here yet (panics go to the log file).
+    /// Crash reports: one text file per panic (`crash` module), next to the panic's log line.
     pub fn crash_dir(&self) -> Option<PathBuf> {
         self.state.as_ref().map(|d| d.join("crashes"))
     }

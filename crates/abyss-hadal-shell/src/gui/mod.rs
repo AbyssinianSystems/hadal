@@ -42,6 +42,8 @@ pub struct Options {
     /// Show the component sheet (every shared component in every state) instead of the shell,
     /// for token review.
     pub components: bool,
+    /// Crash reports written since the GUI last started, to mention once in the status bar.
+    pub crash_reports: Vec<PathBuf>,
 }
 
 pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> {
@@ -209,6 +211,12 @@ impl App {
             tasks.push(app.run(Invocation::new("palette.open", 1)));
             app.palette.query = q;
         }
+        if let Some(line) = crash_report_line(&opts.crash_reports) {
+            tracing::warn!("{line}");
+            if !app.status_error {
+                app.set_status(line, false);
+            }
+        }
         (app, Task::batch(tasks))
     }
 
@@ -257,13 +265,17 @@ impl App {
             let (tx, rx) = iced::futures::channel::oneshot::channel();
             let label = job.label.clone();
             let spawned = std::thread::Builder::new().name("hadal-job".into()).spawn(move || {
-                let _ = tx.send(job.run());
+                // A panicking job reports what it said instead of vanishing with its thread
+                // (issue #51). The panic hook has already logged it and written a crash report.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()));
+                let _ = tx.send(result.map_err(|payload| panic_text(payload.as_ref())));
             });
             match spawned {
                 Ok(_) => Task::perform(rx, move |r| match r {
-                    Ok(done) => Message::Done(id, done),
-                    // Unreachable unless the job thread panicked; the job's slot stays busy.
-                    Err(_) => Message::JobLost(id, format!("{label}: failed (thread panicked)")),
+                    Ok(Ok(done)) => Message::Done(id, done),
+                    Ok(Err(why)) => Message::JobLost(id, format!("{label}: failed (panicked: {why}); see the crash report")),
+                    // The thread died without unwinding through the catch above.
+                    Err(_) => Message::JobLost(id, format!("{label}: failed (thread lost)")),
                 }),
                 Err(e) => Task::done(Message::JobLost(id, format!("{label}: cannot start a thread: {e}"))),
             }
@@ -1036,6 +1048,22 @@ fn run_failure_line(e: &str) -> String {
 
 /// The left button, whatever captured it: a tab's button captures the press, and a drop can land
 /// on any widget.
+/// What a caught panic said: panics carry a `&str` or a `String` unless raised with another type.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".into())
+}
+
+/// The status line for crash reports from earlier runs, or `None` when there are none.
+fn crash_report_line(reports: &[PathBuf]) -> Option<String> {
+    let dir = reports.first()?.parent()?;
+    let n = reports.len();
+    Some(format!("{n} crash report{} from earlier runs in {}", if n == 1 { "" } else { "s" }, dir.display()))
+}
+
 fn left_button(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
     use iced::mouse::{Button, Event};
     match event {

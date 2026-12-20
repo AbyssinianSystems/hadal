@@ -7,6 +7,7 @@
 //! tide validate FILE [-var NAME=VALUE]... [-hadal PATH]
 //! tide plan FILE [-var NAME=VALUE]... [-state PATH] [-hadal PATH]
 //! tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-timeout SECONDS]
+//! tide --version
 //! ```
 //!
 //! All three check every step command with the shell (`hadal check`: id, version, argument
@@ -31,7 +32,7 @@ use std::time::Duration;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  tide validate FILE [-var NAME=VALUE]... [-hadal PATH]\n  tide plan FILE [-var NAME=VALUE]... [-state PATH] [-hadal PATH]\n  tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-timeout SECONDS]"
+        "usage:\n  tide validate FILE [-var NAME=VALUE]... [-hadal PATH]\n  tide plan FILE [-var NAME=VALUE]... [-state PATH] [-hadal PATH]\n  tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-timeout SECONDS]\n  tide --version"
     );
     ExitCode::from(2)
 }
@@ -64,9 +65,12 @@ fn hadal_bin(flag: Option<PathBuf>) -> PathBuf {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if abyss_hadal_log::wants_version(&args) {
+        return say(&format!("{}\n", abyss_hadal_log::build_line("tide")), ExitCode::SUCCESS);
+    }
     // Held until main returns: dropping it flushes the log file.
     let _log = abyss_hadal_log::init("tide", &abyss_hadal_log::Paths::from_env());
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(verb), Some(file)) = (args.first(), args.get(1)) else { return usage() };
     if !matches!(verb.as_str(), "validate" | "plan" | "build") {
         return usage();

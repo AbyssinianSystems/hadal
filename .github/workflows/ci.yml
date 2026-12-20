@@ -180,26 +180,53 @@ jobs:
           # Only main writes caches. PR caches are scoped to their branch, so nothing else can
           # read them, and they push main's caches out of the 10 GB repository limit.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Local release builds keep line tables (`debug = 1`). The artifact has no debug info but
-      # keeps symbols, so backtraces still name functions: on Linux the debug info is embedded and
-      # made the binaries about 10x larger. Windows (.pdb) and macOS (.o files) never shipped it,
-      # so CI does not generate it at all (`debug = 0`) rather than build it and strip it.
+      # Line tables only, kept out of the artifact (issue #51): the binaries ship without debug
+      # info, and it goes to a second artifact for the same commit, so a backtrace from an
+      # artifact can be given file and line afterwards. Embedded DWARF made the Linux binaries
+      # about 10x larger. Windows writes a .pdb and macOS a .dSYM (`packed`); Linux embeds the
+      # DWARF (`off`) and the next step splits it out.
+      # HADAL_COMMIT is compiled in: `--version`, the log's start line and crash reports show it.
       - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide
         env:
-          CARGO_PROFILE_RELEASE_DEBUG: "0"
-          CARGO_PROFILE_RELEASE_STRIP: debuginfo
-      - name: Stage binaries
+          HADAL_COMMIT: ${{ github.sha }}
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: ${{ runner.os == 'Linux' && 'off' || 'packed' }}
+      - name: Stage binaries and debug symbols
         shell: bash
         run: |
-          mkdir -p dist
+          mkdir -p dist symbols
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
-          for b in hadal hadal-adapter-stub tide; do cp "target/release/$b$ext" dist/; done
+          for b in hadal hadal-adapter-stub tide; do
+            case "$RUNNER_OS" in
+              Linux)
+                objcopy --only-keep-debug "target/release/$b" "symbols/$b.debug"
+                objcopy --strip-debug --add-gnu-debuglink="symbols/$b.debug" "target/release/$b"
+                test -s "symbols/$b.debug" ;;
+              Windows)
+                # The .pdb is named after the crate's binary target with `-` as `_`.
+                cp "target/release/${b//-/_}.pdb" symbols/ ;;
+              macOS)
+                cp -R "target/release/$b.dSYM" symbols/
+                strip -S "target/release/$b" ;;
+            esac
+            cp "target/release/$b$ext" dist/
+          done
+          # The build must name its own commit.
+          "dist/hadal$ext" --version | tee /dev/stderr | grep -q "(commit $GITHUB_SHA, "
+          "dist/tide$ext" --version | grep -q "(commit $GITHUB_SHA, "
+          "dist/hadal-adapter-stub$ext" --version | grep -q "(commit $GITHUB_SHA, "
           cp crates/abyss-hadal-adapter-stub/stub.toml dist/hadal-adapter-stub.toml
           cp -r examples dist/
           cp LICENSES/GPL-3.0-or-later.txt dist/
           printf 'Hadal shell 0.1, %s, commit %s. Unsigned internal build: not for distribution.\n' "$RUNNER_OS" "$GITHUB_SHA" > dist/README.txt
+          printf 'Debug symbols for the Hadal shell 0.1 %s build of commit %s. Not for distribution.\n' "$RUNNER_OS" "$GITHUB_SHA" > symbols/README.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hadal-0.1-${{ runner.os }}-${{ github.sha }}
           path: dist
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hadal-0.1-symbols-${{ runner.os }}-${{ github.sha }}
+          path: symbols
           retention-days: 14

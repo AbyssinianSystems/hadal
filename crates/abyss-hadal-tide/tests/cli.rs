@@ -104,6 +104,19 @@ fn tide(dir: &TempDir, args: &[&str]) -> (Option<i32>, String, String) {
 }
 
 // Issue #63: the argument handling in `main.rs` had no test.
+/// Issue #51: the build names itself, without a workflow file or `hadal`.
+#[test]
+fn version_prints_the_build_line() {
+    let dir = project("cli-version");
+    for flag in ["--version", "-V"] {
+        let (code, out, err) = tide(&dir, &[flag]);
+        assert_eq!(code, Some(0), "{err}");
+        let line = out.trim_end();
+        assert!(line.starts_with(concat!("tide ", env!("CARGO_PKG_VERSION"), " (commit ")) && line.ends_with(')'), "{line}");
+        assert!(err.is_empty(), "{err}");
+    }
+}
+
 #[test]
 fn bad_arguments_print_usage_and_exit_2() {
     let dir = project("cli-usage");

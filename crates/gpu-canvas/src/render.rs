@@ -164,7 +164,14 @@ pub struct FrameInfo {
     /// Tiles this frame was allowed to upload ([`UploadBudget::tiles`]). Below the renderer's
     /// `max_tiles` when earlier upload frames ran over its time target.
     pub upload_budget: usize,
+    /// Background rebuilds that failed (the worker panicked) since this renderer was made.
+    /// Their tiles stay stale and are tried again after [`REBUILD_RETRY`].
+    pub rebuild_failures: usize,
 }
+
+/// How long the renderer waits after a failed background rebuild before it starts another. A
+/// rebuild that fails every time then costs one attempt per interval, not one per frame.
+pub const REBUILD_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A background rebuild, for the image `image`, from `snap`: `warm` are tiles to build mips for
 /// (no slot yet), `tiles` are resident tiles to rebuild and premultiply for their slots.
@@ -173,6 +180,8 @@ struct Job {
     snap: Pyramid,
     warm: Vec<TileKey>,
     tiles: Vec<(u32, TileKey)>,
+    /// Makes the worker panic instead of building ([`CanvasRenderer::fail_next_rebuild`]).
+    fail: bool,
 }
 
 /// A finished rebuild: premultiplied gutter tiles ready for `write_texture`.
@@ -183,19 +192,29 @@ struct Done {
     ms: f64,
 }
 
+/// What the worker sends back for each job.
+enum Outcome {
+    Built(Done),
+    /// The job panicked. The panic hook of the program, if any, has reported it.
+    Failed,
+}
+
 /// One worker thread that rebuilds mips and gutters off the thread calling `prepare`. It splits
-/// each job across the other cores. It stops when the renderer drops its sender.
+/// each job across the other cores. It stops when the renderer drops its sender. A job that
+/// panics is caught and answered with [`Outcome::Failed`], so the worker outlives it.
 struct Rebuilder {
     jobs: mpsc::Sender<Job>,
     /// In a mutex only so the renderer is `Sync` (iced requires it); always reached through
     /// `&mut`, so never contended.
-    done: Mutex<mpsc::Receiver<Done>>,
+    done: Mutex<mpsc::Receiver<Outcome>>,
     /// The slot tiles of the job in flight, if any.
     busy: Vec<(u32, TileKey)>,
     /// A job is in flight (it may have only `warm` tiles).
     in_flight: bool,
     /// A finished job taken off the channel by `wait_for_rebuild`, for the next frame.
-    ready: Option<Done>,
+    ready: Option<Outcome>,
+    /// Set by a failed job: no new job starts before this time.
+    retry_at: Option<std::time::Instant>,
 }
 
 impl Rebuilder {
@@ -206,38 +225,54 @@ impl Rebuilder {
             .name("gpu-canvas mip rebuild".into())
             .spawn(move || {
                 for job in rx {
-                    let t = std::time::Instant::now();
-                    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1);
-                    let snap = &job.snap;
-                    snap.build_gutters(&job.warm, threads);
-                    let chunk = job.tiles.len().div_ceil(threads).max(1);
-                    let tiles: Vec<_> = std::thread::scope(|s| {
-                        let parts: Vec<_> = job
-                            .tiles
-                            .chunks(chunk)
-                            .map(|part| {
-                                s.spawn(move || {
-                                    part.iter()
-                                        .map(|&(slot, k)| {
-                                            let mut px = snap.tile_with_gutter(k);
-                                            crate::pyramid::premultiply_srgb(&mut px);
-                                            (slot, k, px)
-                                        })
-                                        .collect::<Vec<_>>()
-                                })
-                            })
-                            .collect();
-                        parts.into_iter().flat_map(|p| p.join().expect("rebuild thread")).collect()
-                    });
-                    let ms = t.elapsed().as_secs_f64() * 1000.0;
-                    if tx.send(Done { image: job.image, snap: job.snap, tiles, ms }).is_err() {
+                    // The job owns everything it touches, so nothing half-built outlives a panic.
+                    let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(job))) {
+                        Ok(done) => Outcome::Built(done),
+                        Err(_) => Outcome::Failed,
+                    };
+                    if tx.send(outcome).is_err() {
                         break;
                     }
                 }
             })
             .expect("spawn rebuild thread");
-        Rebuilder { jobs, done: Mutex::new(done), busy: vec![], in_flight: false, ready: None }
+        Rebuilder { jobs, done: Mutex::new(done), busy: vec![], in_flight: false, ready: None, retry_at: None }
     }
+
+    /// No job may start now: one is in flight, or the last one failed too recently.
+    fn held(&self) -> bool {
+        self.in_flight || self.retry_at.is_some_and(|t| std::time::Instant::now() < t)
+    }
+}
+
+/// Runs one job on the worker thread, split across the other cores.
+fn build(job: Job) -> Done {
+    assert!(!job.fail, "rebuild failure requested (CanvasRenderer::fail_next_rebuild)");
+    let t = std::time::Instant::now();
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1);
+    let snap = &job.snap;
+    snap.build_gutters(&job.warm, threads);
+    let chunk = job.tiles.len().div_ceil(threads).max(1);
+    let tiles: Vec<_> = std::thread::scope(|s| {
+        let parts: Vec<_> = job
+            .tiles
+            .chunks(chunk)
+            .map(|part| {
+                s.spawn(move || {
+                    part.iter()
+                        .map(|&(slot, k)| {
+                            let mut px = snap.tile_with_gutter(k);
+                            crate::pyramid::premultiply_srgb(&mut px);
+                            (slot, k, px)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        parts.into_iter().flat_map(|p| p.join().expect("rebuild thread")).collect()
+    });
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    Done { image: job.image, snap: job.snap, tiles, ms }
 }
 
 // Hosts such as iced keep the renderer in shared state.
@@ -280,6 +315,12 @@ pub struct CanvasRenderer {
     checker_bind: wgpu::BindGroup,
     /// Started on the first rebuild that needs it.
     rebuilder: Option<Rebuilder>,
+    /// Failed background rebuilds so far ([`FrameInfo::rebuild_failures`]).
+    rebuild_failures: usize,
+    /// The wait after a failed rebuild: [`REBUILD_RETRY`] unless a test shortened it.
+    rebuild_retry: std::time::Duration,
+    /// The next background job fails on purpose ([`CanvasRenderer::fail_next_rebuild`]).
+    fail_next_rebuild: bool,
 }
 
 impl CanvasRenderer {
@@ -442,6 +483,9 @@ impl CanvasRenderer {
             checker_uniform,
             checker_bind,
             rebuilder: None,
+            rebuild_failures: 0,
+            rebuild_retry: REBUILD_RETRY,
+            fail_next_rebuild: false,
         }
     }
 
@@ -596,8 +640,21 @@ impl CanvasRenderer {
         if !rb.in_flight || rb.ready.is_some() {
             return true;
         }
-        rb.ready = rb.done.get_mut().expect("not poisoned").recv_timeout(timeout).ok();
+        rb.ready = match rb.done.get_mut().expect("not poisoned").recv_timeout(timeout) {
+            Ok(outcome) => Some(outcome),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            // The worker is gone without answering: the job is lost, which is a failure.
+            Err(mpsc::RecvTimeoutError::Disconnected) => Some(Outcome::Failed),
+        };
         rb.ready.is_some()
+    }
+
+    /// Makes the next background rebuild panic in the worker, and failed rebuilds retry after
+    /// `retry` instead of [`REBUILD_RETRY`]. For tests of the failure path.
+    #[doc(hidden)]
+    pub fn fail_next_rebuild(&mut self, retry: std::time::Duration) {
+        self.fail_next_rebuild = true;
+        self.rebuild_retry = retry;
     }
 
     /// Uploads a finished background rebuild, if one is ready. A tile whose slot changed hands or
@@ -605,15 +662,30 @@ impl CanvasRenderer {
     /// the tiles uploaded and the rebuild's wall time.
     fn finish_rebuild(&mut self, queue: &wgpu::Queue, pyr: &Pyramid, image_id: u64) -> (usize, f64) {
         let Some(rb) = &mut self.rebuilder else { return (0, 0.0) };
-        let done = match rb.ready.take() {
-            Some(d) => d,
+        let outcome = match rb.ready.take() {
+            Some(o) => o,
             None => match rb.done.get_mut().expect("not poisoned").try_recv() {
-                Ok(d) => d,
-                Err(_) => return (0, 0.0),
+                Ok(o) => o,
+                Err(mpsc::TryRecvError::Empty) => return (0, 0.0),
+                Err(mpsc::TryRecvError::Disconnected) if rb.in_flight => Outcome::Failed,
+                Err(mpsc::TryRecvError::Disconnected) => return (0, 0.0),
             },
         };
-        rb.busy.clear();
+        let busy = std::mem::take(&mut rb.busy);
         rb.in_flight = false;
+        let done = match outcome {
+            Outcome::Built(d) => d,
+            Outcome::Failed => {
+                // The tiles keep their old pixels and count as stale again, so a later frame
+                // retries them, but not before the wait is over: a job that always fails must
+                // not run, and report a panic, every frame.
+                rb.retry_at = Some(std::time::Instant::now() + self.rebuild_retry);
+                self.rebuild_failures += 1;
+                let keys: Vec<TileKey> = busy.iter().map(|&(_, k)| k).collect();
+                self.cache.invalidate(&keys);
+                return (0, 0.0);
+            }
+        };
         if done.image != image_id {
             return (0, 0.0);
         }
@@ -644,7 +716,7 @@ impl CanvasRenderer {
         for (&(slot, key), &in_place) in plan.uploads.iter().zip(&plan.in_place) {
             if in_place && !pyr.gutter_ready(key) {
                 let rb = self.rebuilder.get_or_insert_with(Rebuilder::spawn);
-                if !rb.in_flight {
+                if !rb.held() {
                     background.push((slot, key));
                 } else {
                     // One rebuild at a time: try again next frame.
@@ -663,12 +735,19 @@ impl CanvasRenderer {
         // Only this part scales with the tile count, so only it sizes the next frames' budget.
         self.uploads.record(uploaded, t.elapsed().as_secs_f64() * 1000.0);
         // Wanted tiles with no mips yet build in the same job, so no frame waits on a mip chain.
-        let warm = if self.rebuilder.as_ref().is_some_and(|rb| rb.in_flight) { vec![] } else { plan.unbuilt.clone() };
+        let warm = if self.rebuilder.as_ref().is_some_and(Rebuilder::held) { vec![] } else { plan.unbuilt.clone() };
         if !background.is_empty() || !warm.is_empty() {
+            let fail = std::mem::take(&mut self.fail_next_rebuild);
+            let job = Job { image: image_id, snap: pyr.snapshot(), warm, tiles: background.clone(), fail };
             let rb = self.rebuilder.get_or_insert_with(Rebuilder::spawn);
-            rb.busy = background.clone();
+            // A send fails only when the worker thread is gone: start another and hand it the job.
+            if let Err(mpsc::SendError(job)) = rb.jobs.send(job) {
+                *rb = Rebuilder::spawn();
+                rb.jobs.send(job).expect("a rebuild worker that has just started");
+            }
+            rb.busy = background;
             rb.in_flight = true;
-            rb.jobs.send(Job { image: image_id, snap: pyr.snapshot(), warm, tiles: background }).expect("rebuild thread");
+            rb.retry_at = None;
         }
         self.last.unbuilt = plan.unbuilt.len();
         let rebuilding = self.rebuilder.as_ref().map_or(0, |rb| rb.busy.len());
@@ -676,6 +755,7 @@ impl CanvasRenderer {
         self.last.reuploads = plan.reuploads.saturating_sub(plan.uploads.len() - uploaded);
         self.last.rebuilding = rebuilding;
         self.last.stale = plan.stale + waiting + rebuilding;
+        self.last.rebuild_failures = self.rebuild_failures;
     }
 
     fn write_slot(&self, queue: &wgpu::Queue, slot: u32, px: &[u8]) {
