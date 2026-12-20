@@ -421,6 +421,16 @@ Each row is one part of one component state, named by the token it comes from. T
 | radius | 4 px |
 | text contrast | 7.2:1 |
 
+### menu-item.hover
+
+| Part | Value |
+| --- | --- |
+| fill | selection.bg `#1E3A66` |
+| text | text.primary `#E8EAED` |
+| border | none |
+| radius | 4 px |
+| text contrast | 9.4:1 |
+
 ### menu-item.selected
 
 | Part | Value |
@@ -430,6 +440,16 @@ Each row is one part of one component state, named by the token it comes from. T
 | border | none |
 | radius | 4 px |
 | text contrast | 9.4:1 |
+
+### menu-item.disabled
+
+| Part | Value |
+| --- | --- |
+| fill | none |
+| text | text.muted `#868C94` |
+| border | none |
+| radius | 4 px |
+| text contrast | 5.0:1 |
 
 ## toggle
 

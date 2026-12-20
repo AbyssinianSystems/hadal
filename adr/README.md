@@ -12,7 +12,7 @@ Rules:
 | ADR | Title | Status |
 | --- | --- | --- |
 | [ADR-001](ADR-001-repo-per-app.md) | One repo per app; shell and services stay in hadal | Approved |
-| [ADR-002](ADR-002-component-state-table.md) | Shared component states as a toolkit-neutral table from tokens | Approved |
+| [ADR-002](ADR-002-component-state-table.md) | Shared component states as a toolkit-neutral table from tokens | Approved (open question on extrapolated states settled by ADR-018) |
 | [ADR-003](ADR-003-app-link-model.md) | Apps link into one suite binary through an app trait | Approved (engine clause superseded by ADR-005) |
 | [ADR-004](ADR-004-logging-foundation.md) | Logging through tracing, one directory layout, adapter output in the host log | Approved (stderr default superseded by ADR-013) |
 | [ADR-005](ADR-005-port-engine-placement.md) | A port's host-side engine lives outside the port crate | Approved |
@@ -28,3 +28,4 @@ Rules:
 | [ADR-015](ADR-015-canvas-checkerboard.md) | Checkerboard behind transparent pixels, from tokens | Approved |
 | [ADR-016](ADR-016-refused-edits.md) | A refused edit rolls back in scripts and stays, flagged, in the GUI | Approved |
 | [ADR-017](ADR-017-stale-replies-host-side.md) | Stale replies are dropped by the host, not checked against adapters | Approved |
+| [ADR-018](ADR-018-component-states-confirmed.md) | Filled-in component states are confirmed and the canvas follows the table | Approved |

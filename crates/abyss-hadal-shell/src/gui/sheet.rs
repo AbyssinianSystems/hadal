@@ -310,8 +310,15 @@ fn controls(app: &App) -> Element<'_, Message> {
     .width(s.s8 * 4.0)
     .padding([0.0, s.s3])
     .style(l.boxed(open.look));
-    let list = MODES.iter().map(|m| {
-        let item = dc::menu_item(&l.t, *m == "Multiply");
+    // Every menu item state, as on the canvas board: idle, selected, hover, disabled.
+    let states = [
+        ("Normal", dc::MenuItem::Idle),
+        ("Multiply", dc::MenuItem::Selected),
+        ("Screen", dc::MenuItem::Hover),
+        ("Dissolve", dc::MenuItem::Disabled),
+    ];
+    let list = states.iter().map(|(m, state)| {
+        let item = dc::menu_item(&l.t, *state);
         container(app.label(*m, &ty.ui).color(super::style::color(item.text)))
             .width(Length::Fill)
             .padding([s.s2, s.s3])
