@@ -102,15 +102,36 @@ pub trait PortEngine: Send {
     /// export it.
     fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String>;
 
-    /// Engine restarts so far.
-    fn restarts(&self) -> u32 {
-        0
+    /// The engine's condition now. The shell reads it after each request and shows it
+    /// (`app.engine_status`, the status bar).
+    fn health(&self) -> EngineHealth {
+        EngineHealth { state: EngineState::Up, ..EngineHealth::default() }
     }
+}
 
-    /// The adapter's process id, once started out of process.
-    fn pid(&self) -> Option<u32> {
-        None
-    }
+/// Whether an engine can take work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EngineState {
+    /// Not used yet: engines start on first use.
+    #[default]
+    NotStarted,
+    Up,
+    /// It stopped and did not come back by itself. Its next request starts it again.
+    Down,
+}
+
+/// An engine's condition, as it last reported it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EngineHealth {
+    pub state: EngineState,
+    /// The adapter's process id, when it runs out of process.
+    pub pid: Option<u32>,
+    /// Restarts so far, over the whole session.
+    pub restarts: u32,
+    /// Why the engine last went down or could not start. Kept after it recovers.
+    pub last_loss: Option<String>,
+    /// What is running: adapter and engine, with versions.
+    pub version: Option<String>,
 }
 
 /// What an engine may do during [`PortEngine::sync`]: read a copy of the documents, give them
