@@ -77,14 +77,14 @@ Findings:
 Not measured yet:
 - macOS (no machine).
 - Bare-metal Linux.
-- wgpu upload of dirty tiles (belongs with the GPU canvas in spike 1). Measured later in Phase 0b on Windows and macOS: `docs/phase-0b-progress.md`, "Dirty-tile invalidation".
+- wgpu upload of dirty tiles (belongs with the GPU canvas in spike 1). Measured later in Phase 0b on Windows and macOS: `docs/phase-0b-notes.md`, "Dirty-tile invalidation".
 - Real engines: batch export throughput and restart-plus-replay stay Phase 1 measurements, as the design doc says.
 - `ipc-channel` as an alternative transport. `interprocess` already passes with a wide margin, so this is low priority.
 - 512 px tiles (only 256 px tested).
 - Linux under load.
 - Audio real-time monitoring.
 
-Verdict: provisional pass. Every spike-2 budget is met on Windows (idle and loaded) and on Linux under WSL2. No in-process exception is needed for raster-style interaction on the evidence so far. It was to become a full pass after macOS and bare-metal Linux runs and the wgpu upload measurement. The upload measurement is done (`phase-0b-progress.md`, "Dirty-tile invalidation"); the macOS and bare-metal Linux runs were dropped by Rihoj on 2026-12-20, so the verdict stays as it is.
+Verdict: provisional pass. Every spike-2 budget is met on Windows (idle and loaded) and on Linux under WSL2. No in-process exception is needed for raster-style interaction on the evidence so far. It was to become a full pass after macOS and bare-metal Linux runs and the wgpu upload measurement. The upload measurement is done (`phase-0b-notes.md`, "Dirty-tile invalidation"); the macOS and bare-metal Linux runs were dropped by Rihoj on 2026-12-20, so the verdict stays as it is.
 
 ## Spike 1: UI toolkit
 
