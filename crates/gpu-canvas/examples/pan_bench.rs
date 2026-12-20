@@ -14,7 +14,8 @@
 //!
 //! ```text
 //! cargo run --release -p gpu-canvas --example pan_bench -- [--runs N] [--size WxH]
-//!     [--mips renderer|background|prebuilt] [--budget TILES] [--frame-ms MS] [--no-pace]
+//!     [--mips renderer|background|prebuilt] [--budget TILES] [--upload-ms MS] [--frame-ms MS]
+//!     [--no-pace]
 //! ```
 //!
 //! - `--runs`: cold runs, default 5.
@@ -24,7 +25,10 @@
 //!   as the shell does; `background` also runs `build_all_levels` on another thread from frame
 //!   0 (the shell before 2026-12-19: two builders at once); `prebuilt` builds them first, so
 //!   no mip work overlaps the frames (a control).
-//! - `--budget`: tile uploads per frame, default the renderer's (32).
+//! - `--budget`: most tile uploads per frame, default the renderer's (32).
+//! - `--upload-ms`: upload CPU the renderer aims for per frame, default the renderer's (4). When
+//!   upload frames cost more, it uploads fewer tiles a frame (never under 4). A large value
+//!   turns the time limit off, which gives the fixed count used before it existed.
 //! - `--frame-ms`: the frame budget and pacing period, default 16.67 (60 Hz).
 //! - `--no-pace`: start each frame as soon as the last one ends (the path then plays out in
 //!   well under a second on a fast GPU, so mip and detail timings stop meaning anything).
@@ -60,14 +64,14 @@ struct Frame {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pan_bench [--runs N] [--size WxH] [--mips renderer|background|prebuilt] [--budget TILES] [--frame-ms MS] [--no-pace]"
+        "usage: pan_bench [--runs N] [--size WxH] [--mips renderer|background|prebuilt] [--budget TILES] [--upload-ms MS] [--frame-ms MS] [--no-pace]"
     );
     std::process::exit(2);
 }
 
 fn main() {
-    let (mut runs, mut size, mut mips, mut budget, mut frame_ms, mut pace) =
-        (5usize, [1920.0, 1080.0], Mips::Renderer, None, 1000.0 / 60.0, true);
+    let (mut runs, mut size, mut mips, mut budget, mut upload_ms, mut frame_ms, mut pace) =
+        (5usize, [1920.0, 1080.0], Mips::Renderer, None, None, 1000.0 / 60.0, true);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| usage());
@@ -87,6 +91,7 @@ fn main() {
                 }
             }
             "--budget" => budget = Some(val().parse::<usize>().unwrap_or_else(|_| usage())),
+            "--upload-ms" => upload_ms = Some(val().parse::<f64>().unwrap_or_else(|_| usage())),
             "--frame-ms" => frame_ms = val().parse().unwrap_or_else(|_| usage()),
             "--no-pace" => pace = false,
             _ => usage(),
@@ -159,8 +164,12 @@ fn main() {
         r.prepare(&device, &queue, &tiny, u64::MAX, &View { center: [0.5, 0.5], zoom: 1.0, size }, [0.0; 4]);
         wait();
         println!("  renderer first use (pipelines, atlas), not counted: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
-        if let Some(b) = budget {
-            r.cache.upload_budget = b;
+        if budget.is_some() || upload_ms.is_some() {
+            let d = gpu_canvas::UploadBudget::DEFAULT;
+            r.uploads = gpu_canvas::UploadBudget::new(budget.unwrap_or(d.max_tiles), upload_ms.unwrap_or(d.target_ms));
+        }
+        if run == 1 {
+            println!("  uploads: at most {} tiles a frame, aiming for {:.2} ms of upload CPU", r.uploads.max_tiles, r.uploads.target_ms);
         }
         let started = Instant::now();
         let mut frames = vec![];
@@ -201,6 +210,13 @@ fn report(frames: &[Frame], budget: f64, pyr: &gpu_canvas::Pyramid, fit: f64, si
     p("prepare, calling thread", frames.iter().map(|f| f.prepare_ms).collect());
     p("prepare + GPU wait", frames.iter().map(|f| f.total_ms).collect());
     p("upload CPU per uploading frame", frames.iter().filter(|f| f.info.uploads > 0).map(|f| f.info.upload_cpu_ms).collect());
+    // Upload frames where earlier slow uploads had lowered the tile count below the cap.
+    let full = frames.iter().map(|f| f.info.upload_budget).max().unwrap_or(0);
+    let held = frames.iter().filter(|f| f.info.uploads > 0 && f.info.upload_budget < full).count();
+    println!(
+        "  upload budget: {full} tiles; lowered by the time limit on {held} uploading frames, lowest {}",
+        frames.iter().map(|f| f.info.upload_budget).min().unwrap_or(0)
+    );
     let over = |lim: f64| frames.iter().filter(|f| f.total_ms > lim).count();
     println!(
         "  frames over budget: {} over {budget:.2} ms, {} over half ({:.2} ms), {} over 2x ({:.2} ms)",

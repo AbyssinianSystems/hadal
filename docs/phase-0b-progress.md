@@ -361,7 +361,34 @@ Against the proposed pass line: passes. `pan_bench` 1080p has no frame over 16.7
 Second looks:
 - `hadal --bench` p95 and p99 (19.8, 21.3 ms) were higher than run 1 (17.2, 18.2). Five more owner runs on the same build (before the focus fix, so each still printed "not from a quiet run" for the frame-0 focus gain): p50 about 16.7, p95 about 17.25, p99 18.16, 17.90, 18.04, 18.09 and 17.68 ms; `prepare` max 4.70 ms; no slow frame labelled renderer. So the 21.34 ms run was noise, and all six runs pass the line.
 - Two hitches outside `prepare` in those five runs: 62 ms (run 1, frame 698) and 417 ms (run 5, frame 280, `prepare` 0.7 ms, 6 uploads). Same size as the unexplained mid-path stalls in the first RTX runs (250 to 417 ms). In the backlog.
-- The 32-upload frames are still the slowest renderer frames (up to 5 ms of `prepare` at 4K). Fine at 60 Hz; a 120 Hz panel (8.3 ms) would need the time-based upload budget in `docs/backlog.md`.
+- The 32-upload frames are still the slowest renderer frames (up to 5 ms of `prepare` at 4K). Fine at 60 Hz; a 120 Hz panel (8.3 ms) needs the time-based upload budget, built since (issue #10, "Upload time budget" below); not yet measured on this box.
+
+### Upload time budget (issue #10, 2026-12-20)
+
+Tile uploads were capped by count only: 32 a frame, whatever they cost. The worst upload frame seen was 10.9 ms of CPU inside `prepare`, and a 120 Hz frame is 8.3 ms.
+
+- `gpu_canvas::UploadBudget` (on `CanvasRenderer::uploads`) keeps the 32-tile cap and adds a time target, 4 ms of upload CPU per frame: about a quarter of a 60 Hz frame, half of a 120 Hz one. `prepare` times the part that scales with the tile count (gutters, premultiply, `write_texture`) and sets the next frame's count from it.
+  - Over the target: the count drops to what would have fit at that frame's cost per tile, never under 4, so detail keeps arriving.
+  - At half the target or less: the count doubles, up to the cap.
+  - In between: no change. Cost per tile is not constant (batches under 8 tiles build on one thread), so the count follows measurements instead of one predicted number.
+- The count is set before the frame is planned, because the plan hands out slots and quads. So the first slow frame still runs long; the frames after it do not. Cutting a frame short would mean planning again, or drawing slots with nothing in them.
+- Fewer uploads a frame means coarser tiles on screen for longer (detail lag), not holes: the fallback path is the one the count cap already used.
+- `FrameInfo::upload_budget` reports the count each frame. `pan_bench` prints how many upload frames ran under the cap and takes `--upload-ms MS` (a large value turns the time limit off); `--budget` now sets the cap. `hadal --bench` prints the lowest count.
+- Tests: the steps above as unit tests; on a GPU, with a zero target (so it does not depend on machine speed), the second frame uploads 4 tiles, the rest wait on coarser tiles and everything still loads; with no time limit the count stays at 32.
+
+Cloud box (4 CPUs, lavapipe, 3 paced `pan_bench` runs each, 1080p; smoke numbers only, lavapipe rasterises on the same cores):
+
+| | time limit off (`--upload-ms 1000000`) | 4 ms target |
+|---|---|---|
+| Upload CPU per uploading frame, p50 / p95 / p99 / max | 1.53 / 4.80 / 6.25 / 7.35 ms | 1.59 / 3.74 / 5.65 / 6.13 ms |
+| `prepare` p99 / max | 4.27 / 10.49 ms | 3.39 / 6.26 ms |
+| Upload frames under the cap | 0 | 51 of 236, lowest 16 tiles |
+| Longest detail-lag stretch | 11 frames, 183 ms | 12 frames, 200 ms |
+
+Second looks:
+- Not measured on real hardware. On the RTX box upload frames were at most about 5 ms at 4K, so the limit should rarely act there at 60 Hz; an owner `pan_bench` run (default, then `--frame-ms 8.33`) would show what it does at 120 Hz.
+- The 4 ms target is a fixed number, not taken from the display's refresh rate. The renderer does not know the rate; a host can set `uploads.target_ms`.
+- The maximum is not bounded: the slowest frame in the table (6.13 ms) is a first slow frame. Bounding it needs gutters built ahead on a worker (`docs/backlog.md`).
 
 ## Deviations and second looks
 
@@ -390,7 +417,7 @@ Second looks:
   - Background work: superseded by ADR-012 (below, "Engine calls off the GUI thread"). Loads and engine calls are both jobs now.
   - The viewport (canvas size) is set by the GUI through `Shell::set_viewport`, not through a command: it follows the window and is not a user action. Headless runs use 1280x800, so `view.zoom_in` from Fit and `view.zoom_at` anchors give the same result in a file as in a window of that size.
   - View commands are kind View, so they stay out of history and recipes. A drag sends one `view.pan` per mouse move.
-  - Tile uploads run on the render thread inside `prepare`, up to 32 tiles a frame. The worst seen is 10.9 ms of CPU, within a 16.7 ms frame but not by much on a slower machine. Gutters now build across cores (see "Pan and zoom without mip stalls"); a time-based budget is in the backlog if the RTX run still shows it.
+  - Tile uploads run on the render thread inside `prepare`, up to 32 tiles a frame. The worst seen is 10.9 ms of CPU, within a 16.7 ms frame but not by much on a slower machine. Gutters now build across cores (see "Pan and zoom without mip stalls"), and since issue #10 the count drops when upload frames run over 4 ms (see "Upload time budget").
   - Long frame stalls: the first-frames ones were the render thread building every mip for the root tile; fixed (see "Pan and zoom without mip stalls"). Mid-path ones: `hadal --bench` now says per slow frame whether `prepare` explains it; a quiet-machine run decides.
   - `--shot` and `--bench` open a window that takes focus (iced 0.14 has no "open without focus" setting). Capture runs ignore the keyboard, so stray typing cannot change a capture, but the keystrokes are lost to the window.
   - Sampling is bilinear below 100% and nearest at 100% and above (owner request, 2026-12-19; see the viewport notes). Above 100% the pixels stay square.
