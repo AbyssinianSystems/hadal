@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Adapter confinement (issue 71, ADR-014). An adapter parses untrusted files with a C
+//! Adapter confinement (archive issue #71, ADR-014). An adapter parses untrusted files with a C
 //! engine, so an engine bug must not become the user's full rights.
 //!
 //! The host decides the [`Policy`] from the manifest (`declared.network`,

@@ -25,7 +25,7 @@ dirs.workspace = true
 # Slice 2: ToolHelp to resume an adapter created suspended once it is in its job object.
 windows-sys = { workspace = true, features = [
     "Win32_System_Diagnostics_ToolHelp",
-    # Sandbox (issue 71): AppContainer, ACLs, process creation with attributes.
+    # Sandbox (archive issue #71): AppContainer, ACLs, process creation with attributes.
     "Win32_Security_Isolation",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",

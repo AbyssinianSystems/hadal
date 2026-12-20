@@ -9,9 +9,9 @@ Supersedes: `docs/decisions.md` row of 2026-12-18 ("Adapter sandbox for 0.1"), i
 ## Context
 
 - Adapters wrap C engines that parse untrusted files. An engine bug that runs code ran it with the user's full rights: every file the user can reach, the network, any process. The manifest's `declared.network` and `declared.folders` were logged only (`design-engine-ports.md` 3.8). Security review 2026-12-19, issue 71.
-- The 2026-12-18 decision deferred per-OS sandboxes, "each with a spike". The owner chose on 2026-12-20 (issue 71 thread) to do all three OS sandboxes in one change.
+- The 2026-12-18 decision deferred per-OS sandboxes, "each with a spike". The owner chose on 2026-12-20 (archive issue #71 thread) to do all three OS sandboxes in one change.
 - Requests carried file paths. A sandbox that blocks user folders then needs a path rule per file, and a compromised adapter could ask for paths the host never meant to share.
-- The shared pool's slot table lived in the shared mapping, so a compromised adapter could rewrite it and steer what the host read (issue 71, part 3).
+- The shared pool's slot table lived in the shared mapping, so a compromised adapter could rewrite it and steer what the host read (archive issue #71, part 3).
 - Landlock and seccomp apply to the calling thread and threads it starts later. A thread started before lockdown stays unconfined, so the adapter must lock down while single-threaded.
 - `std` cannot pass `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` on stable Rust, so the host cannot spawn straight into an AppContainer through tokio's `Command`.
 - Cloud sessions can only build and run Linux. The macOS and Windows layers compile and pass clippy there but have not run.
@@ -48,6 +48,6 @@ Supersedes: `docs/decisions.md` row of 2026-12-18 ("Adapter sandbox for 0.1"), i
 
 ## Related
 
-- Issue 71 (this change), issue 72 (peer pid check on the port link), issue 84 (atomic writes).
+- Archive issue #71 (this change), archive issue #72 (peer pid check on the port link), archive issue #84 (atomic writes).
 - `docs/design-engine-ports.md` 3.8; `docs/decisions.md` row of 2026-12-18.
 - ADR-005 (port engine placement), ADR-009 (image codec port: the first real decoder to run confined).

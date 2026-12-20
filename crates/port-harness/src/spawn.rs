@@ -132,7 +132,7 @@ impl Drop for TempDir {
 
 /// A fresh private temp dir for one adapter: `<tmp>/hadal-<pid>-<label>-<random>`, created by
 /// `mkdtemp` (mode 0700 on Unix, fails if the name exists), so another user cannot pre-create
-/// or read it (issue 72). The first call in a process also sweeps dirs left by dead hosts.
+/// or read it (archive issue #72). The first call in a process also sweeps dirs left by dead hosts.
 fn make_temp_dir(label: &str) -> io::Result<TempDir> {
     static SWEEP: std::sync::Once = std::sync::Once::new();
     let root = std::env::temp_dir();

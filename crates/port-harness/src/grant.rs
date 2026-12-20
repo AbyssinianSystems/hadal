@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! File grants (issue 71): the host opens files and hands the adapter the open handle, so the
+//! File grants (archive issue #71): the host opens files and hands the adapter the open handle, so the
 //! adapter needs no filesystem rights of its own and its sandbox can deny every path.
 //!
 //! A call lists files in [`crate::supervisor::CallOptions::files`]; the request body names them

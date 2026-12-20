@@ -8,7 +8,7 @@ Partly superseded by: ADR-005 (where a port's desired-state sync and export live
 
 ## Context
 
-ADR-001 gives each app its own repo and keeps the shell, services, ports and adapters in hadal. It leaves open how an app repo reaches the shell, and the 0.1 code has no seam for it (issue #77; architecture review 2026-12-19, findings 1, 2, 7 and 11):
+ADR-001 gives each app its own repo and keeps the shell, services, ports and adapters in hadal. It leaves open how an app repo reaches the shell, and the 0.1 code has no seam for it (archive issue #77; architecture review 2026-12-19, findings 1, 2, 7 and 11):
 
 - The core is the stub app. `Document` has a `stub: StubState` field, every command (stub ones included) registers in one core function, and `Shell` holds exactly one `Engine` wired to `StubClient`. Core depends on `abyss-hadal-port-stub`.
 - Five builtins (`history.undo`, `history.redo`, `history.export_recipe`, `recipe.apply`, `file.export`) register handlers that are never called and run in a second string match in `Shell`, because the handler context is `Workspace` and cannot reach history or the engine. Every app's export would grow that match.
@@ -81,5 +81,5 @@ Contracts:
 - `adr/ADR-001-repo-per-app.md` (answers its open question on how app repos pin hadal crates; widens its protobuf trigger)
 - `docs/design-engine-ports.md` 2.1, 2.2, 3.6, 3.10, 3.11
 - `docs/decisions.md` (2026-12-18 "one git repo" row)
-- Issue #77; architecture review 2026-12-19, findings 1, 2, 7, 11
+- Archive issue #77; architecture review 2026-12-19, findings 1, 2, 7, 11
 - `AbyssinianSystems/AbyssinianSystems` `bdr/BDR-007-hadal-native-creative-suite.md` (open question on a shell-to-app Contracts domain)

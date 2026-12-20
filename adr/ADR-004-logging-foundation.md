@@ -8,7 +8,7 @@ Partly superseded by: ADR-013 (stderr's default filter lets `hadal serve`'s stop
 
 ## Context
 
-Before this record, about 50 bare `eprintln!` calls were all of Hadal's diagnostics: no level, time, component or process id, and nothing persisted (issue 87; observability review, H1 and L1). Adapter processes inherited the host's stdout and stderr, so adapter output and panics interleaved with the host's own, untagged. In the GUI the status bar was the only channel, and the next command overwrote it. `RUST_LOG` was passed to adapters, but nothing read it. The only defined path was the layout file under the OS config folder.
+Before this record, about 50 bare `eprintln!` calls were all of Hadal's diagnostics: no level, time, component or process id, and nothing persisted (archive issue #87; observability review, H1 and L1). Adapter processes inherited the host's stdout and stderr, so adapter output and panics interleaved with the host's own, untagged. In the GUI the status bar was the only channel, and the next command overwrote it. `RUST_LOG` was passed to adapters, but nothing read it. The only defined path was the layout file under the OS config folder.
 
 Once real engines sit behind adapters, a user report needs a file to attach. Constraints from `CLAUDE.md`: standalone crates stay toolkit-neutral and make no output choices for the suite; every dependency's licence is recorded.
 
@@ -52,6 +52,6 @@ Once real engines sit behind adapters, a user report needs a file to attach. Con
 
 ## Related
 
-- Issue 87 (this record); issue 81 (serve diagnosability, per-request log done here).
+- Archive issue #87 (this record); archive issue #81 (serve diagnosability, per-request log done here).
 - Observability review: https://claude.ai/artifact/HhiP73NeQjYJ75nF3aG5fV, H1 and L1.
 - `docs/design-engine-ports.md` (adapter sandbox and supervisor).

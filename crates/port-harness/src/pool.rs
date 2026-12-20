@@ -38,7 +38,7 @@
 //! advisory against a racing host: the protocol (3.4) says the host does not release a slot
 //! while a request that names it is in flight, and the table cannot enforce that.
 //!
-//! # Threat model (issue 71)
+//! # Threat model (archive issue #71)
 //!
 //! The adapter is not trusted: it parses untrusted files with a C engine and may be
 //! compromised. It holds a read-write handle to the whole region (the OS gives no per-slot
@@ -316,7 +316,7 @@ impl HostPool {
     /// Windows: a spec whose id is the section handle duplicated into `process` (a handle
     /// with `PROCESS_DUP_HANDLE`), `handle:<value>`. A sandboxed adapter cannot open the
     /// section by name (an AppContainer has its own object namespace), and a handle leaves no
-    /// name to guess (issue 71).
+    /// name to guess (archive issue #71).
     #[cfg(windows)]
     pub(crate) fn spec_for_process(&self, process: isize) -> std::io::Result<PoolSpec> {
         let h = self._region.duplicate_into(process)?;
@@ -577,7 +577,7 @@ impl AdapterPool {
 mod tests {
     use super::*;
 
-    /// Issue 71: a compromised adapter can rewrite the shared table. The host must not care.
+    /// Archive issue #71: a compromised adapter can rewrite the shared table. The host must not care.
     #[test]
     fn host_ignores_a_forged_shared_table() {
         let pool = HostPool::create(2, 64).unwrap();

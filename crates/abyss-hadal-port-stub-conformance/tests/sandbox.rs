@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! End-to-end adapter confinement (issue 71, ADR-014): the real stub adapter, spawned by the
+//! End-to-end adapter confinement (archive issue #71, ADR-014): the real stub adapter, spawned by the
 //! supervisor with `HADAL_SANDBOX=require` (best effort on older Linux kernels), tries what the sandbox decides. The stub manifest
 //! declares no network and no folders, so it may only write its own temp dir.
 //!

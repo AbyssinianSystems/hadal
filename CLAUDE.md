@@ -22,6 +22,7 @@ Status: Phase 0a spikes run on Windows and WSL2 (results in `docs/phase-0a-resul
 - `docs/names.md`: the single list of product names, why each was chosen, and trademark check status.
 - `docs/research.md`: Adobe tools vs open source counterparts, pros and cons summary.
 - `docs/phase-0b-progress.md`: shell 0.1 status per gate item, how to run `hadal`, formats, deviations.
+- Issue and PR numbers: plain `#N` (or `issue #N`) is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive`, which holds every PR and closed issue from before the repo went public on 2026-12-20 (open issues were copied here; map in the archive's "Moved to" comments).
 - `docs/backlog.md`: agreed work that is not scheduled yet, with when to come back to each item.
 - `crates/`: the real crates (root workspace). Suite crates are `abyss-hadal-*`; standalone reusable crates have neutral names (rules in `adr/ADR-011-crate-naming.md`). `spikes/` is Phase 0a throwaway code with its own workspace.
 - `docs/design-engine-ports.md`: proposed engine port and out-of-process IPC design (harness, transport, lifecycle, latency budgets, conformance). Not settled until accepted and spike 2 confirms the numbers.
@@ -56,7 +57,7 @@ Org repos (Abyssinian Systems, private):
 
 ## Current next step
 
-Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). All buildable 0.1 items are built; the automated gate test (`crates/abyss-hadal-tide/tests/gate.rs`) passes on Windows and WSL2. CI is green on Linux, Windows and macOS (`AbyssinianSystems/hadal`). Both owner gate checks passed on 2026-12-20: the token review and the GUI hands-on check (after the fixes for issues 113, 114 and 115). Inter and JetBrains Mono are bundled; pause approval is configurable (shared by default, or per file). Status per item in `docs/phase-0b-progress.md`, "0.1 gate".
+Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). All buildable 0.1 items are built; the automated gate test (`crates/abyss-hadal-tide/tests/gate.rs`) passes on Windows and WSL2. CI is green on Linux, Windows and macOS (`AbyssinianSystems/hadal`). Both owner gate checks passed on 2026-12-20: the token review and the GUI hands-on check (after the fixes for archive issues #113, #114 and #115). Inter and JetBrains Mono are bundled; pause approval is configurable (shared by default, or per file). Status per item in `docs/phase-0b-progress.md`, "0.1 gate".
 
 Still open from Phase 0a:
 - macOS and bare-metal Linux runs of spikes 1 and 2. (The dirty-tile upload measurement is done on Windows and macOS: `docs/phase-0b-progress.md`, "Dirty-tile invalidation".)

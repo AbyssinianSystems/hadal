@@ -44,9 +44,9 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_JobObjects"] }
 rfd = "0.15"
-# Random-name temp files and dirs: atomic writes (atomic-file, issue 84), private adapter temp dirs (port-harness, issue 72).
+# Random-name temp files and dirs: atomic writes (atomic-file, archive issue #84), private adapter temp dirs (port-harness, archive issue #72).
 tempfile = "3"
-# Random socket names (port-harness, issue 72). The version tempfile already uses.
+# Random socket names (port-harness, archive issue #72). The version tempfile already uses.
 getrandom = "0.4"
 # Logging (ADR-004): libraries emit `tracing` events; only binaries install a subscriber
 # (`abyss-hadal-log`), so standalone crates stay free of output choices.

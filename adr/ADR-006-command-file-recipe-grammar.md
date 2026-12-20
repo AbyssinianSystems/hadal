@@ -13,7 +13,7 @@ Phase 0b built two plain-text formats on one parser (`crates/abyss-hadal-core/sr
 - Command files: what `hadal run`, `hadal send` and Tide feed the shell.
 - Recipes: an app's edit stack, saved by `history.export_recipe` and replayed by `recipe.apply`.
 
-The shape was recorded as a proposal in `docs/phase-0b-progress.md`, "Formats", and left open for the owner (issue 28). Recipes are the suite's save format for edits (CLAUDE.md, hard rules), so the grammar needs a record before apps write files people keep.
+The shape was recorded as a proposal in `docs/phase-0b-progress.md`, "Formats", and left open for the owner (archive issue #28). Recipes are the suite's save format for edits (CLAUDE.md, hard rules), so the grammar needs a record before apps write files people keep.
 
 Earlier decisions this builds on (`docs/decisions.md`): workflow files use HCL with the suite's own schema (2026-12-13), and the parser maps HCL into the suite's own model so a later grammar only needs a new parser.
 
@@ -41,14 +41,14 @@ One HCL grammar for command files and recipes, as built in Phase 0b:
 
 Not decided here, each with its own issue and record:
 
-- Where command versions live: per `command` block today (`version = N`, a reserved argument name). Issue 116 proposes one header per namespace.
+- Where command versions live: per `command` block today (`version = N`, a reserved argument name). Issue #69 proposes one header per namespace.
 - How a recipe names its source: absolute path today. Issue 29.
 - Document and project file formats (own formats or open standards): still open in `docs/decisions.md`.
 
 ## Consequences
 
 - One parser and one writer to test and keep stable; recipe round trip tests cover both formats.
-- A later change to the header or versioning (issue 116) is a format bump under this record, not a new grammar.
+- A later change to the header or versioning (issue #69) is a format bump under this record, not a new grammar.
 - Command arguments are flat. A command that needs structured input (a curve, a mask, a gradient) needs a new argument type or a format bump; that is a later ADR.
 - Literal-only arguments keep recipes reproducible: no evaluation step sits between the file and the registry.
 - HCL ties these files to hcl-rs. The parser boundary in `recipe.rs` limits the cost of moving to a suite-owned grammar later.
@@ -56,7 +56,7 @@ Not decided here, each with its own issue and record:
 
 ## Open Questions
 
-- None for the grammar itself. Versioning (issue 116) and source paths (issue 29) amend it through their own records.
+- None for the grammar itself. Versioning (issue #69) and source paths (archive issue #29) amend it through their own records.
 
 ## Related
 
@@ -64,4 +64,4 @@ Not decided here, each with its own issue and record:
 - `docs/phase-0b-progress.md`, "Formats"
 - `docs/workflow-language.md`
 - `crates/abyss-hadal-core/src/recipe.rs`
-- Issues 28, 29, 116
+- Issues archive #28, archive #29, #69

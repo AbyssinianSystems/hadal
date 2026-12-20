@@ -7,7 +7,7 @@ Approvers: Rihoj
 
 ## Context
 
-`history.export_recipe` wrote the document's source as the absolute path `file.open` stored (`source = "C:\\Users\\...\\photo.png"`), and any path parameter in an edit as the session had it. A recipe was tied to one machine and one folder layout, so it could not be shared, committed next to its inputs, or moved with a project (issue 29).
+`history.export_recipe` wrote the document's source as the absolute path `file.open` stored (`source = "C:\\Users\\...\\photo.png"`), and any path parameter in an edit as the session had it. A recipe was tied to one machine and one folder layout, so it could not be shared, committed next to its inputs, or moved with a project (archive issue #29).
 
 Reading was already relative: `recipe.apply` and command files resolve relative path parameters against the file's own folder.
 
@@ -45,7 +45,7 @@ Options:
 
 ## Related
 
-- ADR-006 (hadal PR 133): one HCL grammar for command files and recipes
+- ADR-006 (archive PR #133): one HCL grammar for command files and recipes
 - `docs/phase-0b-progress.md`, "Formats"
 - `docs/workflow-language.md`
-- hadal issue 29
+- archive issue #29

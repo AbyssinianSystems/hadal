@@ -85,7 +85,7 @@ fn forward<P: PortDescriptor>(mut from: UnboundedReceiver<Frame<P>>, to: Unbound
 /// `/tmp/NAME` on macOS and other Unix systems. None of these is private to the user, so the
 /// name is not a secret and not the defence: 64 random bits only stop another process from
 /// binding it first (a denial of service). The defence is [`Listener::accept_from`], which
-/// only takes a connection from the spawned child's pid (issue 72).
+/// only takes a connection from the spawned child's pid (archive issue #72).
 pub fn socket_name(port: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let port: String = port.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
@@ -141,7 +141,7 @@ impl<P: PortDescriptor> Listener<P> {
     }
 
     /// Windows: binds a pipe that this user and the AppContainer `container_sid` may open, with
-    /// a low mandatory label so the container (low integrity) may write to it (issue 71).
+    /// a low mandatory label so the container (low integrity) may write to it (archive issue #71).
     #[cfg(windows)]
     pub(crate) async fn bind_for_container(name: &str, container_sid: &str) -> Result<Listener<P>, LinkError> {
         use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
@@ -171,7 +171,7 @@ impl<P: PortDescriptor> Listener<P> {
     }
 
     /// Like [`Listener::accept`], but only takes a connection whose peer process is `pid`, the
-    /// adapter the host just spawned (issue 72). Any other connector is dropped before it sees
+    /// adapter the host just spawned (archive issue #72). Any other connector is dropped before it sees
     /// a byte, logged as a warning, and the wait goes on. The peer pid comes from the kernel:
     /// `SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS, `GetNamedPipeClientProcessId` on
     /// Windows. A peer whose pid cannot be read is refused too.
@@ -308,7 +308,7 @@ type SyncStream = interprocess::local_socket::Stream;
 
 /// Adapter side, before any thread exists: a connected stream with the preambles checked,
 /// read and written on the calling thread. `adapter_main` does the handshake on it and
-/// applies the sandbox while the process is still single-threaded (issue 71), then turns it
+/// applies the sandbox while the process is still single-threaded (archive issue #71), then turns it
 /// into an [`AdapterLink`].
 pub(crate) struct RawStream<P: PortDescriptor> {
     stream: SyncStream,

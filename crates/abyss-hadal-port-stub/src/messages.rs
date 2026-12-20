@@ -42,7 +42,7 @@ pub enum DebugOp {
     WriteToReadLease { lease: Lease },
     /// Sleep `ms` in chunks, checking cancel and sending progress: the cancellable slow request.
     Sleep { ms: u32 },
-    /// Try what the sandbox decides (issue 71): read `path`, create `<path>.probe`, create a
+    /// Try what the sandbox decides (archive issue #71): read `path`, create `<path>.probe`, create a
     /// file in the adapter's temp dir, connect to `127.0.0.1:port` (the test listens there), start
     /// a process. Answers `Probe`
     /// with what worked.

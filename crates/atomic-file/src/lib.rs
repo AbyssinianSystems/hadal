@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Replace a file so readers see the old bytes or the new bytes, never a mix, a truncation or
-//! an empty file, even after a crash or power loss (issue 84).
+//! an empty file, even after a crash or power loss (archive issue #84).
 //!
 //! [`write`]:
 //! 1. creates a temp file in the target's folder with a random name, `O_EXCL` and mode 0600
@@ -42,7 +42,7 @@ pub fn write_with(path: &Path, fill: impl FnOnce(&mut dyn Write) -> io::Result<(
 }
 
 /// A replacement in progress whose bytes come from somewhere else, such as a sandboxed process
-/// writing through a handle (issue 71): [`Pending::file`] is the temp file, [`Pending::commit`]
+/// writing through a handle (archive issue #71): [`Pending::file`] is the temp file, [`Pending::commit`]
 /// syncs it and renames it over the target. Dropping it uncommitted removes the temp file.
 pub struct Pending {
     tmp: tempfile::NamedTempFile,

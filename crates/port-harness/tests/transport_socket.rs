@@ -296,7 +296,7 @@ fn args_parse() {
     assert!(AdapterArgs::parse(s(&["--socket", "n", "--parent"])).is_err());
 }
 
-/// Issue 72: a connection from any process but the expected one is dropped before it sees a
+/// Archive issue #72: a connection from any process but the expected one is dropped before it sees a
 /// byte, and the host keeps waiting.
 #[tokio::test(flavor = "multi_thread")]
 async fn accept_from_refuses_other_pids() {

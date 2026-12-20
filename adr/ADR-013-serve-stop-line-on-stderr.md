@@ -8,7 +8,7 @@ Supersedes: ADR-004, one clause only: "Unset: ... stderr takes warn". The rest o
 
 ## Context
 
-ADR-004 sends `hadal serve`'s request and lifecycle lines to the log file at info, and keeps stderr at warn by default so command-line output stays readable. In practice `app.quit` sent from another terminal (`hadal send`) stopped a running `hadal serve` with nothing printed on the server side (issue 81, Rihoj's comment from manual testing of PR 112). The stop line existed only in the log file, which a person watching the terminal does not see.
+ADR-004 sends `hadal serve`'s request and lifecycle lines to the log file at info, and keeps stderr at warn by default so command-line output stays readable. In practice `app.quit` sent from another terminal (`hadal send`) stopped a running `hadal serve` with nothing printed on the server side (archive issue #81, Rihoj's comment from manual testing of archive PR #112). The stop line existed only in the log file, which a person watching the terminal does not see.
 
 The issue asked for the line on stderr, not stdout (Tide drops serve's stdout after the "listening on" line), naming what stopped the server and which process sent it. The client's pid comes from the socket: `peer_creds()` on Windows and Linux; on macOS `interprocess` reports none, so `LOCAL_PEERPID` is read directly.
 
@@ -33,15 +33,15 @@ Options:
 
 - A server stopped by `app.quit` always says so in its terminal and names the sender.
 - `tide build` inherits serve's stderr, so each build prints one `stopping: app.quit from pid <tide's pid>` line after its results. Harmless, slightly noisy.
-- A pid is a hint, not an identity: it can be reused after the client exits. The same-user check (PR 112) is still the access control.
+- A pid is a hint, not an identity: it can be reused after the client exits. The same-user check (archive PR #112) is still the access control.
 - Not covered: a server killed by a signal or Ctrl+C logs nothing (no handler).
 
 ## Open Questions
 
-- Should Tide pipe serve's stderr into its own log (as the port harness does for adapters) instead of passing it through? That would also cover issue 81's stdout-drain point.
+- Should Tide pipe serve's stderr into its own log (as the port harness does for adapters) instead of passing it through? That would also cover archive issue #81's stdout-drain point.
 - Log a signal or Ctrl+C stop too?
 
 ## Related
 
 - ADR-004 (logging foundation); this record replaces its stderr default only.
-- Issue 81 (serve diagnosability) and Rihoj's comment on it; PR 112 (same-user check); PR 127 (logging, per-request timing).
+- Archive issue #81 (serve diagnosability) and Rihoj's comment on it; archive PR #112 (same-user check); archive PR #127 (logging, per-request timing).
