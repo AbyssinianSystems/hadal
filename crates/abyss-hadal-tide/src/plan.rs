@@ -326,11 +326,50 @@ fn step_plan(b: &str, st: &Step, segment: usize, scope: &LoadScope, errs: &mut V
     StepPlan { label: format!("{}.{}", st.app, st.name), segment, commands, attempts: st.restart.map_or(0, |r| r.attempts) }
 }
 
-fn key(input: &[u8], steps: &[StepPlan], post: &[PostPlan]) -> String {
+/// Fills in each input's key and cached flag, across the cores: hashing every input (and every
+/// recorded output, for the cache check) on one thread was the cost of each `tide plan`.
+/// Returns the inputs that failed, by index, with the error.
+fn keys_and_cache(build: &str, inputs: &mut [InputPlan], state: &State) -> Vec<(usize, Result<(), String>)> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(inputs.len()).max(1);
+    let chunk = inputs.len().div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        let parts: Vec<_> = inputs
+            .chunks_mut(chunk)
+            .enumerate()
+            .map(|(c, part)| {
+                s.spawn(move || {
+                    let mut failed = vec![];
+                    for (j, i) in part.iter_mut().enumerate() {
+                        match key(&i.path, &i.steps, &i.post) {
+                            Ok(k) => {
+                                i.cached = state.is_cached(build, &i.path, &k);
+                                i.key = k;
+                            }
+                            Err(e) => failed.push((c * chunk + j, Err(e))),
+                        }
+                    }
+                    failed
+                })
+            })
+            .collect();
+        parts.into_iter().flat_map(|p| p.join().expect("hash thread")).collect()
+    })
+}
+
+/// The input's cache key: its bytes (streamed, never held whole), the step commands and the
+/// post-processors. Same bytes in the same order as before streaming, so existing state stays
+/// valid.
+fn key(path: &Path, steps: &[StepPlan], post: &[PostPlan]) -> Result<String, String> {
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut f = std::fs::File::open(path).map_err(err)?;
+    let len = f.metadata().map_err(err)?.len();
     let mut h = Sha256::new();
     h.update(KEY_FORMAT.as_bytes());
-    h.update((input.len() as u64).to_le_bytes());
-    h.update(input);
+    h.update(len.to_le_bytes());
+    let copied = std::io::copy(&mut f, &mut h).map_err(err)?;
+    if copied != len {
+        return Err(format!("{}: changed while being read ({len} bytes, then {copied})", path.display()));
+    }
     for s in steps {
         h.update(format!("\nstep {} segment {} attempts {}\n", s.label, s.segment, s.attempts).as_bytes());
         h.update(encode_commands(&s.commands).as_bytes());
@@ -338,7 +377,7 @@ fn key(input: &[u8], steps: &[StepPlan], post: &[PostPlan]) -> String {
     for p in post {
         h.update(format!("\npost {p:?}").as_bytes());
     }
-    hex(&h.finalize())
+    Ok(hex(&h.finalize()))
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -359,7 +398,10 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
                 files.extend(list_source(src, &scope, &mut errs));
             }
         }
-        files.dedup();
+        // A file two sources match is one input; keep first-seen order (issue #47: `dedup`
+        // dropped only neighbours, and the duplicate then failed the export-collision check).
+        let mut seen = std::collections::HashSet::new();
+        files.retain(|f| seen.insert(f.clone()));
         let mut pauses = vec![];
         for item in &b.items {
             if let BuildItem::Pause { name, message, approval } = item {
@@ -396,17 +438,16 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
                     },
                 }
             }
-            let bytes = match std::fs::read(&file) {
-                Ok(b) => b,
-                Err(e) => {
-                    errs.push(format!("{}: {e}", file.display()));
-                    continue;
-                }
-            };
-            let key = key(&bytes, &steps, &post);
-            let cached = state.is_cached(&b.name, &file, &key);
-            inputs.push(InputPlan { path: file, key, steps, post, cached });
+            // Key and cache check come after, in parallel: they read every input and output.
+            inputs.push(InputPlan { path: file, key: String::new(), steps, post, cached: false });
         }
+        for (i, r) in keys_and_cache(&b.name, &mut inputs, state) {
+            if let Err(e) = r {
+                errs.push(e);
+                inputs[i].key.clear();
+            }
+        }
+        inputs.retain(|i| !i.key.is_empty());
         builds.push(BuildPlan { name: b.name.clone(), pauses, inputs });
     }
     // Two inputs exporting to one file would overwrite each other.
@@ -474,5 +515,37 @@ impl Plan {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Streaming must give the key the old whole-file read gave, so existing state files keep
+    /// their cached inputs.
+    #[test]
+    fn streamed_key_matches_the_whole_file_key() {
+        let dir = std::env::temp_dir().join(format!("tide-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("in.bin");
+        let bytes: Vec<u8> = (0..200_000u32).map(|i| (i * 7) as u8).collect();
+        std::fs::write(&p, &bytes).unwrap();
+        let steps =
+            vec![StepPlan { label: "stub.invert".into(), segment: 0, commands: vec![Invocation::new("stub.invert", 1)], attempts: 1 }];
+        let post = vec![PostPlan::Checksum];
+        let mut h = Sha256::new();
+        h.update(KEY_FORMAT.as_bytes());
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+        for s in &steps {
+            h.update(format!("\nstep {} segment {} attempts {}\n", s.label, s.segment, s.attempts).as_bytes());
+            h.update(encode_commands(&s.commands).as_bytes());
+        }
+        for p in &post {
+            h.update(format!("\npost {p:?}").as_bytes());
+        }
+        assert_eq!(key(&p, &steps, &post).unwrap(), hex(&h.finalize()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

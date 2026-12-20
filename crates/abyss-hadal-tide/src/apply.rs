@@ -396,6 +396,33 @@ fn record_approvals(b: &BuildPlan, base: &Path, state: &mut State, approve: &BTr
     Ok(())
 }
 
+/// How often a running build writes its state file. Every save rewrites the whole file, so
+/// saving after each input was quadratic in batch size (10,000 inputs: about 35 GB written,
+/// issue #47). A crash loses at most this much finished work, which then reruns.
+const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Saves the state after a finished input only when [`SAVE_EVERY`] has passed since the last
+/// save. Pauses, failures and the end of a build always save.
+struct Saver<'a> {
+    path: &'a Path,
+    last: std::time::Instant,
+}
+
+impl<'a> Saver<'a> {
+    /// `build` saved the state just before any build ran.
+    fn new(path: &'a Path) -> Saver<'a> {
+        Saver { path, last: std::time::Instant::now() }
+    }
+
+    fn after_file(&mut self, state: &State) -> Result<(), String> {
+        if self.last.elapsed() >= SAVE_EVERY {
+            state.save(self.path)?;
+            self.last = std::time::Instant::now();
+        }
+        Ok(())
+    }
+}
+
 fn build_one(
     b: &BuildPlan,
     base: &Path,
@@ -429,6 +456,7 @@ fn run_inputs(
     if b.pauses.is_empty() {
         return run_file_by_file(b, run, server, state, state_path, out);
     }
+    let mut saver = Saver::new(state_path);
     // `active[i]` turns false once input i waits at a per-file pause.
     let mut active = vec![true; run.len()];
     let mut tabs = Tabs(vec![true; run.len()]);
@@ -504,7 +532,7 @@ fn run_inputs(
         state.forget(&b.name, &input.path);
         let outputs = post(server, tabs.tab(i), input, out)?;
         state.record(&b.name, &input.path, &input.key, outputs);
-        state.save(state_path)?;
+        saver.after_file(state)?;
         tabs.close(server, i, &input.path, out)?;
     }
     state.save(state_path)?;
@@ -521,6 +549,7 @@ fn run_file_by_file(
     out: &mut impl Write,
 ) -> Result<Outcome, String> {
     let mut tabs = Tabs(vec![false; run.len()]);
+    let mut saver = Saver::new(state_path);
     for (i, input) in run.iter().enumerate() {
         server
             .run(&[inv("file.open", [text("path", input.path.display().to_string())])])
@@ -533,7 +562,7 @@ fn run_file_by_file(
         state.forget(&b.name, &input.path);
         let outputs = post(server, tabs.tab(i), input, out)?;
         state.record(&b.name, &input.path, &input.key, outputs);
-        state.save(state_path)?;
+        saver.after_file(state)?;
         tabs.close(server, i, &input.path, out)?;
     }
     state.save(state_path)?;
@@ -568,6 +597,21 @@ pub fn build(plan: &Plan, state: &mut State, state_path: &Path, opts: &Options, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_is_saved_after_a_file_only_when_due() {
+        let dir = std::env::temp_dir().join(format!("tide-saver-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.tidestate.toml");
+        let st = State { format: 1, ..State::default() };
+        let mut saver = Saver::new(&path);
+        saver.after_file(&st).unwrap();
+        assert!(!path.exists(), "saved again right after the build-start save");
+        saver.last -= SAVE_EVERY;
+        saver.after_file(&st).unwrap();
+        assert_eq!(State::load(&path).unwrap(), st);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Stands in for `hadal serve`: keeps document tabs the way the shell does and records the
     /// most documents ever open at once.

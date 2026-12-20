@@ -44,8 +44,11 @@ pub struct OutputState {
     pub sha256: String,
 }
 
+/// SHA-256 of a file, streamed: the file is never held in memory whole.
 pub fn sha256_file(p: &Path) -> std::io::Result<String> {
-    Ok(crate::plan::hex(&Sha256::digest(std::fs::read(p)?)))
+    let mut h = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(p)?, &mut h)?;
+    Ok(crate::plan::hex(&h.finalize()))
 }
 
 impl State {
