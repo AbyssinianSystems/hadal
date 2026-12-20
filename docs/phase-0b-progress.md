@@ -463,12 +463,10 @@ CI (2026-12-19, run 50450002726 on `d41ccb2`): every job passes on Linux, Window
 
 Second look: the Linux artifact was about 70 MB against about 8 MB on Windows and macOS, because `debug = 1` embeds DWARF in Linux binaries. The CI build now sets `CARGO_PROFILE_RELEASE_STRIP=debuginfo`: DWARF goes, symbols stay, so backtraces still name functions but lose line numbers. Locally `tide` went from 45 MB to 4.3 MB. Local release builds keep `debug = 1`.
 
-Still open for the gate (owner):
-- GUI hands-on check: the GUI path ran through `--run`, not clicks. Export is in the File menu, the palette and `Mod+E`, with a save dialog.
-  - Finding (2026-12-20, issue 113): with no document open, Export and Export recipe still opened a save dialog. Fixed with a command precondition: `CommandSpec::needs_document()`, checked by `Shell::run` before any handler, builtin or file write, and by `Shell::ready` for the GUI. Marked: `file.export`, `file.close`, `history.export_recipe`, `recipe.apply`, every `stub.*` edit and every `view.*` command. Without a document the menu items and palette rows show disabled (muted text, no press), a shortcut opens no dialog and notes why in the status bar, and a command file fails with "Export needs an open document (`file.export`)" with nothing written. A unit test fails any edit not marked; a shell test runs every marked command with no document.
-
 Done for the gate (owner):
 - Token review (2026-12-20): passed. Rihoj approved the component sheet (`hadal --components`) with the v0 token values.
+- GUI hands-on check (2026-12-20): passed. Rihoj cleared it after the fixes for the hands-on findings: issue 113 (PR 125), issue 114 (PR 124) and issue 115 (PR 126).
+  - Finding (issue 113): with no document open, Export and Export recipe still opened a save dialog. Fixed with a command precondition: `CommandSpec::needs_document()`, checked by `Shell::run` before any handler, builtin or file write, and by `Shell::ready` for the GUI. Marked: `file.export`, `file.close`, `history.export_recipe`, `recipe.apply`, every `stub.*` edit and every `view.*` command. Without a document the menu items and palette rows show disabled (muted text, no press), a shortcut opens no dialog and notes why in the status bar, and a command file fails with "Export needs an open document (`file.export`)" with nothing written. A unit test fails any edit not marked; a shell test runs every marked command with no document.
 
 Second looks:
 - Disabled menu items and palette rows (issue 113) are not on the canvas's "Shared components and states" board. They use `text.muted` for the label, as the disabled toggle and checkbox do; the shortcut column is muted either way, so a disabled row reads only by its title. Palette rows stay listed when disabled so the command can still be found.
