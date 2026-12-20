@@ -97,8 +97,10 @@ impl Server {
     fn start(hadal: &Path, base: &Path, timeout: Option<Duration>) -> Result<Server, String> {
         let name = socket_name();
         let mut child = Command::new(hadal)
-            .args(["serve", &name])
-            .stdin(Stdio::null())
+            .args(["serve", &name, "--exit-on-stdin-eof"])
+            // Held open for the shell's life: when Tide dies, even by SIGKILL, the OS closes it
+            // and the shell stops.
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
