@@ -29,8 +29,12 @@ pub fn load(file: &Path, vars: &BTreeMap<String, String>, state: &state::State) 
         return Err(errs);
     }
     let vars = plan::resolve_vars(&wf, vars)?;
-    let base = std::path::absolute(file).ok().and_then(|p| p.parent().map(plan::normalize)).unwrap_or_else(|| PathBuf::from("."));
-    plan::plan(&wf, vars, &base, state)
+    plan::plan(&wf, vars, &workflow_dir(file), state)
+}
+
+/// The workflow's folder: relative paths in the workflow and in its state resolve against it.
+pub fn workflow_dir(file: &Path) -> PathBuf {
+    std::path::absolute(file).ok().and_then(|p| p.parent().map(plan::normalize)).unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Default state file: `<workflow without .hcl / .tide.hcl>.tidestate.toml` beside it.

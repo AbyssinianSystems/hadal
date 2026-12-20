@@ -603,13 +603,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tide-saver-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s.tidestate.toml");
-        let st = State { format: 1, ..State::default() };
+        let st = State::new(&dir);
         let mut saver = Saver::new(&path);
         saver.after_file(&st).unwrap();
         assert!(!path.exists(), "saved again right after the build-start save");
         saver.last -= SAVE_EVERY;
         saver.after_file(&st).unwrap();
-        assert_eq!(State::load(&path).unwrap(), st);
+        assert_eq!(State::load(&path, &dir).unwrap(), st);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -704,7 +704,7 @@ build "unit" {{
         let file = dir.join("w.tide.hcl");
         std::fs::write(&file, wf).unwrap();
         std::fs::create_dir_all(dir.join("out")).unwrap();
-        let mut state = State::default();
+        let mut state = State::new(&dir);
         let plan = crate::load(&file, &Default::default(), &state).unwrap();
         let b = &plan.builds[0];
         let state_path = dir.join("w.tidestate.toml");
