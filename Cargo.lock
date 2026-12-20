@@ -109,6 +109,7 @@ dependencies = [
  "abyss-hadal-adapter-stub",
  "abyss-hadal-core",
  "abyss-hadal-port-stub",
+ "abyss-hadal-port-stub-conformance",
  "design-tokens",
  "gpu-canvas",
  "port-harness",
@@ -122,6 +123,8 @@ version = "0.1.0"
 dependencies = [
  "abyss-hadal-core",
  "abyss-hadal-log",
+ "abyss-hadal-port-stub",
+ "abyss-hadal-port-stub-conformance",
  "atomic-file",
  "command-registry",
  "globset",

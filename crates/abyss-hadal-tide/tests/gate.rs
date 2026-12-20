@@ -4,12 +4,16 @@
 //! Shell 0.1 gate, automated part (`docs/plan.md`, "Shell first"): a stub app opens a file, runs
 //! a command and exports, from a command file (`hadal run`, the path the GUI's `--run` and
 //! palette take: `Shell::run`) and from a workflow file (`tide build` driving `hadal serve` over
-//! local IPC), with the stub engine out of process. Both exports must be the same bytes.
+//! local IPC), with the stub engine out of process. Both exports must be the same bytes, and
+//! those bytes must be what the CPU reference renderer expects: both paths share the shell and
+//! the adapter, so comparing them with each other alone would pass a wrong render (issue #57).
 //!
 //! Runs real processes: `tide`, `hadal` and `hadal-adapter-stub`.
 
 mod common;
 
+use abyss_hadal_port_stub::StubState;
+use abyss_hadal_port_stub_conformance::{TOLERANCE, reference};
 use common::{TempDir, hadal, stub_file};
 use std::path::Path;
 use std::process::{Command, Output};
@@ -116,8 +120,13 @@ command "file.export" {{
         let via_commands = std::fs::read(d.0.join(format!("direct/{name}.hstb"))).unwrap();
         let input = std::fs::read(d.0.join(format!("in/{name}.hstb"))).unwrap();
         assert_eq!(via_workflow, via_commands, "{name}: same commands, same bytes");
-        assert_eq!(via_workflow.len(), input.len());
         assert_ne!(via_workflow, input, "{name}: the edits changed the pixels");
+        // Every pixel, against the reference: invert, then tint #ff8800 in linear light.
+        let input = reference::decode(&input).unwrap();
+        let want = reference::render(&input, &StubState { invert: true, tint: Some([0xFF, 0x88, 0x00]) });
+        let got = reference::decode(&via_workflow).unwrap_or_else(|e| panic!("{name}: export is not a stub file: {e}"));
+        assert_eq!((got.width, got.height), (want.width, want.height), "{name}");
+        reference::within(&got.rgba, &want.rgba, want.width, TOLERANCE).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 
     // Nothing changed: the next build is all cached and starts no shell.

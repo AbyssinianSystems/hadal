@@ -255,3 +255,54 @@ fn a_dead_engine_reports_down_and_recovers_on_the_next_command() {
     s.run(&inv("history.undo")).unwrap();
     assert_eq!(pixel(&s, 10, 2), [225, 215, 55, 255]);
 }
+
+// Issue #57: a document the engine opens with edits already in its state (here: the new adapter
+// after the old one is lost) gets them applied on open. Every pixel, on screen and exported, is
+// compared with the CPU reference renderer, so a wrong delta order or tint cannot pass.
+#[test]
+fn a_document_reopened_with_state_matches_the_reference_renderer() {
+    use abyss_hadal_port_stub_conformance::{TOLERANCE, reference};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let d = TempDir::new("reopen-state");
+    // Opaque, so the on-screen pixels compare directly; wider and taller than one tile.
+    let mut input = reference::generate(150, 90);
+    input.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px[3] = 255);
+    let src = d.0.join("in.hstb");
+    std::fs::write(&src, reference::encode(&input)).unwrap();
+
+    let (hang, broken) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (h, b) = (hang.clone(), broken.clone());
+    let launch = EngineLaunch::Custom(Arc::new(move || {
+        let (h, b) = (h.clone(), b.clone());
+        port_harness::supervisor::Launch::InProcess(Arc::new(move || {
+            let fake_major = b.load(Ordering::SeqCst).then_some(99);
+            Box::new(Flaky { inner: abyss_hadal_adapter_stub::StubEngine::new(false, fake_major), hang: h.clone() })
+                as Box<dyn port_harness::adapter::Handler<abyss_hadal_port_stub::Stub>>
+        }))
+    }));
+    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(launch))]);
+    s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
+    s.run(&inv("stub.invert")).unwrap();
+    s.run(&with("stub.set_tint", "color", "#ff8800")).unwrap();
+
+    // Lose the adapter for good: the failed edit rolls back to invert plus tint.
+    hang.store(true, Ordering::SeqCst);
+    broken.store(true, Ordering::SeqCst);
+    s.run(&inv("stub.clear_tint")).unwrap_err();
+    let tint = Some(Rgba { r: 0xFF, g: 0x88, b: 0, a: 255 });
+    assert_eq!(state(&s), StubState { invert: true, tint });
+
+    // A new adapter holds nothing, so the next command opens the document with both edits set.
+    broken.store(false, Ordering::SeqCst);
+    let line = s.run(&inv("app.engine_status")).unwrap();
+    assert!(line.starts_with("stub: up, "), "{line}");
+
+    let want = reference::render(&input, &abyss_hadal_port_stub::StubState { invert: true, tint: Some([0xFF, 0x88, 0x00]) });
+    let shown: Vec<u8> = (0..input.height).flat_map(|y| (0..input.width).map(move |x| (x, y))).flat_map(|(x, y)| pixel(&s, x, y)).collect();
+    reference::within(&shown, &want.rgba, want.width, TOLERANCE).unwrap_or_else(|e| panic!("on screen: {e}"));
+    let out = d.0.join("out.hstb");
+    s.run(&with("file.export", "path", out.to_str().unwrap())).unwrap();
+    let got = reference::decode(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!((got.width, got.height), (want.width, want.height));
+    reference::within(&got.rgba, &want.rgba, want.width, TOLERANCE).unwrap_or_else(|e| panic!("exported: {e}"));
+}

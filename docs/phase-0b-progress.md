@@ -499,7 +499,7 @@ build "invert_and_tint" {
 The gate: "a stub app opens a file, runs one command from the GUI and the same command from a workflow file, and exports, on all three OSes."
 
 Automated (`crates/abyss-hadal-tide/tests/gate.rs`, real processes: `tide`, `hadal`, `hadal-adapter-stub`):
-- A workflow (`tide build`, through `hadal serve`) and a command file (`hadal run`, the same `Shell::run` path the GUI's palette, menus and `--run` use) open two stub files, invert, tint and export. The exports are byte-identical, and differ from the inputs. A second build is all cached.
+- A workflow (`tide build`, through `hadal serve`) and a command file (`hadal run`, the same `Shell::run` path the GUI's palette, menus and `--run` use) open two stub files, invert, tint and export. The exports are byte-identical, differ from the inputs, and every pixel matches the CPU reference renderer (`abyss-hadal-port-stub-conformance`, `reference::render`, within 1 per channel; issue #57), so a render bug both paths share cannot pass. A second build is all cached.
 - A shared pause stops the build until approved, then continues; the approval is remembered.
 - A per-file pause lets one approved file through to export while the other waits, then the other.
 - A failing step restarts, then fails, and nothing is recorded.

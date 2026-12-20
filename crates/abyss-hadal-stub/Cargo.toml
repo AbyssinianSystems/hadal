@@ -21,3 +21,5 @@ tracing.workspace = true
 [dev-dependencies]
 # In-process stub engine for tests only (design-engine-ports.md 3.6 testing exception).
 abyss-hadal-adapter-stub.workspace = true
+# The CPU reference renderer, for whole-image compares (issue #57).
+abyss-hadal-port-stub-conformance.workspace = true
