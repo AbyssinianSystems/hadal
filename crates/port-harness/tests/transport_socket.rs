@@ -625,8 +625,12 @@ async fn latency_pings() {
             percentile(&req, 0.99),
             req[req.len() - 1],
         );
-        assert!(percentile(&ping, 0.99) < Duration::from_millis(50), "{mode:?}");
-        assert!(percentile(&req, 0.99) < Duration::from_millis(50), "{mode:?}");
+        // Lots of headroom on a normal run (p99 is well under 1 ms), but an instrumented build
+        // or a stalled runner can blow it: `HADAL_LOOSE_TIMING=1` prints without asserting.
+        if std::env::var_os("HADAL_LOOSE_TIMING").is_none() {
+            assert!(percentile(&ping, 0.99) < Duration::from_millis(50), "{mode:?}");
+            assert!(percentile(&req, 0.99) < Duration::from_millis(50), "{mode:?}");
+        }
         shutdown(link, served).await;
     }
 }
