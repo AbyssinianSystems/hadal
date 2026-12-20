@@ -308,8 +308,9 @@ fn probe(path: &str, port: u16) -> Vec<(String, bool)> {
     let write_temp = std::fs::write(std::env::temp_dir().join("probe"), b"x").is_ok();
     // The caller listens on `port`: a connection is proof the network was reachable. Any
     // failure (refused by the sandbox, or dropped by Windows loopback isolation) counts as
-    // stopped.
-    let tcp = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2)).is_ok();
+    // stopped. A loopback connect that is allowed completes at once; the short timeout keeps
+    // the probe inside the request deadline (2 s) when Windows silently drops it.
+    let tcp = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500)).is_ok();
     #[cfg(windows)]
     let exec = std::process::Command::new(r"C:\Windows\System32\cmd.exe").args(["/d", "/c", "exit 0"]).status();
     #[cfg(not(windows))]
