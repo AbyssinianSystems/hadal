@@ -172,7 +172,9 @@ impl Document {
     pub fn scale(&self, viewport: [f64; 2]) -> f64 {
         match (self.zoom, &self.image) {
             (Zoom::Scale(s), _) => s,
-            (Zoom::Fit, Some(img)) => View::fit_zoom(img.size(), viewport),
+            // Fit shrinks large images but never enlarges past 100% (issue 31): above 100% the
+            // canvas samples nearest, so a fractional enlargement draws uneven pixel widths.
+            (Zoom::Fit, Some(img)) => View::fit_zoom(img.size(), viewport).min(1.0),
             // Fit has no scale without pixels; steps start from 100%.
             (Zoom::Fit, None) => 1.0,
         }

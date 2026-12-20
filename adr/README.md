@@ -19,4 +19,5 @@ Rules:
 | [ADR-006](ADR-006-command-file-recipe-grammar.md) | Command files and recipes share one HCL grammar | Approved |
 | [ADR-007](ADR-007-provider-style-command-versions.md) | Command versions are pinned once per command set, provider style | Approved |
 | [ADR-009](ADR-009-image-codec-port.md) | Image file decoding moves to a shared image codec port; PNG stays in the core until it lands | Approved |
+| [ADR-010](ADR-010-fit-caps-at-actual-size.md) | Fit never enlarges past 100% | Approved |
 | [ADR-011](ADR-011-crate-naming.md) | Crate and binary naming | Approved |

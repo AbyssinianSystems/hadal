@@ -375,7 +375,7 @@ Second looks:
   - Long frame stalls: the first-frames ones were the render thread building every mip for the root tile; fixed (see "Pan and zoom without mip stalls"). Mid-path ones: `hadal --bench` now says per slow frame whether `prepare` explains it; a quiet-machine run decides.
   - `--shot` and `--bench` open a window that takes focus (iced 0.14 has no "open without focus" setting). Capture runs ignore the keyboard, so stray typing cannot change a capture, but the keystrokes are lost to the window.
   - Sampling is bilinear below 100% and nearest at 100% and above (owner request, 2026-12-19; see the viewport notes). Above 100% the pixels stay square.
-  - Fit scales the image to fill the canvas with a 5% margin, so small images are enlarged past 100% (the chart shows at 109%). Many editors cap Fit at 100%. Owner call.
+  - Fit scales the image to fill the canvas with a 5% margin, so small images were enlarged past 100% (the chart showed at 109%). Settled 2026-12-20: Fit stops at 100% (ADR-010, issue 31).
   - The canvas has no checkerboard behind transparent pixels yet; transparent areas show the surround.
 - Suite crates use the `abyss-hadal-` prefix, which the owner chose. The standalone crates (`design-tokens`, `command-registry`, `dock-layout`) have neutral names, because they are meant to be publishable. Confirm.
 

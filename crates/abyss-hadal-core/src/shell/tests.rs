@@ -330,6 +330,29 @@ fn view_commands_move_the_image_and_keep_the_anchor() {
 }
 
 #[test]
+fn fit_never_enlarges_past_actual_size() {
+    let (mut s, _) = new_shell(Config::default());
+    // The 1024x768 chart fits a 2000x1600 canvas at about 185%; Fit stops at 100%.
+    s.set_viewport([2000.0, 1600.0]);
+    s.run(&inv("doc.new_test")).unwrap();
+    let d = s.active_doc().unwrap();
+    assert_eq!(d.scale(s.viewport()), 1.0);
+    assert_eq!(d.zoom_label(s.viewport()), "Fit (100%)");
+    let v = d.view(s.viewport()).unwrap();
+    assert_eq!((v.zoom, v.center), (1.0, [512.0, 384.0]));
+
+    // Zoom in still enlarges, stepping from 100%.
+    s.run(&inv("view.zoom_in")).unwrap();
+    assert!((s.active_doc().unwrap().view(s.viewport()).unwrap().zoom - 1.25).abs() < 1e-9);
+
+    // A canvas smaller than the image still shrinks it to fit.
+    s.run(&inv("view.fit")).unwrap();
+    s.set_viewport([500.0, 500.0]);
+    let fit = s.active_doc().unwrap().scale(s.viewport());
+    assert!((fit - 500.0 / 1024.0 * 0.95).abs() < 1e-9, "{fit}");
+}
+
+#[test]
 fn png_files_open_with_pixels() {
     let d = TempDir::new("png");
     let p = d.0.join("two.png");
