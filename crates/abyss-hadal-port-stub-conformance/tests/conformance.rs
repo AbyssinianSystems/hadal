@@ -7,7 +7,6 @@ use abyss_hadal_port_stub_conformance::{all_cases, launcher};
 use port_harness::conformance::{Transport, run};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs slices 1-4; run at integration"]
 async fn stub_port_conforms_on_both_transports() {
     let cases = all_cases();
     let report = run(&cases, &launcher(), &[Transport::Process, Transport::InProcess]).await;

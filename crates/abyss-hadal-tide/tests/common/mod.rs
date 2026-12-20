@@ -40,10 +40,18 @@ pub fn stub_file(p: &Path, w: u32, h: u32, seed: u8) {
     std::fs::write(p, b).unwrap();
 }
 
-/// `hadal`, built with the stub adapter beside it. Built once per test process.
+/// `hadal`, built with the stub adapter beside it. Built once per test process. `HADAL_BIN`
+/// names a prebuilt one instead (the adapter must sit next to it) and skips the nested build,
+/// like `HADAL_ADAPTER_STUB_BIN` does for the conformance tests.
 pub fn hadal() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
+        if let Some(p) = std::env::var_os("HADAL_BIN").map(PathBuf::from) {
+            assert!(p.is_file(), "HADAL_BIN={} is not a file", p.display());
+            let adapter = p.with_file_name(format!("hadal-adapter-stub{}", std::env::consts::EXE_SUFFIX));
+            assert!(adapter.is_file(), "HADAL_BIN is set but {} is missing", adapter.display());
+            return p;
+        }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let out = std::process::Command::new(cargo)
             .current_dir(env!("CARGO_MANIFEST_DIR"))

@@ -191,6 +191,8 @@ struct Rebuilder {
     busy: Vec<(u32, TileKey)>,
     /// A job is in flight (it may have only `warm` tiles).
     in_flight: bool,
+    /// A finished job taken off the channel by `wait_for_rebuild`, for the next frame.
+    ready: Option<Done>,
 }
 
 impl Rebuilder {
@@ -231,7 +233,7 @@ impl Rebuilder {
                 }
             })
             .expect("spawn rebuild thread");
-        Rebuilder { jobs, done: Mutex::new(done), busy: vec![], in_flight: false }
+        Rebuilder { jobs, done: Mutex::new(done), busy: vec![], in_flight: false, ready: None }
     }
 }
 
@@ -576,12 +578,31 @@ impl CanvasRenderer {
         self.target = Some((tex, bind));
     }
 
+    /// Blocks until the background rebuild in flight (if any) has finished, or `timeout` passes.
+    /// The result is still uploaded by the next [`CanvasRenderer::prepare`]. Returns false on a
+    /// timeout. For tests and headless captures that need a settled frame without sleeping.
+    #[doc(hidden)]
+    pub fn wait_for_rebuild(&mut self, timeout: std::time::Duration) -> bool {
+        let Some(rb) = &mut self.rebuilder else { return true };
+        if !rb.in_flight || rb.ready.is_some() {
+            return true;
+        }
+        rb.ready = rb.done.get_mut().expect("not poisoned").recv_timeout(timeout).ok();
+        rb.ready.is_some()
+    }
+
     /// Uploads a finished background rebuild, if one is ready. A tile whose slot changed hands or
     /// whose pixels were written again since the snapshot is marked dirty again instead. Returns
     /// the tiles uploaded and the rebuild's wall time.
     fn finish_rebuild(&mut self, queue: &wgpu::Queue, pyr: &Pyramid, image_id: u64) -> (usize, f64) {
         let Some(rb) = &mut self.rebuilder else { return (0, 0.0) };
-        let Ok(done) = rb.done.get_mut().expect("not poisoned").try_recv() else { return (0, 0.0) };
+        let done = match rb.ready.take() {
+            Some(d) => d,
+            None => match rb.done.get_mut().expect("not poisoned").try_recv() {
+                Ok(d) => d,
+                Err(_) => return (0, 0.0),
+            },
+        };
         rb.busy.clear();
         rb.in_flight = false;
         if done.image != image_id {

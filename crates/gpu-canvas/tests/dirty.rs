@@ -143,11 +143,9 @@ fn zoomed_out_edit_rebuilds_in_the_background() {
     // A second edit before the first rebuild lands.
     pyr.write_rgba8(1024, 1024, 2048, 2048, &block(0));
     r.invalidate(&pyr, [1024, 1024, 3072, 3072]);
-    // Give the first rebuild time to finish; the next frame then receives its result. It was
-    // built before the second edit, so it must not reach the screen even for one frame. (If the
-    // rebuild were slower than this, the check passes without testing anything; it cannot fail
-    // spuriously.)
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    // Wait for the first rebuild to finish; the next frame then receives its result. It was
+    // built before the second edit, so it must not reach the screen even for one frame.
+    assert!(r.wait_for_rebuild(std::time::Duration::from_secs(60)), "the first rebuild never finished");
     r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
     let dropped = read_row(&device, &queue, &mut r, &view, 256);
     assert!(!dropped.contains(&255), "the first edit's rebuild is dropped, not shown: {dropped:?}");

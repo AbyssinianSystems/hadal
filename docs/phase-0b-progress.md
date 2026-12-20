@@ -118,7 +118,20 @@ Built as a skeleton (commit `3cc0e4a`) plus five parallel slices, merged and int
 | 4 Stub port and adapter | `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub` |
 | 5 Conformance | `port-harness/src/conformance*.rs`, `abyss-hadal-port-stub-conformance` |
 
-Run the end-to-end suite: `cargo test -p abyss-hadal-port-stub-conformance --test conformance -- --ignored --nocapture` (it builds the adapter binary; set `HADAL_ADAPTER_STUB_BIN` to skip that).
+Run the end-to-end suite: `cargo test -p abyss-hadal-port-stub-conformance --test conformance -- --nocapture`. It is part of a plain `cargo test --workspace` (about 7 s; no longer ignored, #64). It builds the adapter binary; set `HADAL_ADAPTER_STUB_BIN` to skip that.
+
+Tests that start real processes build them with a nested `cargo build`. Prebuilt binaries skip it: `HADAL_ADAPTER_STUB_BIN` (conformance, sandbox and orphan tests) and `HADAL_BIN` (Tide gate tests; `hadal-adapter-stub` must sit next to it). `HADAL_LOOSE_TIMING=1` turns the port-harness latency smoke check into a printout, for instrumented builds.
+
+Coverage (Linux, `cargo-llvm-cov`): the child processes only count when they are built instrumented, so set the environment first and prebuild the binaries.
+
+```
+rustup component add llvm-tools-preview && cargo install cargo-llvm-cov --locked
+export CARGO_TARGET_DIR=/tmp/covtarget; eval "$(cargo llvm-cov show-env --export-prefix)"; export CARGO_TARGET_DIR=/tmp/covtarget
+cargo llvm-cov clean --workspace
+cargo build --workspace --bins
+HADAL_LOOSE_TIMING=1 HADAL_REQUIRE_GPU=1 cargo test --workspace --no-fail-fast -- --include-ignored
+cargo llvm-cov report --ignore-filename-regex '(/tests?/|tests\.rs|conformance_tests\.rs|/examples/)'
+```
 
 Each shared case is also run against deliberately broken in-process adapters (`abyss-hadal-port-stub-conformance/tests/broken.rs`, #61) to prove it can fail for the reason it exists, with an unbroken control. Two cases cannot fail against a harness-based adapter: the `InvalidRequest` reply to an unknown frame comes from the runtime (covered in `port-harness/tests/transport_socket.rs`), and "stale revision dropped" passes because the host drops stale replies itself (#89).
 
@@ -441,7 +454,7 @@ Second looks:
 - Atomic writes (archive issue #84): Tide state and checksums, `layout.save`, `history.export_recipe` and stub exports all go through `atomic-file`.
 - Tests: `abyss-hadal-port-stub-conformance/tests/sandbox.rs` runs the real stub adapter under `require` and probes read of a user file, write beside it, write in its temp dir, TCP and exec (only the temp write may work); the same probe in process shows each step is real. Fails as expected with `HADAL_SANDBOX=off`. Passes on Linux 6.18 (Landlock ABI 7).
 - Second looks:
-  - macOS and Windows layers compile and pass clippy but have not run. Run the conformance suite (`cargo test -p abyss-hadal-port-stub-conformance -- --include-ignored`), the sandbox test and the gate test on both before merge.
+  - macOS and Windows layers compile and pass clippy but have not run. Run the conformance suite (`cargo test -p abyss-hadal-port-stub-conformance`), the sandbox test and the gate test on both before merge.
   - Default is best effort: on a kernel without Landlock the adapter runs with seccomp only and says so in its log.
   - Windows leaves persistent ACEs on the adapter binary, its folder and declared folders, and an AppContainer profile per adapter id.
   - Stub schema hash and wire version changed; old adapters are refused at handshake.
