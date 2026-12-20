@@ -26,6 +26,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// `adapter_main`'s exit code when its parent is gone.
+#[cfg(target_os = "linux")]
 const EXIT_ORPHANED: i32 = 3;
 /// The adapter polls every 500 ms; leave room for a slow runner.
 const NOTICE_WITHIN: Duration = Duration::from_secs(5);
