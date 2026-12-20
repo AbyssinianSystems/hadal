@@ -210,6 +210,21 @@ fn two_inputs_cannot_export_to_one_file() {
 }
 
 #[test]
+fn a_file_two_sources_match_is_one_input() {
+    // `a.hstb` matches both sources; `b.hstb` only the first. Listed a, b, a before the fix,
+    // so the plain `dedup` kept both a's and the export check failed the plan (issue #47).
+    let wf = WF.replace(
+        "build \"b\" {\n  sources = [\"source.folder.in\"]",
+        "source \"folder\" \"again\" {\n  path = \"in\"\n  glob = \"a*.hstb\"\n}\n\nbuild \"b\" {\n  sources = [\"source.folder.in\", \"source.folder.again\"]",
+    );
+    assert!(wf.contains("source.folder.again"));
+    let (_d, f) = setup("dedup", &wf);
+    let p = load(&f, &BTreeMap::new(), &State::default()).unwrap();
+    let names: Vec<_> = p.builds[0].inputs.iter().map(|i| i.path.file_name().unwrap().to_owned()).collect();
+    assert_eq!(names, ["a.hstb", "b.hstb"]);
+}
+
+#[test]
 fn paths_normalise_and_display_relative() {
     assert_eq!(normalize(Path::new("/a/b/../c/./d")), PathBuf::from("/a/c/d"));
     assert_eq!(normalize(Path::new("../x")), PathBuf::from("../x"));
