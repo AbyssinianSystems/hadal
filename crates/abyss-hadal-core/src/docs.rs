@@ -287,43 +287,6 @@ impl Documents {
     }
 }
 
-/// Pixel work a command queued instead of doing (`Shell::run_deferred`). Run it anywhere with
-/// [`Load::run`], then hand the result to `Shell::finish_load` on the thread that owns the shell.
-pub struct Load {
-    /// What is loading, for a status line: the document's name.
-    pub name: String,
-    pub(crate) source: PathBuf,
-    pub(crate) job: Box<dyn FnOnce() -> Result<Pyramid, String> + Send>,
-}
-
-impl Load {
-    /// Does the slow part (decode, level-0 build). Blocks; call off the UI thread.
-    pub fn run(self) -> Result<Loaded, String> {
-        let pyramid = (self.job)()?;
-        Ok(Loaded { name: self.name, source: self.source, pyramid: Arc::new(pyramid) })
-    }
-}
-
-impl std::fmt::Debug for Load {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Load {{ {} }}", self.source.display())
-    }
-}
-
-/// A finished [`Load`]: a document ready to add. Cheap to clone (the pixels are shared).
-#[derive(Clone)]
-pub struct Loaded {
-    pub name: String,
-    pub(crate) source: PathBuf,
-    pub(crate) pyramid: Arc<Pyramid>,
-}
-
-impl std::fmt::Debug for Loaded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Loaded {{ {}, {}x{} }}", self.source.display(), self.pyramid.width, self.pyramid.height)
-    }
-}
-
 /// A document's name from its source: the file name.
 pub(crate) fn name_of(source: &Path) -> String {
     source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| source.display().to_string())

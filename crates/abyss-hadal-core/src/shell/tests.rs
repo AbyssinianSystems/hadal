@@ -404,56 +404,61 @@ fn png_files_open_with_pixels() {
 }
 
 #[test]
-fn deferred_open_adds_the_document_only_when_its_load_finishes() {
+fn submitted_open_adds_the_document_only_when_its_load_finishes() {
     let d = TempDir::new("deferred");
     let p = d.0.join("two.png");
     let mut enc = png::Encoder::new(std::fs::File::create(&p).unwrap(), 2, 1);
     enc.set_color(png::ColorType::Rgb);
     enc.write_header().unwrap().write_image_data(&[255, 0, 0, 0, 0, 255]).unwrap();
     let (mut s, _) = new_shell(Config::default());
-    let (msg, loads) = s.run_deferred(&with("file.open", "path", p.to_str().unwrap())).unwrap();
-    assert_eq!(msg, "Loading two.png");
-    assert_eq!(loads.len(), 1);
+    let (msg, jobs) = s.submit(&with("file.open", "path", p.to_str().unwrap()));
+    assert_eq!(msg.unwrap(), "Loading two.png");
+    assert_eq!(jobs.len(), 1);
+    assert!(jobs[0].is_load());
     assert!(s.docs().is_empty(), "no half-loaded document");
     // The load runs on another thread, as the GUI does it.
-    let loaded = std::thread::spawn(move || loads.into_iter().next().unwrap().run()).join().unwrap();
-    assert_eq!(s.finish_load(loaded).unwrap(), "Opened two.png");
+    let done = std::thread::spawn(move || jobs.into_iter().next().unwrap().run()).join().unwrap();
+    let (msg, more) = s.finish(done);
+    assert_eq!(msg.unwrap().as_deref(), Some("Opened two.png"));
+    assert!(more.is_empty(), "no engine, nothing follows");
     let doc = s.active_doc().unwrap();
     assert_eq!(doc.name(), "two.png");
     assert_eq!(doc.image().unwrap().pyramid.pixel(0, 1, 0), [0, 0, 255, 255]);
-    // The synchronous path is unchanged and queues nothing.
-    s.run(&with("file.open", "path", p.to_str().unwrap())).unwrap();
+    // The waiting path runs the same job in turn, and reports the load's line.
+    assert_eq!(s.run(&with("file.open", "path", p.to_str().unwrap())).unwrap(), "Opened two.png");
     assert_eq!(s.docs().len(), 2);
-    assert!(s.ctx.pending.is_empty());
+    assert!(s.ctx.jobs.is_empty());
 }
 
 #[test]
-fn deferred_load_errors_report_at_finish_and_add_nothing() {
+fn submitted_load_errors_report_at_finish_and_add_nothing() {
     let d = TempDir::new("deferred-bad");
     let p = d.0.join("bad.png");
     std::fs::write(&p, b"not a png").unwrap();
     let (mut s, _) = new_shell(Config::default());
-    let (_, loads) = s.run_deferred(&with("file.open", "path", p.to_str().unwrap())).unwrap();
-    let r = loads.into_iter().next().unwrap().run();
-    assert!(matches!(s.finish_load(r), Err(CommandError::Failed(_))));
+    let (_, jobs) = s.submit(&with("file.open", "path", p.to_str().unwrap()));
+    let done = jobs.into_iter().next().unwrap().run();
+    assert!(matches!(s.finish(done).0, Err(CommandError::Failed(_))));
     assert!(s.docs().is_empty());
     // Bad arguments still fail at once, with nothing queued.
-    assert!(s.run_deferred(&with("doc.new_test", "pattern", "nope")).is_err());
-    assert!(s.ctx.pending.is_empty());
+    let (r, jobs) = s.submit(&with("doc.new_test", "pattern", "nope"));
+    assert!(r.is_err());
+    assert!(jobs.is_empty());
+    assert!(s.ctx.jobs.is_empty());
 }
 
 #[test]
-fn deferred_commands_without_pixel_work_complete_at_once() {
+fn submitted_commands_without_slow_work_complete_at_once() {
     let d = TempDir::new("deferred-stub");
     let src = d.0.join("in.tdoc");
     std::fs::write(&src, b"stub").unwrap();
     let (mut s, _) = new_shell(Config::default());
-    let (msg, loads) = s.run_deferred(&with("file.open", "path", src.to_str().unwrap())).unwrap();
-    assert_eq!(msg, "Open file");
-    assert!(loads.is_empty());
+    let (msg, jobs) = s.submit(&with("file.open", "path", src.to_str().unwrap()));
+    assert_eq!(msg.unwrap(), "Open file");
+    assert!(jobs.is_empty(), "no engine for .tdoc files");
     assert_eq!(s.docs().len(), 1);
-    let (_, loads) = s.run_deferred(&with("doc.new_test", "pattern", "chart")).unwrap();
-    assert_eq!(loads.len(), 1);
+    let (_, jobs) = s.submit(&with("doc.new_test", "pattern", "chart"));
+    assert_eq!(jobs.len(), 1);
     assert_eq!(s.docs().len(), 1);
 }
 

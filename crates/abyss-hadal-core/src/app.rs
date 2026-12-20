@@ -6,7 +6,8 @@
 //! document state, and supplies an engine for each port it uses.
 
 use crate::context::Context;
-use crate::docs::{DocId, DocState, Document, Documents};
+use crate::docs::{DocId, DocState};
+use crate::jobs::EngineDoc;
 use command_registry::{Args, CommandSpec, Effect, Kind, Registry};
 use gpu_canvas::Pyramid;
 use std::path::Path;
@@ -63,8 +64,12 @@ impl AppCommands<'_> {
 }
 
 /// The host half of one port: keeps an engine in step with the documents' desired state
-/// (`design-engine-ports.md` 2.1, 2.2) and exports through it. The shell calls [`sync`] after
-/// every command, so undo, redo and recipes need no engine code of their own.
+/// (`design-engine-ports.md` 2.1, 2.2) and exports through it.
+///
+/// The engine runs on its own worker thread, never the caller's (ADR-012). After a command
+/// changes the documents, the shell sends the engine a copy of them and calls [`sync`] there, so
+/// undo, redo and recipes need no engine code of their own. Requests to one engine arrive one at
+/// a time, in order; while one runs, later changes coalesce into one sync of the latest state.
 ///
 /// [`sync`]: PortEngine::sync
 pub trait PortEngine: Send {
@@ -72,11 +77,12 @@ pub trait PortEngine: Send {
     fn port(&self) -> &'static str;
 
     /// Brings the engine to the documents' desired state: open new documents, apply changed
-    /// state, close removed ones, and hand back pixels.
-    fn sync(&mut self, docs: &mut EngineDocs<'_>) -> Result<(), String>;
+    /// state, close removed ones, and hand back pixels. May block: it runs on the engine's thread.
+    fn sync(&mut self, docs: &mut EngineDocs) -> Result<(), String>;
 
-    /// Writes document `doc` to `path`. The shell syncs first. Returns the bytes written, or an
-    /// error naming why this engine cannot export it.
+    /// Writes document `doc` to `path`. The shell syncs first, to the documents as they were when
+    /// the export ran. Returns the bytes written, or an error naming why this engine cannot
+    /// export it.
     fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String>;
 
     /// Engine restarts so far.
@@ -90,29 +96,35 @@ pub trait PortEngine: Send {
     }
 }
 
-/// What an engine may do to the documents during [`PortEngine::sync`]: read them, give them
-/// pixels, and refuse one it cannot open.
-pub struct EngineDocs<'a> {
-    pub(crate) docs: &'a mut Documents,
+/// What an engine may do during [`PortEngine::sync`]: read a copy of the documents, give them
+/// pixels, and refuse one it cannot open. Pixels and refusals reach the real documents when the
+/// shell applies the finished request.
+pub struct EngineDocs {
+    pub(crate) docs: Vec<EngineDoc>,
+    pub(crate) pixels: Vec<(DocId, Arc<Pyramid>)>,
+    pub(crate) refused: Vec<DocId>,
 }
 
-impl EngineDocs<'_> {
-    pub fn iter(&self) -> std::slice::Iter<'_, Document> {
+impl EngineDocs {
+    pub fn iter(&self) -> std::slice::Iter<'_, EngineDoc> {
         self.docs.iter()
     }
 
-    pub fn get(&self, id: DocId) -> Option<&Document> {
-        self.docs.get(id)
+    pub fn get(&self, id: DocId) -> Option<&EngineDoc> {
+        self.docs.iter().find(|d| d.id == id)
     }
 
     /// Replaces `id`'s pixels.
     pub fn set_pixels(&mut self, id: DocId, pyramid: Pyramid) {
-        self.docs.set_image(id, Arc::new(pyramid));
+        self.pixels.retain(|(d, _)| *d != id);
+        self.pixels.push((id, Arc::new(pyramid)));
     }
 
     /// Closes a document the engine could not open, so it never shows as open.
     pub fn refuse(&mut self, id: DocId) {
-        self.docs.remove(id);
+        self.docs.retain(|d| d.id != id);
+        self.pixels.retain(|(d, _)| *d != id);
+        self.refused.push(id);
     }
 }
 

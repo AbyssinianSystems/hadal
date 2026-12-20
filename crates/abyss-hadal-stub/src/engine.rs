@@ -12,7 +12,8 @@
 //! - documents the shell closed are closed in the engine.
 //!
 //! So undo, redo and recipes need no engine code of their own. The adapter starts on first use,
-//! out of process by default. Calls block the caller; stub work takes milliseconds.
+//! out of process by default. Calls block, but the shell runs this engine on its own worker
+//! thread (ADR-012), so they never block the window.
 
 use crate::StubState;
 use abyss_hadal_core::{DocId, EngineDocs, PortEngine, Pyramid};
@@ -99,7 +100,7 @@ impl StubEngine {
         Ok(self.running.as_ref().expect("just set"))
     }
 
-    fn open(&mut self, docs: &mut EngineDocs<'_>, id: DocId, source: &Path, state: &StubState) -> Result<(), String> {
+    fn open(&mut self, docs: &mut EngineDocs, id: DocId, source: &Path, state: &StubState) -> Result<(), String> {
         let r = self.running()?;
         let source = source.to_str().ok_or("path is not valid UTF-8")?;
         let mut doc = block(&r.rt, r.client.open(source)).map_err(|e| e.to_string())?;
@@ -117,7 +118,7 @@ impl StubEngine {
         Ok(())
     }
 
-    fn update(&mut self, docs: &mut EngineDocs<'_>, id: DocId, want: &StubState) -> Result<(), String> {
+    fn update(&mut self, docs: &mut EngineDocs, id: DocId, want: &StubState) -> Result<(), String> {
         self.running()?;
         let r = self.running.as_ref().expect("running");
         let s = self.docs.get_mut(&id).expect("synced doc");
@@ -139,7 +140,7 @@ impl PortEngine for StubEngine {
 
     /// Brings the engine to the documents' desired state. On a failed open the document is
     /// refused, so a file the engine cannot open never shows as open.
-    fn sync(&mut self, docs: &mut EngineDocs<'_>) -> Result<(), String> {
+    fn sync(&mut self, docs: &mut EngineDocs) -> Result<(), String> {
         // Closed documents.
         let gone: Vec<DocId> = self.docs.keys().copied().filter(|id| docs.get(*id).is_none()).collect();
         for id in gone {
@@ -223,7 +224,7 @@ fn render(r: &Running, doc: &mut StubDoc) -> Result<Vec<u8>, String> {
     r.client.pixels(doc).map_err(|e| format!("stub engine: {e}"))
 }
 
-fn set_image(docs: &mut EngineDocs<'_>, id: DocId, rgba: Vec<u8>, width: u32, height: u32) {
+fn set_image(docs: &mut EngineDocs, id: DocId, rgba: Vec<u8>, width: u32, height: u32) {
     docs.set_pixels(id, Pyramid::from_rgba8(width, height, &rgba));
 }
 

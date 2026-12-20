@@ -1,0 +1,337 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Work a command starts but does not finish: pixel loads and engine calls (ADR-012).
+//!
+//! A command changes the documents at once (they own the truth). Slow work that follows from it
+//! comes back as [`Job`]s. Each engine lives on its own long-lived worker thread, so a call into
+//! it never runs on the caller's thread, and one thread per port keeps that port's requests in
+//! order. The shell sends an engine a snapshot of the documents' desired state; the worker
+//! syncs, renders and sends back pixels. The GUI waits on jobs off its thread and passes each
+//! [`Done`] to `Shell::finish`; headless runs wait on each job in turn, so scripts stay
+//! sequential.
+
+use crate::app::{EngineDocs, PortEngine};
+use crate::docs::{DocId, DocState, Documents};
+use gpu_canvas::Pyramid;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+/// Engine requests slower than this are logged as warnings with their kind and duration. The
+/// slider-drag preview budget (`design-engine-ports.md` 3.6) is the tightest one a whole sync
+/// has to meet.
+pub(crate) const ENGINE_BUDGET: Duration = Duration::from_millis(50);
+
+/// One document as an engine sees it: a copy taken when the request was made.
+#[derive(Debug)]
+pub struct EngineDoc {
+    pub(crate) id: DocId,
+    pub(crate) source: PathBuf,
+    pub(crate) name: String,
+    pub(crate) app: &'static str,
+    pub(crate) state: Box<dyn DocState>,
+}
+
+impl Clone for EngineDoc {
+    fn clone(&self) -> EngineDoc {
+        EngineDoc { id: self.id, source: self.source.clone(), name: self.name.clone(), app: self.app, state: self.state.clone_box() }
+    }
+}
+
+impl PartialEq for EngineDoc {
+    fn eq(&self, o: &EngineDoc) -> bool {
+        self.id == o.id && self.source == o.source && self.app == o.app && self.state.eq_dyn(&*o.state)
+    }
+}
+
+impl EngineDoc {
+    pub fn id(&self) -> DocId {
+        self.id
+    }
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// The id of the app that owns this document.
+    pub fn app(&self) -> &'static str {
+        self.app
+    }
+    pub fn state(&self) -> &dyn DocState {
+        &*self.state
+    }
+    /// The app state as its concrete type; `None` if this document holds another type.
+    pub fn state_as<S: std::any::Any>(&self) -> Option<&S> {
+        self.state.as_any().downcast_ref()
+    }
+}
+
+pub(crate) fn snapshot(docs: &Documents) -> Vec<EngineDoc> {
+    docs.iter()
+        .map(|d| EngineDoc { id: d.id, source: d.source.clone(), name: d.name.clone(), app: d.app, state: d.state.clone_box() })
+        .collect()
+}
+
+/// An export waiting for its engine. `ports` are the document's app's ports still to try, in
+/// order; the first is the one it is queued on.
+#[derive(Clone, Debug)]
+pub(crate) struct Export {
+    pub(crate) doc: DocId,
+    pub(crate) path: PathBuf,
+    pub(crate) ports: VecDeque<&'static str>,
+    /// The documents as they were when `file.export` ran: the engine syncs to this first, so
+    /// the file holds the edits made before the export and none made after.
+    pub(crate) docs: Vec<EngineDoc>,
+}
+
+enum Work {
+    Sync(Vec<EngineDoc>),
+    Export(Export),
+}
+
+impl Work {
+    fn kind(&self) -> &'static str {
+        match self {
+            Work::Sync(_) => "sync",
+            Work::Export(_) => "export",
+        }
+    }
+}
+
+struct Request {
+    work: Work,
+    reply: mpsc::Sender<Done>,
+}
+
+/// A finished [`Job`]. Hand it to `Shell::finish` on the thread that owns the shell. Cheap to
+/// clone: pixels are shared.
+#[derive(Clone)]
+pub struct Done(pub(crate) Finished);
+
+#[derive(Clone)]
+pub(crate) enum Finished {
+    Load { name: String, source: PathBuf, result: Result<Arc<Pyramid>, String> },
+    Engine(EngineDone),
+}
+
+#[derive(Clone)]
+pub(crate) struct EngineDone {
+    pub(crate) port: &'static str,
+    pub(crate) pixels: Vec<(DocId, Arc<Pyramid>)>,
+    pub(crate) refused: Vec<DocId>,
+    /// The sync's result. An export only runs if its sync succeeded.
+    pub(crate) synced: Result<(), String>,
+    pub(crate) export: Option<(Export, Result<u64, String>)>,
+}
+
+impl std::fmt::Debug for Done {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Finished::Load { source, result, .. } => {
+                write!(f, "Done(load {}: {})", source.display(), if result.is_ok() { "ok" } else { "failed" })
+            }
+            Finished::Engine(e) => write!(
+                f,
+                "Done({} engine: {} pixels, {} refused, {})",
+                e.port,
+                e.pixels.len(),
+                e.refused.len(),
+                if e.synced.is_ok() { "ok" } else { "failed" }
+            ),
+        }
+    }
+}
+
+/// Slow work a command started. [`Job::run`] blocks until it is done: call it off the UI thread
+/// (the GUI does), or in turn (headless runs do).
+pub struct Job {
+    /// What is running, for a status line: "Loading two.png", "Waiting for stub engine".
+    pub label: String,
+    kind: JobKind,
+}
+
+enum JobKind {
+    Load { name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<Pyramid, String> + Send> },
+    Engine { port: &'static str, reply: mpsc::Receiver<Done> },
+    Ready(Done),
+}
+
+impl Job {
+    pub(crate) fn load(name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<Pyramid, String> + Send>) -> Job {
+        Job { label: format!("Loading {name}"), kind: JobKind::Load { name, source, build } }
+    }
+
+    /// Whether this job adds a document when it finishes (a load), rather than waiting on an engine.
+    pub fn is_load(&self) -> bool {
+        matches!(self.kind, JobKind::Load { .. })
+    }
+
+    /// Does or waits for the work. Blocks.
+    pub fn run(self) -> Done {
+        match self.kind {
+            JobKind::Load { name, source, build } => {
+                let result = build().map(Arc::new);
+                Done(Finished::Load { name, source, result })
+            }
+            JobKind::Engine { port, reply } => reply.recv().unwrap_or_else(|_| stopped(port, None)),
+            JobKind::Ready(d) => d,
+        }
+    }
+}
+
+impl std::fmt::Debug for Job {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Job({})", self.label)
+    }
+}
+
+/// The result for a request whose engine thread is gone (it panicked).
+fn stopped(port: &'static str, export: Option<Export>) -> Done {
+    let why = format!("{port} engine stopped (its thread panicked); restart Hadal");
+    Done(Finished::Engine(EngineDone {
+        port,
+        pixels: vec![],
+        refused: vec![],
+        synced: Err(why.clone()),
+        export: export.map(|e| (e, Err(why))),
+    }))
+}
+
+/// One port's engine, running on its worker thread, and the shell's queue in front of it.
+pub(crate) struct EngineSlot {
+    port: &'static str,
+    tx: Option<mpsc::Sender<Request>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    restarts: Arc<AtomicU32>,
+    /// 0 until the adapter runs out of process.
+    pid: Arc<AtomicU32>,
+    /// A request is with the worker. At most one is: later work waits here, so a burst of
+    /// edits coalesces into one sync of the latest state.
+    pub(crate) busy: bool,
+    /// The documents as last sent. `None` until the first sync.
+    pub(crate) sent: Option<Vec<EngineDoc>>,
+    /// The last request failed. The next command retries it even if the documents did not
+    /// change (as every command synced before ADR-012); finishing a job does not, so a broken
+    /// engine cannot loop.
+    pub(crate) failed: bool,
+    pub(crate) exports: VecDeque<Export>,
+}
+
+impl EngineSlot {
+    pub(crate) fn start(engine: Box<dyn PortEngine>) -> EngineSlot {
+        let port = engine.port();
+        let (tx, rx) = mpsc::channel::<Request>();
+        let restarts = Arc::new(AtomicU32::new(0));
+        let pid = Arc::new(AtomicU32::new(0));
+        let (r, p) = (restarts.clone(), pid.clone());
+        // Long-lived on purpose: an adapter the engine spawns is tied to this thread on Linux
+        // (PR_SET_PDEATHSIG), so it must outlive every request.
+        let thread = std::thread::Builder::new()
+            .name(format!("hadal-engine-{port}"))
+            .spawn(move || worker(engine, rx, r, p))
+            .expect("cannot start an engine thread");
+        EngineSlot {
+            port,
+            tx: Some(tx),
+            thread: Some(thread),
+            restarts,
+            pid,
+            busy: false,
+            sent: None,
+            failed: false,
+            exports: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn restarts(&self) -> u32 {
+        self.restarts.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn pid(&self) -> Option<u32> {
+        Some(self.pid.load(Ordering::Relaxed)).filter(|p| *p != 0)
+    }
+
+    /// Starts the next request this slot owes, if it is idle: queued exports first (each
+    /// carries its own snapshot, taken earlier), then a sync if `docs` differ from what the
+    /// engine was last sent, or if the last request failed and a command just ran (`retry`).
+    pub(crate) fn pump(&mut self, docs: &[EngineDoc], retry: bool) -> Option<Job> {
+        if self.busy {
+            return None;
+        }
+        let work = if let Some(e) = self.exports.pop_front() {
+            self.sent = Some(e.docs.clone());
+            Work::Export(e)
+        } else if self.sent.as_deref() != Some(docs) || (retry && self.failed) {
+            self.sent = Some(docs.to_vec());
+            Work::Sync(docs.to_vec())
+        } else {
+            return None;
+        };
+        let label = match &work {
+            Work::Sync(_) => format!("Waiting for {} engine", self.port),
+            Work::Export(e) => format!("Exporting {} ({} engine)", e.path.display(), self.port),
+        };
+        let (reply, rx) = mpsc::channel();
+        self.busy = true;
+        let export = match &work {
+            Work::Export(e) => Some(e.clone()),
+            Work::Sync(_) => None,
+        };
+        let sent = self.tx.as_ref().is_some_and(|tx| tx.send(Request { work, reply }).is_ok());
+        let kind = if sent { JobKind::Engine { port: self.port, reply: rx } } else { JobKind::Ready(stopped(self.port, export)) };
+        Some(Job { label, kind })
+    }
+}
+
+impl Drop for EngineSlot {
+    /// Closes the queue and waits for the worker to drop its engine, so the adapter has shut
+    /// down when the shell is gone.
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, restarts: Arc<AtomicU32>, pid: Arc<AtomicU32>) {
+    let port = engine.port();
+    while let Ok(Request { work, reply }) = rx.recv() {
+        let kind = work.kind();
+        let started = Instant::now();
+        let done = match work {
+            Work::Sync(docs) => sync(&mut *engine, docs, None),
+            Work::Export(e) => {
+                let docs = e.docs.clone();
+                sync(&mut *engine, docs, Some(e))
+            }
+        };
+        let took = started.elapsed();
+        if took > ENGINE_BUDGET {
+            tracing::warn!(port, request = kind, ms = took.as_secs_f64() * 1000.0, "engine request over budget");
+        } else {
+            tracing::debug!(port, request = kind, ms = took.as_secs_f64() * 1000.0, "engine request");
+        }
+        restarts.store(engine.restarts(), Ordering::Relaxed);
+        pid.store(engine.pid().unwrap_or(0), Ordering::Relaxed);
+        // The shell may be gone (window closed mid-request); nothing to tell then.
+        let _ = reply.send(Done(Finished::Engine(done)));
+    }
+}
+
+fn sync(engine: &mut dyn PortEngine, docs: Vec<EngineDoc>, export: Option<Export>) -> EngineDone {
+    let mut ed = EngineDocs { docs, pixels: vec![], refused: vec![] };
+    let synced = engine.sync(&mut ed);
+    let export = export.map(|e| {
+        let r = match &synced {
+            Ok(()) => engine.export(e.doc, &e.path),
+            Err(why) => Err(why.clone()),
+        };
+        (e, r)
+    });
+    EngineDone { port: engine.port(), pixels: ed.pixels, refused: ed.refused, synced, export }
+}

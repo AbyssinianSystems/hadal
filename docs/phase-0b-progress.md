@@ -34,7 +34,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | `gpu-canvas` | standalone | Tiled image pyramid with mips averaged in linear light, view maths, tile cache with per-frame upload budget, test patterns, benchmark path. Feature `wgpu` adds the renderer. It is on in the crate's own defaults, but the workspace entry turns defaults off, so the core gets no GPU dependency and headless mode stays GPU-free; the shell turns `wgpu` on. |
 | `abyss-hadal-core` | suite | The app seam (`App`, `DocState`, `PortEngine`, ADR-003), documents, UI state, the shell's command set, HCL command files and recipes, `Shell::run` (the single entry point, one dispatch path through one `Context`). No UI toolkit, no app, no port dependency. |
 | `abyss-hadal-stub` | suite, app 0 | The stub app behind `App`: `.hstb` files, `StubState`, `stub.invert` / `stub.set_tint` / `stub.clear_tint`, and the stub port's engine (desired-state sync and export). Uses only the core's public API. |
-| `abyss-hadal-shell` | suite, binary `hadal` | iced GUI and headless front end; links every app (`apps()` in `main.rs`). The GUI turns every action into an `Invocation` for `Shell::run` (through `Shell::run_deferred`, which moves pixel loads off the UI thread). |
+| `abyss-hadal-shell` | suite, binary `hadal` | iced GUI and headless front end; links every app (`apps()` in `main.rs`). The GUI turns every action into an `Invocation` for `Shell::submit`, which returns at once; loads and engine calls run off the UI thread as jobs (ADR-012). |
 | `port-harness` | standalone | Engine port harness: wire format, supervisor, adapter runtime, tile pool, conformance runner |
 | `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance` | suite | The stub port, its adapter (binary `hadal-adapter-stub`) and its conformance suite |
 | `abyss-hadal-tide` | suite, binary `tide` | Workflow orchestrator v0: parse, plan and build HCL workflows against `hadal serve` |
@@ -368,7 +368,7 @@ Second looks:
 - The palette stays open across a command that asks for parameters: it closes, then reopens with the form.
 - Viewport:
   - PNG decoding lives in `abyss-hadal-core/src/image_io.rs` and is marked temporary (ADR-009: removed when the shared image codec port lands, first item of Phase 1). It ignores colour chunks (ICC, gAMA, cHRM) and assumes sRGB. In the GUI, decoding runs on a background thread (below).
-  - Background loads: the GUI calls `Shell::run_deferred`. `file.open` on a PNG and `doc.new_test` then queue their pixel work (decode, level-0 build) as a `Load` instead of doing it; the GUI runs each on its own thread and hands the result to `Shell::finish_load`, which adds the document and makes it active. The document appears only with its pixels, so no command ever sees a half-loaded one. The status bar shows "Loading NAME", plus a running count while loads are in flight. These are the first commands that complete after they return. `Shell::run`, `hadal run`, `--run`, recipes, IPC and `--bench` stay synchronous, so a file's next command always sees the document. Second looks: a failed decode reports in the status bar later, not as the command's error; a load cannot be cancelled, and closing the window mid-load drops it; two quick opens finish in whichever order their decodes do.
+  - Background work: superseded by ADR-012 (below, "Engine calls off the GUI thread"). Loads and engine calls are both jobs now.
   - The viewport (canvas size) is set by the GUI through `Shell::set_viewport`, not through a command: it follows the window and is not a user action. Headless runs use 1280x800, so `view.zoom_in` from Fit and `view.zoom_at` anchors give the same result in a file as in a window of that size.
   - View commands are kind View, so they stay out of history and recipes. A drag sends one `view.pan` per mouse move.
   - Tile uploads run on the render thread inside `prepare`, up to 32 tiles a frame. The worst seen is 10.9 ms of CPU, within a 16.7 ms frame but not by much on a slower machine. Gutters now build across cores (see "Pan and zoom without mip stalls"); a time-based budget is in the backlog if the RTX run still shows it.
@@ -392,7 +392,7 @@ Second looks:
 - `App` trait in `abyss-hadal-core` (`src/app.rs`): `id`, `commands` (through `AppCommands`, which refuses any id outside `<app>.`), `file_types`, `new_doc` returning `Box<dyn DocState>`, `engines` (one `PortEngine` per port). Apps are passed to `Shell::new(config, apps)`; the `hadal` binary links them in `main.rs` (`apps()`).
 - `DocState` is blanket-implemented for any `Clone + PartialEq + Debug + Send + 'static` type, so an app's state is a plain struct (the tests use a bare `u32` and `String`). Apps read it back with `Document::state_as::<S>()` and edit it with `Context::edit_active::<S>(..)`, which builds the undo.
 - One dispatch path: every command runs through `Registry::execute` with `&mut Context`. Undo, redo, `history.export_recipe`, `recipe.apply` and `file.export` are ordinary handlers. History lives in the context; a handler (and the edit path) takes the active document's history out while it borrows the context, then puts it back. `SHELL_BUILTINS` and the string match are gone. A handler sets its status line with `Context::say`.
-- Engines: one per port name, kept in the context. The shell syncs every engine after every command. `file.export` asks the engines of the document's app.
+- Engines: one per port name, kept in the context. The shell syncs every engine after every command. `file.export` asks the engines of the document's app. (Since ADR-012 each engine runs on its own worker thread and syncs only when its documents changed.)
 - Visibility: `Shell` and `Document` fields are private, with read accessors. UI state (`layout`, `palette_open`, `quit_requested`, `viewport`) is a `pub(crate)` struct only shell commands reach; `Shell::set_viewport` is the one setter for host state.
 - The stub is app 0 in `crates/abyss-hadal-stub`, keeping `stub.invert`, `stub.set_tint`, `stub.clear_tint` at v1. `abyss-hadal-core` no longer depends on `abyss-hadal-port-stub`, `port-harness`, `tokio` (directly) or `design-tokens`.
 - Proof: `crates/abyss-hadal-core/tests/app_seam.rs` links two dummy apps through the public API only (one with an in-process engine: sync, refuse, export; one without), and the gate test passes unchanged.
@@ -406,6 +406,25 @@ Second looks:
   - `hadal run` prints each document's app and, for non-stub apps, the state's debug form: `doc 1 photo.hstb (stub): invert=true tint=#FF8800 ...`.
   - `Shell::engine_pid` now takes a port name.
   - Merged with #125 (needs-document precondition) and #126 (palette pickers): the precondition check runs in the one dispatch path before any handler, `AppCommands` panics on an app edit not marked `needs_document`, and layout pickers read `Shell::choices` (UI state) instead of the old `Workspace::choices`.
+
+## Engine calls off the GUI thread (ADR-012, issue 74, 2026-12-20)
+
+- Each `PortEngine` runs on its own worker thread (`abyss-hadal-core/src/jobs.rs`), started in `Shell::new`, joined on drop. Requests carry a snapshot of the documents; pixels and refusals come back as a `Done` the shell applies.
+- `Shell::submit(inv)` runs the command and returns `(result, jobs)` at once; the GUI runs each `Job` on its own thread and passes the `Done` to `Shell::finish`, which may start more jobs. `Shell::run`, `run_text`, `run_file`, recipes, IPC and `--bench` wait on each job, so scripts stay sequential. Replaces `run_deferred`, `finish_load` and `defer_loads`.
+- One request per engine at a time; edits made meanwhile coalesce into one sync of the latest state. A sync goes out only when the documents changed for that engine, so view, palette and layout commands send nothing.
+- `file.export` queues an export carrying its own snapshot: the file holds the edits made before it, none after. Its status line goes from "Exporting PATH" to "Exported PATH (N bytes)".
+- Status bar: the oldest running job ("Waiting for stub engine", "Exporting ...", "Loading NAME") plus "(+N more)" stays up until it finishes.
+- Engine requests over 50 ms log a warning (`engine request over budget`, with port, request and ms); faster ones log at debug.
+- Tests: `crates/abyss-hadal-core/tests/engine_jobs.rs` (gated engine: submit returns while the engine is held, coalescing, export ordering, headless waits, a failing engine reports once without looping, a panicking engine reports "engine stopped", drop joins the worker).
+- Second looks:
+  - Behaviour change in the GUI: an engine error (a file the engine refuses, a failed sync) shows in the status bar after the command returned, not as the command's error. A refused stub file appears as a tab for a moment, then closes. Headless runs are unchanged.
+  - Pixels lag the document state by one request: Fit scale and view commands see the previous image until the engine answers.
+  - A failed engine request is retried by the next command of any kind, as before (every command synced). Finishing a job never retries.
+  - `hadal run` log lines for `file.open` on a PNG and `doc.new_test` now say "Opened NAME" (the load's line) instead of the command title.
+  - Each request clones every document's app state; fine for parameter structs, not for a layer tree.
+  - The GUI uses one short-lived thread per job to wait on the worker. Cheap at this rate; a subscription on one channel is the alternative.
+  - History still records an edit before the engine accepts it; rollback is issue 75.
+  - Not checked by hand in a window yet: the Windows GUI hands-on (open a stub file, edit quickly, export) is Rihoj's.
 
 ## Workflow orchestrator v0 (2026-12-18)
 

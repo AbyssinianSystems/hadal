@@ -22,4 +22,5 @@ Rules:
 | [ADR-009](ADR-009-image-codec-port.md) | Image file decoding moves to a shared image codec port; PNG stays in the core until it lands | Approved |
 | [ADR-010](ADR-010-fit-caps-at-actual-size.md) | Fit never enlarges past 100% | Approved |
 | [ADR-011](ADR-011-crate-naming.md) | Crate and binary naming | Approved |
+| [ADR-012](ADR-012-async-command-completion.md) | Engine work runs off the caller's thread and completes as jobs | Approved |
 | [ADR-013](ADR-013-serve-stop-line-on-stderr.md) | hadal serve says why it stopped, on stderr by default | Approved |

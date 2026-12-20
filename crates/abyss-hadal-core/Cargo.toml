@@ -13,6 +13,8 @@ command-registry.workspace = true
 dock-layout.workspace = true
 hcl-rs.workspace = true
 thiserror.workspace = true
+# Engine request timing (ADR-004 events; the binary installs the subscriber).
+tracing.workspace = true
 # CPU half only: no wgpu in the core.
 gpu-canvas.workspace = true
 # Local IPC to a headless shell (`ipc.rs`); blocking API.

@@ -6,7 +6,8 @@
 use crate::app::{App, AppCommands, check_app_id};
 use crate::commands;
 use crate::context::{AppEntry, Context};
-use crate::docs::{Document, Documents, Load, Loaded};
+use crate::docs::{Document, Documents};
+use crate::jobs::{Done, EngineSlot, Job};
 use crate::recipe;
 use crate::ui::{Ui, default_layout};
 use command_registry::{CommandError, HistoryEntry, Invocation, Registry};
@@ -55,7 +56,9 @@ impl Shell {
                 let port = e.port();
                 ports.push(port);
                 // One engine per port: the first app to supply one wins, later apps share it.
-                engines.entry(port).or_insert(e);
+                if let std::collections::btree_map::Entry::Vacant(v) = engines.entry(port) {
+                    v.insert(EngineSlot::start(e));
+                }
             }
             entries.push(AppEntry { app, id, file_types, ports });
         }
@@ -78,46 +81,73 @@ impl Shell {
             engines,
             histories: BTreeMap::new(),
             status: None,
-            defer_loads: false,
-            pending: vec![],
+            jobs: vec![],
         };
         (Shell { ctx }, warning)
     }
 
-    /// Runs one command. Returns a short line for a status bar or log.
+    /// Runs one command and waits for the work it started (loads, engine syncs, exports), so
+    /// the next command sees its result. Returns a short line for a status bar or log. The
+    /// headless path: command files, recipes and IPC run every command this way.
     pub fn run(&mut self, inv: &Invocation) -> Result<String, CommandError> {
-        self.ctx.run(inv, None)
+        self.run_at(inv, None)
     }
 
-    /// Runs one command, but queues slow pixel work (PNG decode, test image level 0) instead of
-    /// doing it: the GUI path, so a large file does not freeze the window. The command returns
-    /// at once; the document it opens does not exist yet. Run each returned [`Load`] off this
-    /// thread, then pass its result to [`Shell::finish_load`].
-    ///
-    /// The only commands that complete late are the ones that add a document with pixels
-    /// (`file.open` on a PNG, `doc.new_test`). [`Shell::run`], command files, recipes and IPC
-    /// stay synchronous, so a script's next command always sees the document.
-    pub fn run_deferred(&mut self, inv: &Invocation) -> Result<(String, Vec<Load>), CommandError> {
-        self.ctx.defer_loads = true;
-        let r = self.ctx.run(inv, None);
-        self.ctx.defer_loads = false;
-        let loads = std::mem::take(&mut self.ctx.pending);
+    fn run_at(&mut self, inv: &Invocation, base: Option<&Path>) -> Result<String, CommandError> {
+        let (r, jobs) = self.start(inv, base);
+        // Wait even if the command failed: a recipe that stopped part way still changed the
+        // documents, and engines follow them.
+        let mut waiting: std::collections::VecDeque<Job> = jobs.into();
+        let mut line = None;
+        let mut failed = None;
+        while let Some(job) = waiting.pop_front() {
+            let (r, more) = self.finish(job.run());
+            waiting.extend(more);
+            match r {
+                Ok(Some(l)) => line = Some(l),
+                Ok(None) => {}
+                Err(e) => failed = failed.or(Some(e)),
+            }
+        }
         let msg = r?;
-        Ok(match loads.as_slice() {
-            [] => (msg, loads),
-            [l] => (format!("Loading {}", l.name), loads),
-            many => (format!("Loading {} documents", many.len()), loads),
-        })
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(line.unwrap_or(msg)),
+        }
     }
 
-    /// Adds the document a deferred command loaded and makes it active, as the synchronous
-    /// command would have. A failed load (an unreadable PNG) reports its error here.
-    pub fn finish_load(&mut self, loaded: Result<Loaded, String>) -> Result<String, CommandError> {
-        let Loaded { name, source, pyramid } = loaded.map_err(CommandError::Failed)?;
-        let id = self.ctx.open_in(crate::SHELL_DOCS, source, name.clone(), Box::new(()));
-        self.ctx.docs.set_image(id, pyramid);
-        self.ctx.sync_engines().map_err(CommandError::Failed)?;
-        Ok(format!("Opened {name}"))
+    /// Runs one command without waiting: the GUI path, so neither a large file nor a slow or
+    /// restarting engine freezes the window (ADR-012). The documents change at once; the work
+    /// that follows (decoding a PNG, building a test image, every engine call) comes back as
+    /// [`Job`]s. Run each off this thread with [`Job::run`], then pass its [`Done`] to
+    /// [`Shell::finish`] here. A document that needs a load appears only when its job finishes.
+    pub fn submit(&mut self, inv: &Invocation) -> (Result<String, CommandError>, Vec<Job>) {
+        let (r, jobs) = self.start(inv, None);
+        let loads: Vec<&Job> = jobs.iter().filter(|j| j.is_load()).collect();
+        let r = r.map(|msg| match loads.as_slice() {
+            [] => msg,
+            [l] => l.label.clone(),
+            many => format!("Loading {} documents", many.len()),
+        });
+        (r, jobs)
+    }
+
+    fn start(&mut self, inv: &Invocation, base: Option<&Path>) -> (Result<String, CommandError>, Vec<Job>) {
+        let r = self.ctx.run(inv, base);
+        if r.is_err() {
+            // A refused command queues nothing it would have loaded.
+            self.ctx.jobs.retain(|j| !j.is_load());
+        }
+        (r, self.ctx.pump(true))
+    }
+
+    /// Applies a finished job: adds a loaded document, gives documents the pixels an engine
+    /// rendered, closes one it refused, or reports an export. Returns the status line it
+    /// replaces the command's with, if any, and the jobs it starts next (an engine that had
+    /// fallen behind catches up to the latest state).
+    pub fn finish(&mut self, done: Done) -> (Result<Option<String>, CommandError>, Vec<Job>) {
+        let r = self.ctx.apply(done).map_err(CommandError::Failed);
+        (r, self.ctx.pump(false))
     }
 
     /// Runs every command in a file, in order, stopping at the first failure. Relative paths in
@@ -128,12 +158,13 @@ impl Shell {
     }
 
     /// Runs command-file text (the same HCL grammar), in order, stopping at the first failure.
-    /// Relative paths resolve against `base`. Returns one log line per command.
+    /// Each command's work finishes before the next starts. Relative paths resolve against
+    /// `base`. Returns one log line per command.
     pub fn run_text(&mut self, src: &str, base: Option<&Path>) -> Result<Vec<String>, String> {
         let file = recipe::parse(src).map_err(|e| format!("<input>:\n{e}"))?;
         let mut log = vec![];
         for (i, inv) in file.commands.iter().enumerate() {
-            match self.ctx.run(inv, base) {
+            match self.run_at(inv, base) {
                 Ok(msg) => log.push(format!("ok   {} v{}: {msg}", inv.id, inv.version)),
                 Err(e) => {
                     log.push(format!("FAIL {} v{}: {e}", inv.id, inv.version));
@@ -199,7 +230,7 @@ impl Shell {
 
     /// Engine restarts so far, over every port.
     pub fn engine_restarts(&self) -> u32 {
-        self.ctx.engines.values().map(|e| e.restarts()).sum()
+        self.ctx.engines.values().map(EngineSlot::restarts).sum()
     }
 
     /// The adapter process id behind `port`, once started out of process.

@@ -62,7 +62,7 @@ impl PortEngine for CounterEngine {
     fn port(&self) -> &'static str {
         "counter"
     }
-    fn sync(&mut self, docs: &mut EngineDocs<'_>) -> Result<(), String> {
+    fn sync(&mut self, docs: &mut EngineDocs) -> Result<(), String> {
         self.held.retain(|id, _| docs.get(*id).is_some());
         let want: Vec<(DocId, u32)> = docs.iter().filter_map(|d| d.state_as::<u32>().map(|n| (d.id(), *n))).collect();
         for (id, n) in want {

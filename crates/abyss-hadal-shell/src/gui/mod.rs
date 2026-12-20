@@ -11,7 +11,7 @@ mod sheet;
 mod style;
 mod viewport;
 
-use abyss_hadal_core::{Config, Invocation, Load, Loaded, ParamKind, Shell, Value, View, panel_title};
+use abyss_hadal_core::{Config, Done, Invocation, Job, ParamKind, Shell, Value, View, panel_title};
 use abyss_hadal_stub::StubState;
 use command_registry::{Key, Shortcut};
 use design_tokens::Tokens;
@@ -91,8 +91,10 @@ pub enum Message {
     Shot(window::Screenshot),
     /// The canvas widget's size in logical pixels (window state, not a command).
     CanvasSize([f32; 2]),
-    /// A background load a command started has finished (`Shell::run_deferred`).
-    Loaded(Result<Loaded, String>),
+    /// A job a command started (a load or an engine call) has finished (`Shell::submit`).
+    Done(u64, Done),
+    /// A job's thread could not start or died; the message says which.
+    JobLost(u64, String),
 }
 
 struct App {
@@ -109,8 +111,9 @@ struct App {
     shot: Option<PathBuf>,
     frames: u32,
     bench: Option<Bench>,
-    /// Background loads still running.
-    loading: usize,
+    /// Jobs still running, oldest first: id and status label.
+    jobs: Vec<(u64, String)>,
+    next_job: u64,
     /// `--components`: draw the component sheet instead of the shell.
     components: bool,
     /// Shared with the canvas: renderer work still owed after the last frame.
@@ -150,7 +153,8 @@ impl App {
             shot: opts.shot,
             frames: 0,
             bench: None,
-            loading: 0,
+            jobs: vec![],
+            next_job: 0,
             components: opts.components,
             canvas_pending: Default::default(),
         };
@@ -205,12 +209,12 @@ impl App {
     }
 
     /// The one path to the shell. Everything the GUI does that changes state passes here.
+    /// Nothing here waits on an engine: the work a command starts runs off this thread.
     fn run(&mut self, inv: Invocation) -> Task<Message> {
         let was_open = self.shell.palette_open();
-        let mut loads = vec![];
-        match self.shell.run_deferred(&inv) {
-            Ok((msg, l)) => {
-                loads = l;
+        let (r, jobs) = self.shell.submit(&inv);
+        match r {
+            Ok(msg) => {
                 if !inv.id.starts_with("palette.") {
                     self.set_status(msg, false);
                 }
@@ -221,13 +225,35 @@ impl App {
         if self.shell.quit_requested() {
             return iced::exit();
         }
-        self.loading += loads.len();
-        let mut tasks: Vec<Task<Message>> = loads.into_iter().map(spawn_load).collect();
+        let mut tasks = vec![self.spawn_jobs(jobs)];
         if self.shell.palette_open() && !was_open {
             self.palette = Palette::default();
             tasks.push(iced::widget::operation::focus(palette::INPUT_ID));
         }
         Task::batch(tasks)
+    }
+
+    /// Runs each job on its own thread and reports back as [`Message::Done`]. A plain thread,
+    /// not the async executor: a job blocks (decoding, or waiting on an engine's worker).
+    fn spawn_jobs(&mut self, jobs: Vec<Job>) -> Task<Message> {
+        Task::batch(jobs.into_iter().map(|job| {
+            let id = self.next_job;
+            self.next_job += 1;
+            self.jobs.push((id, job.label.clone()));
+            let (tx, rx) = iced::futures::channel::oneshot::channel();
+            let label = job.label.clone();
+            let spawned = std::thread::Builder::new().name("hadal-job".into()).spawn(move || {
+                let _ = tx.send(job.run());
+            });
+            match spawned {
+                Ok(_) => Task::perform(rx, move |r| match r {
+                    Ok(done) => Message::Done(id, done),
+                    // Unreachable unless the job thread panicked; the job's slot stays busy.
+                    Err(_) => Message::JobLost(id, format!("{label}: failed (thread panicked)")),
+                }),
+                Err(e) => Task::done(Message::JobLost(id, format!("{label}: cannot start a thread: {e}"))),
+            }
+        }))
     }
 
     /// Rebuilds the pane grid when a command changed the layout model.
@@ -339,12 +365,19 @@ impl App {
                 self.shell.set_viewport([w as f64, h as f64]);
                 Task::none()
             }
-            Message::Loaded(r) => {
-                self.loading = self.loading.saturating_sub(1);
-                match self.shell.finish_load(r) {
-                    Ok(msg) => self.set_status(msg, false),
+            Message::Done(id, done) => {
+                self.jobs.retain(|(j, _)| *j != id);
+                let (r, more) = self.shell.finish(done);
+                match r {
+                    Ok(Some(msg)) => self.set_status(msg, false),
+                    Ok(None) => {}
                     Err(e) => self.set_status(e.to_string(), true),
                 }
+                self.spawn_jobs(more)
+            }
+            Message::JobLost(id, msg) => {
+                self.jobs.retain(|(j, _)| *j != id);
+                self.set_status(msg, true);
                 Task::none()
             }
             Message::Focus(gained) => {
@@ -361,8 +394,8 @@ impl App {
                 if self.bench.is_some() {
                     return self.bench_frame(at);
                 }
-                // `--shot` waits for `--open` to finish loading.
-                if self.loading > 0 {
+                // `--shot` waits for `--open` to finish loading and rendering.
+                if !self.jobs.is_empty() {
                     return Task::none();
                 }
                 self.frames += 1;
@@ -653,12 +686,14 @@ impl App {
         let zoom = doc.map(|d| d.zoom_label(self.shell.viewport())).unwrap_or_else(|| "-".into());
         let cell = |s: String| self.label(s, &ty.mono).color(l.text_secondary);
         let mut bar = row![cell(zoom), cell("sRGB".into()), self.label("No workflow running", &ty.ui).color(l.text_muted)];
-        // Stays up while loads run, even after another command replaces the status text.
-        if self.loading > 0 {
-            bar = bar.push(
-                self.label(format!("Loading {} file{}", self.loading, if self.loading == 1 { "" } else { "s" }), &ty.ui)
-                    .color(l.text_secondary),
-            );
+        // Stays up while jobs run, even after another command replaces the status text, so a
+        // slow or restarting engine reads as busy, not hung.
+        if let Some((_, first)) = self.jobs.first() {
+            let more = match self.jobs.len() {
+                1 => String::new(),
+                n => format!(" (+{} more)", n - 1),
+            };
+            bar = bar.push(self.label(format!("{first}{more}"), &ty.ui).color(l.text_secondary));
         }
         let bar = bar
             .push(Space::new().width(Length::Fill))
@@ -899,20 +934,6 @@ fn menu_x(l: &Look, i: usize) -> f32 {
 }
 
 const NAV_KEYS: &[&str] = &["escape", "arrowup", "arrowdown"];
-
-/// Runs a deferred load on its own thread and reports back as [`Message::Loaded`]. A plain
-/// thread, not the async executor: decoding is blocking CPU work.
-fn spawn_load(load: Load) -> Task<Message> {
-    let (tx, rx) = iced::futures::channel::oneshot::channel();
-    let name = load.name.clone();
-    let spawned = std::thread::Builder::new().name("hadal-load".into()).spawn(move || {
-        let _ = tx.send(load.run());
-    });
-    if let Err(e) = spawned {
-        return Task::done(Message::Loaded(Err(format!("{name}: cannot start load thread: {e}"))));
-    }
-    Task::perform(rx, move |r| Message::Loaded(r.unwrap_or_else(|_| Err(format!("{name}: load failed (thread panicked)")))))
-}
 
 fn focus_change(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
     match event {

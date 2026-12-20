@@ -8,8 +8,9 @@
 //! with an undo, set the status line. Everything else (UI state, history, engines, other
 //! commands) is `pub(crate)`, so only the shell's commands reach it.
 
-use crate::app::{App, EngineDocs, PortEngine};
-use crate::docs::{DocId, DocState, Document, Documents, Load};
+use crate::app::App;
+use crate::docs::{DocId, DocState, Document, Documents};
+use crate::jobs::{Done, EngineSlot, Finished, Job, snapshot};
 use crate::recipe;
 use crate::ui::Ui;
 use command_registry::{CommandError, Effect, History, Invocation, Kind, ParamKind, Registry, Value};
@@ -33,15 +34,14 @@ pub struct Context {
     pub(crate) apps: Vec<AppEntry>,
     pub(crate) docs: Documents,
     pub(crate) ui: Ui,
-    /// One engine per port name.
-    pub(crate) engines: BTreeMap<&'static str, Box<dyn PortEngine>>,
+    /// One engine per port name, each on its own worker thread.
+    pub(crate) engines: BTreeMap<&'static str, EngineSlot>,
     pub(crate) histories: BTreeMap<DocId, History<Context>>,
     /// The status line a handler set (`say`), instead of the command's title.
     pub(crate) status: Option<String>,
-    /// Set by `Shell::run_deferred` while its command runs: slow pixel work is queued in
-    /// `pending` instead of done in the handler.
-    pub(crate) defer_loads: bool,
-    pub(crate) pending: Vec<Load>,
+    /// Slow work handlers queued while the current command ran (loads). The shell hands these
+    /// out with the engine work the command caused.
+    pub(crate) jobs: Vec<Job>,
 }
 
 pub(crate) fn no_doc() -> String {
@@ -82,15 +82,12 @@ impl Context {
         })))
     }
 
-    /// Runs `inv`, then brings every engine to the new desired state (opens, edits, undo, redo,
-    /// closes all land there). Relative path parameters resolve against `base` (a command
-    /// file's folder). The one dispatch path: the GUI, command files, recipes and IPC all end here.
+    /// Runs `inv`. Relative path parameters resolve against `base` (a command file's folder).
+    /// The one dispatch path: the GUI, command files, recipes and IPC all end here. Engines are
+    /// not called here: the shell starts their work afterwards ([`Context::pump`]), off this
+    /// thread.
     pub(crate) fn run(&mut self, inv: &Invocation, base: Option<&Path>) -> Result<String, CommandError> {
-        let msg = self.run_command(inv, base)?;
-        self.sync_engines().map_err(CommandError::Failed)?;
-        // A document an engine refused is gone again; drop its history too.
-        self.prune_histories();
-        Ok(msg)
+        self.run_command(inv, base)
     }
 
     fn run_command(&mut self, inv: &Invocation, base: Option<&Path>) -> Result<String, CommandError> {
@@ -114,16 +111,59 @@ impl Context {
         Ok(self.status.take().unwrap_or_else(|| spec.title.to_string()))
     }
 
-    /// Syncs every engine. All run even if one fails; the first error is returned.
-    pub(crate) fn sync_engines(&mut self) -> Result<(), String> {
-        let mut first = Ok(());
-        for e in self.engines.values_mut() {
-            let r = e.sync(&mut EngineDocs { docs: &mut self.docs });
-            if first.is_ok() {
-                first = r;
+    /// Starts the engine work the documents now need, one request per idle engine (opens,
+    /// edits, undo, redo and closes all land there), and hands out every queued job. `retry`
+    /// (after a command) also retries an engine whose last request failed.
+    pub(crate) fn pump(&mut self, retry: bool) -> Vec<Job> {
+        let mut jobs = std::mem::take(&mut self.jobs);
+        if !self.engines.is_empty() {
+            let docs = snapshot(&self.docs);
+            jobs.extend(self.engines.values_mut().filter_map(|e| e.pump(&docs, retry)));
+        }
+        jobs
+    }
+
+    /// Applies a finished job to the documents. `Ok(Some(line))` replaces the command's status
+    /// line (a load or an export finished); `Ok(None)` leaves it.
+    pub(crate) fn apply(&mut self, done: Done) -> Result<Option<String>, String> {
+        match done.0 {
+            Finished::Load { name, source, result } => {
+                let pyramid = result.map_err(|e| format!("{}: {e}", source.display()))?;
+                let id = self.open_in(crate::SHELL_DOCS, source, name.clone(), Box::new(()));
+                self.docs.set_image(id, pyramid);
+                Ok(Some(format!("Opened {name}")))
+            }
+            Finished::Engine(e) => {
+                for (id, pyramid) in e.pixels {
+                    self.docs.set_image(id, pyramid);
+                }
+                // A document the engine refused is gone again, with its history.
+                for id in &e.refused {
+                    self.docs.remove(*id);
+                }
+                self.prune_histories();
+                let slot = self.engines.get_mut(e.port).expect("an engine finishes only for a slot it has");
+                slot.busy = false;
+                slot.failed = e.synced.is_err();
+                match e.export {
+                    None => e.synced.map(|()| None),
+                    Some((x, Ok(bytes))) => Ok(Some(format!("Exported {} ({bytes} bytes)", x.path.display()))),
+                    // The sync failed: that is the reason.
+                    Some((_, Err(_))) if e.synced.is_err() => e.synced.map(|()| None),
+                    // This engine cannot export it: try the app's next port, if any.
+                    Some((mut x, Err(why))) => {
+                        x.ports.pop_front();
+                        match x.ports.front().copied().and_then(|p| self.engines.get_mut(p)) {
+                            Some(next) => {
+                                next.exports.push_back(x);
+                                Ok(None)
+                            }
+                            None => Err(why),
+                        }
+                    }
+                }
             }
         }
-        first
     }
 
     fn prune_histories(&mut self) {

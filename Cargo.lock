@@ -39,6 +39,7 @@ dependencies = [
  "libc",
  "png",
  "thiserror 2.0.21",
+ "tracing",
  "widestring",
  "windows-sys 0.61.2",
 ]

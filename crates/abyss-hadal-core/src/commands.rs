@@ -5,14 +5,15 @@
 //! register theirs through [`crate::App::commands`]. Ids are the contract with workflow files:
 //! never rename one; add a new version instead.
 
-use crate::app::SHELL_DOCS;
 use crate::context::{Context, no_doc, read_command_file};
-use crate::docs::{DocId, Load, Zoom, name_of};
+use crate::docs::{DocId, Zoom, name_of};
 use crate::image_io;
+use crate::jobs::{Export, Job, snapshot};
 use crate::recipe;
 use crate::ui::{GROUPS, PANELS, default_layout};
 use command_registry::{Args, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Registry, Value};
 use dock_layout::Layout;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -45,22 +46,16 @@ fn step_zoom(ctx: &mut Context, factor: f64) -> Done {
     change_view(ctx, |v| v.zoom_to((v.zoom * factor).clamp(Zoom::MIN, Zoom::MAX), c))
 }
 
-/// Adds a shell document whose pixels come from `job`: now, or queued for a background thread
-/// when the shell runs this command deferred (`Shell::run_deferred`). Either way the document
-/// appears only with its pixels, so no command ever sees a half-loaded one.
+/// Queues a shell document whose pixels come from `build`, as a [`Job`]: the GUI runs it off its
+/// thread, headless runs wait for it. The document appears only with its pixels, when the job
+/// finishes, so no command ever sees a half-loaded one.
 fn load(
     ctx: &mut Context,
     source: PathBuf,
     name: String,
-    job: impl FnOnce() -> Result<gpu_canvas::Pyramid, String> + Send + 'static,
+    build: impl FnOnce() -> Result<gpu_canvas::Pyramid, String> + Send + 'static,
 ) -> Done {
-    if ctx.defer_loads {
-        ctx.pending.push(Load { name, source, job: Box::new(job) });
-    } else {
-        let pyramid = job()?;
-        let id = ctx.open_in(SHELL_DOCS, source, name, Box::new(()));
-        ctx.docs.set_image(id, Arc::new(pyramid));
-    }
+    ctx.jobs.push(Job::load(name, source, Box::new(build)));
     Ok(Effect::Done)
 }
 
@@ -117,22 +112,17 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         |ctx, a| {
             let path = path_arg(a, "path");
             let id = active_id(ctx)?;
-            ctx.sync_engines()?;
             let doc = ctx.docs.get(id).ok_or_else(no_doc)?;
-            let ports = ctx.app(doc.app).map(|a| a.ports.clone()).unwrap_or_default();
-            let mut why = format!("`{}` has no engine to export it", doc.name);
-            for port in ports {
-                let Some(e) = ctx.engines.get_mut(port) else { continue };
-                create_parent(&path)?;
-                match e.export(id, &path) {
-                    Ok(bytes) => {
-                        ctx.say(format!("Exported {} ({bytes} bytes)", path.display()));
-                        return Ok(Effect::Done);
-                    }
-                    Err(e) => why = e,
-                }
-            }
-            Err(why)
+            let ports: VecDeque<&'static str> =
+                ctx.app(doc.app).map(|a| a.ports.iter().copied().filter(|p| ctx.engines.contains_key(p)).collect()).unwrap_or_default();
+            let Some(first) = ports.front().copied() else { return Err(format!("`{}` has no engine to export it", doc.name)) };
+            create_parent(&path)?;
+            // The engine writes the file on its own thread, after syncing to the documents as
+            // they are now. The status line becomes "Exported ..." when it is done.
+            let docs = snapshot(&ctx.docs);
+            ctx.engines.get_mut(first).expect("filtered").exports.push_back(Export { doc: id, path: path.clone(), ports, docs });
+            ctx.say(format!("Exporting {}", path.display()));
+            Ok(Effect::Done)
         },
     );
     r.register(
