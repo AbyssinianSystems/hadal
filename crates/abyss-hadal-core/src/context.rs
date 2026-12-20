@@ -159,6 +159,21 @@ impl Context {
         }
         inv
     }
+
+    /// `inv` with its path parameters as a file in `dir` should write them: relative to `dir`
+    /// where possible (ADR-008). The inverse of [`Context::resolve_paths`] with `dir` as base.
+    pub(crate) fn portable_paths(&self, inv: &Invocation, dir: &Path) -> Invocation {
+        let Some(spec) = self.registry.spec(&inv.id) else { return inv.clone() };
+        let mut inv = inv.clone();
+        for p in spec.params.iter().filter(|p| p.kind == ParamKind::Path) {
+            if let Some(Value::Text(s)) = inv.args.get_mut(p.name)
+                && !s.is_empty()
+            {
+                *s = crate::paths::portable(dir, Path::new(s.as_str()));
+            }
+        }
+        inv
+    }
 }
 
 pub(crate) fn read_command_file(path: &Path) -> Result<recipe::CommandFile, String> {

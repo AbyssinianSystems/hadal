@@ -89,7 +89,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         if !p.is_file() {
             return Err(format!("not a file: {}", p.display()));
         }
-        // Absolute, so a recipe names its source the same way from any working folder.
+        // Absolute in the session; a recipe writes it relative to its own folder (ADR-008).
         let abs = std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         // An app that declares the file type owns the document; its engines give it pixels
         // after this returns.
@@ -200,8 +200,13 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         |ctx, a| {
             let path = path_arg(a, "path");
             let doc = ctx.docs.active().ok_or_else(no_doc)?;
-            let edits = ctx.histories.get(&doc.id).map(History::applied).unwrap_or_default();
-            let text = recipe::encode_recipe(Some(&doc.source), &edits);
+            // Paths relative to the recipe's folder (ADR-008), so the recipe moves with its files.
+            let dir = std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let dir = dir.parent().unwrap_or(Path::new("."));
+            let edits: Vec<_> = ctx.histories.get(&doc.id).map(History::applied).unwrap_or_default();
+            let edits: Vec<_> = edits.iter().map(|e| ctx.portable_paths(e, dir)).collect();
+            let source = crate::paths::portable(dir, &doc.source);
+            let text = recipe::encode_recipe(Some(Path::new(&source)), &edits);
             create_parent(&path)?;
             std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
             ctx.say(format!("Exported {} edits to {}", edits.len(), path.display()));

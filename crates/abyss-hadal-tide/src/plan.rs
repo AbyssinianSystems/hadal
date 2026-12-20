@@ -224,41 +224,7 @@ fn absolute_in(base: &Path, p: &str) -> PathBuf {
     normalize(&if p.is_relative() { base.join(p) } else { p })
 }
 
-/// Removes `.` and `..` lexically (no symlinks resolved), so one file has one spelling in plans,
-/// state keys and logs however the workflow wrote its path.
-pub fn normalize(p: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !matches!(out.components().next_back(), Some(Component::Normal(_))) || !out.pop() {
-                    out.push("..");
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// `p` relative to `base` when they share a root, for display; otherwise `p`.
-pub fn relative(base: &Path, p: &Path) -> PathBuf {
-    let (b, t): (Vec<_>, Vec<_>) = (base.components().collect(), p.components().collect());
-    let common = b.iter().zip(&t).take_while(|(x, y)| x == y).count();
-    if common == 0 {
-        return p.to_path_buf();
-    }
-    let mut out = PathBuf::new();
-    for _ in common..b.len() {
-        out.push("..");
-    }
-    for c in &t[common..] {
-        out.push(c);
-    }
-    out
-}
+pub use abyss_hadal_core::paths::{normalize, relative};
 
 fn eval_str(e: &Expr, scope: &LoadScope, ctx: &str) -> Result<String, String> {
     match eval(e, scope).map_err(|err| format!("{ctx}: {err}"))? {

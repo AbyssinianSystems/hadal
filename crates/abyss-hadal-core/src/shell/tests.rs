@@ -44,6 +44,20 @@ impl App for TestApp {
                 Box::new(move |s: &mut T| s.label = before)
             })
         });
+        r.register(
+            CommandSpec::new("test.link", 1, "Link file", Kind::Edit).needs_document().param(ParamSpec::required(
+                "path",
+                ParamKind::Path,
+                "File to link",
+            )),
+            |ctx, a: &Args| {
+                let l = a.text("path").to_string();
+                ctx.edit_active(move |s: &mut T| {
+                    let before = s.label.replace(l);
+                    Box::new(move |s: &mut T| s.label = before)
+                })
+            },
+        );
         r.register(CommandSpec::new("test.noop", 1, "No-op", Kind::App), |_, _| Ok(Effect::Done));
     }
     fn file_types(&self) -> &'static [&'static str] {
@@ -212,6 +226,29 @@ fn recipe_exports_and_reloads_to_the_same_state() {
     fresh.run(&with("recipe.apply", "path", recipe.to_str().unwrap())).unwrap();
     assert_eq!(state(&fresh), before);
     assert_eq!(fresh.history().0.len(), 3, "applied edits land in history");
+}
+
+#[test]
+fn recipe_paths_are_relative_to_the_recipe_and_move_with_it() {
+    let d = TempDir::new("relrecipe");
+    let mut s = shell_with_doc(&d.0);
+    std::fs::create_dir_all(d.0.join("assets")).unwrap();
+    s.run(&with("test.link", "path", d.0.join("assets").join("lut.cube").to_str().unwrap())).unwrap();
+    let recipe = d.0.join("recipes").join("out.recipe.hcl");
+    s.run(&with("history.export_recipe", "path", recipe.to_str().unwrap())).unwrap();
+
+    let text = std::fs::read_to_string(&recipe).unwrap();
+    assert!(text.contains(r#"source = "../in.tdoc""#), "{text}");
+    assert!(text.contains(r#"path = "../assets/lut.cube""#), "{text}");
+    assert!(!text.contains(d.0.to_str().unwrap()), "no absolute path left: {text}");
+
+    // Move the whole tree: the recipe still finds its files.
+    let moved = TempDir::new("relrecipe-moved");
+    std::fs::rename(d.0.join("recipes"), moved.0.join("recipes")).unwrap();
+    let mut fresh = shell_with_doc(&moved.0);
+    fresh.run(&with("recipe.apply", "path", moved.0.join("recipes/out.recipe.hcl").to_str().unwrap())).unwrap();
+    let linked = state(&fresh).label.unwrap();
+    assert_eq!(Path::new(&linked), moved.0.join("recipes").join("../assets/lut.cube"));
 }
 
 #[test]

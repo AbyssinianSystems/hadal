@@ -63,7 +63,7 @@ Settled by ADR-006 (`adr/ADR-006-command-file-recipe-grammar.md`), except per-co
 ```hcl
 recipe {
   format = 1
-  source = "C:\\path\\photo.hstb"
+  source = "../in/photo.hstb"
 }
 
 command "stub.set_tint" {
@@ -75,7 +75,7 @@ command "stub.set_tint" {
 - A command file is a list of `command` blocks, run in order. Relative paths resolve against the file's folder.
 - A recipe adds the `recipe` header and may hold edit commands only.
 - History records each command as validated, with values normalised and defaults filled in. A recipe therefore states every parameter, even if a default changes later.
-- `file.open` stores the absolute path, so a recipe names its source the same way from any working folder. Second look: absolute paths make recipes machine-specific. Relative-to-recipe paths may suit sharing better.
+- `file.open` stores the absolute path in the session. `history.export_recipe` writes `source` and any path parameter relative to the recipe's folder, with `/` separators, and absolute only when no relative form exists, such as across Windows drives (ADR-008, issue 29). Moving a recipe without its files breaks it.
 - `version` is reserved in a `command` block, so no command can have a parameter named `version`.
 - `recipe.apply` validates every command before running any, so a bad recipe changes nothing.
 - Layout files are TOML (`dock-layout`). Token files are TOML.

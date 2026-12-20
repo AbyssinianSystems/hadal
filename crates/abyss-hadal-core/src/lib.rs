@@ -18,6 +18,7 @@ mod context;
 mod docs;
 mod image_io;
 pub mod ipc;
+pub mod paths;
 pub mod recipe;
 mod shell;
 mod ui;
