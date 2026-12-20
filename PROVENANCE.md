@@ -48,6 +48,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | globset | 0.4 | Unlicense OR MIT | abyss-hadal-tide (source globs). Use it under MIT. |
 | sha2 | 0.10 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes) |
 | iced | 0.14 | MIT | abyss-hadal-shell |
+| iced_test | 0.14 | MIT | abyss-hadal-shell, dev-dependency only (headless GUI interaction tests, #62). Brings `iced_selector` (MIT) and `nom` (MIT). Not in the shipped binary. |
 | dirs | 6 | MIT OR Apache-2.0 | abyss-hadal-log (directory layout); port-harness (Windows: profile folders for the AppContainer relaunch) |
 | rfd | 0.15 | MIT | abyss-hadal-shell (file dialogs) |
 | png | 0.18 | MIT OR Apache-2.0 | abyss-hadal-shell (`--shot` screenshots); abyss-hadal-core (TEMPORARY PNG decoding, see `image_io.rs`) |

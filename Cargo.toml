@@ -31,6 +31,8 @@ toml = "0.9"
 hcl-rs = "0.20"
 thiserror = "2"
 iced = { version = "0.14", features = ["advanced"] }
+# Dev only: drives the GUI's widget tree headless in tests (click by label, read messages).
+iced_test = "0.14"
 dirs = "6"
 png = "0.18"
 # Must match the wgpu that iced uses (iced 0.14: wgpu 27).
