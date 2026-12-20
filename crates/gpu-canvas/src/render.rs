@@ -12,6 +12,9 @@
 //! 2. `draw` copies that texture 1:1 into the caller's render pass. If the target format is not
 //!    sRGB (iced's default surface), the shader encodes to sRGB; if it is, the hardware does.
 //!
+//! With a [`Checker`] set, `prepare` first fills the image's screen rectangle with a checkerboard,
+//! so transparent pixels show the checks and the surround stays outside the image only.
+//!
 //! Each atlas slot holds a tile plus a one-pixel border from its neighbours, so filtering across
 //! tile seams matches filtering inside one texture.
 //!
@@ -52,6 +55,23 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> { return textureSample(atlas, samp, i.uv); }
 "#;
 
+// One quad over the image's screen rectangle. Squares are `size` physical pixels, anchored at the
+// image's top-left corner so they move with the image when it pans.
+const CHECKER_SHADER: &str = r#"
+struct U { rect: vec4<f32>, screen: vec2<f32>, size: f32, _pad: f32, light: vec4<f32>, dark: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+  var corners = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0));
+  let p = mix(u.rect.xy, u.rect.zw, corners[vi]);
+  return vec4(p.x / u.screen.x * 2.0 - 1.0, 1.0 - p.y / u.screen.y * 2.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let cell = vec2<i32>(floor((pos.xy - u.rect.xy) / u.size));
+  if (((cell.x + cell.y) & 1) == 0) { return u.light; }
+  return u.dark;
+}
+"#;
+
 const BLIT_SHADER: &str = r#"
 struct U { origin: vec2<f32>, encode: f32, _pad: f32 };
 @group(0) @binding(0) var<uniform> u: U;
@@ -74,6 +94,43 @@ fn encode(c: vec3<f32>) -> vec3<f32> {
   return vec4(c.rgb, 1.0);
 }
 "#;
+
+/// The checkerboard drawn under the image so transparent pixels read as transparent, not as the
+/// surround. Colours are opaque linear RGB (the caller converts its tokens); `size` is the side
+/// of one square in the view's pixels (physical pixels for the renderer).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Checker {
+    pub light: [f32; 3],
+    pub dark: [f32; 3],
+    pub size: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CheckerUniform {
+    rect: [f32; 4],
+    screen: [f32; 2],
+    size: f32,
+    _pad: f32,
+    light: [f32; 4],
+    dark: [f32; 4],
+}
+
+/// Where `checker` lands for an image of `image` pixels in `view`, as the uniform the shader reads.
+fn checker_uniform(checker: &Checker, image: [u32; 2], view: &View) -> CheckerUniform {
+    let a = view.image_to_screen([0.0, 0.0]);
+    let b = view.image_to_screen([image[0] as f64, image[1] as f64]);
+    let [lr, lg, lb] = checker.light;
+    let [dr, dg, db] = checker.dark;
+    CheckerUniform {
+        rect: [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32],
+        screen: [view.size[0] as f32, view.size[1] as f32],
+        size: checker.size.max(1.0),
+        _pad: 0.0,
+        light: [lr, lg, lb, 1.0],
+        dark: [dr, dg, db, 1.0],
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -208,6 +265,11 @@ pub struct CanvasRenderer {
     /// Nearest sampling at 100% zoom and above ([`sharp_pixels`]). On by default; off forces
     /// bilinear at every zoom (the colour gate uses this to test GPU filtering).
     pub sharp: bool,
+    /// Checkerboard under the image. Off by default: transparent pixels then show the surround.
+    pub checker: Option<Checker>,
+    checker_pipeline: wgpu::RenderPipeline,
+    checker_uniform: wgpu::Buffer,
+    checker_bind: wgpu::BindGroup,
     /// Started on the first rebuild that needs it.
     rebuilder: Option<Rebuilder>,
 }
@@ -247,6 +309,12 @@ impl CanvasRenderer {
             })
         };
         let tile_uniform = uniform("canvas tile uniform");
+        let checker_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("canvas checker uniform"),
+            size: size_of::<CheckerUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let blit_uniform = uniform("canvas blit uniform");
 
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
@@ -268,6 +336,15 @@ impl CanvasRenderer {
         let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("canvas blit layout"),
             entries: &[entry(0, wgpu::ShaderStages::FRAGMENT, uniform_ty), entry(1, wgpu::ShaderStages::FRAGMENT, tex_ty(false))],
+        });
+        let checker_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("canvas checker layout"),
+            entries: &[entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, uniform_ty)],
+        });
+        let checker_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("canvas checker bind"),
+            layout: &checker_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: checker_uniform.as_entire_binding() }],
         });
         let atlas_view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
         let tile_bind = samplers.map(|sampler| {
@@ -320,6 +397,8 @@ impl CanvasRenderer {
             // Premultiplied (see `upload`), blended in the linear float target.
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         );
+        // Opaque, so it replaces the surround under the image; tiles then blend over it.
+        let checker_pipeline = pipeline("canvas checker", CHECKER_SHADER, &checker_layout, &[], INTERMEDIATE, None);
         let blit_pipeline = pipeline("canvas blit", BLIT_SHADER, &blit_layout, &[], target_format, None);
 
         let capacity = 1024;
@@ -349,6 +428,10 @@ impl CanvasRenderer {
             encode,
             last: FrameInfo::default(),
             sharp: true,
+            checker: None,
+            checker_pipeline,
+            checker_uniform,
+            checker_bind,
             rebuilder: None,
         }
     }
@@ -400,6 +483,10 @@ impl CanvasRenderer {
             queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
         }
         queue.write_buffer(&self.tile_uniform, 0, bytemuck::cast_slice(&[w as f32, h as f32, 0.0, 0.0]));
+        let checker = self.checker.map(|c| checker_uniform(&c, [pyr.width, pyr.height], view));
+        if let Some(c) = &checker {
+            queue.write_buffer(&self.checker_uniform, 0, bytemuck::bytes_of(c));
+        }
 
         let (target, _) = self.target.as_ref().expect("target built above");
         let view_tex = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -418,6 +505,11 @@ impl CanvasRenderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+            if checker.is_some() {
+                pass.set_pipeline(&self.checker_pipeline);
+                pass.set_bind_group(0, &self.checker_bind, &[]);
+                pass.draw(0..6, 0..1);
+            }
             if !instances.is_empty() {
                 pass.set_pipeline(&self.tile_pipeline);
                 pass.set_bind_group(0, &self.tile_bind[usize::from(self.sharp && sharp_pixels(view.zoom))], &[]);
@@ -591,7 +683,19 @@ fn gutter_tiles(pyr: &Pyramid, tiles: &[(u32, TileKey)]) -> Vec<(u32, Vec<u8>)> 
 
 #[cfg(test)]
 mod tests {
-    use super::sharp_pixels;
+    use super::{Checker, View, checker_uniform, sharp_pixels};
+
+    #[test]
+    fn checker_covers_the_image_rect_and_anchors_at_its_corner() {
+        let c = Checker { light: [0.1; 3], dark: [0.05; 3], size: 16.0 };
+        let v = View { center: [50.0, 25.0], zoom: 2.0, size: [400.0, 300.0] };
+        let u = checker_uniform(&c, [100, 50], &v);
+        assert_eq!(u.rect, [100.0, 100.0, 300.0, 200.0]);
+        assert_eq!(u.screen, [400.0, 300.0]);
+        assert_eq!((u.light[3], u.dark[3]), (1.0, 1.0));
+        // A zero size would divide by zero in the shader.
+        assert_eq!(checker_uniform(&Checker { size: 0.0, ..c }, [100, 50], &v).size, 1.0);
+    }
 
     #[test]
     fn nearest_from_100_percent_up() {

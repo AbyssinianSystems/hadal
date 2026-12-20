@@ -8,7 +8,7 @@
 
 use super::Message;
 use abyss_hadal_core::{Image, Invocation, Value, View};
-use gpu_canvas::render::{CanvasRenderer, FrameInfo};
+use gpu_canvas::render::{CanvasRenderer, Checker, FrameInfo};
 use iced::widget::shader;
 use iced::{Rectangle, mouse};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,6 +32,8 @@ pub struct Canvas {
     pub view: View,
     /// Linear RGBA.
     pub surround: [f64; 4],
+    /// Behind transparent pixels; `size` in logical pixels.
+    pub checker: Checker,
     pub log: Option<FrameLog>,
     /// Work the renderer still owes after its last frame: tiles waiting on mips, invalidated
     /// tiles not yet re-uploaded, tiles over the upload budget. Written by `prepare`, read here
@@ -108,7 +110,14 @@ impl shader::Program<Message> for Canvas {
     fn draw(&self, _state: &State, _cursor: mouse::Cursor, bounds: Rectangle) -> Primitive {
         // The document's view was computed for the last reported size; use the drawn size.
         let view = View { size: [bounds.width as f64, bounds.height as f64], ..self.view };
-        Primitive { image: self.image.clone(), view, surround: self.surround, log: self.log.clone(), pending: self.pending.clone() }
+        Primitive {
+            image: self.image.clone(),
+            view,
+            surround: self.surround,
+            checker: self.checker,
+            log: self.log.clone(),
+            pending: self.pending.clone(),
+        }
     }
 }
 
@@ -116,6 +125,7 @@ pub struct Primitive {
     image: Image,
     view: View,
     surround: [f64; 4],
+    checker: Checker,
     log: Option<FrameLog>,
     pending: Arc<AtomicUsize>,
 }
@@ -142,6 +152,7 @@ impl shader::Primitive for Primitive {
         let scale = viewport.scale_factor() as f64;
         let view = self.view.scaled(scale);
         let at = std::time::Instant::now();
+        p.0.checker = Some(Checker { size: self.checker.size * scale as f32, ..self.checker });
         p.0.prepare(device, queue, &self.image.pyramid, self.image.id, &view, self.surround);
         p.0.set_origin(queue, [(bounds.x as f64 * scale) as f32, (bounds.y as f64 * scale) as f32]);
         let last = p.0.last;
