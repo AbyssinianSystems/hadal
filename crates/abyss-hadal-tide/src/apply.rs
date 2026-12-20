@@ -35,7 +35,9 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub struct Options {
@@ -45,7 +47,13 @@ pub struct Options {
     /// `NAME=FILE` (or `BUILD.NAME=FILE`) one file, by file name or by path from the workflow's
     /// folder.
     pub approve: BTreeSet<String>,
+    /// How long one request to the shell may take before the build gives up and stops the
+    /// shell. `None` waits for ever.
+    pub request_timeout: Option<Duration>,
 }
+
+/// [`Options::request_timeout`] when `-timeout` is not given.
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -70,30 +78,47 @@ trait Shell {
 
 /// A `hadal serve` child and a connection to it. Dropping it asks the shell to quit, then kills
 /// it if it does not.
+///
+/// The shell's stdout (after the "listening on" line) and stderr are read on threads and passed
+/// to Tide's log: warnings and errors (and anything that is not a log line, such as a panic) go
+/// on to Tide's stderr, the rest to the log file only. The shell's own stop line therefore no
+/// longer lands in a build's terminal output.
 struct Server {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     client: Client,
     base: PathBuf,
+    timeout: Option<Duration>,
+    /// The stdout and stderr reader threads; joined once the shell has exited, so its last
+    /// lines (the stop line) reach the log before Tide exits.
+    readers: Vec<JoinHandle<()>>,
 }
 
 impl Server {
-    fn start(hadal: &Path, base: &Path) -> Result<Server, String> {
+    fn start(hadal: &Path, base: &Path, timeout: Option<Duration>) -> Result<Server, String> {
         let name = socket_name();
         let mut child = Command::new(hadal)
             .args(["serve", &name])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("starting {}: {e}", hadal.display()))?;
-        // Wait for the shell to listen; it prints one line, then nothing more on stdout.
+        let pid = child.id();
+        let mut readers = vec![];
+        if let Some(err) = child.stderr.take() {
+            readers.push(forward_stderr(err, pid));
+        }
+        // Wait for the shell to listen; it prints one line, then nothing more on stdout. The
+        // rest is drained anyway, so a stray print can never fail on a closed pipe.
         let mut line = String::new();
-        let out = child.stdout.take().expect("piped");
-        let read = BufReader::new(out).read_line(&mut line);
+        let mut out = BufReader::new(child.stdout.take().expect("piped"));
+        let read = out.read_line(&mut line);
         if !matches!(read, Ok(n) if n > 0) || !line.starts_with("listening on") {
             let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("{} serve did not start (got {line:?})", hadal.display()));
+            let status = child.wait().map(|s| format!("; {s}")).unwrap_or_default();
+            return Err(format!("{} serve did not start (got {line:?}{status})", hadal.display()));
         }
+        readers.push(drain_stdout(out, pid));
         let client = match Client::connect(&name) {
             Ok(c) => c,
             Err(e) => {
@@ -102,8 +127,51 @@ impl Server {
                 return Err(format!("connecting to {name}: {e}"));
             }
         };
-        Ok(Server { child, client, base: base.to_path_buf() })
+        Ok(Server { child: Arc::new(Mutex::new(child)), client, base: base.to_path_buf(), timeout, readers })
     }
+
+    /// The shell's state after a lost connection: its exit status once it has exited (waiting
+    /// briefly, since the socket closes just before the process ends), else "still running".
+    fn status(&self) -> String {
+        let until = Instant::now() + Duration::from_millis(500);
+        loop {
+            match self.child.lock().map(|mut c| c.try_wait()) {
+                Ok(Ok(Some(s))) => return format!("shell {s}"),
+                Ok(Ok(None)) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                Ok(Ok(None)) => return "shell still running".into(),
+                Ok(Err(e)) => return format!("shell status unknown: {e}"),
+                Err(_) => return "shell status unknown".into(),
+            }
+        }
+    }
+}
+
+/// Passes the shell's stderr to Tide's log, one event per line. A line that is a shell log line
+/// below warn (`INFO`, `DEBUG`, `TRACE`) goes to the log file only; anything else (warnings,
+/// errors, panic messages) also reaches Tide's stderr.
+fn forward_stderr(err: impl std::io::Read + Send + 'static, pid: u32) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        for line in BufReader::new(err).lines() {
+            let Ok(line) = line else { return };
+            let level = line.split_whitespace().next().unwrap_or("");
+            match level {
+                "INFO" | "DEBUG" | "TRACE" => tracing::info!(target: "tide::shell", shell_pid = pid, "{}", line.trim_start()),
+                "ERROR" => tracing::error!(target: "tide::shell", shell_pid = pid, "{}", line.trim_start()),
+                _ if line.trim().is_empty() => {}
+                _ => tracing::warn!(target: "tide::shell", shell_pid = pid, "{}", line.trim_start()),
+            }
+        }
+    })
+}
+
+/// Reads the shell's stdout to the end so the pipe stays open; any line is logged.
+fn drain_stdout(out: impl BufRead + Send + 'static, pid: u32) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        for line in out.lines() {
+            let Ok(line) = line else { return };
+            tracing::info!(target: "tide::shell", shell_pid = pid, stream = "stdout", "{line}");
+        }
+    })
 }
 
 /// A fresh, unguessable socket name for one build's shell. Unix sockets already sit in a
@@ -121,10 +189,32 @@ fn socket_name() -> String {
 impl Shell for Server {
     fn run(&mut self, commands: &[Invocation]) -> Result<Vec<String>, String> {
         let text = encode_commands(commands);
-        match self.client.request(Some(&self.base), &text) {
+        // A watchdog stops the shell if the request takes too long; killing it closes the
+        // socket, which ends the blocked read below.
+        let (done, wait) = mpsc::channel::<()>();
+        let fired = Arc::new(AtomicBool::new(false));
+        if let Some(limit) = self.timeout {
+            let (child, fired) = (Arc::clone(&self.child), Arc::clone(&fired));
+            std::thread::spawn(move || {
+                if let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(limit) {
+                    fired.store(true, Ordering::SeqCst);
+                    if let Ok(mut c) = child.lock() {
+                        let _ = c.kill();
+                    }
+                }
+            });
+        }
+        let result = self.client.request(Some(&self.base), &text);
+        drop(done);
+        match result {
             Ok((true, log)) => Ok(log),
             Ok((false, log)) => Err(log.join("\n")),
-            Err(e) => Err(format!("lost the shell: {e}")),
+            Err(_) if fired.load(Ordering::SeqCst) => Err(format!(
+                "no answer to {} within {}; stopped the shell",
+                command_ids(commands),
+                humantime(self.timeout.unwrap_or_default())
+            )),
+            Err(e) => Err(format!("lost the shell during {}: {e} ({})", command_ids(commands), self.status())),
         }
     }
 
@@ -135,17 +225,46 @@ impl Shell for Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.client.request(None, &encode_commands(&[Invocation::new("app.quit", 1)]));
-        let until = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < until {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+        if let Ok(mut child) = self.child.lock() {
+            stop(&mut child, &mut self.client);
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // The pipes close when the shell exits, which ends both threads.
+        for r in self.readers.drain(..) {
+            let _ = r.join();
+        }
     }
+}
+
+/// Asks the shell to quit, then kills it if it has not exited within 5 s.
+fn stop(child: &mut Child, client: &mut Client) {
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
+    }
+    let _ = client.request(None, &encode_commands(&[Invocation::new("app.quit", 1)]));
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// `a.b, c.d`: the commands of one request, for error messages.
+fn command_ids(commands: &[Invocation]) -> String {
+    let ids: Vec<&str> = commands.iter().map(|c| c.id.as_str()).collect();
+    ids.join(", ")
+}
+
+/// `300 ms`, `90 s` or `10 min`.
+fn humantime(d: Duration) -> String {
+    if d < Duration::from_secs(1) {
+        return format!("{} ms", d.as_millis());
+    }
+    let s = d.as_secs();
+    if s >= 60 && s.is_multiple_of(60) { format!("{} min", s / 60) } else { format!("{s} s") }
 }
 
 fn text(k: &str, v: impl Into<String>) -> (String, Arg) {
@@ -294,7 +413,7 @@ fn build_one(
     if run.is_empty() {
         return Ok(Outcome::Done);
     }
-    let mut server = Server::start(&opts.hadal, base)?;
+    let mut server = Server::start(&opts.hadal, base, opts.request_timeout)?;
     run_inputs(b, &run, &mut server, state, state_path, out)
 }
 
@@ -424,6 +543,12 @@ fn run_file_by_file(
 /// Runs every build in order. Stops at the first failure or unapproved pause; the state file
 /// keeps what finished.
 pub fn build(plan: &Plan, state: &mut State, state_path: &Path, opts: &Options, out: &mut impl Write) -> Result<Outcome, String> {
+    // Fail before any work if the state file cannot be written (a read-only folder, say):
+    // otherwise the first input's work is done and then lost. This writes the state as loaded,
+    // through the same temp file and rename every later save uses.
+    state
+        .save(state_path)
+        .map_err(|e| format!("cannot write the state file, nothing was run: {e} (use -state PATH to put it elsewhere)"))?;
     for b in &plan.builds {
         match build_one(b, &plan.base_dir, state, state_path, opts, out) {
             Ok(Outcome::Done) => {}
@@ -579,5 +704,70 @@ build "unit" {{
 "#;
         let (most, log) = build_with("shared", pause, &["review"]);
         assert_eq!(most, 3, "{log}");
+    }
+
+    /// A child process for the `Server` tests: this test binary, sleeping in [`sleeper`], or
+    /// exiting at once when `sleep` is false (a filter that matches no test).
+    fn child(sleep: bool) -> Child {
+        let filter = if sleep { "apply::tests::sleeper" } else { "no_test_has_this_name" };
+        Command::new(std::env::current_exe().unwrap())
+            .args([filter, "--exact", "--ignored", "--test-threads=1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "a child process for the Server tests, not a test"]
+    fn sleeper() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// A socket whose single client is accepted and handed to `serve`, standing in for a shell.
+    fn fake_socket(tag: &str, serve: impl FnOnce(interprocess::local_socket::Stream) + Send + 'static) -> Client {
+        let name = format!("tide-test-{tag}-{}", std::process::id());
+        let listener = abyss_hadal_core::ipc::listen(&name).unwrap();
+        std::thread::spawn(move || {
+            use interprocess::local_socket::traits::ListenerExt;
+            if let Some(Ok(conn)) = listener.incoming().next() {
+                serve(conn);
+            }
+        });
+        Client::connect(&name).unwrap()
+    }
+
+    fn server(child: Child, client: Client, timeout: Option<Duration>) -> Server {
+        Server { child: Arc::new(Mutex::new(child)), client, base: PathBuf::from("."), timeout, readers: vec![] }
+    }
+
+    #[test]
+    fn a_request_past_the_timeout_names_its_commands_and_stops_the_shell() {
+        // Accepted, never answered. Killing the real shell closes its socket; this fake is not
+        // the child, so it hangs up a while after the timeout instead.
+        let client = fake_socket("timeout", move |conn| {
+            std::thread::sleep(Duration::from_secs(2));
+            drop(conn);
+        });
+        let mut s = server(child(true), client, Some(Duration::from_millis(300)));
+        let started = Instant::now();
+        let e = s.run(&[Invocation::new("stub.invert", 1), Invocation::new("file.export", 1)]).unwrap_err();
+        assert!(e.contains("no answer to stub.invert, file.export within 300 ms"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+        assert!(s.child.lock().unwrap().try_wait().unwrap().is_some(), "the shell should be stopped");
+    }
+
+    #[test]
+    fn a_lost_shell_reports_its_exit_status() {
+        // Reads the request, then hangs up without answering, as a crashed shell would.
+        let client = fake_socket("lost", |conn| {
+            let _ = abyss_hadal_core::ipc::read_message(&mut BufReader::new(&conn));
+        });
+        let mut c = child(false);
+        c.wait().unwrap();
+        let mut s = server(c, client, None);
+        let e = s.run(&[Invocation::new("stub.invert", 1)]).unwrap_err();
+        assert!(e.contains("lost the shell during stub.invert"), "{e}");
+        assert!(e.contains("(shell exit"), "{e}");
     }
 }

@@ -80,6 +80,9 @@ fn a_workflow_and_a_command_file_export_the_same_bytes() {
     let d = setup("gate", &workflow(""));
     let o = tide(&["build", "w.tide.hcl"], &d.0);
     assert!(o.status.success(), "{}", text(&o));
+    // The shell's info lines (its stop line among them) go to Tide's log, not its terminal.
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!err.contains("stopping: app.quit"), "{err}");
 
     for name in ["a", "b"] {
         let cmds = format!(
@@ -257,4 +260,14 @@ fn finished_and_waiting_files_close_and_exports_stay_matched() {
     for n in ["a", "b", "c"] {
         assert_eq!(std::fs::read(d.0.join(format!("out/{n}.hstb"))).unwrap(), want(n), "{n}");
     }
+}
+
+#[test]
+fn an_unwritable_state_file_fails_before_any_work() {
+    let d = setup("state", &workflow(""));
+    // The state file's folder does not exist, so the first save cannot succeed.
+    let o = tide(&["build", "w.tide.hcl", "-state", "missing/w.tidestate.toml"], &d.0);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("cannot write the state file, nothing was run"), "{}", text(&o));
+    assert!(!d.0.join("out").exists(), "no input should have run");
 }

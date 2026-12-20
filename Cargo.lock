@@ -115,6 +115,7 @@ dependencies = [
  "command-registry",
  "globset",
  "hcl-rs",
+ "interprocess",
  "serde",
  "sha2",
  "toml",

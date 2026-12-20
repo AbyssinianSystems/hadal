@@ -23,3 +23,7 @@ serde.workspace = true
 toml.workspace = true
 globset = "0.4"
 sha2 = "0.10"
+
+[dev-dependencies]
+# Unit tests stand up a fake shell socket.
+interprocess.workspace = true

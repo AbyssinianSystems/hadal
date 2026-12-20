@@ -6,24 +6,29 @@
 //! ```text
 //! tide validate FILE [-var NAME=VALUE]...
 //! tide plan FILE [-var NAME=VALUE]... [-state PATH]
-//! tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH]
+//! tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-timeout SECONDS]
 //! ```
+//!
+//! `-timeout`: how long one request to the shell may take (default 600; 0 waits for ever). Past
+//! it the build stops the shell and fails, naming the commands in flight.
 //!
 //! `build` finds `hadal` from `-hadal`, then `HADAL_BIN`, then next to `tide`. Exit codes: 0 done,
 //! 1 error, 2 usage, 3 waiting at a pause.
 //!
 //! Logging (ADR-004): `tide.YYYY-MM-DD.log` in the Hadal log folder (`hadal paths`), filtered
-//! by `HADAL_LOG`. The `hadal serve` it starts logs to `hadal.YYYY-MM-DD.log` and to the same
+//! by `HADAL_LOG`. The `hadal serve` it starts logs to `hadal.YYYY-MM-DD.log`; its stderr is
+//! passed to Tide's log (target `tide::shell`), and its warnings and errors also to Tide's
 //! stderr. Results and errors for the user stay plain stdout and stderr.
 
 use abyss_hadal_tide::{apply, default_state_path, load, state::State};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  tide validate FILE [-var NAME=VALUE]...\n  tide plan FILE [-var NAME=VALUE]... [-state PATH]\n  tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH]"
+        "usage:\n  tide validate FILE [-var NAME=VALUE]...\n  tide plan FILE [-var NAME=VALUE]... [-state PATH]\n  tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-timeout SECONDS]"
     );
     ExitCode::from(2)
 }
@@ -51,6 +56,7 @@ fn main() -> ExitCode {
         return usage();
     }
     let (mut vars, mut approve, mut state_path, mut hadal) = (BTreeMap::new(), BTreeSet::new(), None, None);
+    let mut timeout = Some(apply::DEFAULT_REQUEST_TIMEOUT);
     let mut rest = args[2..].iter();
     while let Some(a) = rest.next() {
         let Some(v) = rest.next() else { return usage() };
@@ -66,6 +72,11 @@ fn main() -> ExitCode {
                 approve.insert(v.clone());
             }
             "-hadal" if verb == "build" => hadal = Some(PathBuf::from(v)),
+            "-timeout" if verb == "build" => match v.parse::<u64>() {
+                Ok(0) => timeout = None,
+                Ok(s) => timeout = Some(Duration::from_secs(s)),
+                Err(_) => return usage(),
+            },
             _ => return usage(),
         }
     }
@@ -90,7 +101,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            let opts = apply::Options { hadal: hadal_bin(hadal), approve };
+            let opts = apply::Options { hadal: hadal_bin(hadal), approve, request_timeout: timeout };
             match apply::build(&plan, &mut state, &state_path, &opts, &mut std::io::stdout()) {
                 Ok(apply::Outcome::Done) => {
                     println!("done; state in {}", state_path.display());
