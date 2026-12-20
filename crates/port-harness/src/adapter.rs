@@ -455,6 +455,15 @@ const EXIT_ORPHANED: i32 = 3;
 /// `main` for an adapter binary: parse args, build the handler from them, connect, serve.
 /// Returns the process exit code.
 pub fn adapter_main<P: PortDescriptor, H: Handler<P>>(make: impl FnOnce(&AdapterArgs) -> H) -> std::process::ExitCode {
+    adapter_main_checked::<P, H>(|a| Ok(make(a)))
+}
+
+/// [`adapter_main`] for a handler that checks its own arguments (`AdapterArgs::extra`): an
+/// `Err` exits with the usage code before connecting, so a manifest typo fails the handshake
+/// with the reason on stderr instead of running with a default.
+pub fn adapter_main_checked<P: PortDescriptor, H: Handler<P>>(
+    make: impl FnOnce(&AdapterArgs) -> Result<H, String>,
+) -> std::process::ExitCode {
     use std::process::ExitCode;
     let args = match AdapterArgs::parse(std::env::args().skip(1)) {
         Ok(a) => a,
@@ -482,7 +491,13 @@ pub fn adapter_main<P: PortDescriptor, H: Handler<P>>(make: impl FnOnce(&Adapter
     {
         return code;
     }
-    let handler = make(&args);
+    let handler = match make(&args) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{}: {e}", P::NAME);
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
     // Handshake and pool open on this thread, then the sandbox, then the threads (archive issue #71):
     // Landlock confines the calling thread and the threads it starts later, so the process
     // must still be single-threaded when it locks down, or an older unconfined thread would

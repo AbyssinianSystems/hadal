@@ -59,15 +59,16 @@ fn engine() -> EngineLaunch {
         Some(d) => PathBuf::from(d),
         None => match std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
             Some(d) => d,
-            None => return EngineLaunch::Off,
+            None => return EngineLaunch::Off("cannot find the hadal binary's folder; set HADAL_ADAPTER_DIR".into()),
         },
     };
     let manifest = dir.join(STUB_MANIFEST_NAME);
     if std::fs::read(&manifest).ok().as_deref() != Some(STUB_MANIFEST)
         && let Err(e) = std::fs::write(&manifest, STUB_MANIFEST)
     {
-        tracing::warn!("cannot write {}: {e}; stub files will not open", manifest.display());
-        return EngineLaunch::Off;
+        let why = format!("cannot write the adapter manifest {}: {e}", manifest.display());
+        tracing::warn!("{why}; stub files will not open");
+        return EngineLaunch::Off(why);
     }
     EngineLaunch::Manifest(manifest)
 }

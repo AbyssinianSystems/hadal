@@ -30,11 +30,10 @@ use std::sync::Arc;
 const POOL_SLOTS: u32 = 4096;
 
 /// How the shell starts the stub adapter.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub enum EngineLaunch {
-    /// No engine: opening a stub file fails with a clear error.
-    #[default]
-    Off,
+    /// No engine, and why: opening a stub file fails with that reason.
+    Off(String),
     /// Out of process, from this manifest (the binary sits next to it).
     Manifest(PathBuf),
     /// Any launch, built fresh on each start. Tests use the in-process adapter here (the
@@ -42,10 +41,16 @@ pub enum EngineLaunch {
     Custom(Arc<dyn Fn() -> Launch<Stub> + Send + Sync>),
 }
 
+impl Default for EngineLaunch {
+    fn default() -> EngineLaunch {
+        EngineLaunch::Off("none configured".into())
+    }
+}
+
 impl std::fmt::Debug for EngineLaunch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EngineLaunch::Off => write!(f, "Off"),
+            EngineLaunch::Off(why) => write!(f, "Off({why})"),
             EngineLaunch::Manifest(p) => write!(f, "Manifest({})", p.display()),
             EngineLaunch::Custom(_) => write!(f, "Custom"),
         }
@@ -82,7 +87,7 @@ impl StubEngine {
     fn running(&mut self) -> Result<&Running, String> {
         if self.running.is_none() {
             let launch = match &self.launch {
-                EngineLaunch::Off => return Err("no stub engine configured".into()),
+                EngineLaunch::Off(why) => return Err(format!("no stub engine: {why}")),
                 EngineLaunch::Manifest(p) => {
                     Launch::Process(Box::new(LoadedManifest::load(p).map_err(|e| format!("stub engine manifest: {e}"))?))
                 }
@@ -145,8 +150,12 @@ impl PortEngine for StubEngine {
         let gone: Vec<DocId> = self.docs.keys().copied().filter(|id| docs.get(*id).is_none()).collect();
         for id in gone {
             let s = self.docs.remove(&id).expect("listed");
-            if let Some(r) = &self.running {
-                let _ = block(&r.rt, r.client.close(s.doc));
+            let engine_doc = s.doc.doc;
+            if let Some(r) = &self.running
+                && let Err(e) = block(&r.rt, r.client.close(s.doc))
+            {
+                // The adapter may keep the document and its pool tiles; nothing else will retry.
+                tracing::warn!(doc = id.0, engine_doc, "stub engine could not close the document: {e}");
             }
         }
         // New stub documents.

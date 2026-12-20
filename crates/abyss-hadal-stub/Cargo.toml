@@ -16,6 +16,7 @@ gpu-canvas.workspace = true
 port-harness.workspace = true
 abyss-hadal-port-stub.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 # In-process stub engine for tests only (design-engine-ports.md 3.6 testing exception).

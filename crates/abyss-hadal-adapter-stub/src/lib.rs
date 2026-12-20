@@ -80,9 +80,11 @@ impl StubEngine {
         StubEngine { debug_ops, fake_major, manifest_hash: manifest_hash_for(&[]), docs: Mutex::default(), next_doc: AtomicU64::new(1) }
     }
 
-    /// Reads `--debug-ops` and `--fake-major N` from the manifest's extra arguments. Unknown
-    /// arguments are reported on stderr and ignored.
-    pub fn from_args(args: &AdapterArgs) -> StubEngine {
+    /// Reads `--debug-ops` and `--fake-major N` from the manifest's extra arguments. An unknown
+    /// or malformed argument is an error, so a manifest typo stops the adapter (usage exit)
+    /// instead of running it with defaults.
+    pub fn from_args(args: &AdapterArgs) -> Result<StubEngine, String> {
+        const USAGE: &str = "arguments: [--debug-ops] [--fake-major N]";
         let mut debug_ops = false;
         let mut fake_major = None;
         let mut it = args.extra.iter();
@@ -91,12 +93,12 @@ impl StubEngine {
                 "--debug-ops" => debug_ops = true,
                 "--fake-major" => match it.next().map(|n| n.parse::<u32>()) {
                     Some(Ok(n)) => fake_major = Some(n),
-                    _ => eprintln!("hadal-adapter-stub: --fake-major needs a number; ignored"),
+                    _ => return Err(format!("--fake-major needs a number; {USAGE}")),
                 },
-                other => eprintln!("hadal-adapter-stub: unknown argument {other:?}; ignored"),
+                other => return Err(format!("unknown argument {other:?}; {USAGE}")),
             }
         }
-        StubEngine { manifest_hash: manifest_hash_for(&args.extra), ..StubEngine::new(debug_ops, fake_major) }
+        Ok(StubEngine { manifest_hash: manifest_hash_for(&args.extra), ..StubEngine::new(debug_ops, fake_major) })
     }
 
     fn docs(&self) -> MutexGuard<'_, HashMap<u64, Doc>> {

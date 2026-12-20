@@ -164,8 +164,10 @@ fn export_needs_a_stub_document() {
 fn without_an_engine_stub_files_fail_clearly() {
     let d = TempDir::new("engine-off");
     let src = stub_file(&d.0);
-    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(EngineLaunch::Off))]);
+    // The reason the engine is off reaches the error, not only "no engine".
+    let why = "cannot write the adapter manifest /x/stub.toml: read-only";
+    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(EngineLaunch::Off(why.into())))]);
     let err = s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap_err();
-    assert!(err.to_string().contains("no stub engine configured"), "{err}");
+    assert!(err.to_string().contains(&format!("no stub engine: {why}")), "{err}");
     assert!(s.docs().is_empty());
 }

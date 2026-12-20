@@ -110,6 +110,12 @@ pub enum Launch<P: PortDescriptor> {
 /// Requests to replay after a restart, e.g. `set_state` for every open document (2.1).
 pub trait Restore<P: PortDescriptor>: Send + Sync + 'static {
     fn restore(&self) -> BoxFuture<'_, Vec<Replay<P>>>;
+
+    /// A replayed request was not sent or the adapter answered it with an error. The restart
+    /// still counts as done (one document's source going missing should not take the engine
+    /// down for the rest), so this is the hook's chance to remember that the adapter's state
+    /// for that request now differs from the host's and to repair it on next use.
+    fn failed(&self, _req: &P::Request, _error: &PortError) {}
 }
 
 /// One request to replay after a restart.
@@ -932,8 +938,9 @@ impl<P: PortDescriptor> Sup<P> {
             self.bump_rev(rev);
             let liveness = P::liveness(&req);
             let conn = self.conn.as_mut().unwrap();
-            if let Err(e) = conn.send_request(id, P::lane(&req), rev, req, &files) {
+            if let Err(e) = conn.send_request(id, P::lane(&req), rev, req.clone(), &files) {
                 tracing::warn!(port = P::NAME, request = id.0, "restore request not sent: {e}");
+                restore.failed(&req, &e);
                 continue;
             }
             let mut due = Instant::now() + liveness_span(liveness);
@@ -947,6 +954,7 @@ impl<P: PortDescriptor> Sup<P> {
                     Some(Ok(Frame::Reply { id: rid, result, .. })) if rid == id => {
                         if let Err(e) = result {
                             tracing::warn!(port = P::NAME, request = id.0, "restore request failed: {e}");
+                            restore.failed(&req, &e);
                         }
                         break;
                     }
@@ -1480,6 +1488,10 @@ mod tests {
     struct Docs(Log);
 
     impl Restore<T> for Docs {
+        fn failed(&self, req: &Req, error: &PortError) {
+            note(&self.0, format!("failed {req:?}: {error}"));
+        }
+
         fn restore(&self) -> BoxFuture<'_, Vec<Replay<T>>> {
             note(&self.0, "restore hook");
             Box::pin(async {
@@ -1501,6 +1513,38 @@ mod tests {
             *log.lock().unwrap(),
             ["0:Work { n: 4, idem: true }", "restore hook", "1:Restore { n: 1 }", "1:Restore { n: 2 }", "1:Work { n: 4, idem: true }"]
         );
+    }
+
+    /// A replay the adapter refuses goes to the hook's `failed`; the restart still completes
+    /// and later calls work.
+    #[tokio::test]
+    async fn refused_restore_replay_reaches_the_hook() {
+        let log = Log::default();
+        let l = log.clone();
+        let launcher = fake(move |g, mut link| {
+            send_hello(&mut link, good_hello());
+            let log = l.clone();
+            serve(link, move |tx, f| {
+                if let Frame::Request { id, rev, body, .. } = &f {
+                    note(&log, format!("{g}:{body:?}"));
+                    match body {
+                        Req::Work { .. } if g == 0 => return true,
+                        Req::Restore { n: 2 } => {
+                            let _ = tx.send(Frame::Reply { id: *id, rev: *rev, result: Err(PortError::EngineError("gone".into())) });
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+                answer(tx, f)
+            });
+        });
+        let c = start(launcher, policy(3), Some(Arc::new(Docs(log.clone())))).await.unwrap();
+        assert_eq!(c.call(work(4, true), opts()).await, Ok(8));
+        assert_eq!(c.restarts(), 1);
+        let log = log.lock().unwrap().clone();
+        assert!(log.contains(&"failed Restore { n: 2 }: engine error: gone".to_string()), "{log:?}");
+        assert!(!log.iter().any(|l| l.starts_with("failed Restore { n: 1 }")), "{log:?}");
     }
 
     #[tokio::test]
