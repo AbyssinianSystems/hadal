@@ -10,7 +10,7 @@ use crate::descriptor::PortDescriptor;
 use crate::error::PortError;
 use crate::link::{self, HostLink, LinkError, Listener};
 use crate::supervisor::{CallOptions, Client, HealthConfig, Launch, Supervisor};
-use crate::wire::{Frame, Hello, RequestId, Revision};
+use crate::wire::{Frame, Hello, RequestId};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,12 +41,11 @@ impl<P: PortDescriptor> Case<P> for Shared<P> {
 
 pub(super) fn all<P: PortDescriptor>(fixtures: Arc<dyn Fixtures<P>>) -> Vec<Box<dyn Case<P>>> {
     use CaseKind::*;
-    let table: [(&'static str, CaseKind, bool, Body<P>); 10] = [
+    let table: [(&'static str, CaseKind, bool, Body<P>); 9] = [
         ("handshake accepted", Protocol, false, handshake::<P>),
         ("major version mismatch rejected", Protocol, false, wrong_major::<P>),
         ("unknown message answered InvalidRequest", Protocol, false, unknown_message::<P>),
         ("cancel mid-operation", Protocol, false, cancel::<P>),
-        ("stale revision dropped", Protocol, false, stale_revision::<P>),
         ("kill mid-write leaves committed tiles intact", Robustness, true, kill_mid_write::<P>),
         ("write to a read lease faults, tile intact", Robustness, true, write_read_lease::<P>),
         ("malformed input gives EngineError", Robustness, false, malformed::<P>),
@@ -167,33 +166,6 @@ fn cancel<'a, P: PortDescriptor>(fx: &'a dyn Fixtures<P>, env: &'a Env<P>) -> Bo
                         Ok(Err(join)) => Err(format!("call task failed: {join}")),
                         Err(_) => Err("cancelled call did not return within 10 s".into()),
                     }
-                })
-            }
-            .await,
-        )
-    })
-}
-
-fn stale_revision<'a, P: PortDescriptor>(fx: &'a dyn Fixtures<P>, env: &'a Env<P>) -> BoxFuture<'a, Outcome> {
-    Box::pin(async move {
-        Outcome::from_result(
-            async {
-                with_session!(env, fx, |s| {
-                    let doc = 0x5717_e000;
-                    let older_opts = CallOptions { rev: Some(Revision { doc, rev: 1 }), ..CallOptions::default() };
-                    let (_, older) = s.client.start_call(fx.slow_request(), older_opts);
-                    let older = tokio::spawn(older);
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                    let newer_opts = CallOptions { rev: Some(Revision { doc, rev: 2 }), ..CallOptions::default() };
-                    let newer = s.client.call(fx.slow_request(), newer_opts).await;
-                    let older = tokio::time::timeout(Duration::from_secs(10), older).await;
-                    match older {
-                        Ok(Ok(Err(PortError::Cancelled))) => {}
-                        Ok(Ok(other)) => return Err(format!("older revision returned {other:?}, expected Cancelled")),
-                        Ok(Err(join)) => return Err(format!("older call task failed: {join}")),
-                        Err(_) => return Err("older call did not return within 10 s".into()),
-                    }
-                    newer.map(|_| ()).map_err(|e| format!("newer revision failed: {e}"))
                 })
             }
             .await,

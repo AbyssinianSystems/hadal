@@ -6,7 +6,9 @@
 //! need. Comparisons use per-port tolerance metrics, never byte equality.
 //!
 //! Shared protocol cases: handshake accepted; major version mismatch rejected; unknown message
-//! answered `InvalidRequest`; cancel mid-operation; stale revision dropped.
+//! answered `InvalidRequest`; cancel mid-operation.
+//! Dropping the reply to a stale revision is the host's job, not the adapter's, so it is not a
+//! case here: the supervisor's own test covers it (ADR-017).
 //! Shared robustness cases: kill mid-write leaves committed tiles intact; write to a read lease
 //! faults without corrupting the tile; malformed input gives `EngineError`, not a crash;
 //! deadline exceeded gives `AdapterLost` and a restart.

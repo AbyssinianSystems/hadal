@@ -298,7 +298,6 @@ fn shared_cases_cover_the_design_list() {
             ("major version mismatch rejected", Protocol, false),
             ("unknown message answered InvalidRequest", Protocol, false),
             ("cancel mid-operation", Protocol, false),
-            ("stale revision dropped", Protocol, false),
             ("kill mid-write leaves committed tiles intact", Robustness, true),
             ("write to a read lease faults, tile intact", Robustness, true),
             ("malformed input gives EngineError", Robustness, false),

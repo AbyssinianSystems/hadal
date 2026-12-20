@@ -204,7 +204,7 @@ The harness provides the runner. Each port provides cases and fixtures.
   - Audio: sample delta plus loudness within tolerance.
   - PDF: structural comparison (page count, text, objects) plus rendered comparison.
 - Capability-gated cases: run only if the adapter declares the capability; the report lists what was skipped.
-- Protocol cases, shared by every port: handshake, major version mismatch rejected, unknown message answered with `InvalidRequest`, cancel mid-operation, stale revision dropped.
+- Protocol cases, shared by every port: handshake, major version mismatch rejected, unknown message answered with `InvalidRequest`, cancel mid-operation. Dropping a stale reply is the host's job (2.1), so it is tested in the harness's supervisor, not against adapters (`adr/ADR-017-stale-replies-host-side.md`).
 - Robustness cases, shared: kill the adapter mid-write and check committed tiles are intact; an adapter that writes to a read lease faults instead of corrupting it; malformed input files give `EngineError`, not a crash; deadline exceeded gives `AdapterLost` and restart.
 - Performance: measured and reported in 0.1, gating only once baselines exist per OS.
 - Fixtures: small ones in the repo; large ones (100 MP, long video) generated procedurally by a fixture tool so the repo stays small.
