@@ -43,9 +43,10 @@ pub enum DebugOp {
     /// Sleep `ms` in chunks, checking cancel and sending progress: the cancellable slow request.
     Sleep { ms: u32 },
     /// Try what the sandbox decides (issue 71): read `path`, create `<path>.probe`, create a
-    /// file in the adapter's temp dir, open a TCP socket, start a process. Answers `Probe`
+    /// file in the adapter's temp dir, connect to `127.0.0.1:port` (the test listens there), start
+    /// a process. Answers `Probe`
     /// with what worked.
-    Probe { path: String },
+    Probe { path: String, port: u16 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
