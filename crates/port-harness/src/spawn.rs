@@ -460,6 +460,36 @@ mod tests {
         sp.kill().await;
     }
 
+    /// #59: Linux sends PR_SET_PDEATHSIG when the forking *thread* exits. An adapter started
+    /// from a short-lived thread must outlive it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn adapter_outlives_the_thread_that_started_it() {
+        let s = SpawnSpec {
+            label: "orphan".into(),
+            program: "/bin/sleep".into(),
+            args: vec!["30".into()],
+            memory_mb: 0,
+            processes: 0,
+            declared_network: false,
+            declared_folders: vec![],
+            grant_channel: false,
+            pool_fd: None,
+        };
+        // The runtime and the child come back to this thread; the thread that spawned exits.
+        let (rt, mut sp) = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let sp = rt.block_on(async { spawn(&s).unwrap() });
+            (rt, sp)
+        })
+        .join()
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let exited = rt.block_on(async { tokio::time::timeout(Duration::from_millis(50), sp.child.wait()).await.is_ok() });
+        assert!(!exited, "the adapter died with the thread that spawned it");
+        rt.block_on(sp.kill());
+    }
+
     #[test]
     fn temp_dir_is_fresh_and_private() {
         let a = make_temp_dir("same").unwrap();
