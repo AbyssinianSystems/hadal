@@ -41,6 +41,19 @@ fn fail(errs: &[String]) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Prints a result to stdout and returns `code`. A reader that went away (`tide plan | head`)
+/// is not an error: `println!` would panic on the closed pipe, since Rust ignores SIGPIPE.
+/// Any other write failure (a full disk behind a redirect) is reported.
+fn say(text: &str, code: ExitCode) -> ExitCode {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => code,
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => code,
+        Err(e) => fail(&[format!("cannot write to stdout: {e}")]),
+    }
+}
+
 fn hadal_bin(flag: Option<PathBuf>) -> PathBuf {
     flag.or_else(|| std::env::var_os("HADAL_BIN").map(PathBuf::from))
         .or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(format!("hadal{}", std::env::consts::EXE_SUFFIX)))))
@@ -93,24 +106,19 @@ fn main() -> ExitCode {
     match verb.as_str() {
         "validate" => {
             let inputs: usize = plan.builds.iter().map(|b| b.inputs.len()).sum();
-            println!("ok: {} build(s), {inputs} input(s)", plan.builds.len());
-            ExitCode::SUCCESS
+            say(&format!("ok: {} build(s), {inputs} input(s)\n", plan.builds.len()), ExitCode::SUCCESS)
         }
-        "plan" => {
-            print!("{}", plan.render(&state));
-            ExitCode::SUCCESS
-        }
+        "plan" => say(&plan.render(&state), ExitCode::SUCCESS),
         _ => {
             let opts = apply::Options { hadal: hadal_bin(hadal), approve, request_timeout: timeout };
             match apply::build(&plan, &mut state, &state_path, &opts, &mut std::io::stdout()) {
-                Ok(apply::Outcome::Done) => {
-                    println!("done; state in {}", state_path.display());
-                    ExitCode::SUCCESS
-                }
+                Ok(apply::Outcome::Done) => say(&format!("done; state in {}\n", state_path.display()), ExitCode::SUCCESS),
                 Ok(apply::Outcome::Waiting { build, pause, files, .. }) => {
                     let which = if files.is_empty() { String::new() } else { format!(" ({} file(s))", files.len()) };
-                    println!("waiting at pause {pause} in build {build}{which}; state in {}", state_path.display());
-                    ExitCode::from(3)
+                    say(
+                        &format!("waiting at pause {pause} in build {build}{which}; state in {}\n", state_path.display()),
+                        ExitCode::from(3),
+                    )
                 }
                 Err(e) => fail(&[e]),
             }
