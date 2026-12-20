@@ -14,6 +14,12 @@ use abyss_hadal_port_stub_conformance::launch;
 use port_harness::supervisor::CallOptions;
 use std::collections::BTreeMap;
 
+/// Shows the adapter's own output (its `sandbox:` line, or why it could not confine itself)
+/// in the test output: the supervisor forwards adapter stderr as `tracing` events.
+fn log_to_test_output() {
+    let _ = tracing_subscriber::fmt().with_test_writer().with_ansi(false).try_init();
+}
+
 async fn probe(client: &StubClient, path: &str) -> BTreeMap<String, bool> {
     match client.client.call(Request::Debug(DebugOp::Probe { path: path.into() }), CallOptions::default()).await {
         Ok(Reply::Probe { results }) => results.into_iter().collect(),
@@ -31,6 +37,7 @@ fn user_file() -> (tempfile::TempDir, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sandboxed_adapter_cannot_reach_user_files_network_or_exec() {
+    log_to_test_output();
     // `require` needs every layer. Linux kernels before 6.12 (Landlock ABI < 6, for example
     // Ubuntu 24.04 runners) lack the Landlock scopes, so there the test runs best effort: the
     // probes below are still all stopped by Landlock filesystem rules and seccomp.
