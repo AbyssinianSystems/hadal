@@ -497,6 +497,8 @@ CI (2026-12-19, run 50450002726 on `c6a6203`): every job passes on Linux, Window
 
 Second look: the Linux artifact was about 70 MB against about 8 MB on Windows and macOS, because `debug = 1` embeds DWARF in Linux binaries. The CI build now sets `CARGO_PROFILE_RELEASE_STRIP=debuginfo`: DWARF goes, symbols stay, so backtraces still name functions but lose line numbers. Locally `tide` went from 45 MB to 4.3 MB. Local release builds keep `debug = 1`.
 
+CI speed (2026-12-20): debug and test builds use line tables only; the test job runs everything, including conformance on both transports, in one `cargo nextest run` (binaries in parallel; `sleeper` excluded as it is a child process, not a test); doc tests moved to the lint job; only `main` writes rust-cache; the unsigned build no longer waits for the checks and does not generate release debug info it then strips. Local run: `cargo test --workspace` stays the way to run tests by hand.
+
 Done for the gate (owner):
 - Token review (2026-12-20): passed. Rihoj approved the component sheet (`hadal --components`) with the v0 token values.
 - GUI hands-on check (2026-12-20): passed. Rihoj cleared it after the fixes for the hands-on findings: archive issue #113 (archive PR #125), archive issue #114 (archive PR #124) and archive issue #115 (archive PR #126).

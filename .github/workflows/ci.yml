@@ -26,6 +26,13 @@ env:
   RUST_TOOLCHAIN: "1.100.1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Line tables only in debug and test builds: backtraces keep file and line, but there is no full
+  # DWARF/PDB to write and link. Measured on Linux: workspace rebuild 20s -> 14s, target dir
+  # 5.1 GB -> 2.8 GB (a smaller rust-cache to restore and save).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  # cargo-nextest for the `test` job, installed by taiki-e/install-action (checksum verified).
+  CARGO_NEXTEST_VERSION: "0.9.154"
   # cargo-deny for the `deny` job. Bump version and checksum together (release .sha256 file).
   CARGO_DENY_VERSION: "0.22.3"
   CARGO_DENY_SHA256: "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
@@ -70,8 +77,16 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main writes caches. PR caches are scoped to their branch, so nothing else can
+          # read them, and they push main's caches out of the 10 GB repository limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Doc tests run here, off the test matrix's critical path: nextest does not run them, and
+      # rustdoc took ~30s locally with no doc tests in the workspace.
+      - name: Doc tests
+        run: cargo test --doc --workspace --locked
 
   test:
     name: test (${{ matrix.os }})
@@ -89,21 +104,34 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Unit and gate tests
-        run: cargo test --workspace --locked --no-fail-fast
-      - name: Stub port conformance, both transports
-        run: cargo test -p abyss-hadal-port-stub-conformance --test conformance --locked -- --ignored --nocapture
+        with:
+          # Only main writes caches. PR caches are scoped to their branch, so nothing else can
+          # read them, and they push main's caches out of the 10 GB repository limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
+      # One nextest run covers the unit, gate and integration tests and the ignored ones that CI
+      # runs on purpose (stub port conformance on both transports, the adapter build-and-find
+      # test). nextest runs test binaries in parallel; `cargo test` runs them one after another.
+      # `sleeper` is excluded: it is a child process for the tide Server tests, not a test.
+      - name: Unit, gate and conformance tests
+        run: cargo nextest run --workspace --locked --no-fail-fast --run-ignored all -E 'not test(/sleeper$/)'
       - name: Headless smoke (no window system)
         shell: bash
         run: |
-          cargo build --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide
+          # The first build matches the one the tide gate tests run (tests/common/mod.rs), so it
+          # reuses those binaries instead of relinking hadal with a different feature set.
+          cargo build --locked -p abyss-hadal-shell --bin hadal -p abyss-hadal-adapter-stub --bin hadal-adapter-stub
+          cargo build --locked -p abyss-hadal-tide --bin tide
           env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/hadal run examples/stub/edit.hcl
           ./target/debug/tide plan examples/workflows/stub.tide.hcl
           ./target/debug/tide build examples/workflows/stub.tide.hcl
 
+  # Runs alongside the checks instead of after them: main only receives squash merges of PRs whose
+  # checks already ran, and a failing check still fails the run.
   build:
     name: unsigned build (${{ matrix.os }})
-    needs: [deny, lint, test]
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -119,11 +147,17 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Local release builds keep line tables (`debug = 1`). The artifact drops DWARF but keeps
-      # symbols, so backtraces still name functions: on Linux the debug info is embedded and made
-      # the binaries about 10x larger. Windows (.pdb) and macOS (.o files) never shipped it.
+        with:
+          # Only main writes caches. PR caches are scoped to their branch, so nothing else can
+          # read them, and they push main's caches out of the 10 GB repository limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Local release builds keep line tables (`debug = 1`). The artifact has no debug info but
+      # keeps symbols, so backtraces still name functions: on Linux the debug info is embedded and
+      # made the binaries about 10x larger. Windows (.pdb) and macOS (.o files) never shipped it,
+      # so CI does not generate it at all (`debug = 0`) rather than build it and strip it.
       - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide
         env:
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
           CARGO_PROFILE_RELEASE_STRIP: debuginfo
       - name: Stage binaries
         shell: bash
