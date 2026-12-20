@@ -63,6 +63,34 @@ async fn sandboxed_adapter_cannot_reach_user_files_network_or_exec() {
     client.client.shutdown(std::time::Duration::from_secs(2)).await;
 }
 
+/// Issue #97: several adapters from one folder, started at the same moment, must all end up
+/// confined. On Windows they share one AppContainer and all grant it access to the same binary.
+#[tokio::test(flavor = "multi_thread")]
+async fn sandboxed_adapters_started_at_once_are_all_confined() {
+    log_to_test_output();
+    #[cfg(target_os = "linux")]
+    let mode = if port_harness::sandbox::landlock_abi() >= 6 { "require" } else { "" };
+    #[cfg(not(target_os = "linux"))]
+    let mode = "require";
+    // SAFETY: as in the test above; both tests set the same value.
+    unsafe { std::env::set_var("HADAL_SANDBOX", mode) };
+    let (_dir, path) = user_file();
+    for round in 0..3 {
+        let starts = (0..6).map(|_| tokio::spawn(async { StubClient::start(launch::process_launch(None).unwrap(), 4).await }));
+        let mut clients = Vec::new();
+        for (i, s) in starts.collect::<Vec<_>>().into_iter().enumerate() {
+            clients.push(s.await.unwrap().unwrap_or_else(|e| panic!("round {round}, adapter {i} did not start confined: {e:?}")));
+        }
+        for (i, client) in clients.iter().enumerate() {
+            let got = probe(client, &path).await;
+            assert_eq!(got.get("read"), Some(&false), "round {round}, adapter {i} read a user file: {got:?}");
+        }
+        for client in clients {
+            client.client.shutdown(std::time::Duration::from_secs(2)).await;
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn in_process_probe_is_unconfined() {
     let (_dir, path) = user_file();

@@ -29,7 +29,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::process::ExitCode;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, S_OK, SetHandleInformation, WAIT_OBJECT_0,
+    CloseHandle, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, S_OK, SetHandleInformation, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
@@ -46,10 +46,10 @@ use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_IN
 use windows_sys::Win32::System::Environment::GetCommandLineW;
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
-    INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ReleaseMutex,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 fn wide(s: &OsStr) -> Vec<u16> {
@@ -86,8 +86,53 @@ fn hresult(hr: i32, what: &str) -> io::Error {
     io::Error::other(format!("{what}: HRESULT 0x{:08x}", hr as u32))
 }
 
-/// Creates the profile, or derives its SID if it exists.
+/// A named mutex held across processes while one of them sets a container up (issue #97).
+/// Adapters and hosts that start at the same moment share one container and one adapter
+/// folder: without this, a second caller could get the container's SID while the first was
+/// still creating the profile, and two callers could each rewrite a file's DACL from the same
+/// starting copy.
+struct SetupLock(HANDLE);
+
+/// How long to wait for another process's setup. It takes milliseconds; past this something
+/// is stuck, and failing is better than hanging every adapter start.
+const SETUP_LOCK_MS: u32 = 30_000;
+
+impl SetupLock {
+    fn hold(what: &str) -> io::Result<SetupLock> {
+        // `Local\`: this logon session. `what` is a container name (letters, digits, `.`, `-`, `_`)
+        // or a fixed word, so it holds no backslash.
+        let name = wide(OsStr::new(&format!("Local\\hadal-sandbox-setup-{what}")));
+        // SAFETY: NUL-terminated name, default security; the handle is closed in `drop`.
+        let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if h.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `h` is a valid mutex handle. An abandoned mutex (its holder died) is ours.
+        match unsafe { WaitForSingleObject(h, SETUP_LOCK_MS) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(SetupLock(h)),
+            _ => {
+                // SAFETY: valid handle, not owned by this thread.
+                unsafe { CloseHandle(h) };
+                Err(io::Error::other(format!("another process held the sandbox setup lock {what} for {} s", SETUP_LOCK_MS / 1000)))
+            }
+        }
+    }
+}
+
+impl Drop for SetupLock {
+    fn drop(&mut self) {
+        // SAFETY: this thread owns the mutex (`hold` waited on it) and the handle is valid.
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+/// Creates the profile, or derives its SID if it exists. Serialised across processes, so a
+/// caller never gets the SID of a profile another process is still creating.
 fn container(name: &str) -> io::Result<ContainerSid> {
+    let _setup = SetupLock::hold(name)?;
     let n = wide(OsStr::new(name));
     let desc = wide(OsStr::new("Hadal engine adapter sandbox"));
     let mut sid: PSID = std::ptr::null_mut();
@@ -268,15 +313,21 @@ fn relaunch(policy: &Policy) -> io::Result<ExitCode> {
     let sid = container(&policy.container)?;
     let exe = std::env::current_exe()?;
     let dir = exe.parent().ok_or_else(|| io::Error::other("adapter binary has no folder"))?.to_path_buf();
-    grant(&exe, sid.0, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, false)?;
-    // The binary's folder only, not inherited: it can be a whole cargo target dir.
-    grant(&dir, sid.0, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, false)?;
-    for f in &policy.read {
-        grant(f, sid.0, FILE_GENERIC_READ, true)?;
-    }
-    if let Some(dir) = &policy.scratch {
-        grant(dir, sid.0, FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE, true)?;
-        low_label(dir).map_err(|e| io::Error::new(e.kind(), format!("low label on {}: {e}", dir.display())))?;
+    {
+        // Each grant reads a DACL, adds an entry and writes it back. Adapters starting at once
+        // share a folder (and, with one manifest, the binary), whatever their containers, so
+        // one lock for all of them: only one process rewrites DACLs at a time.
+        let _setup = SetupLock::hold("grants")?;
+        grant(&exe, sid.0, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, false)?;
+        // The binary's folder only, not inherited: it can be a whole cargo target dir.
+        grant(&dir, sid.0, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, false)?;
+        for f in &policy.read {
+            grant(f, sid.0, FILE_GENERIC_READ, true)?;
+        }
+        if let Some(dir) = &policy.scratch {
+            grant(dir, sid.0, FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE, true)?;
+            low_label(dir).map_err(|e| io::Error::new(e.kind(), format!("low label on {}: {e}", dir.display())))?;
+        }
     }
 
     // Capabilities: internetClient only if the network is declared.
@@ -410,4 +461,52 @@ pub(super) fn lockdown(policy: &Policy) -> Result<Report, String> {
         report.missing(policy, "AppContainer (relaunch failed): adapter runs with the user's rights".into())?;
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile;
+
+    /// Removes the test profile when the test ends, pass or fail.
+    struct Profile(String);
+
+    impl Drop for Profile {
+        fn drop(&mut self) {
+            let n = wide(OsStr::new(&self.0));
+            // SAFETY: NUL-terminated name; deleting a profile that is absent is not an error.
+            unsafe { DeleteAppContainerProfile(n.as_ptr()) };
+        }
+    }
+
+    /// Issue #97: adapters that start at the same moment all ask for the same container. The
+    /// first one creates the profile; the others must not get its SID back before the profile
+    /// is complete, or `CreateProcessW` into it fails with "file not found". Every caller must
+    /// see the container's folder once `container` returns.
+    #[test]
+    fn container_is_complete_for_every_concurrent_caller() {
+        const CALLERS: usize = 12;
+        let packages = dirs::data_local_dir().expect("LOCALAPPDATA").join("Packages");
+        for round in 0..5 {
+            let name = format!("hadal.test.race.{}.{round}", std::process::id());
+            let _cleanup = Profile(name.clone());
+            let start = std::sync::Barrier::new(CALLERS);
+            let missing: Vec<String> = std::thread::scope(|s| {
+                let callers: Vec<_> = (0..CALLERS)
+                    .map(|i| {
+                        let (name, start, packages) = (&name, &start, &packages);
+                        s.spawn(move || {
+                            start.wait();
+                            let sid = container(name).unwrap_or_else(|e| panic!("caller {i}: {e}"));
+                            let sid = sid_string(sid.0).unwrap();
+                            let folder = packages.join(name).join("AC");
+                            (!folder.is_dir()).then(|| format!("caller {i} got {sid} before {} existed", folder.display()))
+                        })
+                    })
+                    .collect();
+                callers.into_iter().filter_map(|c| c.join().unwrap()).collect()
+            });
+            assert!(missing.is_empty(), "round {round}: {missing:?}");
+        }
+    }
 }
