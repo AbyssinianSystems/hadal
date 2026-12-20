@@ -8,6 +8,8 @@
 use super::{App, Message};
 use abyss_hadal_core::{CommandSpec, Invocation, ParamKind, Value};
 use command_registry::{ParamSpec, filter};
+use iced::advanced::widget::operation::{Focusable, Outcome};
+use iced::advanced::widget::{Id, Operation};
 use iced::widget::{Space, button, column, container, row, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use std::path::PathBuf;
@@ -92,6 +94,8 @@ pub enum Msg {
     Browse(usize),
     Browsed(usize, Option<PathBuf>),
     Back,
+    /// Tab (`false`) or Shift+Tab (`true`) in a form: the field that had focus, if any.
+    Step(Option<usize>, bool),
 }
 
 fn results(app: &App) -> Vec<&CommandSpec> {
@@ -144,8 +148,57 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             app.palette.form = None;
             return iced::widget::operation::focus(INPUT_ID);
         }
+        Msg::Step(current, back) => {
+            if let Some(f) = &app.palette.form {
+                return iced::widget::operation::focus(field_id(next_field(current, f.params.len(), back)));
+            }
+        }
     }
     Task::none()
+}
+
+/// Tab and Shift+Tab in a form: find the focused field, then step to the next or previous one,
+/// wrapping inside the form. iced's own `focus_next` walks every focusable widget in the window
+/// (the inspector inputs too), so the form does its own stepping.
+pub fn tab(app: &App, back: bool) -> Task<Message> {
+    let Some(f) = &app.palette.form else { return Task::none() };
+    let fields = (0..f.params.len()).map(|i| Id::from(field_id(i))).collect();
+    iced::advanced::widget::operate(FocusedField { fields, found: None }).map(move |cur| Message::Palette(Msg::Step(cur, back)))
+}
+
+/// The field after (or before) `current` in a form of `n` fields, wrapping at both ends. With no
+/// field focused, Tab starts at the first field and Shift+Tab at the last.
+fn next_field(current: Option<usize>, n: usize, back: bool) -> usize {
+    match (current, back) {
+        _ if n == 0 => 0,
+        (None, false) => 0,
+        (None, true) => n - 1,
+        (Some(i), false) => (i + 1) % n,
+        (Some(i), true) => (i + n - 1) % n,
+    }
+}
+
+/// Finds which form field has focus. Always finishes with an outcome (`None` when no field is
+/// focused), so Tab still moves focus into the form after a click elsewhere.
+struct FocusedField {
+    fields: Vec<Id>,
+    found: Option<usize>,
+}
+
+impl Operation<Option<usize>> for FocusedField {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Option<usize>>)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, id: Option<&Id>, _bounds: iced::Rectangle, state: &mut dyn Focusable) {
+        if state.is_focused() {
+            self.found = id.and_then(|id| self.fields.iter().position(|f| f == id));
+        }
+    }
+
+    fn finish(&self) -> Outcome<Option<usize>> {
+        Outcome::Some(self.found)
+    }
 }
 
 fn submit_form(app: &mut App) -> Task<Message> {
@@ -274,5 +327,47 @@ mod tests {
         assert_eq!(form(ParamKind::Color, "  ").invocation().unwrap_err(), "color is required: enter a colour such as #FF8800");
         assert_eq!(form(ParamKind::Text, "").invocation().unwrap_err(), "color is required");
         assert!(form(ParamKind::Color, "#FF8800").invocation().is_ok());
+    }
+
+    #[test]
+    fn tab_steps_through_fields_and_wraps() {
+        assert_eq!(next_field(Some(0), 2, false), 1);
+        assert_eq!(next_field(Some(1), 2, false), 0);
+        assert_eq!(next_field(Some(0), 2, true), 1);
+        assert_eq!(next_field(Some(1), 3, true), 0);
+        assert_eq!(next_field(Some(0), 1, false), 0);
+        assert_eq!(next_field(None, 3, false), 0);
+        assert_eq!(next_field(None, 3, true), 2);
+        assert_eq!(next_field(None, 0, true), 0);
+    }
+
+    struct Fake(bool);
+    impl Focusable for Fake {
+        fn is_focused(&self) -> bool {
+            self.0
+        }
+        fn focus(&mut self) {}
+        fn unfocus(&mut self) {}
+    }
+
+    fn focused(widgets: &[(Option<&str>, bool)]) -> Option<usize> {
+        let mut op = FocusedField { fields: (0..2).map(|i| Id::from(field_id(i))).collect(), found: None };
+        for (id, f) in widgets {
+            let id = id.map(|s| Id::from(s.to_string()));
+            op.focusable(id.as_ref(), iced::Rectangle::default(), &mut Fake(*f));
+        }
+        match op.finish() {
+            Outcome::Some(v) => v,
+            _ => panic!("FocusedField must always finish with an outcome"),
+        }
+    }
+
+    #[test]
+    fn finds_the_focused_form_field() {
+        assert_eq!(focused(&[(Some("palette-field-0"), false), (Some("palette-field-1"), true)]), Some(1));
+        // Focus outside the form (an inspector input, or none) reads as no field.
+        assert_eq!(focused(&[(Some("palette-field-0"), false), (Some("inspector"), true)]), None);
+        assert_eq!(focused(&[(None, true), (Some("palette-field-1"), false)]), None);
+        assert_eq!(focused(&[]), None);
     }
 }

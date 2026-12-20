@@ -80,7 +80,7 @@ pub enum Message {
     Dragged(pane_grid::DragEvent),
     Resized(pane_grid::ResizeEvent),
     Key(keyboard::Event),
-    /// Escape or an arrow key, seen even when a focused text field captured it.
+    /// Escape, an arrow key, Tab or Shift+Tab, seen even when a focused text field captured it.
     NavKey(&'static str),
     Palette(palette::Msg),
     TintDraft(String),
@@ -312,6 +312,8 @@ impl App {
                 match k {
                     "arrowdown" => self.update(Message::Palette(palette::Msg::Move(1))),
                     "arrowup" => self.update(Message::Palette(palette::Msg::Move(-1))),
+                    "tab" => palette::tab(self, false),
+                    "shift+tab" => palette::tab(self, true),
                     _ => self.run(Invocation::new("palette.close", 1)),
                 }
             }
@@ -874,7 +876,6 @@ fn menu_x(l: &Look, i: usize) -> f32 {
 
 const NAV_KEYS: &[&str] = &["escape", "arrowup", "arrowdown"];
 
-/// A focused text field captures Escape, so the palette would need two presses to close. This
 /// Runs a deferred load on its own thread and reports back as [`Message::Loaded`]. A plain
 /// thread, not the async executor: decoding is blocking CPU work.
 fn spawn_load(load: Load) -> Task<Message> {
@@ -889,7 +890,6 @@ fn spawn_load(load: Load) -> Task<Message> {
     Task::perform(rx, move |r| Message::Loaded(r.unwrap_or_else(|_| Err(format!("{name}: load failed (thread panicked)")))))
 }
 
-/// listener sees navigation keys whatever their capture status.
 fn focus_change(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
     match event {
         iced::Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
@@ -898,14 +898,21 @@ fn focus_change(event: iced::Event, _status: iced::event::Status, _window: windo
     }
 }
 
+/// A focused text field captures Escape, so the palette would need two presses to close. This
+/// listener sees navigation keys whatever their capture status. Tab and Shift+Tab step between
+/// palette form fields.
 fn nav_key(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
     use keyboard::key::Named;
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(n), modifiers, .. }) if modifiers.is_empty() => {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(n), modifiers, .. }) => {
+            let shift = modifiers == keyboard::Modifiers::SHIFT;
             match n {
+                _ if !modifiers.is_empty() && !(shift && n == Named::Tab) => None,
                 Named::Escape => Some(Message::NavKey("escape")),
                 Named::ArrowUp => Some(Message::NavKey("arrowup")),
                 Named::ArrowDown => Some(Message::NavKey("arrowdown")),
+                Named::Tab if shift => Some(Message::NavKey("shift+tab")),
+                Named::Tab => Some(Message::NavKey("tab")),
                 _ => None,
             }
         }
