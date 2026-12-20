@@ -166,9 +166,11 @@ fn a_pause_waits_until_approved_then_continues() {
 
 #[test]
 fn a_failing_step_restarts_then_fails_and_records_nothing() {
+    // A command the shell knows (an unknown one no longer reaches the build, issue #101) that
+    // fails when it runs: nothing has been undone, so there is nothing to redo.
     let bad = r##"
   step "stub" "broken" {
-    command "stub.no_such_command" {
+    command "history.redo" {
       version = 1
     }
     on_failure {
@@ -182,7 +184,7 @@ fn a_failing_step_restarts_then_fails_and_records_nothing() {
     let o = tide(&["build", "w.tide.hcl"], &d.0);
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     let t = text(&o);
-    assert!(t.contains("restart 1 of 1") && t.contains("unknown command `stub.no_such_command`"), "{t}");
+    assert!(t.contains("restart 1 of 1") && t.contains("nothing to redo"), "{t}");
     assert!(!d.0.join("out").exists());
     let state = std::fs::read_to_string(d.0.join("w.tidestate.toml")).unwrap();
     assert!(!state.contains("key ="), "a failed file is not recorded:\n{state}");

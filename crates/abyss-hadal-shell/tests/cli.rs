@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `hadal` as a process (issue #63): argument handling, `hadal commands`, `hadal paths`,
-//! `hadal run` and `hadal send`. No test here opens a window: bad GUI flags are refused before
+//! `hadal run`, `hadal check` and `hadal send`. No test here opens a window: bad GUI flags are refused before
 //! the GUI starts. No stub file is opened either, so no adapter is needed.
 
 use std::io::{BufRead, BufReader, Write};
@@ -89,6 +89,8 @@ fn bad_arguments_print_usage_and_exit_2() {
         &["run"],
         &["run", "a.hcl", "b.hcl"],
         &["commands", "extra"],
+        &["check"],
+        &["check", "a.hcl", "b.hcl"],
         &["serve", "a", "b"],
         &["send"],
         &["send", "--to", "name"],
@@ -146,6 +148,53 @@ fn paths_follows_the_environment_and_writes_nothing() {
     assert!(o.stdout.contains(&format!("config: {dir}")) && o.stdout.contains(&format!("state: {dir}")), "{}", o.stdout);
     assert!(o.stdout.contains("logs: ") && o.stdout.contains("cache: "), "{}", o.stdout);
     assert_eq!(std::fs::read_dir(&s.0).unwrap().count(), 0, "`hadal paths` created something");
+}
+
+// Issue #101: Tide reads these lines, so the format is pinned here.
+#[test]
+fn check_names_every_refused_command_and_runs_none() {
+    let s = Scratch::new("check");
+    // `doc.new_test` would open a document and `file.export` write a file if they ran.
+    let export = "command \"file.export\" {\n  version = 1\n  path = \"ran.png\"\n}\n";
+    let good = s.file("good.hcl", &format!("{}{}{export}", command("doc.new_test"), command("stub.invert")));
+    let o = s.run(&["check", good.to_str().unwrap()]);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), ""), "{}", o.stderr);
+    assert!(!s.0.join("ran.png").exists(), "check ran a command");
+
+    // Every refusal, not only the first: an argument of the wrong form, a version this build
+    // does not have, an unknown id, an unknown argument and a missing one.
+    let bad = [
+        command("stub.invert"),
+        "command \"stub.set_tint\" {\n  version = 1\n  color = \"a=b\"\n}\n".into(),
+        "command \"stub.invert\" {\n  version = 7\n}\n".into(),
+        command("stub.sharpen"),
+        "command \"stub.invert\" {\n  version = 1\n  amount = 2\n}\n".into(),
+        command("stub.set_tint"),
+    ]
+    .concat();
+    let o = s.run(&["check", s.file("bad.hcl", &bad).to_str().unwrap()]);
+    assert_eq!(o.code, Some(1), "{}", o.stderr);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines.len(), 5, "{}", o.stdout);
+    assert!(lines[0].starts_with("command 2: `stub.set_tint` parameter `color`: "), "{}", o.stdout);
+    assert_eq!(lines[1], "command 3: `stub.invert` version 7 is not supported (this build has version 1)");
+    assert_eq!(lines[2], "command 4: unknown command `stub.sharpen`");
+    assert_eq!(lines[3], "command 5: `stub.invert` has no parameter `amount`");
+    assert_eq!(lines[4], "command 6: `stub.set_tint` needs parameter `color`");
+
+    // Stdin, as Tide sends it.
+    let mut child = s.hadal().args(["check", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(command("stub.sharpen").as_bytes()).unwrap();
+    let o = Out::of(child.wait_with_output().unwrap());
+    assert_eq!((o.code, o.stdout.as_str()), (Some(1), "command 1: unknown command `stub.sharpen`\n"), "{}", o.stderr);
+
+    // A file that cannot be read or parsed: exit 1 with the reason on stderr and no refusal lines.
+    let o = s.run(&["check", "missing.hcl"]);
+    assert_eq!(o.code, Some(1));
+    assert!(o.stderr.starts_with("missing.hcl: ") && o.stdout.is_empty(), "{}", o.stderr);
+    let o = s.run(&["check", s.file("syntax.hcl", "command {").to_str().unwrap()]);
+    assert_eq!(o.code, Some(1));
+    assert!(o.stderr.contains("syntax.hcl") && o.stdout.is_empty(), "{}", o.stderr);
 }
 
 #[test]

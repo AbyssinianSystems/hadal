@@ -4,15 +4,18 @@
 //! `tide`: the workflow orchestrator.
 //!
 //! ```text
-//! tide validate FILE [-var NAME=VALUE]...
-//! tide plan FILE [-var NAME=VALUE]... [-state PATH]
+//! tide validate FILE [-var NAME=VALUE]... [-hadal PATH]
+//! tide plan FILE [-var NAME=VALUE]... [-state PATH] [-hadal PATH]
 //! tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-timeout SECONDS]
 //! ```
+//!
+//! All three check every step command with the shell (`hadal check`: id, version, argument
+//! names and types) before anything runs, so all three need `hadal` (issue #101).
 //!
 //! `-timeout`: how long one request to the shell may take (default 600; 0 waits for ever). Past
 //! it the build stops the shell and fails, naming the commands in flight.
 //!
-//! `build` finds `hadal` from `-hadal`, then `HADAL_BIN`, then next to `tide`. Exit codes: 0 done,
+//! Tide finds `hadal` from `-hadal`, then `HADAL_BIN`, then next to `tide`. Exit codes: 0 done,
 //! 1 error, 2 usage, 3 waiting at a pause.
 //!
 //! Logging (ADR-004): `tide.YYYY-MM-DD.log` in the Hadal log folder (`hadal paths`), filtered
@@ -20,7 +23,7 @@
 //! passed to Tide's log (target `tide::shell`), and its warnings and errors also to Tide's
 //! stderr. Results and errors for the user stay plain stdout and stderr.
 
-use abyss_hadal_tide::{apply, default_state_path, load, state::State};
+use abyss_hadal_tide::{apply, check, default_state_path, load, state::State};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,7 +31,7 @@ use std::time::Duration;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  tide validate FILE [-var NAME=VALUE]...\n  tide plan FILE [-var NAME=VALUE]... [-state PATH]\n  tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-timeout SECONDS]"
+        "usage:\n  tide validate FILE [-var NAME=VALUE]... [-hadal PATH]\n  tide plan FILE [-var NAME=VALUE]... [-state PATH] [-hadal PATH]\n  tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-timeout SECONDS]"
     );
     ExitCode::from(2)
 }
@@ -84,7 +87,7 @@ fn main() -> ExitCode {
             "-approve" if verb == "build" => {
                 approve.insert(v.clone());
             }
-            "-hadal" if verb == "build" => hadal = Some(PathBuf::from(v)),
+            "-hadal" => hadal = Some(PathBuf::from(v)),
             "-timeout" if verb == "build" => match v.parse::<u64>() {
                 Ok(0) => timeout = None,
                 Ok(s) => timeout = Some(Duration::from_secs(s)),
@@ -103,6 +106,10 @@ fn main() -> ExitCode {
         Ok(p) => p,
         Err(errs) => return fail(&errs),
     };
+    let hadal = hadal_bin(hadal);
+    if let Err(errs) = check::commands(&plan, &hadal) {
+        return fail(&errs);
+    }
     match verb.as_str() {
         "validate" => {
             let inputs: usize = plan.builds.iter().map(|b| b.inputs.len()).sum();
@@ -110,7 +117,7 @@ fn main() -> ExitCode {
         }
         "plan" => say(&plan.render(&state), ExitCode::SUCCESS),
         _ => {
-            let opts = apply::Options { hadal: hadal_bin(hadal), approve, request_timeout: timeout };
+            let opts = apply::Options { hadal, approve, request_timeout: timeout };
             match apply::build(&plan, &mut state, &state_path, &opts, &mut std::io::stdout()) {
                 Ok(apply::Outcome::Done) => say(&format!("done; state in {}\n", state_path.display()), ExitCode::SUCCESS),
                 Ok(apply::Outcome::Waiting { build, pause, files, .. }) => {

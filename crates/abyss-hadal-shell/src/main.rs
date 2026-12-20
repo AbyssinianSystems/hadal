@@ -8,6 +8,7 @@
 //! hadal run FILE                                                    headless: run a command file
 //! hadal serve [NAME]                                                headless: run commands sent over local IPC
 //! hadal send [--to NAME] FILE                                       send a command file (`-`: stdin) to `hadal serve`
+//! hadal check FILE                                                  check a command file (`-`: stdin) without running it
 //! hadal commands                                                    list every command
 //! hadal paths                                                       print the config, state, log and cache folders
 //! ```
@@ -82,7 +83,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME]\n  hadal send [--to NAME] FILE\n  hadal commands\n  hadal paths"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands\n  hadal paths"
     );
     ExitCode::from(2)
 }
@@ -101,6 +102,10 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("run") => match args.get(1) {
             Some(f) if args.len() == 2 => headless::run(config(), f.as_ref()),
+            _ => usage(),
+        },
+        Some("check") => match args.get(1) {
+            Some(f) if args.len() == 2 => headless::check(config(), f),
             _ => usage(),
         },
         Some("commands") if args.len() == 1 => headless::list(config()),

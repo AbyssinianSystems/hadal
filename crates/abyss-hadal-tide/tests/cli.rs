@@ -38,6 +38,7 @@ build "b" {
         .args(["plan", "w.tide.hcl"])
         .current_dir(&dir.0)
         .env("HADAL_STATE_DIR", dir.0.join("state"))
+        .env("HADAL_BIN", common::hadal())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -92,6 +93,8 @@ fn tide(dir: &TempDir, args: &[&str]) -> (Option<i32>, String, String) {
         .args(args)
         .current_dir(&dir.0)
         .env("HADAL_STATE_DIR", dir.0.join("state"))
+        .env("HADAL_CONFIG_DIR", dir.0.join("config"))
+        .env("HADAL_BIN", common::hadal())
         .env_remove("HADAL_LOG")
         .env_remove("RUST_LOG")
         .stdin(Stdio::null())
@@ -114,7 +117,6 @@ fn bad_arguments_print_usage_and_exit_2() {
         // Flags a verb does not take.
         &["validate", "w.tide.hcl", "-state", "s.json"],
         &["plan", "w.tide.hcl", "-approve", "review"],
-        &["plan", "w.tide.hcl", "-hadal", "hadal"],
         &["plan", "w.tide.hcl", "-timeout", "5"],
         &["build", "w.tide.hcl", "-timeout", "soon"],
     ];
@@ -144,6 +146,66 @@ fn validate_counts_builds_and_inputs_and_takes_variables() {
     assert_eq!(code, Some(1));
     assert!(err.starts_with("error: ") && err.contains("missing.tide.hcl"), "{err}");
     assert!(!dir.0.join("out").exists(), "validate ran something");
+}
+
+/// Issue #101: `validate` and `plan` passed commands the shell refuses, so the workflow failed
+/// only in `build`, after earlier steps had run.
+#[test]
+fn every_verb_refuses_commands_the_shell_would_refuse_before_anything_runs() {
+    let dir = project("cli-commands");
+    let steps = r#"
+  step "stub" "first" {
+    command "stub.invert" {
+      version = 1
+    }
+  }
+  step "stub" "second" {
+    command "stub.set_tint" {
+      version = 1
+      color   = var.tint
+    }
+    command "stub.sharpen" {
+      version = 1
+    }
+    command "stub.invert" {
+      version = 2
+    }
+    command "stub.clear_tint" {
+      version = 1
+      amount  = 3
+    }
+  }
+"#;
+    let from = WORKFLOW.find("  step").unwrap();
+    let to = WORKFLOW.find("  post-processor").unwrap();
+    std::fs::write(dir.0.join("w.tide.hcl"), format!("{}{steps}{}", &WORKFLOW[..from], &WORKFLOW[to..])).unwrap();
+    for verb in ["validate", "plan", "build"] {
+        // The issue's case: an argument of the wrong form. Two inputs, one error per command.
+        let (code, out, err) = tide(&dir, &[verb, "w.tide.hcl", "-var", "tint=a=b", "-var", "input=more"]);
+        assert_eq!(code, Some(1), "{verb}: {out}");
+        let lines: Vec<&str> = err.lines().collect();
+        assert_eq!(lines.len(), 4, "{verb}: {err}");
+        let at = "error: build `b` step `stub.second` (";
+        assert!(lines.iter().all(|l| l.starts_with(at) && l.contains("b.hstb): ")), "{verb}: {err}");
+        assert!(lines[0].contains("`stub.set_tint` parameter `color`: "), "{verb}: {err}");
+        assert!(lines[1].ends_with("unknown command `stub.sharpen`"), "{verb}: {err}");
+        assert!(lines[2].ends_with("`stub.invert` version 2 is not supported (this build has version 1)"), "{verb}: {err}");
+        assert!(lines[3].ends_with("`stub.clear_tint` has no parameter `amount`"), "{verb}: {err}");
+        assert!(out.is_empty(), "{verb}: {out}");
+    }
+    assert!(!dir.0.join("out").exists() && !dir.0.join("w.tidestate.toml").exists(), "a refused workflow ran or wrote state");
+
+    // Commands that were not checked must not read as valid: no shell is an error, and -hadal
+    // names one for every verb.
+    std::fs::write(dir.0.join("w.tide.hcl"), WORKFLOW).unwrap();
+    let hadal = common::hadal();
+    for verb in ["validate", "plan"] {
+        let (code, out, err) = tide(&dir, &[verb, "w.tide.hcl", "-var", "tint=#ff8800", "-hadal", "no-such-hadal"]);
+        assert_eq!(code, Some(1), "{verb}: {out}");
+        assert!(err.starts_with("error: cannot check the step commands with no-such-hadal: ") && out.is_empty(), "{verb}: {err}");
+        let (code, _, err) = tide(&dir, &[verb, "w.tide.hcl", "-var", "tint=#ff8800", "-hadal", hadal.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{verb}: {err}");
+    }
 }
 
 #[test]
