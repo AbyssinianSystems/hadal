@@ -4,6 +4,7 @@ Status: Approved
 Date: 2026-12-20
 Owners: Rihoj
 Approvers: Rihoj
+Partly superseded by: ADR-005 (where a port's desired-state sync and export live); the rest stands.
 
 ## Context
 
@@ -45,7 +46,7 @@ App trait in `abyss-hadal-core`:
 - Command ids: an app registers only under its own id prefix (`cuttle.*`). The shell owns the unprefixed groups (`file.`, `view.`, `history.`, `layout.`, `recipe.`, `doc.`). The registry checks this at registration.
 - Document state is `Box<dyn DocState>`, an object-safe trait (clone, equality, debug, typed downcast). An app in another repo adds its state type without a hadal edit. A link-time enum was rejected: hadal would have to name every app's state type, and app repos could not test a new type without a hadal PR. The cost is a downcast per command, which is noise at command rate.
 - `Document` carries its app id and its `Box<dyn DocState>`. `file.open` picks the app by the file types apps declare.
-- `Engine` becomes an engine set keyed by port name. Each port crate supplies the desired-state sync and export for its port (`design-engine-ports.md` 2.1, 2.2). Adapters start lazily on first use, as now.
+- `Engine` becomes an engine set keyed by port name. Each port crate supplies the desired-state sync and export for its port (`design-engine-ports.md` 2.1, 2.2). Superseded by ADR-005: the sync never lives in the port crate. Adapters start lazily on first use, as now.
 - Proof: the stub moves behind the trait as app 0 (`stub`), in hadal, keeping its command ids (`stub.invert`, `stub.set_tint`, `stub.clear_tint`), so existing workflow files and recipes still run. Core no longer depends on `abyss-hadal-port-stub`. The gate test (`crates/abyss-hadal-tide/tests/gate.rs`) passes unchanged, and a second dummy app in a test registers without editing core.
 
 Handler context:
@@ -76,6 +77,7 @@ Contracts:
 
 ## Related
 
+- `adr/ADR-005-port-engine-placement.md` (supersedes the engine clause above)
 - `adr/ADR-001-repo-per-app.md` (answers its open question on how app repos pin hadal crates; widens its protobuf trigger)
 - `docs/design-engine-ports.md` 2.1, 2.2, 3.6, 3.10, 3.11
 - `docs/decisions.md` (2026-12-18 "one git repo" row)
