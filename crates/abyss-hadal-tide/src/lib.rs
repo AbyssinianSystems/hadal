@@ -14,6 +14,7 @@ pub mod expr;
 pub mod model;
 pub mod parse;
 pub mod plan;
+pub mod queue;
 pub mod state;
 
 use std::collections::BTreeMap;

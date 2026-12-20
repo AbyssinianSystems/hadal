@@ -23,6 +23,7 @@ Status: Phase 0a spikes run on Windows and WSL2 (results in `docs/phase-0a-resul
 - `docs/research.md`: Adobe tools vs open source counterparts, pros and cons summary.
 - `docs/phase-0b-progress.md`: shell 0.1 status per gate item, how to run `hadal`, formats, deviations.
 - Issue and PR numbers: plain `#N` (or `issue #N`) is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive`, which holds every PR and closed issue from before the repo went public on 2026-12-20 (open issues were copied here; map in the archive's "Moved to" comments).
+- `docs/phase-0c-progress.md`: Phase 0c (shell services) status: export queue.
 - `docs/backlog.md`: agreed work that is not scheduled yet, with when to come back to each item.
 - `crates/`: the real crates (root workspace). Suite crates are `abyss-hadal-*`; standalone reusable crates have neutral names (rules in `adr/ADR-011-crate-naming.md`). `spikes/` is Phase 0a throwaway code with its own workspace.
 - `docs/design-engine-ports.md`: proposed engine port and out-of-process IPC design (harness, transport, lifecycle, latency budgets, conformance). Not settled until accepted and spike 2 confirms the numbers.

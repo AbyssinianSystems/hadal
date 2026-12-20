@@ -1,0 +1,387 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The export queue (issue #14, ADR-018) end to end: `tide queue` and `hadal run` against one
+//! queue folder, with the runner (`tide queue run`) driving real `hadal serve` processes and the
+//! stub adapter, as `gate.rs` does for `tide build`.
+
+mod common;
+
+use common::{TempDir, hadal, stub_file};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+/// One queue folder and the workflows it runs, all under one temp folder.
+struct Fixture {
+    root: TempDir,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Fixture {
+        Fixture { root: TempDir::new(&format!("queue-{name}")) }
+    }
+
+    fn queue(&self) -> PathBuf {
+        self.root.0.join("state/queue")
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_tide"));
+        c.arg("queue").args(args).current_dir(&self.root.0).env("HADAL_STATE_DIR", self.root.0.join("state"));
+        if args.first() == Some(&"run") {
+            c.arg("-hadal").arg(hadal());
+        }
+        c
+    }
+
+    fn tide(&self, args: &[&str]) -> Output {
+        self.cmd(args).output().expect("run tide")
+    }
+
+    /// Runs `tide queue ARGS` and expects it to succeed.
+    fn ok(&self, args: &[&str]) -> String {
+        let o = self.tide(args);
+        assert!(o.status.success(), "tide queue {args:?}: {}", text(&o));
+        text(&o)
+    }
+
+    /// A workflow folder `name` with inputs a and b and `extra` before the export.
+    fn workflow(&self, name: &str, extra: &str) -> PathBuf {
+        let d = self.root.0.join(name);
+        std::fs::create_dir_all(d.join("in")).unwrap();
+        stub_file(&d.join("in/a.hstb"), 70, 9, 0);
+        stub_file(&d.join("in/b.hstb"), 5, 66, 40);
+        std::fs::write(d.join("w.tide.hcl"), workflow(extra)).unwrap();
+        d.join("w.tide.hcl")
+    }
+
+    /// Each entry's status, in order.
+    fn statuses(&self) -> Vec<String> {
+        let list = self.ok(&["list"]);
+        list.lines().skip(1).map(|l| l.split_whitespace().nth(1).unwrap().to_string()).collect()
+    }
+
+    fn reason(&self, id: u64) -> String {
+        let show = self.ok(&["show", &id.to_string()]);
+        show.lines().take_while(|l| !l.starts_with("build ")).skip(2).map(str::trim).collect::<Vec<_>>().join("\n")
+    }
+}
+
+fn text(o: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+fn workflow(extra: &str) -> String {
+    format!(
+        r##"
+source "folder" "in" {{
+  path = "in"
+  glob = "*.hstb"
+}}
+build "q" {{
+  sources = ["source.folder.in"]
+  step "stub" "invert" {{
+    command "stub.invert" {{
+      version = 1
+    }}
+  }}
+{extra}
+  step "stub" "tint" {{
+    command "stub.set_tint" {{
+      version = 1
+      color   = "#ff8800"
+    }}
+  }}
+  post-processor "export" {{
+    path = "out/${{input.stem}}.hstb"
+  }}
+}}
+"##
+    )
+}
+
+fn arg(p: &Path) -> String {
+    p.display().to_string()
+}
+
+/// `tide build` of the same workflow in a fresh copy: what a queued run must write.
+fn built_by_tide_build(f: &Fixture, extra: &str, approve: &[&str]) -> PathBuf {
+    let wf = f.workflow("reference", extra);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tide"));
+    c.args(["build", "w.tide.hcl", "-hadal"]).arg(hadal()).current_dir(wf.parent().unwrap()).env("HADAL_STATE_DIR", f.root.0.join("state"));
+    for a in approve {
+        c.args(["-approve", a]);
+    }
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    wf.parent().unwrap().join("out")
+}
+
+#[test]
+fn queued_workflows_run_in_order_and_write_what_tide_build_writes() {
+    let f = Fixture::new("order");
+    let (one, two) = (f.workflow("one", ""), f.workflow("two", ""));
+    assert!(f.ok(&["add", &arg(&one)]).contains("queued entry 1"));
+    assert!(f.ok(&["add", &arg(&two)]).contains("queued entry 2"));
+    assert_eq!(f.statuses(), ["pending", "pending"]);
+    let ran = f.ok(&["run"]);
+    // One after the other, in order.
+    assert_eq!(ran.lines().collect::<Vec<_>>(), ["entry 1: complete", "entry 2: complete"], "{ran}");
+    assert_eq!(f.statuses(), ["complete", "complete"]);
+    let want = built_by_tide_build(&f, "", &[]);
+    for wf in [&one, &two] {
+        for n in ["a", "b"] {
+            let got = std::fs::read(wf.parent().unwrap().join(format!("out/{n}.hstb"))).unwrap();
+            assert_eq!(got, std::fs::read(want.join(format!("{n}.hstb"))).unwrap(), "{}: {n}", wf.display());
+        }
+    }
+    // Every input and row of the run, with its state.
+    let show = f.ok(&["show", "1"]);
+    for want in
+        ["entry 1: complete", "build \"q\"", "complete  in/a.hstb", "complete  stub.invert", "complete  stub.tint", "complete  export"]
+    {
+        assert!(show.contains(want), "{want}:\n{show}");
+    }
+    assert!(!show.contains("planned") && !show.contains("running"), "{show}");
+    // The build's text log, as `tide build` prints it.
+    let log = std::fs::read_to_string(f.queue().join("runs/1.log")).unwrap();
+    assert!(log.contains("+ a.hstb") && log.contains("export -> out/a.hstb") && log.contains("done; state in"), "{log}");
+    // A drained queue: the runner has nothing to do and says nothing.
+    assert_eq!(f.ok(&["run"]), "");
+    f.ok(&["remove", "1"]);
+    assert_eq!(f.statuses(), ["complete"]);
+    assert!(!f.queue().join("runs/1.toml").exists());
+}
+
+#[test]
+fn an_entry_a_dead_runner_left_running_reruns_only_what_did_not_finish() {
+    let f = Fixture::new("restart");
+    let wf = f.workflow("one", "");
+    f.ok(&["add", &arg(&wf)]);
+    f.ok(&["run"]);
+    // A third input arrives, and the queue says the entry is running with no runner up: what a
+    // runner killed in the middle of the entry leaves behind.
+    stub_file(&wf.parent().unwrap().join("in/c.hstb"), 33, 21, 90);
+    let file = f.queue().join("queue.toml");
+    let q = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, q.replace("status = \"complete\"", "status = \"running\"")).unwrap();
+    assert_eq!(f.statuses(), ["running"]);
+    assert_eq!(f.ok(&["run"]).trim(), "entry 1: complete");
+    let show = f.ok(&["show", "1"]);
+    for want in ["cached    in/a.hstb", "cached    in/b.hstb", "complete  in/c.hstb"] {
+        assert!(show.contains(want), "{want}:\n{show}");
+    }
+    assert!(wf.parent().unwrap().join("out/c.hstb").exists());
+}
+
+const SHARED: &str = r##"
+  pause "review" {
+    message = "look at the inverted set"
+  }
+"##;
+
+const PER_FILE: &str = r##"
+  pause "review" {
+    message  = "look at each inverted file"
+    approval = "per_file"
+  }
+"##;
+
+#[test]
+fn a_waiting_entry_does_not_hold_up_the_queue_and_continues_once_approved() {
+    let f = Fixture::new("pause");
+    let (shared, plain, per_file) = (f.workflow("shared", SHARED), f.workflow("plain", ""), f.workflow("perfile", PER_FILE));
+    for wf in [&shared, &plain, &per_file] {
+        f.ok(&["add", &arg(wf)]);
+    }
+    let ran = f.ok(&["run"]);
+    assert!(ran.contains("entry 1: waiting: waiting at pause review in build q;"), "{ran}");
+    assert!(ran.contains("entry 2: complete") && ran.contains("entry 3: waiting"), "{ran}");
+    assert_eq!(f.statuses(), ["waiting", "complete", "waiting"]);
+    let show = f.ok(&["show", "1"]);
+    assert!(show.contains("waiting   in/a.hstb") && show.contains("waiting   pause review"), "{show}");
+    assert!(show.contains("complete  stub.invert") && show.contains("planned   stub.tint"), "{show}");
+    assert!(!shared.parent().unwrap().join("out").exists());
+
+    // Shared: one approval continues every file.
+    assert_eq!(f.ok(&["approve", "1", "review"]).trim(), "entry 1: pending");
+    assert_eq!(f.ok(&["run"]).trim(), "entry 1: complete");
+    let want = built_by_tide_build(&f, SHARED, &["review"]);
+    for n in ["a", "b"] {
+        let got = std::fs::read(shared.parent().unwrap().join(format!("out/{n}.hstb"))).unwrap();
+        assert_eq!(got, std::fs::read(want.join(format!("{n}.hstb"))).unwrap(), "{n}");
+    }
+
+    // Per file: each approval lets one file through.
+    f.ok(&["approve", "3", "review=a.hstb"]);
+    assert!(f.ok(&["run"]).contains("entry 3: waiting"));
+    let out = per_file.parent().unwrap().join("out");
+    assert!(out.join("a.hstb").exists() && !out.join("b.hstb").exists());
+    f.ok(&["approve", "3", "review=b.hstb"]);
+    assert_eq!(f.ok(&["run"]).trim(), "entry 3: complete");
+    let show = f.ok(&["show", "3"]);
+    assert!(show.contains("cached    in/a.hstb") && show.contains("complete  in/b.hstb"), "{show}");
+    assert!(out.join("b.hstb").exists());
+
+    // Nothing is left waiting, so there is nothing to approve.
+    let o = f.tide(&["approve", "3", "review"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("entry 3 is complete"), "{}", text(&o));
+}
+
+#[test]
+fn a_failed_entry_says_what_tide_build_says_and_the_queue_moves_on() {
+    let broken = r##"
+  step "stub" "broken" {
+    command "history.redo" {
+      version = 1
+    }
+  }
+"##;
+    let f = Fixture::new("fail");
+    let (bad, good) = (f.workflow("bad", broken), f.workflow("good", ""));
+    f.ok(&["add", &arg(&bad)]);
+    f.ok(&["add", &arg(&good)]);
+    let ran = f.ok(&["run"]);
+    assert!(ran.contains("entry 1: failed") && ran.contains("entry 2: complete"), "{ran}");
+    let o = Command::new(env!("CARGO_BIN_EXE_tide"))
+        .args(["build", "w.tide.hcl", "-hadal"])
+        .arg(hadal())
+        .current_dir(bad.parent().unwrap())
+        .env("HADAL_STATE_DIR", f.root.0.join("state"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    let printed = &stderr[stderr.find("error: ").expect("tide build prints the error") + "error: ".len()..];
+    let printed = printed.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+    assert_eq!(f.reason(1), printed);
+    assert!(printed.contains("nothing to redo"), "{printed}");
+    let show = f.ok(&["show", "1"]);
+    assert!(show.contains("failed    in/a.hstb") && show.contains("failed    stub.broken"), "{show}");
+    assert!(show.contains("planned   in/b.hstb"), "{show}");
+}
+
+/// Waits for `child` up to `limit`; kills it and fails past that.
+fn wait(child: &mut Child, limit: Duration) -> Output {
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        if child.try_wait().unwrap().is_some() {
+            return Output { status: child.wait().unwrap(), stdout: read(child.stdout.take()), stderr: read(child.stderr.take()) };
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    panic!("still running after {limit:?}");
+}
+
+fn read(r: Option<impl std::io::Read>) -> Vec<u8> {
+    let mut v = vec![];
+    if let Some(mut r) = r {
+        r.read_to_end(&mut v).unwrap();
+    }
+    v
+}
+
+#[test]
+fn a_cancel_stops_the_running_entry_and_the_next_one_runs() {
+    // One long request: the 100-megapixel test image built and closed, many times over, in one
+    // step. Each round takes about a second in a debug build.
+    let rounds: String = (0..30)
+        .map(|_| {
+            r#"
+    command "doc.new_test" {
+      version = 1
+      pattern = "large"
+    }
+    command "file.close" {
+      version = 1
+    }"#
+        })
+        .collect();
+    let slow = format!("  step \"stub\" \"slow\" {{{rounds}\n  }}\n");
+    let f = Fixture::new("cancel");
+    let (long, next) = (f.workflow("long", &slow), f.workflow("next", ""));
+    f.ok(&["add", &arg(&long)]);
+    f.ok(&["add", &arg(&next)]);
+    let mut runner = f.cmd(&["run"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // The run file appears once the entry is planned and its shell about to start.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !f.queue().join("runs/1.toml").exists() {
+        assert!(Instant::now() < until, "entry 1 never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(f.statuses()[0], "running");
+    // One runner per queue.
+    let o = f.tide(&["run"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("another runner is already running the queue"), "{}", text(&o));
+    // A running entry cannot be removed, only cancelled.
+    assert!(text(&f.tide(&["remove", "1"])).contains("cancel it first"));
+
+    let cancelled = Instant::now();
+    assert_eq!(f.ok(&["cancel", "1"]).trim(), "entry 1: running; cancelling");
+    let o = wait(&mut runner, Duration::from_secs(120));
+    assert!(o.status.success(), "{}", text(&o));
+    // Stopped in the middle of the request, not after thirty rounds of it.
+    assert!(cancelled.elapsed() < Duration::from_secs(15), "{:?}: {}", cancelled.elapsed(), text(&o));
+    let out = text(&o);
+    assert!(out.contains("entry 1: failed: cancelled") && out.contains("entry 2: complete"), "{out}");
+    assert_eq!(f.statuses(), ["failed", "complete"]);
+    assert_eq!(f.reason(1), "cancelled");
+    let show = f.ok(&["show", "1"]);
+    assert!(show.contains("failed    stub.slow") && !show.contains("running"), "{show}");
+    assert!(!long.parent().unwrap().join("out").exists());
+}
+
+/// The same store through the shell's own commands: what a command file, the palette and IPC
+/// run.
+#[test]
+fn the_shell_queue_commands_change_the_same_queue() {
+    let f = Fixture::new("shell");
+    let wf = f.workflow("one", SHARED);
+    let cmds = format!(
+        r##"
+command "queue.add" {{
+  version = 1
+  path    = "{}"
+}}
+command "queue.add" {{
+  version = 1
+  path    = "one/w.tide.hcl"
+  vars    = "unused=1"
+}}
+command "queue.cancel" {{
+  version = 1
+  id      = 2
+}}
+"##,
+        wf.display().to_string().replace('\\', "\\\\")
+    );
+    std::fs::write(f.root.0.join("q.hcl"), cmds).unwrap();
+    let shell = |file: &str| {
+        let o = Command::new(hadal())
+            .args(["run", file])
+            .current_dir(&f.root.0)
+            .env("HADAL_STATE_DIR", f.root.0.join("state"))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+        text(&o)
+    };
+    let out = shell("q.hcl");
+    assert!(out.contains("as entry 1") && out.contains("as entry 2") && out.contains("Cancelled entry 2"), "{out}");
+    assert_eq!(f.statuses(), ["pending", "failed"]);
+    assert!(f.ok(&["show", "2"]).contains("var unused = 1"));
+    assert!(f.ok(&["run"]).contains("entry 1: waiting"));
+    std::fs::write(
+        f.root.0.join("approve.hcl"),
+        "command \"queue.approve\" {\n  version = 1\n  id      = 1\n  pause   = \"review\"\n}\ncommand \"queue.remove\" {\n  version = 1\n  id      = 2\n}\n",
+    )
+    .unwrap();
+    let out = shell("approve.hcl");
+    assert!(out.contains("Approved review for entry 1; it is pending") && out.contains("Removed entry 2"), "{out}");
+    assert_eq!(f.ok(&["run"]).trim(), "entry 1: complete");
+    assert_eq!(f.statuses(), ["complete"]);
+}

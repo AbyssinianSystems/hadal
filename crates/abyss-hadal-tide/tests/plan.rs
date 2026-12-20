@@ -173,6 +173,8 @@ build "b" {
         stub_file(&dir.join("in/a.hstb"), 4, 3, 0);
         std::fs::write(dir.join("out/a.hstb"), b"exported").unwrap();
         std::fs::write(dir.join("w.tide.hcl"), PER_FILE).unwrap();
+        // The key hashes the recipe's contents (issue #106): the same bytes in both places.
+        std::fs::write(dir.join("look.hcl"), "# a recipe\n").unwrap();
         dir.join("w.tide.hcl")
     };
     let f = project(&here);
@@ -345,4 +347,38 @@ fn pause_approval_mode_is_checked() {
     colour = 1"#,
     ));
     assert!(errs.iter().any(|e| e.contains("pause `review`: unknown attribute `colour`")), "{errs:?}");
+}
+
+/// Issue #106: the key hashed the recipe's path only, so an edited recipe left every input
+/// cached. Now its contents are in the key, and a missing recipe fails the plan.
+#[test]
+fn an_edited_recipe_changes_the_key_and_a_missing_one_fails_the_plan() {
+    const RECIPE: &str = r##"
+source "folder" "in" {
+  path = "in"
+}
+
+build "b" {
+  sources = ["source.folder.in"]
+
+  step "stub" "look" {
+    recipe = "look.hcl"
+  }
+
+  step "stub" "again" {
+    recipe = "look.hcl"
+  }
+}
+"##;
+    let (d, f) = setup("recipe-key", RECIPE);
+    let key = || load(&f, &BTreeMap::new(), &State::new(&d.0)).map(|p| p.builds[0].inputs[0].key.clone());
+    let e = key().unwrap_err();
+    // One error per recipe, though two steps and two inputs use it.
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("build.b.step.stub.look.recipe") && e[0].contains("look.hcl"), "{e:?}");
+    std::fs::write(d.0.join("look.hcl"), "recipe {}\n").unwrap();
+    let before = key().unwrap();
+    assert_eq!(key().unwrap(), before, "same recipe, same key");
+    std::fs::write(d.0.join("look.hcl"), "recipe {}\n# edited\n").unwrap();
+    assert_ne!(key().unwrap(), before, "an edited recipe must rerun its inputs");
 }

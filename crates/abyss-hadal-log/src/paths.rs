@@ -6,7 +6,7 @@
 //! | Root | Default | Override | Holds |
 //! | --- | --- | --- | --- |
 //! | config | OS config folder + `Hadal` | `HADAL_CONFIG_DIR` | `layout.toml` |
-//! | state | XDG state folder on Linux, else OS local data folder, + `Hadal` | `HADAL_STATE_DIR` | `logs/`, `crashes/` |
+//! | state | XDG state folder on Linux, else OS local data folder, + `Hadal` | `HADAL_STATE_DIR` | `logs/`, `crashes/`, `queue/` |
 //! | cache | OS cache folder + `Hadal` | `HADAL_CACHE_DIR` | `adapters/` (adapter scratch) |
 //!
 //! Each root is `None` only when the OS gives no base folder (no home directory) and no override
@@ -57,6 +57,11 @@ impl Paths {
         self.state.as_ref().map(|d| d.join("crashes"))
     }
 
+    /// The export queue (ADR-018): `queue.toml`, its locks and `runs/`.
+    pub fn queue_dir(&self) -> Option<PathBuf> {
+        self.state.as_ref().map(|d| d.join("queue"))
+    }
+
     /// Adapter scratch folders. Defined now; adapters still get a folder under the OS temp dir.
     pub fn adapter_scratch_dir(&self) -> Option<PathBuf> {
         self.cache.as_ref().map(|d| d.join("adapters"))
@@ -70,6 +75,7 @@ impl Paths {
             ("state", self.state.clone()),
             ("logs", self.log_dir()),
             ("crashes", self.crash_dir()),
+            ("queue", self.queue_dir()),
             ("cache", self.cache.clone()),
             ("adapter-scratch", self.adapter_scratch_dir()),
         ];
@@ -145,6 +151,6 @@ mod tests {
         let p = Paths::resolve(env(&[]), OsDirs::default());
         assert_eq!(p, Paths { config: None, state: None, cache: None });
         assert!(p.report().lines().all(|l| l.ends_with("(none)")), "{}", p.report());
-        assert_eq!(p.report().lines().count(), 7);
+        assert_eq!(p.report().lines().count(), 8);
     }
 }

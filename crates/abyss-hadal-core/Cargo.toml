@@ -13,6 +13,9 @@ command-registry.workspace = true
 atomic-file.workspace = true
 dock-layout.workspace = true
 hcl-rs.workspace = true
+# The export queue store (`queue.rs`).
+serde.workspace = true
+toml.workspace = true
 thiserror.workspace = true
 # Engine request timing (ADR-004 events; the binary installs the subscriber).
 tracing.workspace = true

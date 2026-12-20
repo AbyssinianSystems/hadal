@@ -25,10 +25,16 @@
 //! starts waiting at a per-file pause. Files still running stay open, so a build with pauses
 //! holds every input until the first of them reaches its post-processors, and its log
 //! interleaves the files step by step.
+//!
+//! Besides the text log, a build reports each change of state of an input or of one of its rows
+//! (steps, pauses, post-processors) to a [`Sink`], as an [`Event`] (issue #14). `tide build`
+//! passes `()`, which drops them; the queue runner writes them down so the queue shows where
+//! each input is.
 
 use crate::plan::{Approval, BuildPlan, InputPlan, Plan, PostPlan, StepPlan};
 use crate::state::{OutputState, State, sha256_file};
 use abyss_hadal_core::ipc::Client;
+use abyss_hadal_core::queue::State as Step;
 use abyss_hadal_core::recipe::encode_commands;
 use command_registry::{Invocation, Value as Arg};
 use std::collections::BTreeSet;
@@ -50,6 +56,94 @@ pub struct Options {
     /// How long one request to the shell may take before the build gives up and stops the
     /// shell. `None` waits for ever.
     pub request_timeout: Option<Duration>,
+    /// Set from outside to stop the build: the shell is stopped, even in the middle of a
+    /// request, no step restarts, and the build fails with [`CANCELLED`]. Inputs that finished
+    /// stay recorded. `None`: the build cannot be cancelled (`tide build`).
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+/// The error of a build stopped through [`Options::cancel`].
+pub const CANCELLED: &str = "cancelled; stopped the shell";
+
+/// One change of state during a build.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event<'a> {
+    pub build: &'a str,
+    pub input: &'a Path,
+    /// The row of [`rows`] that changed; `None`: the input as a whole.
+    pub row: Option<usize>,
+    pub state: Step,
+}
+
+/// Where a build reports its [`Event`]s.
+pub trait Sink {
+    fn event(&mut self, e: &Event<'_>);
+}
+
+/// Drops every event.
+impl Sink for () {
+    fn event(&mut self, _: &Event<'_>) {}
+}
+
+/// What happens to one input, in order, by name: its steps, each pause where it falls between
+/// them, then its post-processors. [`Event::row`] indexes this list.
+pub fn rows(b: &BuildPlan, input: &InputPlan) -> Vec<String> {
+    let mut out = vec![];
+    let mut pauses = b.pauses.iter();
+    for s in &input.steps {
+        while out.len() < step_row(input, s) {
+            out.extend(pauses.next().map(|p| format!("pause {}", p.name)));
+        }
+        out.push(s.label.clone());
+    }
+    out.extend(pauses.map(|p| format!("pause {}", p.name)));
+    out.extend(input.post.iter().map(|p| match p {
+        PostPlan::Export { .. } => "export".to_string(),
+        PostPlan::Checksum => "checksum".to_string(),
+    }));
+    out
+}
+
+/// A step's row: the steps before it plus the pauses before it.
+fn step_row(input: &InputPlan, step: &StepPlan) -> usize {
+    input.steps.iter().position(|s| std::ptr::eq(s, step)).expect("a step of this input") + step.segment
+}
+
+/// Pause `pause`'s row (from 0): the steps before it plus the pauses before it.
+fn pause_row(input: &InputPlan, pause: usize) -> usize {
+    input.steps.iter().filter(|s| s.segment <= pause).count() + pause
+}
+
+/// Post-processor `post`'s row (from 0): after every step and pause.
+fn post_row(b: &BuildPlan, input: &InputPlan, post: usize) -> usize {
+    input.steps.len() + b.pauses.len() + post
+}
+
+/// A build's two outputs: the text log (it is a `Write`) and the event sink.
+struct Out<'a> {
+    text: &'a mut dyn Write,
+    sink: &'a mut dyn Sink,
+    build: &'a str,
+}
+
+impl Out<'_> {
+    fn input(&mut self, input: &Path, state: Step) {
+        self.sink.event(&Event { build: self.build, input, row: None, state });
+    }
+
+    fn row(&mut self, input: &Path, row: usize, state: Step) {
+        self.sink.event(&Event { build: self.build, input, row: Some(row), state });
+    }
+}
+
+impl Write for Out<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.text.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.text.flush()
+    }
 }
 
 /// [`Options::request_timeout`] when `-timeout` is not given.
@@ -74,6 +168,10 @@ trait Shell {
     fn run(&mut self, commands: &[Invocation]) -> Result<Vec<String>, String>;
     /// The workflow's folder: relative paths in commands resolve against it.
     fn base(&self) -> &Path;
+    /// The build was cancelled ([`Options::cancel`]): nothing more should run.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// A `hadal serve` child and a connection to it. Dropping it asks the shell to quit, then kills
@@ -88,13 +186,14 @@ struct Server {
     client: Client,
     base: PathBuf,
     timeout: Option<Duration>,
+    cancel: Option<Arc<AtomicBool>>,
     /// The stdout and stderr reader threads; joined once the shell has exited, so its last
     /// lines (the stop line) reach the log before Tide exits.
     readers: Vec<JoinHandle<()>>,
 }
 
 impl Server {
-    fn start(hadal: &Path, base: &Path, timeout: Option<Duration>) -> Result<Server, String> {
+    fn start(hadal: &Path, base: &Path, timeout: Option<Duration>, cancel: Option<Arc<AtomicBool>>) -> Result<Server, String> {
         let name = socket_name();
         let mut child = Command::new(hadal)
             .args(["serve", &name])
@@ -127,7 +226,7 @@ impl Server {
                 return Err(format!("connecting to {name}: {e}"));
             }
         };
-        Ok(Server { child: Arc::new(Mutex::new(child)), client, base: base.to_path_buf(), timeout, readers })
+        Ok(Server { child: Arc::new(Mutex::new(child)), client, base: base.to_path_buf(), timeout, cancel, readers })
     }
 
     /// The shell's state after a lost connection: its exit status once it has exited (waiting
@@ -189,17 +288,37 @@ fn socket_name() -> String {
 impl Shell for Server {
     fn run(&mut self, commands: &[Invocation]) -> Result<Vec<String>, String> {
         let text = encode_commands(commands);
-        // A watchdog stops the shell if the request takes too long; killing it closes the
-        // socket, which ends the blocked read below.
+        if self.cancelled() {
+            return Err(CANCELLED.into());
+        }
+        // A watchdog stops the shell if the request takes too long or the build is cancelled;
+        // killing it closes the socket, which ends the blocked read below.
         let (done, wait) = mpsc::channel::<()>();
         let fired = Arc::new(AtomicBool::new(false));
-        if let Some(limit) = self.timeout {
-            let (child, fired) = (Arc::clone(&self.child), Arc::clone(&fired));
+        if self.timeout.is_some() || self.cancel.is_some() {
+            let (child, fired, cancel) = (Arc::clone(&self.child), Arc::clone(&fired), self.cancel.clone());
+            let deadline = self.timeout.map(|limit| Instant::now() + limit);
             std::thread::spawn(move || {
-                if let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(limit) {
-                    fired.store(true, Ordering::SeqCst);
-                    if let Ok(mut c) = child.lock() {
-                        let _ = c.kill();
+                loop {
+                    // Without a cancel flag there is nothing to look at until the deadline.
+                    let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+                    let nap = match (&cancel, left) {
+                        (Some(_), Some(left)) => left.min(CANCEL_POLL),
+                        (Some(_), None) => CANCEL_POLL,
+                        (None, Some(left)) => left,
+                        (None, None) => return,
+                    };
+                    if !matches!(wait.recv_timeout(nap), Err(mpsc::RecvTimeoutError::Timeout)) {
+                        return; // answered
+                    }
+                    let cancelled = cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
+                    let late = deadline.is_some_and(|d| Instant::now() >= d);
+                    if cancelled || late {
+                        fired.store(late && !cancelled, Ordering::SeqCst);
+                        if let Ok(mut c) = child.lock() {
+                            let _ = c.kill();
+                        }
+                        return;
                     }
                 }
             });
@@ -209,6 +328,7 @@ impl Shell for Server {
         match result {
             Ok((true, log)) => Ok(log),
             Ok((false, log)) => Err(log.join("\n")),
+            Err(_) if self.cancelled() => Err(CANCELLED.into()),
             Err(_) if fired.load(Ordering::SeqCst) => Err(format!(
                 "no answer to {} within {}; stopped the shell",
                 command_ids(commands),
@@ -221,7 +341,14 @@ impl Shell for Server {
     fn base(&self) -> &Path {
         &self.base
     }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst))
+    }
 }
+
+/// How often a request in flight looks at the cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -275,8 +402,11 @@ fn inv(id: &str, args: impl IntoIterator<Item = (String, Arg)>) -> Invocation {
     args.into_iter().fold(Invocation::new(id, 1), |i, (k, v)| i.arg(&k, v))
 }
 
-fn run_step(server: &mut impl Shell, input: &Path, step: &StepPlan, out: &mut impl Write) -> Result<(), String> {
+fn run_step(server: &mut impl Shell, input: &InputPlan, step: &StepPlan, out: &mut Out<'_>) -> Result<(), String> {
+    let row = step_row(input, step);
+    let input = &input.path;
     let name = input.file_name().unwrap_or_default().to_string_lossy();
+    out.row(input, row, Step::Running);
     for attempt in 0..=step.attempts {
         match server.run(&step.commands) {
             Ok(log) => {
@@ -284,9 +414,11 @@ fn run_step(server: &mut impl Shell, input: &Path, step: &StepPlan, out: &mut im
                 for l in log {
                     let _ = writeln!(out, "      {l}");
                 }
+                out.row(input, row, Step::Complete);
                 return Ok(());
             }
-            Err(e) if attempt < step.attempts => {
+            // A cancelled build has no shell left to restart the step on.
+            Err(e) if attempt < step.attempts && !server.cancelled() => {
                 let _ = writeln!(
                     out,
                     "  ! {name:<24} {:<20} failed, restart {} of {}:\n      {}",
@@ -296,19 +428,25 @@ fn run_step(server: &mut impl Shell, input: &Path, step: &StepPlan, out: &mut im
                     e.replace('\n', "\n      ")
                 );
             }
-            Err(e) => return Err(format!("{}: step {}: {e}", input.display(), step.label)),
+            Err(e) => {
+                out.row(input, row, Step::Failed);
+                return Err(format!("{}: step {}: {e}", input.display(), step.label));
+            }
         }
     }
     unreachable!("the last attempt returns")
 }
 
-fn post(server: &mut impl Shell, index: usize, input: &InputPlan, out: &mut impl Write) -> Result<Vec<OutputState>, String> {
+fn post(server: &mut impl Shell, b: &BuildPlan, index: usize, input: &InputPlan, out: &mut Out<'_>) -> Result<Vec<OutputState>, String> {
     server
         .run(&[inv("doc.select", [("index".to_string(), Arg::Int(index as i64))])])
         .map_err(|e| format!("{}: {e}", input.path.display()))?;
     let mut outputs: Vec<OutputState> = vec![];
     let mut last: Option<PathBuf> = None;
-    for p in &input.post {
+    for (n, p) in input.post.iter().enumerate() {
+        // A post-processor that fails leaves its row running; whoever reads the events marks
+        // what was running as failed when the build returns its error.
+        out.row(&input.path, post_row(b, input, n), Step::Running);
         match p {
             PostPlan::Export { path } => {
                 server
@@ -337,6 +475,7 @@ fn post(server: &mut impl Shell, index: usize, input: &InputPlan, out: &mut impl
                 outputs.push(OutputState { path: sum.display().to_string(), sha256: sha2 });
             }
         }
+        out.row(&input.path, post_row(b, input, n), Step::Complete);
     }
     Ok(outputs)
 }
@@ -352,7 +491,7 @@ impl Tabs {
     }
 
     /// Closes input `i`'s document.
-    fn close(&mut self, server: &mut impl Shell, i: usize, input: &Path, out: &mut impl Write) -> Result<(), String> {
+    fn close(&mut self, server: &mut impl Shell, i: usize, input: &Path, out: &mut Out<'_>) -> Result<(), String> {
         let tab = self.tab(i);
         server
             .run(&[inv("doc.select", [("index".to_string(), Arg::Int(tab as i64))]), Invocation::new("file.close", 1)])
@@ -429,7 +568,7 @@ fn build_one(
     state: &mut State,
     state_path: &Path,
     opts: &Options,
-    out: &mut impl Write,
+    out: &mut Out<'_>,
 ) -> Result<Outcome, String> {
     let _ = writeln!(out, "build \"{}\"", b.name);
     record_approvals(b, base, state, &opts.approve)?;
@@ -440,7 +579,7 @@ fn build_one(
     if run.is_empty() {
         return Ok(Outcome::Done);
     }
-    let mut server = Server::start(&opts.hadal, base, opts.request_timeout)?;
+    let mut server = Server::start(&opts.hadal, base, opts.request_timeout, opts.cancel.clone())?;
     run_inputs(b, &run, &mut server, state, state_path, out)
 }
 
@@ -451,7 +590,7 @@ fn run_inputs(
     server: &mut impl Shell,
     state: &mut State,
     state_path: &Path,
-    out: &mut impl Write,
+    out: &mut Out<'_>,
 ) -> Result<Outcome, String> {
     if b.pauses.is_empty() {
         return run_file_by_file(b, run, server, state, state_path, out);
@@ -468,6 +607,10 @@ fn run_inputs(
                 Approval::Shared if !state.approved(&b.name, &p.name) => {
                     let _ =
                         writeln!(out, "  || pause {}: {}\n     waiting: run again with -approve {} to continue", p.name, p.message, p.name);
+                    for input in run {
+                        out.row(&input.path, pause_row(input, seg - 1), Step::Waiting);
+                        out.input(&input.path, Step::Waiting);
+                    }
                     state.save(state_path)?;
                     return Ok(Outcome::Waiting {
                         build: b.name.clone(),
@@ -478,6 +621,9 @@ fn run_inputs(
                 }
                 Approval::Shared => {
                     let _ = writeln!(out, "  || pause {}: approved", p.name);
+                    for input in run {
+                        out.row(&input.path, pause_row(input, seg - 1), Step::Complete);
+                    }
                 }
                 Approval::PerFile => {
                     let mut files = vec![];
@@ -487,6 +633,7 @@ fn run_inputs(
                         }
                         if state.approved_file(&b.name, &p.name, &input.path) {
                             let _ = writeln!(out, "  || pause {} {:<18} approved", p.name, name(&input.path));
+                            out.row(&input.path, pause_row(input, seg - 1), Step::Complete);
                         } else {
                             let _ = writeln!(
                                 out,
@@ -497,6 +644,8 @@ fn run_inputs(
                                 name(&input.path)
                             );
                             active[i] = false;
+                            out.row(&input.path, pause_row(input, seg - 1), Step::Waiting);
+                            out.input(&input.path, Step::Waiting);
                             files.push(input.path.clone());
                             tabs.close(server, i, &input.path, out)?;
                         }
@@ -514,13 +663,14 @@ fn run_inputs(
                 continue;
             }
             let first = if seg == 0 {
+                out.input(&input.path, Step::Running);
                 inv("file.open", [text("path", input.path.display().to_string())])
             } else {
                 inv("doc.select", [("index".to_string(), Arg::Int(tabs.tab(i) as i64))])
             };
             server.run(&[first]).map_err(|e| format!("{}: {e}", input.path.display()))?;
             for step in input.steps.iter().filter(|s| s.segment == seg) {
-                run_step(server, &input.path, step, out)?;
+                run_step(server, input, step, out)?;
             }
         }
     }
@@ -530,10 +680,11 @@ fn run_inputs(
         }
         // A file whose post-processing fails stays out of state, so it reruns next time.
         state.forget(&b.name, &input.path);
-        let outputs = post(server, tabs.tab(i), input, out)?;
+        let outputs = post(server, b, tabs.tab(i), input, out)?;
         state.record(&b.name, &input.path, &input.key, outputs);
         saver.after_file(state)?;
         tabs.close(server, i, &input.path, out)?;
+        out.input(&input.path, Step::Complete);
     }
     state.save(state_path)?;
     Ok(waiting.unwrap_or(Outcome::Done))
@@ -546,32 +697,42 @@ fn run_file_by_file(
     server: &mut impl Shell,
     state: &mut State,
     state_path: &Path,
-    out: &mut impl Write,
+    out: &mut Out<'_>,
 ) -> Result<Outcome, String> {
     let mut tabs = Tabs(vec![false; run.len()]);
     let mut saver = Saver::new(state_path);
     for (i, input) in run.iter().enumerate() {
+        out.input(&input.path, Step::Running);
         server
             .run(&[inv("file.open", [text("path", input.path.display().to_string())])])
             .map_err(|e| format!("{}: {e}", input.path.display()))?;
         tabs.0[i] = true;
         for step in &input.steps {
-            run_step(server, &input.path, step, out)?;
+            run_step(server, input, step, out)?;
         }
         // A file whose post-processing fails stays out of state, so it reruns next time.
         state.forget(&b.name, &input.path);
-        let outputs = post(server, tabs.tab(i), input, out)?;
+        let outputs = post(server, b, tabs.tab(i), input, out)?;
         state.record(&b.name, &input.path, &input.key, outputs);
         saver.after_file(state)?;
         tabs.close(server, i, &input.path, out)?;
+        out.input(&input.path, Step::Complete);
     }
     state.save(state_path)?;
     Ok(Outcome::Done)
 }
 
 /// Runs every build in order. Stops at the first failure or unapproved pause; the state file
-/// keeps what finished.
-pub fn build(plan: &Plan, state: &mut State, state_path: &Path, opts: &Options, out: &mut impl Write) -> Result<Outcome, String> {
+/// keeps what finished. `out` gets the text log; `sink` gets each change of state (`&mut ()`
+/// drops them).
+pub fn build(
+    plan: &Plan,
+    state: &mut State,
+    state_path: &Path,
+    opts: &Options,
+    out: &mut dyn Write,
+    sink: &mut dyn Sink,
+) -> Result<Outcome, String> {
     // Fail before any work if the state file cannot be written (a read-only folder, say):
     // otherwise the first input's work is done and then lost. This writes the state as loaded,
     // through the same temp file and rename every later save uses.
@@ -579,7 +740,8 @@ pub fn build(plan: &Plan, state: &mut State, state_path: &Path, opts: &Options, 
         .save(state_path)
         .map_err(|e| format!("cannot write the state file, nothing was run: {e} (use -state PATH to put it elsewhere)"))?;
     for b in &plan.builds {
-        match build_one(b, &plan.base_dir, state, state_path, opts, out) {
+        let mut out = Out { text: &mut *out, sink: &mut *sink, build: &b.name };
+        match build_one(b, &plan.base_dir, state, state_path, opts, &mut out) {
             Ok(Outcome::Done) => {}
             Ok(w) => return Ok(w),
             Err(e) => {
@@ -594,9 +756,31 @@ pub fn build(plan: &Plan, state: &mut State, state_path: &Path, opts: &Options, 
     Ok(Outcome::Done)
 }
 
+/// The line that ends a build's text output, and whether the build is waiting (exit code 3).
+pub fn outcome_line(outcome: &Outcome, state_path: &Path) -> (String, bool) {
+    match outcome {
+        Outcome::Done => (format!("done; state in {}\n", state_path.display()), false),
+        Outcome::Waiting { build, pause, files, .. } => {
+            let which = if files.is_empty() { String::new() } else { format!(" ({} file(s))", files.len()) };
+            (format!("waiting at pause {pause} in build {build}{which}; state in {}\n", state_path.display()), true)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keeps every event, as `input-file-name[/row] state`.
+    #[derive(Default)]
+    struct Events(Vec<String>);
+
+    impl Sink for Events {
+        fn event(&mut self, e: &Event<'_>) {
+            let row = e.row.map(|r| format!("/{r}")).unwrap_or_default();
+            self.0.push(format!("{}{row} {}", name(e.input), e.state));
+        }
+    }
 
     #[test]
     fn state_is_saved_after_a_file_only_when_due() {
@@ -669,6 +853,13 @@ mod tests {
     /// Builds the workflow over three inputs with the fake shell. Returns the most documents open
     /// at once and the log.
     fn build_with(name: &str, extra: &str, approve: &[&str]) -> (usize, String) {
+        let (most, log, _) = build_events(name, extra, approve, Outcome::Done);
+        (most, log)
+    }
+
+    /// As [`build_with`], ending in `want` (an outcome with no files to compare: only its kind
+    /// is checked), and with the events the build reported.
+    fn build_events(name: &str, extra: &str, approve: &[&str], want: Outcome) -> (usize, String, Vec<String>) {
         let dir = std::env::temp_dir().join(format!("hadal-tide-unit-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("in")).unwrap();
@@ -712,18 +903,23 @@ build "unit" {{
         record_approvals(b, &plan.base_dir, &mut state, &approve).unwrap();
         let run: Vec<&InputPlan> = b.inputs.iter().collect();
         let mut shell = FakeShell { base: plan.base_dir.clone(), docs: vec![], active: None, most_open: 0 };
-        let mut log = vec![];
-        assert_eq!(run_inputs(b, &run, &mut shell, &mut state, &state_path, &mut log).unwrap(), Outcome::Done);
-        assert!(shell.docs.is_empty(), "every file closed: {:?}", shell.docs);
-        for n in ["a", "b", "c"] {
-            let exported = std::fs::read_to_string(dir.join(format!("out/{n}.txt"))).unwrap();
-            assert!(exported.ends_with(&format!("{n}.hstb")), "{n} exported from {exported}");
-        }
-        for i in &b.inputs {
-            assert!(state.is_cached("unit", &i.path, &i.key), "{} recorded", i.path.display());
+        let (mut log, mut events) = (vec![], Events::default());
+        let mut out = Out { text: &mut log, sink: &mut events, build: &b.name };
+        let got = run_inputs(b, &run, &mut shell, &mut state, &state_path, &mut out).unwrap();
+        assert_eq!(std::mem::discriminant(&got), std::mem::discriminant(&want), "{got:?}");
+        assert_eq!(rows(b, &b.inputs[0]).len(), 3 + b.pauses.len(), "{:?}", rows(b, &b.inputs[0]));
+        if want == Outcome::Done {
+            assert!(shell.docs.is_empty(), "every file closed: {:?}", shell.docs);
+            for n in ["a", "b", "c"] {
+                let exported = std::fs::read_to_string(dir.join(format!("out/{n}.txt"))).unwrap();
+                assert!(exported.ends_with(&format!("{n}.hstb")), "{n} exported from {exported}");
+            }
+            for i in &b.inputs {
+                assert!(state.is_cached("unit", &i.path, &i.key), "{} recorded", i.path.display());
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
-        (shell.most_open, String::from_utf8(log).unwrap())
+        (shell.most_open, String::from_utf8(log).unwrap(), events.0)
     }
 
     #[test]
@@ -750,6 +946,39 @@ build "unit" {{
 "#;
         let (most, log) = build_with("shared", pause, &["review"]);
         assert_eq!(most, 3, "{log}");
+    }
+
+    #[test]
+    fn a_build_reports_each_input_and_row_as_it_changes() {
+        let (_, _, events) = build_events("events", "", &[], Outcome::Done);
+        // Rows: 0 stub.invert, 1 stub.tint, 2 export. One file at a time, in order.
+        let a = ["a.hstb running", "a.hstb/0 running", "a.hstb/0 complete", "a.hstb/1 running", "a.hstb/1 complete"];
+        assert_eq!(events[..5], a, "{events:#?}");
+        assert_eq!(events[5..8], ["a.hstb/2 running", "a.hstb/2 complete", "a.hstb complete"], "{events:#?}");
+        assert_eq!(events.len(), 24, "{events:#?}");
+        assert_eq!(events[23], "c.hstb complete");
+    }
+
+    #[test]
+    fn a_pause_reports_waiting_or_complete_on_its_own_row() {
+        let pause = r#"
+  pause "review" {
+    message = "look"
+  }
+"#;
+        // Rows: 0 stub.invert, 1 pause review, 2 stub.tint, 3 export.
+        let waiting = Outcome::Waiting { build: String::new(), pause: String::new(), message: String::new(), files: vec![] };
+        let (_, _, events) = build_events("events-wait", pause, &[], waiting);
+        for n in ["a", "b", "c"] {
+            let of: Vec<&str> = events.iter().filter(|e| e.starts_with(n)).map(|e| e.split_once(' ').unwrap().1).collect();
+            assert_eq!(of, ["running", "running", "complete", "waiting", "waiting"], "{n}: {events:#?}");
+        }
+        assert!(events.contains(&"b.hstb/1 waiting".to_string()), "{events:#?}");
+        let (_, _, events) = build_events("events-approved", pause, &["review"], Outcome::Done);
+        for want in ["a.hstb/1 complete", "a.hstb/2 complete", "a.hstb/3 complete", "c.hstb complete"] {
+            assert!(events.contains(&want.to_string()), "{want}: {events:#?}");
+        }
+        assert!(!events.iter().any(|e| e.ends_with("waiting")), "{events:#?}");
     }
 
     /// A child process for the `Server` tests: this test binary, sleeping in [`sleeper`], or
@@ -784,7 +1013,29 @@ build "unit" {{
     }
 
     fn server(child: Child, client: Client, timeout: Option<Duration>) -> Server {
-        Server { child: Arc::new(Mutex::new(child)), client, base: PathBuf::from("."), timeout, readers: vec![] }
+        Server { child: Arc::new(Mutex::new(child)), client, base: PathBuf::from("."), timeout, cancel: None, readers: vec![] }
+    }
+
+    #[test]
+    fn a_cancel_stops_the_shell_in_the_middle_of_a_request() {
+        // Accepted, never answered; hangs up a while after the cancel, as the killed shell would.
+        let client = fake_socket("cancel", move |conn| {
+            std::thread::sleep(Duration::from_secs(2));
+            drop(conn);
+        });
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut s = server(child(true), client, None);
+        s.cancel = Some(Arc::clone(&flag));
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        assert_eq!(s.run(&[Invocation::new("stub.invert", 1)]).unwrap_err(), CANCELLED);
+        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+        assert!(s.child.lock().unwrap().try_wait().unwrap().is_some(), "the shell should be stopped");
+        // Nothing more is sent once cancelled.
+        assert_eq!(s.run(&[Invocation::new("stub.invert", 1)]).unwrap_err(), CANCELLED);
     }
 
     #[test]

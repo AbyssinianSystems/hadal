@@ -348,15 +348,15 @@ command "history.export_recipe" {
 fn layout_saves_and_loads_through_config() {
     let d = TempDir::new("layout");
     let path = d.0.join("cfg").join("layout.toml");
-    let (mut s, _) = new_shell(Config { layout_path: Some(path.clone()) });
+    let (mut s, _) = new_shell(Config { layout_path: Some(path.clone()), ..Config::default() });
     s.run(&with("layout.move_tab", "panel", "layers").arg("group", Value::Int(1))).unwrap();
     s.run(&inv("layout.save")).unwrap();
-    let (s2, warn) = new_shell(Config { layout_path: Some(path.clone()) });
+    let (s2, warn) = new_shell(Config { layout_path: Some(path.clone()), ..Config::default() });
     assert!(warn.is_none());
     assert_eq!(s2.layout(), s.layout());
 
     std::fs::write(&path, "garbage").unwrap();
-    let (s3, warn) = new_shell(Config { layout_path: Some(path) });
+    let (s3, warn) = new_shell(Config { layout_path: Some(path), ..Config::default() });
     assert!(warn.unwrap().contains("using the default layout"));
     assert_eq!(s3.layout(), &default_layout());
 }

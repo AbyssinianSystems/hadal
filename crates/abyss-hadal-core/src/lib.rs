@@ -20,6 +20,7 @@ mod image_io;
 pub mod ipc;
 mod jobs;
 pub mod paths;
+pub mod queue;
 pub mod recipe;
 mod shell;
 mod ui;
