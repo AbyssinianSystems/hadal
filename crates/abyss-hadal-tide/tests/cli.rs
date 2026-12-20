@@ -155,7 +155,7 @@ fn plan_lists_the_work_and_reads_the_state_file_it_is_given() {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines[0], "build \"b\": 2 input(s), 2 to run, 0 cached", "{out}");
     assert_eq!(lines.iter().filter(|l| l.trim_start().starts_with("+ ") && l.contains("stub.set_tint")).count(), 2, "{out}");
-    assert_eq!(lines.iter().filter(|l| l.contains("export -> out/")).count(), 2, "{out}");
+    assert_eq!(lines.iter().filter(|l| l.contains("export -> ") && l.contains(".hstb")).count(), 2, "{out}");
     assert!(!dir.0.join("out").exists(), "plan ran something");
 
     // -state names the state file: a missing one is an empty state, a broken one is an error
