@@ -4,7 +4,7 @@ version = 1
 
 # Documentation.
 [[annotations]]
-path = ["docs/**", "adr/**", "CLAUDE.md", "PROVENANCE.md"]
+path = ["docs/**", "adr/**", "CLAUDE.md", "PROVENANCE.md", "README.md", "CONTRIBUTING.md", "SECURITY.md"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Abyssinian Systems"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
@@ -19,6 +19,12 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 [[annotations]]
 path = ["examples/**/*.hstb"]
 SPDX-FileCopyrightText = "2026 Abyssinian Systems"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Licence text for GitHub licence detection; a copy of LICENSES/GPL-3.0-or-later.txt.
+[[annotations]]
+path = ["COPYING"]
+SPDX-FileCopyrightText = "2007 Free Software Foundation, Inc. <https://fsf.org/>"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
 # Bundled fonts, unmodified from the upstream releases (see PROVENANCE.md).

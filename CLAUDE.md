@@ -6,7 +6,7 @@ Context for Claude Code working in this repo. Read this first, then the files un
 
 **Hadal**: a suite of 13 native creative apps that replace Adobe Creative Cloud tools. They share one shell, one dark theme, one interaction model and one automation language, so moving between apps feels like moving between rooms in one house. Each app wraps an existing open source engine behind a port, so the engine can be swapped for another library or a home-built one later.
 
-Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a registered business). The repo stays private, with no outside contributions, until a licence and DCO are in place.
+Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a registered business). The repo is public (BDR-010 in AbyssinianSystems); outside contributions stay closed until Rihoj opens them, then need DCO sign-off (`CONTRIBUTING.md`). App repos stay private until `hadal` depends on them.
 
 Names (working, pending trademark checks): suite Hadal; apps Cuttle (raster), Lantern (photo/RAW), Seal (PDF), Ammonite (vector), Current (video), Sonar (audio), Strata (layout), Reef (UI design), Drift (motion), Medusa (2D animation), Octo (3D texture), Diatom (material graph), Trench (3D staging); services Harbor (asset browser) and Tide (workflow engine, `tide plan` / `tide build`). Do not use "AbyssForge": it is a separate existing project.
 
@@ -56,7 +56,7 @@ Org repos (Abyssinian Systems, private):
 
 ## Current next step
 
-Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). All buildable 0.1 items are built; the automated gate test (`crates/abyss-hadal-tide/tests/gate.rs`) passes on Windows and WSL2. CI is green on Linux, Windows and macOS (`AbyssinianSystems/hadal`, private). Both owner gate checks passed on 2026-12-20: the token review and the GUI hands-on check (after the fixes for issues 113, 114 and 115). Inter and JetBrains Mono are bundled; pause approval is configurable (shared by default, or per file). Status per item in `docs/phase-0b-progress.md`, "0.1 gate".
+Phase 0b, shell 0.1 on iced (`docs/plan.md`, "Shell first"). All buildable 0.1 items are built; the automated gate test (`crates/abyss-hadal-tide/tests/gate.rs`) passes on Windows and WSL2. CI is green on Linux, Windows and macOS (`AbyssinianSystems/hadal`). Both owner gate checks passed on 2026-12-20: the token review and the GUI hands-on check (after the fixes for issues 113, 114 and 115). Inter and JetBrains Mono are bundled; pause approval is configurable (shared by default, or per file). Status per item in `docs/phase-0b-progress.md`, "0.1 gate".
 
 Still open from Phase 0a:
 - macOS and bare-metal Linux runs of spikes 1 and 2. (The dirty-tile upload measurement is done on Windows and macOS: `docs/phase-0b-progress.md`, "Dirty-tile invalidation".)
