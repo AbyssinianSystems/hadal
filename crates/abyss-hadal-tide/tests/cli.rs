@@ -50,3 +50,121 @@ build "b" {
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert!(status.success(), "{status}: {stderr}");
 }
+
+const WORKFLOW: &str = r#"
+variable "input" { default = "in" }
+variable "tint" {}
+
+source "folder" "in" {
+  path = var.input
+  glob = "*.hstb"
+}
+build "b" {
+  sources = ["source.folder.in"]
+  step "stub" "tint" {
+    command "stub.set_tint" {
+      version = 1
+      color   = var.tint
+    }
+  }
+  post-processor "export" {
+    path = "out/${input.stem}.hstb"
+  }
+}
+"#;
+
+/// A folder with `w.tide.hcl`, one stub file in `in/` and two in `more/`.
+fn project(name: &str) -> TempDir {
+    let dir = TempDir::new(name);
+    for (folder, files) in [("in", &["a"][..]), ("more", &["b", "c"][..])] {
+        std::fs::create_dir_all(dir.0.join(folder)).unwrap();
+        for f in files {
+            stub_file(&dir.0.join(folder).join(format!("{f}.hstb")), 4, 4, 1);
+        }
+    }
+    std::fs::write(dir.0.join("w.tide.hcl"), WORKFLOW).unwrap();
+    dir
+}
+
+/// Runs `tide` in `dir`; returns the exit code, stdout and stderr.
+fn tide(dir: &TempDir, args: &[&str]) -> (Option<i32>, String, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_tide"))
+        .args(args)
+        .current_dir(&dir.0)
+        .env("HADAL_STATE_DIR", dir.0.join("state"))
+        .env_remove("HADAL_LOG")
+        .env_remove("RUST_LOG")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run tide");
+    (o.status.code(), String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+}
+
+// Issue #63: the argument handling in `main.rs` had no test.
+#[test]
+fn bad_arguments_print_usage_and_exit_2() {
+    let dir = project("cli-usage");
+    let cases: &[&[&str]] = &[
+        &[],
+        &["plan"],
+        &["apply", "w.tide.hcl"],
+        &["plan", "w.tide.hcl", "-var"],
+        &["plan", "w.tide.hcl", "-var", "tint"],
+        &["plan", "w.tide.hcl", "-bogus", "1"],
+        // Flags a verb does not take.
+        &["validate", "w.tide.hcl", "-state", "s.json"],
+        &["plan", "w.tide.hcl", "-approve", "review"],
+        &["plan", "w.tide.hcl", "-hadal", "hadal"],
+        &["plan", "w.tide.hcl", "-timeout", "5"],
+        &["build", "w.tide.hcl", "-timeout", "soon"],
+    ];
+    for args in cases {
+        let (code, out, err) = tide(&dir, args);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.starts_with("usage:\n  tide validate FILE") && out.is_empty(), "{args:?}: {out} / {err}");
+    }
+    assert!(!dir.0.join("out").exists() && !dir.0.join("s.json").exists(), "a usage error wrote something");
+}
+
+#[test]
+fn validate_counts_builds_and_inputs_and_takes_variables() {
+    let dir = project("cli-validate");
+    // `tint` has no default: without it the workflow is invalid, exit 1, and the error names it.
+    let (code, out, err) = tide(&dir, &["validate", "w.tide.hcl"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(err.starts_with("error: ") && err.contains("tint") && out.is_empty(), "{err}");
+
+    let (code, out, err) = tide(&dir, &["validate", "w.tide.hcl", "-var", "tint=#ff8800"]);
+    assert_eq!((code, out.as_str()), (Some(0), "ok: 1 build(s), 1 input(s)\n"), "{err}");
+    // A second -var points the source at another folder.
+    let (code, out, err) = tide(&dir, &["validate", "w.tide.hcl", "-var", "tint=#ff8800", "-var", "input=more"]);
+    assert_eq!((code, out.as_str()), (Some(0), "ok: 1 build(s), 2 input(s)\n"), "{err}");
+
+    let (code, _, err) = tide(&dir, &["validate", "missing.tide.hcl"]);
+    assert_eq!(code, Some(1));
+    assert!(err.starts_with("error: ") && err.contains("missing.tide.hcl"), "{err}");
+    assert!(!dir.0.join("out").exists(), "validate ran something");
+}
+
+#[test]
+fn plan_lists_the_work_and_reads_the_state_file_it_is_given() {
+    let dir = project("cli-plan");
+    let args = ["plan", "w.tide.hcl", "-var", "tint=#ff8800", "-var", "input=more"];
+    let (code, out, err) = tide(&dir, &args);
+    assert_eq!(code, Some(0), "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "build \"b\": 2 input(s), 2 to run, 0 cached", "{out}");
+    assert_eq!(lines.iter().filter(|l| l.trim_start().starts_with("+ ") && l.contains("stub.set_tint")).count(), 2, "{out}");
+    assert_eq!(lines.iter().filter(|l| l.contains("export -> ") && l.contains(".hstb")).count(), 2, "{out}");
+    assert!(!dir.0.join("out").exists(), "plan ran something");
+
+    // -state names the state file: a missing one is an empty state, a broken one is an error
+    // that names it. Without the flag the same plan still works, so the flag is what failed.
+    let (code, same, err) = tide(&dir, &[&args[..], &["-state", "fresh.json"]].concat());
+    assert_eq!((code, same.as_str()), (Some(0), out.as_str()), "{err}");
+    std::fs::write(dir.0.join("broken.json"), "not a state file").unwrap();
+    let (code, out, err) = tide(&dir, &[&args[..], &["-state", "broken.json"]].concat());
+    assert_eq!(code, Some(1), "{out}");
+    assert!(err.starts_with("error: ") && err.contains("broken.json") && out.is_empty(), "{err}");
+    assert!(!dir.0.join("fresh.json").exists(), "plan wrote a state file");
+}

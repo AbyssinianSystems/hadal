@@ -124,10 +124,13 @@ impl StubEngine {
     /// starts a new one with a fresh restart budget (issue #52). The new adapter holds nothing:
     /// every document is opened in it again from its source and current state.
     fn drop_if_ended(&mut self) {
+        // `ended` is set before the supervisor answers the calls it fails, so it is already
+        // there when the failed request's rollback syncs again. The state watch turns
+        // `Unavailable` a moment later and would lose that race.
         let ended = self.running.as_ref().and_then(|r| {
             let state = *r.client.client.state().borrow();
-            matches!(state, AdapterState::Unavailable | AdapterState::Stopped)
-                .then(|| r.client.client.ended().unwrap_or_else(|| "stub adapter stopped".into()))
+            let stopped = matches!(state, AdapterState::Unavailable | AdapterState::Stopped);
+            r.client.client.ended().or_else(|| stopped.then(|| "stub adapter stopped".to_string()))
         });
         let Some(why) = ended else { return };
         let r = self.running.take().expect("checked above");
@@ -245,7 +248,7 @@ impl PortEngine for StubEngine {
         };
         let c = &r.client.client;
         let ended = c.ended();
-        let down = matches!(*c.state().borrow(), AdapterState::Unavailable | AdapterState::Stopped);
+        let down = ended.is_some() || matches!(*c.state().borrow(), AdapterState::Unavailable | AdapterState::Stopped);
         EngineHealth {
             state: if down { EngineState::Down } else { EngineState::Up },
             pid: c.pid(),
