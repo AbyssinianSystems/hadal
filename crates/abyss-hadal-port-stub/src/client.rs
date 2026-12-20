@@ -8,7 +8,7 @@
 //! - The host owns the truth (design 2.1): each open document's source path, state and
 //!   revision live in a shared table that the `Restore` hook replays as `SetState` after a
 //!   restart. Committed tiles live in the host pool and survive the restart untouched.
-//! - The adapter never opens a path (issue 71): this side opens source files read-only and
+//! - The adapter never opens a path (archive issue #71): this side opens source files read-only and
 //!   creates export temp files, and grants the handles with each call (`CallOptions::files`).
 //!   Exports are committed (synced and renamed over the target) here once the adapter replies.
 

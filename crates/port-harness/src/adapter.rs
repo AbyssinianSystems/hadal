@@ -68,7 +68,7 @@ impl<P: PortDescriptor> RequestCtx<'_, P> {
     /// Takes a file the host granted with this call (`CallOptions::files`), by its position.
     /// Each file can be taken once; files not taken are closed when the request ends. The
     /// handle's access is what the host opened it with. This is how an adapter reads and
-    /// writes user files: its sandbox gives it no paths of its own (issue 71).
+    /// writes user files: its sandbox gives it no paths of its own (archive issue #71).
     pub fn file(&self, r: FileRef) -> Result<std::fs::File, PortError> {
         self.files.take(r)
     }
@@ -483,7 +483,7 @@ pub fn adapter_main<P: PortDescriptor, H: Handler<P>>(make: impl FnOnce(&Adapter
         return code;
     }
     let handler = make(&args);
-    // Handshake and pool open on this thread, then the sandbox, then the threads (issue 71):
+    // Handshake and pool open on this thread, then the sandbox, then the threads (archive issue #71):
     // Landlock confines the calling thread and the threads it starts later, so the process
     // must still be single-threaded when it locks down, or an older unconfined thread would
     // be a way out.

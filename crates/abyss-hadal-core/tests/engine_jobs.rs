@@ -297,7 +297,7 @@ fn a_failing_engine_reports_once_and_retries_on_the_next_command() {
     // Finishing the failed sync does not retry it, so this returns instead of looping.
     let e = s.run(&bump(1)).unwrap_err().to_string();
     assert!(e.contains("out of range"), "{e}");
-    assert_eq!(count(&s), 50, "the edit stands; rollback is issue 75");
+    assert_eq!(count(&s), 50, "the edit stands; rollback is issue #42");
     // The next command retries, even one that changes nothing the engine sees.
     let before = probe.syncs.lock().unwrap().len();
     let e = s.run(&Invocation::new("palette.open", 1)).unwrap_err().to_string();

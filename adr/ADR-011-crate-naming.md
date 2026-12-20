@@ -8,7 +8,7 @@ Supersedes: None. Confirms the `abyss-hadal-` prefix from the 2026-12-18 row in 
 
 ## Context
 
-The 2026-12-18 decision set the `abyss-hadal-` prefix for suite crates, and `CLAUDE.md` says standalone reusable crates get neutral names. Issue 32 asks to confirm that before app work starts. Since then, ADR-003 named app crates (`abyss-hadal-<app>`) and ADR-005 named port host crates (`abyss-hadal-port-<name>-host`), but no single record says which crate gets which kind of name, or what a neutral name has to meet.
+The 2026-12-18 decision set the `abyss-hadal-` prefix for suite crates, and `CLAUDE.md` says standalone reusable crates get neutral names. Archive issue #32 asks to confirm that before app work starts. Since then, ADR-003 named app crates (`abyss-hadal-<app>`) and ADR-005 named port host crates (`abyss-hadal-port-<name>-host`), but no single record says which crate gets which kind of name, or what a neutral name has to meet.
 
 State on main (a6e4a77), checked 2026-12-20:
 
@@ -64,4 +64,4 @@ Standalone crates, reusable pieces with no suite imports:
 - `adr/ADR-003-app-link-model.md` (app crate names)
 - `adr/ADR-005-port-engine-placement.md` (port host crate names)
 - `docs/names.md` (app short names)
-- hadal issue 32
+- archive issue #32

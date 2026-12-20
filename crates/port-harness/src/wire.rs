@@ -15,7 +15,7 @@ use crate::pool::PoolSpec;
 use serde::{Deserialize, Serialize};
 
 pub const MAGIC: [u8; 4] = *b"HDLP";
-/// 2: `Request::files` (file grants, issue 71).
+/// 2: `Request::files` (file grants, archive issue #71).
 pub const WIRE_VERSION: u32 = 2;
 pub const PREAMBLE_LEN: usize = 16;
 

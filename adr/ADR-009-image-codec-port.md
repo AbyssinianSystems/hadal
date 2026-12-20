@@ -15,7 +15,7 @@ Supersedes: `docs/decisions.md` row of 2026-12-18 ("Viewport pixels in Phase 0b"
 - ADR-001 keeps ports and adapters in hadal, and ADR-003 has every app depend on hadal at a pinned revision, so a port in hadal is already shared by every app with no codec code copied between app repos. ADR-005 puts the host side of a port used by more than one app in `abyss-hadal-port-<name>-host`.
 - Decoded pixels land in host-owned shared-memory tiles (`docs/decisions.md`, 2026-12-18; `design-engine-ports.md` 3.4), so out of process costs little more than in process.
 - Nothing in the automated gate (`crates/abyss-hadal-tide/tests/gate.rs`), CI or `examples/` opens a PNG. Only core unit tests and owner hands-on checks of the viewport use it.
-- Tracked as issue 30 ("Owner call"). Discussed with the owner in the issue 30 thread, 2026-12-20.
+- Tracked as archive issue #30 ("Owner call"). Discussed with the owner in the archive issue #30 thread, 2026-12-20.
 
 Options:
 
@@ -57,4 +57,4 @@ Options:
 - `docs/plan.md`, "Architecture" and "Phases"
 - `docs/phase-0b-progress.md`, "Viewport" and "Second looks"
 - `adr/ADR-001-repo-per-app.md`, `adr/ADR-003-app-link-model.md`, `adr/ADR-005-port-engine-placement.md`
-- hadal issue 30
+- archive issue #30

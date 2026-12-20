@@ -7,7 +7,7 @@ Approvers: Rihoj
 
 ## Context
 
-Fit (`view.fit`, the zoom every document opens at) scaled the image to fill the canvas with a 5% margin, so an image smaller than the canvas was enlarged past 100%: the 1024x768 colour chart showed at 109% on the owner's window (issue 31; `docs/phase-0b-progress.md`, "Second looks").
+Fit (`view.fit`, the zoom every document opens at) scaled the image to fill the canvas with a 5% margin, so an image smaller than the canvas was enlarged past 100%: the 1024x768 colour chart showed at 109% on the owner's window (archive issue #31; `docs/phase-0b-progress.md`, "Second looks").
 
 Above 100% the canvas samples nearest (owner request, 2026-12-19), so pixels stay square. At a fractional enlargement such as 109%, nearest sampling draws some image pixels one screen pixel wider than others, which is the worst case for a small image or pixel art. Image viewers (macOS Preview, Windows Photos) do not enlarge small images to fit by default; editors differ.
 
@@ -30,5 +30,5 @@ Above 100% the canvas samples nearest (owner request, 2026-12-19), so pixels sta
 
 ## Related
 
-- Issue 31
+- Archive issue #31
 - `docs/phase-0b-progress.md`, "Second looks" (Fit) and the viewport notes on sampling

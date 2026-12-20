@@ -10,7 +10,7 @@
 //! - The decoded pixels and state per document are a rebuildable cache (design 2.1): after a
 //!   restart the host's `SetState` re-reads the source.
 //! - Files only through handles the host grants (`RequestCtx::file`): the adapter opens no
-//!   path itself, so it runs with no filesystem rights in its sandbox (issue 71).
+//!   path itself, so it runs with no filesystem rights in its sandbox (archive issue #71).
 //!
 //! Do not enable debug ops in process: `CrashNow` and `HangProcess` act on the whole process,
 //! which in process is the host.

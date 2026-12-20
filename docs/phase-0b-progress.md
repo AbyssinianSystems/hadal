@@ -38,7 +38,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | `port-harness` | standalone | Engine port harness: wire format, supervisor, adapter runtime, tile pool, conformance runner |
 | `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance` | suite | The stub port, its adapter (binary `hadal-adapter-stub`) and its conformance suite |
 | `abyss-hadal-tide` | suite, binary `tide` | Workflow orchestrator v0: parse, plan and build HCL workflows against `hadal serve` |
-| `atomic-file` | standalone | One atomic replace for every file Hadal writes (Tide state, exports, layouts, recipes): random temp name in the same folder, fsync, rename, folder fsync on Unix (issue 84). `Pending` hands out the temp file's handle for writers in another process. |
+| `atomic-file` | standalone | One atomic replace for every file Hadal writes (Tide state, exports, layouts, recipes): random temp name in the same folder, fsync, rename, folder fsync on Unix (archive issue #84). `Pending` hands out the temp file's handle for writers in another process. |
 | `abyss-hadal-log` | suite | Directory layout (`Paths`) and log setup for the binaries: stderr plus a daily log file, `HADAL_LOG` filter, panic logging (ADR-004). Libraries only emit `tracing` events. |
 
 Standalone crates import no suite code, and none depends on iced.
@@ -59,7 +59,7 @@ Standalone crates import no suite code, and none depends on iced.
 
 ## Formats
 
-Settled by ADR-006 (`adr/ADR-006-command-file-recipe-grammar.md`), except per-command versions (issue 116) and absolute source paths (issue 29). Command files and recipes share one HCL grammar (`crates/abyss-hadal-core/src/recipe.rs`):
+Settled by ADR-006 (`adr/ADR-006-command-file-recipe-grammar.md`), except per-command versions (issue #69) and absolute source paths (archive issue #29). Command files and recipes share one HCL grammar (`crates/abyss-hadal-core/src/recipe.rs`):
 
 ```hcl
 recipe {
@@ -76,7 +76,7 @@ command "stub.set_tint" {
 - A command file is a list of `command` blocks, run in order. Relative paths resolve against the file's folder.
 - A recipe adds the `recipe` header and may hold edit commands only.
 - History records each command as validated, with values normalised and defaults filled in. A recipe therefore states every parameter, even if a default changes later.
-- `file.open` stores the absolute path in the session. `history.export_recipe` writes `source` and any path parameter relative to the recipe's folder, with `/` separators, and absolute only when no relative form exists, such as across Windows drives (ADR-008, issue 29). Moving a recipe without its files breaks it.
+- `file.open` stores the absolute path in the session. `history.export_recipe` writes `source` and any path parameter relative to the recipe's folder, with `/` separators, and absolute only when no relative form exists, such as across Windows drives (ADR-008, archive issue #29). Moving a recipe without its files breaks it.
 - `version` is reserved in a `command` block, so no command can have a parameter named `version`.
 - `recipe.apply` validates every command before running any, so a bad recipe changes nothing.
 - Layout files are TOML (`dock-layout`). Token files are TOML.
@@ -206,7 +206,7 @@ Smoke numbers (lavapipe, Vulkan software rasteriser, 4 CPUs in a cloud container
 
 Second look: at zoomed-out views the cost is the mip rebuild, not the upload. `downsample` took about 2.4 ms per tile on the cloud box (roughly 40% less on the RTX box) and runs on the calling thread inside `prepare`, so a large edit at Fit stalled a frame for 60 ms (RTX box) to 100 ms (cloud). The ~6 ms floor in the frame column is lavapipe rasterising 1920x1080, not uploads.
 
-macOS, Apple M4 Max (Metal, integrated GPU), macOS 26.4.1, release, 30 edits each, run 2026-12-19 by a friend of the owner on the PR 3 branch (before the downsample and off-thread rebuild changes below; the output's labels confirm it). p50 upload CPU per frame / p50 prepare + GPU wait (p99 of the latter in brackets):
+macOS, Apple M4 Max (Metal, integrated GPU), macOS 26.4.1, release, 30 edits each, run 2026-12-19 by a friend of the owner on the archive PR #3 branch (before the downsample and off-thread rebuild changes below; the output's labels confirm it). p50 upload CPU per frame / p50 prepare + GPU wait (p99 of the latter in brackets):
 - 100%, 32 px dab inside a tile (1 tile): 0.16 / 1.48 ms (1.54), one frame.
 - 100%, 32 px dab on a tile corner (4 tiles): 0.61 / 1.93 ms (2.05), one frame.
 - 100%, 1024x16 stroke (5 tiles): 0.81 / 2.13 ms (3.42), one frame.
@@ -218,7 +218,7 @@ Upload CPU at 100% matches the RTX box within 20% (0.16 vs 0.15 ms per dab, 3.96
 
 Phase 0a dirty-tile item: closed. Windows and macOS both re-upload every 100% edit, up to a full-viewport fill, within one 16.7 ms frame. The later changes touch only mip rebuilds and gutter building; their lavapipe before/after runs left the 100% rows unchanged within noise, so the item does not need a rerun on current main. A macOS rerun of `dirty_bench` on current main would still be worth having for the off-thread rebuild path (the Fit rows), which has no hardware numbers on macOS yet.
 
-#### Faster `downsample` (issue 4 part 2, 2026-12-19)
+#### Faster `downsample` (archive issue #4 part 2, 2026-12-19)
 
 - Image edges are worked out once per source tile, not per pixel: interior tiles take a plain 2x2 loop over row slices (no per-pixel bounds or edge checks), and only right and bottom edge tiles count in-image pixels.
 - A source tile whose pixels are all opaque skips the alpha weighting.
@@ -239,9 +239,9 @@ Windows, RTX 5060 Ti (Vulkan, driver 610.88), release, 30 edits each, owner run 
 - Fit, 32 px dab: 5.34 / 8.10 ms (9.68) before, 1.31 / 4.21 ms (5.49) after.
 - 100% scenarios: unchanged within noise.
 
-So option 1 takes the Fit fill from about four frames to just over one on the RTX box, and does not reach one. The rebuild cost grows with the edit's area, so a bigger fill or a slower CPU goes back over. Remaining options are in issue 4: rebuild mips off the UI thread (draw the stale tile meanwhile), or split the rebuild across threads inside `prepare`.
+So option 1 takes the Fit fill from about four frames to just over one on the RTX box, and does not reach one. The rebuild cost grows with the edit's area, so a bigger fill or a slower CPU goes back over. Remaining options are in archive issue #4: rebuild mips off the UI thread (draw the stale tile meanwhile), or split the rebuild across threads inside `prepare`.
 
-#### Mip rebuild off the calling thread (issue 4 option 2, 2026-12-19)
+#### Mip rebuild off the calling thread (archive issue #4 option 2, 2026-12-19)
 
 - An invalidated tile that is already resident, whose mips (or gutter neighbours' mips) were dropped by an edit, no longer rebuilds inside `prepare`. `prepare` hands a snapshot of the pyramid to one background worker and the slot keeps drawing its old pixels; a later `prepare` uploads the result. `FrameInfo::rebuilding` counts these tiles (they are included in `stale`), `FrameInfo::rebuild_ms` gives the job's wall time.
 - Snapshots are cheap: tiles are `Arc`-shared, and `write_rgba8` copies a tile a snapshot still holds (copy on write), so edits never wait for a rebuild.
@@ -260,11 +260,11 @@ dirty_bench on lavapipe (same box), Fit 2000x2000 fill, p50 (p95, max):
 Second look: the frame p95 and max on lavapipe come from the rebuild threads competing with the software rasteriser for the same 4 cores; a hardware GPU does not rasterise on the CPU. The host must keep calling `prepare` while `FrameInfo::stale > 0` (the shell now does: see "Pan and zoom without mip stalls"); nothing in the shell edits pixels yet (backlog).
 
 RTX run on main (owner, 2026-12-20; Windows, RTX 5060 Ti, Vulkan, driver 610.88, release, 30 edits each). p50 calling-thread upload CPU / frame prepare + GPU wait p50 (p99, max) / edit to new pixels drawn p50 (p99):
-- Fit, 2000x2000 fill: 0.01 / 2.86 (3.39, 4.04) / 14.6 (15.3) ms, 4 to 5 frames, background job 9.19 ms p50 (max 10.2). Was one 60.8 ms frame (p99 69.4) at PR 3, 17.6 ms (p99 20.1) after the faster `downsample`.
+- Fit, 2000x2000 fill: 0.01 / 2.86 (3.39, 4.04) / 14.6 (15.3) ms, 4 to 5 frames, background job 9.19 ms p50 (max 10.2). Was one 60.8 ms frame (p99 69.4) at archive PR #3, 17.6 ms (p99 20.1) after the faster `downsample`.
 - Fit, 32 px dab: 0.06 / 2.78 (2.92) / 5.59 (5.77) ms, 2 frames, background job 1.23 ms p50.
-- 100% rows (no mips rebuilt): dab 0.08 / 2.73 (4.07), corner dab 0.25 / 3.01 (3.37), stroke 0.25 / 3.02 (3.37), visible-area fill 1.37 / 4.76 (5.62) per frame, 2 frames, 8.9 ms to clean (p99 9.6). At or below the PR 3 numbers (gutter building is faster and spread across cores since PR 12).
+- 100% rows (no mips rebuilt): dab 0.08 / 2.73 (4.07), corner dab 0.25 / 3.01 (3.37), stroke 0.25 / 3.02 (3.37), visible-area fill 1.37 / 4.76 (5.62) per frame, 2 frames, 8.9 ms to clean (p99 9.6). At or below the archive PR #3 numbers (gutter building is faster and spread across cores since archive PR #12).
 
-No frame on the RTX box exceeds 4.1 ms in any scenario: edits no longer cost frame time, only latency to new pixels (at most 15.3 ms p99 here, old pixels drawn meanwhile). Issue 4 is done.
+No frame on the RTX box exceeds 4.1 ms in any scenario: edits no longer cost frame time, only latency to new pixels (at most 15.3 ms p99 here, old pixels drawn meanwhile). Archive issue #4 is done.
 
 ### Pan and zoom without mip stalls (2026-12-19)
 
@@ -303,7 +303,7 @@ cargo run --release -p abyss-hadal-shell --bin hadal -- --bench
 ```
 The third, three times. Pass line for the item (Rihoj approved 2026-12-20): on the RTX box, `pan_bench` 1080p has no frame over 16.7 ms after frame 0, and `hadal --bench` on a quiet run has frame interval p99 under 1.5 frames with no slow frame labelled renderer.
 
-#### RTX run 1 (owner, 2026-12-19, PR 12 head e1b957d)
+#### RTX run 1 (owner, 2026-12-19, archive PR #12 head e1b957d)
 
 Windows, RTX 5060 Ti (Vulkan, driver 610.88), 20 logical CPUs, release. This version of `pan_bench` ran frames back to back (no pacing) with a second mip builder from frame 0.
 
@@ -330,7 +330,7 @@ cargo run --release -p abyss-hadal-shell --bin hadal -- --bench
 ```
 If the default run still shows a 32-upload frame over 16.7 ms and `prebuilt` does not, the cause is mip work competing for cores (next step: cap the worker below the core count). If both show it, it is the upload itself (next step: a time-based upload budget).
 
-#### RTX run 2 (owner, 2026-12-19, PR 12 head 8670be9)
+#### RTX run 2 (owner, 2026-12-19, archive PR #12 head 8670be9)
 
 Same box. `pan_bench` paced at 60 Hz, mips built by the renderer only unless noted.
 
@@ -376,7 +376,7 @@ Second looks:
   - Long frame stalls: the first-frames ones were the render thread building every mip for the root tile; fixed (see "Pan and zoom without mip stalls"). Mid-path ones: `hadal --bench` now says per slow frame whether `prepare` explains it; a quiet-machine run decides.
   - `--shot` and `--bench` open a window that takes focus (iced 0.14 has no "open without focus" setting). Capture runs ignore the keyboard, so stray typing cannot change a capture, but the keystrokes are lost to the window.
   - Sampling is bilinear below 100% and nearest at 100% and above (owner request, 2026-12-19; see the viewport notes). Above 100% the pixels stay square.
-  - Fit scales the image to fill the canvas with a 5% margin, so small images were enlarged past 100% (the chart showed at 109%). Settled 2026-12-20: Fit stops at 100% (ADR-010, issue 31).
+  - Fit scales the image to fill the canvas with a 5% margin, so small images were enlarged past 100% (the chart showed at 109%). Settled 2026-12-20: Fit stops at 100% (ADR-010, archive issue #31).
   - The canvas has no checkerboard behind transparent pixels yet; transparent areas show the surround.
 - Suite crates use the `abyss-hadal-` prefix, which the owner chose. The standalone crates (`design-tokens`, `command-registry`, `dock-layout`) have neutral names, because they are meant to be publishable. Confirm.
 
@@ -388,7 +388,7 @@ Second looks:
 - The engine starts on the first stub file, out of process, through the port harness. `hadal` writes the adapter's manifest next to the adapter on start.
 - `examples/stub/photo.hstb` (192x128) replaces `photo.raw`; `edit.hcl` now exports.
 
-## App seam (ADR-003, issue 123, 2026-12-20)
+## App seam (ADR-003, archive issue #123, 2026-12-20)
 
 - `App` trait in `abyss-hadal-core` (`src/app.rs`): `id`, `commands` (through `AppCommands`, which refuses any id outside `<app>.`), `file_types`, `new_doc` returning `Box<dyn DocState>`, `engines` (one `PortEngine` per port). Apps are passed to `Shell::new(config, apps)`; the `hadal` binary links them in `main.rs` (`apps()`).
 - `DocState` is blanket-implemented for any `Clone + PartialEq + Debug + Send + 'static` type, so an app's state is a plain struct (the tests use a bare `u32` and `String`). Apps read it back with `Document::state_as::<S>()` and edit it with `Context::edit_active::<S>(..)`, which builds the undo.
@@ -406,9 +406,9 @@ Second looks:
   - The GUI's Properties panel and the export file dialog still know the stub by name (they downcast to `StubState`; the dialog filters `.hstb`). The app trait has no UI part yet; a toolkit-neutral panel description is future work.
   - `hadal run` prints each document's app and, for non-stub apps, the state's debug form: `doc 1 photo.hstb (stub): invert=true tint=#FF8800 ...`.
   - `Shell::engine_pid` now takes a port name.
-  - Merged with #125 (needs-document precondition) and #126 (palette pickers): the precondition check runs in the one dispatch path before any handler, `AppCommands` panics on an app edit not marked `needs_document`, and layout pickers read `Shell::choices` (UI state) instead of the old `Workspace::choices`.
+  - Merged with archive PR #125 (needs-document precondition) and archive PR #126 (palette pickers): the precondition check runs in the one dispatch path before any handler, `AppCommands` panics on an app edit not marked `needs_document`, and layout pickers read `Shell::choices` (UI state) instead of the old `Workspace::choices`.
 
-## Engine calls off the GUI thread (ADR-012, issue 74, 2026-12-20)
+## Engine calls off the GUI thread (ADR-012, archive issue #74, 2026-12-20)
 
 - Each `PortEngine` runs on its own worker thread (`abyss-hadal-core/src/jobs.rs`), started in `Shell::new`, joined on drop. Requests carry a snapshot of the documents; pixels and refusals come back as a `Done` the shell applies.
 - `Shell::submit(inv)` runs the command and returns `(result, jobs)` at once; the GUI runs each `Job` on its own thread and passes the `Done` to `Shell::finish`, which may start more jobs. `Shell::run`, `run_text`, `run_file`, recipes, IPC and `--bench` wait on each job, so scripts stay sequential. Replaces `run_deferred`, `finish_load` and `defer_loads`.
@@ -427,13 +427,13 @@ Second looks:
   - History still records an edit before the engine accepts it; rollback is issue 75.
   - Not checked by hand in a window yet: the Windows GUI hands-on (open a stub file, edit quickly, export) is Rihoj's.
 
-## Adapter sandbox and port link hardening (ADR-014, issues 71, 72, 84, 2026-12-20)
+## Adapter sandbox and port link hardening (ADR-014, archive issues #71, #72, #84, 2026-12-20)
 
 - Sandbox (`port-harness/src/sandbox*.rs`): Linux Landlock and seccomp, macOS `sandbox_init`, Windows AppContainer relaunch. Applied after the handshake and pool open, single-threaded, before the first request. The adapter logs `sandbox: applied [...]` and names any layer the OS lacks. `HADAL_SANDBOX=require` fails instead; `off` disables it.
 - File grants (`grant.rs`): the host opens user files and sends handles with the request (`SCM_RIGHTS` on fd 3 on Unix, `DuplicateHandle` on Windows). `WIRE_VERSION` 2. The stub opens, restores and exports through grants; exports go to an `atomic-file` temp file the host commits after `Exported`.
 - Pool (`pool.rs`): the host keeps the lease table; `HostPool::read` copies the slot out and checks it against the host's table, never the shared one.
-- Port link (issue 72): socket names carry 64 random bits; the host accepts only the pid it spawned (on Windows also that pid's child, the confined copy) and checks `Hello.pid` against the socket peer. Adapter temp dirs are created 0700 with random names and swept when their host pid is dead.
-- Atomic writes (issue 84): Tide state and checksums, `layout.save`, `history.export_recipe` and stub exports all go through `atomic-file`.
+- Port link (archive issue #72): socket names carry 64 random bits; the host accepts only the pid it spawned (on Windows also that pid's child, the confined copy) and checks `Hello.pid` against the socket peer. Adapter temp dirs are created 0700 with random names and swept when their host pid is dead.
+- Atomic writes (archive issue #84): Tide state and checksums, `layout.save`, `history.export_recipe` and stub exports all go through `atomic-file`.
 - Tests: `abyss-hadal-port-stub-conformance/tests/sandbox.rs` runs the real stub adapter under `require` and probes read of a user file, write beside it, write in its temp dir, TCP and exec (only the temp write may work); the same probe in process shows each step is real. Fails as expected with `HADAL_SANDBOX=off`. Passes on Linux 6.18 (Landlock ABI 7).
 - Second looks:
   - macOS and Windows layers compile and pass clippy but have not run. Run the conformance suite (`cargo test -p abyss-hadal-port-stub-conformance -- --include-ignored`), the sandbox test and the gate test on both before merge.
@@ -466,7 +466,7 @@ build "invert_and_tint" {
 
 - Steps hold the same `command` blocks as command files and recipes, or `recipe = "file.hcl"`. `on_failure { restart { attempts = N } }` retries a step.
 - Expressions: `var.*`, `input.{path,dir,name,stem,ext}`, `file()`. `-var name=value` overrides defaults.
-- `tide plan` prints `+` to run, `=` cached, `||` pause, `>` post-processor. `tide build` starts one `hadal serve` per build, sends each step over local IPC, exports, and records the result. Diagnosability (issue 81): the state file is test-written before any step (a read-only or missing folder fails at once, with nothing run); each request has a timeout (`-timeout SECONDS`, default 600, 0 for none) after which Tide stops the shell and names the commands in flight; a lost connection names the commands and the shell's exit status; the shell's stdout is drained and its stderr goes to Tide's log (target `tide::shell`), warnings and errors also to Tide's stderr.
+- `tide plan` prints `+` to run, `=` cached, `||` pause, `>` post-processor. `tide build` starts one `hadal serve` per build, sends each step over local IPC, exports, and records the result. Diagnosability (archive issue #81): the state file is test-written before any step (a read-only or missing folder fails at once, with nothing run); each request has a timeout (`-timeout SECONDS`, default 600, 0 for none) after which Tide stops the shell and names the commands in flight; a lost connection names the commands and the shell's exit status; the shell's stdout is drained and its stderr goes to Tide's log (target `tide::shell`), warnings and errors also to Tide's stderr.
 - State: `<workflow>.tidestate.toml` next to the workflow (git-ignored), or `-state PATH`. Per input: a key (SHA-256 of the input bytes, the step commands and the post-processors) and each output with its SHA-256. An input is cached when its key matches and every output is unchanged on disk. Approved pauses are kept there too. A failed input is not recorded, so it reruns.
 - Pauses: every file runs the steps before the pause, then (owner decision, `decisions.md`):
   - `approval = "shared"` (default): the build stops (exit 3) until `-approve NAME`; one approval continues every file.
@@ -499,12 +499,12 @@ Second look: the Linux artifact was about 70 MB against about 8 MB on Windows an
 
 Done for the gate (owner):
 - Token review (2026-12-20): passed. Rihoj approved the component sheet (`hadal --components`) with the v0 token values.
-- GUI hands-on check (2026-12-20): passed. Rihoj cleared it after the fixes for the hands-on findings: issue 113 (PR 125), issue 114 (PR 124) and issue 115 (PR 126).
-  - Finding (issue 113): with no document open, Export and Export recipe still opened a save dialog. Fixed with a command precondition: `CommandSpec::needs_document()`, checked by `Shell::run` before any handler, builtin or file write, and by `Shell::ready` for the GUI. Marked: `file.export`, `file.close`, `history.export_recipe`, `recipe.apply`, every `stub.*` edit and every `view.*` command. Without a document the menu items and palette rows show disabled (muted text, no press), a shortcut opens no dialog and notes why in the status bar, and a command file fails with "Export needs an open document (`file.export`)" with nothing written. A unit test fails any edit not marked; a shell test runs every marked command with no document.
+- GUI hands-on check (2026-12-20): passed. Rihoj cleared it after the fixes for the hands-on findings: archive issue #113 (archive PR #125), archive issue #114 (archive PR #124) and archive issue #115 (archive PR #126).
+  - Finding (archive issue #113): with no document open, Export and Export recipe still opened a save dialog. Fixed with a command precondition: `CommandSpec::needs_document()`, checked by `Shell::run` before any handler, builtin or file write, and by `Shell::ready` for the GUI. Marked: `file.export`, `file.close`, `history.export_recipe`, `recipe.apply`, every `stub.*` edit and every `view.*` command. Without a document the menu items and palette rows show disabled (muted text, no press), a shortcut opens no dialog and notes why in the status bar, and a command file fails with "Export needs an open document (`file.export`)" with nothing written. A unit test fails any edit not marked; a shell test runs every marked command with no document.
 
 Second looks:
-- Disabled menu items and palette rows (issue 113) are not on the canvas's "Shared components and states" board. They use `text.muted` for the label, as the disabled toggle and checkbox do; the shortcut column is muted either way, so a disabled row reads only by its title. Palette rows stay listed when disabled so the command can still be found.
-- PNG decoding still lives in the core (`image_io.rs`). Settled by ADR-009 (issue 30): it stays, PNG only and only as `file.open`'s fallback, until the shared image codec port lands as the first item of Phase 1, and that PR removes it.
+- Disabled menu items and palette rows (archive issue #113) are not on the canvas's "Shared components and states" board. They use `text.muted` for the label, as the disabled toggle and checkbox do; the shortcut column is muted either way, so a disabled row reads only by its title. Palette rows stay listed when disabled so the command can still be found.
+- PNG decoding still lives in the core (`image_io.rs`). Settled by ADR-009 (archive issue #30): it stays, PNG only and only as `file.open`'s fallback, until the shared image codec port lands as the first item of Phase 1, and that PR removes it.
 - Tide state keys inputs by absolute path, so moving the project reruns everything. Fine for v0.
 - `tide build` with no pause runs file by file (2026-12-19, owner approved): each input opens, runs every step and its post-processors, is recorded in state and closes before the next opens, so only one document is open at a time and peak memory no longer grows with batch size. Output and state are unchanged. The log changes order: each file's step, export and close lines now come together, in input order, where before the steps interleaved across files. Tests: `apply.rs` unit tests count open documents with a fake shell; the gate test checks the grouped log.
 - Builds with pauses keep running segment by segment: every file opens and finishes the steps before a pause, and a file closes once it is done (after its post-processors, or when it starts waiting at a per-file pause). A batch with a pause still holds every input until the first reaches its post-processors. A build whose only pauses are `per_file` could also run file by file (each file stops at its own unapproved pause); not done, the approved scope covered no-pause builds only.

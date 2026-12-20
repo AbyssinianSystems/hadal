@@ -128,7 +128,7 @@ pub struct CallOptions<P: PortDescriptor> {
     pub events: Option<UnboundedSender<Event<P>>>,
     /// Files the host opened for this call; the request names them by position with
     /// [`crate::grant::FileRef`]. Each send (first, retry, restore) duplicates the handles into
-    /// the adapter, which needs no filesystem rights of its own (issue 71). Open them with the
+    /// the adapter, which needs no filesystem rights of its own (archive issue #71). Open them with the
     /// least access the request needs: read-only for inputs.
     pub files: Vec<Arc<std::fs::File>>,
 }
@@ -351,7 +351,7 @@ impl<P: PortDescriptor> Launcher<P> {
 struct Conn<P: PortDescriptor> {
     link: HostLink<P>,
     process: Option<spawn::Spawned>,
-    /// The pid at the far end of the link, from the kernel (issue 72). `None` in process.
+    /// The pid at the far end of the link, from the kernel (archive issue #72). `None` in process.
     peer: Option<u32>,
     /// Windows: the connected adapter, opened for `PROCESS_DUP_HANDLE` (pool and grants).
     #[cfg(windows)]
@@ -472,7 +472,7 @@ fn pool_spec_for<P: PortDescriptor>(pool: &HostPool, conn: &Conn<P>) -> Result<c
 }
 
 /// The handshake checks (3.2). `Err` is the reason sent in `Reject`. `pid`: the link peer's
-/// process id from the kernel, when there is a process (issue 72). The link already checked
+/// process id from the kernel, when there is a process (archive issue #72). The link already checked
 /// the peer is the adapter; this catches an adapter that hands its connection on.
 fn check_hello<P: PortDescriptor>(h: &Hello, manifest: Option<&LoadedManifest>, pid: Option<u32>) -> Result<(), String> {
     if let Some(pid) = pid
@@ -1025,7 +1025,7 @@ async fn spawn_process<P: PortDescriptor>(m: &LoadedManifest, timeout: Duration)
     let pid = sp.pid();
     let mut process = Some(sp);
     let accepted = tokio::select! {
-        // Only the child we spawned may connect (issue 72); on Windows also its own child,
+        // Only the child we spawned may connect (archive issue #72); on Windows also its own child,
         // the AppContainer copy.
         r = tokio::time::timeout(timeout, listener.accept_if(|peer| is_adapter(pid, peer))) => match r {
             Ok(Ok(link)) => Ok(link),
@@ -1356,7 +1356,7 @@ mod tests {
         assert!(check_hello::<T>(&h, Some(&m), None).unwrap_err().contains("stale or edited manifest"));
         // In process there is no manifest to echo.
         assert_eq!(check_hello::<T>(&h, None, None), Ok(()));
-        // A spawned adapter must report its own pid (issue 72).
+        // A spawned adapter must report its own pid (archive issue #72).
         let h = good_hello();
         assert_eq!(check_hello::<T>(&h, Some(&m), Some(h.pid)), Ok(()));
         assert!(check_hello::<T>(&h, Some(&m), Some(h.pid + 1)).unwrap_err().contains("host spawned pid"));

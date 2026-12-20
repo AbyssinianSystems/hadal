@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `hadal serve` access and robustness (issue #70): an idle or half-sent client does not block
+//! `hadal serve` access and robustness (archive issue #70): an idle or half-sent client does not block
 //! others, over-long requests are refused without taking the server down, the socket folder is
 //! private, stale socket files are reclaimed, a live name is not stolen, and `app.quit` ends the
-//! server. Also: each request is logged to the log file under `HADAL_STATE_DIR` (issue #87).
+//! server. Also: each request is logged to the log file under `HADAL_STATE_DIR` (archive issue #87).
 
 use abyss_hadal_core::ipc::{self, Client, MAX_MESSAGE_BYTES};
 use std::io::{BufRead, BufReader, Write};
@@ -67,7 +67,7 @@ impl Drop for Server {
 fn an_idle_client_does_not_block_others() {
     let n = name("idle");
     let server = Server::start(&n);
-    // Connected and silent, and connected with half a request. Before #70 the first one held
+    // Connected and silent, and connected with half a request. Before archive #70 the first one held
     // the only serving slot.
     let _idle = ipc::connect(&n).unwrap();
     let half = ipc::connect(&n).unwrap();

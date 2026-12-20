@@ -7,7 +7,7 @@ Approvers: Rihoj
 
 ## Context
 
-Every engine call ran on the thread that ran the command. In the GUI that is iced's update thread: `Shell::run_deferred` synced every engine after every command, and `StubEngine` called `block_on` for each request. Stub deadlines run up to 5 s; a restart waits through backoff, spawn and handshake. The window froze, the OS marked it "not responding", and the user could not tell a hang from a crash (issue 74; architecture review finding 3, performance review finding 1, observability review M1).
+Every engine call ran on the thread that ran the command. In the GUI that is iced's update thread: `Shell::run_deferred` synced every engine after every command, and `StubEngine` called `block_on` for each request. Stub deadlines run up to 5 s; a restart waits through backoff, spawn and handshake. The window froze, the OS marked it "not responding", and the user could not tell a hang from a crash (archive issue #74; architecture review finding 3, performance review finding 1, observability review M1).
 
 The only asynchronous path was `defer_loads`, a flag that queued PNG and test-image decoding. It covered decoding only, and GUI and headless ran different code.
 
@@ -50,6 +50,6 @@ Options:
 
 ## Related
 
-- Issue 74; pairs with issue 75 (rollback) and issue 76 (engine tile path).
+- Archive issue #74; pairs with issue #42 (rollback) and issue #43 (engine tile path).
 - ADR-003 (app seam), ADR-004 (logging), ADR-005 (engine placement).
 - `docs/design-engine-ports.md` 2.2 (desired-state sync), 3.6 (latency budgets).

@@ -8,14 +8,14 @@ Supersedes: ADR-003, one clause only: "Each port crate supplies the desired-stat
 
 ## Context
 
-ADR-003 put each port's `PortEngine` (desired-state sync and export, `design-engine-ports.md` 2.1, 2.2) in the port crate. Implementing it (PR 128, issue 123) showed why that does not work as written:
+ADR-003 put each port's `PortEngine` (desired-state sync and export, `design-engine-ports.md` 2.1, 2.2) in the port crate. Implementing it (archive PR #128, archive issue #123) showed why that does not work as written:
 
 - A `PortEngine` reads documents and sets pixels, so it depends on `abyss-hadal-core`.
 - The port crate (`abyss-hadal-port-stub`: messages, descriptor, host client) is also a dependency of the adapter binary (`hadal-adapter-stub`) and its conformance suite.
 - So the adapter would link the core. A Cargo feature (`host`) does not fix it: in a workspace build, Cargo unifies features across every package built together, so `cargo build --workspace`, or the gate's `-p abyss-hadal-shell -p abyss-hadal-adapter-stub`, turns the feature on for the adapter too.
 - The core in an adapter is dead weight, and it pulls the suite's types into code meant to run in an isolated process.
 
-PR 128 shipped the stub's engine in the stub app crate (`abyss-hadal-stub/src/engine.rs`) and flagged it as a deviation.
+archive PR #128 shipped the stub's engine in the stub app crate (`abyss-hadal-stub/src/engine.rs`) and flagged it as a deviation.
 
 Options:
 
@@ -51,4 +51,4 @@ Options:
 - `adr/ADR-001-repo-per-app.md` (ports and adapters stay in hadal)
 - `docs/design-engine-ports.md` 2.1, 2.2
 - `docs/phase-0b-progress.md`, "App seam"
-- hadal PR 128, issue 123
+- archive PR #128, archive issue #123
