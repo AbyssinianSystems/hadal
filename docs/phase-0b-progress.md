@@ -55,7 +55,7 @@ Standalone crates import no suite code, and none depends on iced.
 | Workflow orchestrator v0 | Built (2026-12-18): `tide validate`, `plan`, `build`. Sources, ordered steps per file, pause, post-processors, state with content hashes, restart on failure. See "Workflow orchestrator v0" below. Pause approval is configurable: one shared approval (default) or one per file. |
 | Engine port harness, stub adapter, conformance runner | Built (2026-12-18). Conformance passes end to end on both transports, Windows and WSL2 Linux: 32 cases pass, 2 process-only cases skip in process, 2 measured. Wired into the shell: `.hstb` documents open, edit, undo and export through the out-of-process stub engine. macOS not run. See "Port harness" below. |
 | GPU viewport: 100 MP at 60 fps, plus the linear-light colour pipeline | Built. 100 MP pan and zoom holds vsync at the median and p99 on this machine, with occasional long stalls (numbers below). The first-frames stalls were the render thread building mips; fixed 2026-12-19, with a headless `pan_bench` and stall attribution in `hadal --bench`. Passed (2026-12-20): Rihoj approved the pass line, and RTX run 2 plus five more owner runs meet it ("Pan and zoom without mip stalls"). The colour gate (filtering and blending) passes on a non-sRGB and an sRGB target, on an RTX 5060 Ti and on llvmpipe (WSL2). Pan, wheel zoom and the view menu are commands (`view.pan`, `view.zoom_at`, `view.set`, zoom in and out, fit, actual size). Owner check passed (2026-12-20). |
-| CI on three OSes | Built and green (2026-12-19): `.github/workflows/ci.yml` on `AbyssinianSystems/hadal` (private). REUSE, fmt and clippy, tests (gate tests included) and stub conformance on Linux, Windows and macOS (arm64), headless and workflow smoke, unsigned release binaries as artifacts (kept 14 days). First green run: commit `d41ccb2`, run 50450002726. |
+| CI on three OSes | Built and green (2026-12-19): `.github/workflows/ci.yml` on `AbyssinianSystems/hadal` (private). REUSE, fmt and clippy, tests (gate tests included) and stub conformance on Linux, Windows and macOS (arm64), headless and workflow smoke, unsigned release binaries as artifacts (kept 14 days). First green run: commit `c6a6203`, run 50450002726. |
 
 ## Formats
 
@@ -108,7 +108,7 @@ WSL2 (Ubuntu, Rust 1.100.1): `cargo test --workspace` passes (25 tests), and `ha
 
 ## Port harness (2026-12-18)
 
-Built as a skeleton (commit `455add4`) plus five parallel slices, merged and integrated here.
+Built as a skeleton (commit `3cc0e4a`) plus five parallel slices, merged and integrated here.
 
 | Slice | Files |
 | --- | --- |
@@ -303,7 +303,7 @@ cargo run --release -p abyss-hadal-shell --bin hadal -- --bench
 ```
 The third, three times. Pass line for the item (Rihoj approved 2026-12-20): on the RTX box, `pan_bench` 1080p has no frame over 16.7 ms after frame 0, and `hadal --bench` on a quiet run has frame interval p99 under 1.5 frames with no slow frame labelled renderer.
 
-#### RTX run 1 (owner, 2026-12-19, PR 12 head c15cb95)
+#### RTX run 1 (owner, 2026-12-19, PR 12 head e1b957d)
 
 Windows, RTX 5060 Ti (Vulkan, driver 610.88), 20 logical CPUs, release. This version of `pan_bench` ran frames back to back (no pacing) with a second mip builder from frame 0.
 
@@ -330,7 +330,7 @@ cargo run --release -p abyss-hadal-shell --bin hadal -- --bench
 ```
 If the default run still shows a 32-upload frame over 16.7 ms and `prebuilt` does not, the cause is mip work competing for cores (next step: cap the worker below the core count). If both show it, it is the upload itself (next step: a time-based upload budget).
 
-#### RTX run 2 (owner, 2026-12-19, PR 12 head 2ba3ab2)
+#### RTX run 2 (owner, 2026-12-19, PR 12 head 8670be9)
 
 Same box. `pan_bench` paced at 60 Hz, mips built by the renderer only unless noted.
 
@@ -489,7 +489,7 @@ Run by hand on Windows: `hadal --open examples/stub/photo.hstb --run out/gate/gu
 
 Checks on Windows: `cargo test --workspace` 155 pass, 2 ignored; conformance 32 pass, 2 skipped, 2 measured; clippy `-D warnings` and fmt clean; `reuse lint` compliant.
 
-CI (2026-12-19, run 50450002726 on `d41ccb2`): every job passes on Linux, Windows and macOS, including the gate tests and conformance on both transports, and the unsigned builds. Fixes the first runs needed:
+CI (2026-12-19, run 50450002726 on `c6a6203`): every job passes on Linux, Windows and macOS, including the gate tests and conformance on both transports, and the unsigned builds. Fixes the first runs needed:
 - macOS: the adapter's `RLIMIT_AS` failed every spawn with `EINVAL`; the memory limit is now declared only on macOS. Two tests adjusted (no limit expected on macOS; `/var` resolves to `/private/var`). The watchdog progress test ticks every 25 ms instead of 50 ms after one flake.
 - Later flakes (2026-12-19): the 25 ms tick still missed the 150 ms watchdog once on macOS, so the supervisor tests now give every loss span wide headroom (deadline and watchdog 1 s, 25 missed pings, 5 s handshake) and wait on conditions instead of fixed sleeps. On Windows `child_dies_when_job_handle_closes` caught a real leak, not a flake: the job's grandchild (`ping`) was still exiting with the temp dir as its working dir when the dir was removed, so removal failed silently. Dropping the job guard now terminates the job and waits (up to 2 s) for it to empty, and temp dir removal retries briefly on Windows and logs if it still fails.
 - Windows: the runner checks out with CRLF, which broke two token tests; `.gitattributes` pins LF.

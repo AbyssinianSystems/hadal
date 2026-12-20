@@ -10,7 +10,7 @@ Supersedes: None. Confirms the `abyss-hadal-` prefix from the 2026-12-18 row in 
 
 The 2026-12-18 decision set the `abyss-hadal-` prefix for suite crates, and `CLAUDE.md` says standalone reusable crates get neutral names. Issue 32 asks to confirm that before app work starts. Since then, ADR-003 named app crates (`abyss-hadal-<app>`) and ADR-005 named port host crates (`abyss-hadal-port-<name>-host`), but no single record says which crate gets which kind of name, or what a neutral name has to meet.
 
-State on main (a510db0), checked 2026-12-20:
+State on main (a6e4a77), checked 2026-12-20:
 
 - Suite crates: `abyss-hadal-core`, `-shell`, `-tide`, `-log`, `-stub`, `-port-stub`, `-port-stub-conformance`, `-adapter-stub`.
 - Standalone crates: `command-registry`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`. None depends on a suite crate (`design-components` depends on `design-tokens`, which is also standalone).
