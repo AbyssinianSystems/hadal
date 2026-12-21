@@ -156,25 +156,88 @@ fn queued_workflows_run_in_order_and_write_what_tide_build_writes() {
     assert!(!f.queue().join("runs/1.toml").exists());
 }
 
+/// `rounds` rounds of building and closing the 100-megapixel test image, as commands of one
+/// step: one long request, about a second a round in a debug build.
+fn slow_rounds(rounds: usize) -> String {
+    (0..rounds)
+        .map(|_| {
+            r#"
+    command "doc.new_test" {
+      version = 1
+      pattern = "large"
+    }
+    command "file.close" {
+      version = 1
+    }"#
+        })
+        .collect()
+}
+
 #[test]
-fn an_entry_a_dead_runner_left_running_reruns_only_what_did_not_finish() {
+fn a_killed_runner_restarts_the_entry_and_reruns_only_what_did_not_finish() {
+    // Two builds: `fast` finishes and is saved to Tide's state (every build saves at its end),
+    // then the runner is killed while `slow` runs.
+    let wf = format!(
+        r##"
+source "folder" "in" {{
+  path = "in"
+  glob = "*.hstb"
+}}
+build "fast" {{
+  sources = ["source.folder.in"]
+  step "stub" "invert" {{
+    command "stub.invert" {{
+      version = 1
+    }}
+  }}
+  post-processor "export" {{
+    path = "out/fast-${{input.stem}}.hstb"
+  }}
+}}
+build "slow" {{
+  sources = ["source.folder.in"]
+  step "stub" "slow" {{{}
+  }}
+  post-processor "export" {{
+    path = "out/slow-${{input.stem}}.hstb"
+  }}
+}}
+"##,
+        slow_rounds(3)
+    );
     let f = Fixture::new("restart");
-    let wf = f.workflow("one", "");
-    f.ok(&["add", &arg(&wf)]);
-    f.ok(&["run"]);
-    // A third input arrives, and the queue says the entry is running with no runner up: what a
-    // runner killed in the middle of the entry leaves behind.
-    stub_file(&wf.parent().unwrap().join("in/c.hstb"), 33, 21, 90);
-    let file = f.queue().join("queue.toml");
-    let q = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, q.replace("status = \"complete\"", "status = \"running\"")).unwrap();
+    let file = f.workflow("one", "");
+    let dir = file.parent().unwrap().to_path_buf();
+    std::fs::write(&file, wf).unwrap();
+    f.ok(&["add", &arg(&file)]);
+    let mut runner = f.cmd(&["run"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let state = dir.join("w.tidestate.toml");
+    let until = Instant::now() + Duration::from_secs(120);
+    while !std::fs::read_to_string(&state).is_ok_and(|s| s.contains("[builds.fast.inputs")) {
+        assert!(Instant::now() < until, "the fast build never finished");
+        assert!(runner.try_wait().unwrap().is_none(), "the runner ended before it was killed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Killed outright: no destructor runs, so the queue still says running. Its shell goes with
+    // it (#116).
+    runner.kill().unwrap();
+    runner.wait().unwrap();
     assert_eq!(f.statuses(), ["running"]);
+    assert!(!dir.join("out/slow-a.hstb").exists(), "killed before the slow build exported");
+
     assert_eq!(f.ok(&["run"]).trim(), "entry 1: complete");
     let show = f.ok(&["show", "1"]);
-    for want in ["cached    in/a.hstb", "cached    in/b.hstb", "complete  in/c.hstb"] {
-        assert!(show.contains(want), "{want}:\n{show}");
+    let builds: Vec<&str> = show.split("build \"").skip(1).collect();
+    assert_eq!(builds.len(), 2, "{show}");
+    for want in ["cached    in/a.hstb", "cached    in/b.hstb"] {
+        assert!(builds[0].starts_with("fast") && builds[0].contains(want), "{want}:\n{show}");
     }
-    assert!(wf.parent().unwrap().join("out/c.hstb").exists());
+    for want in ["complete  in/a.hstb", "complete  in/b.hstb"] {
+        assert!(builds[1].starts_with("slow") && builds[1].contains(want), "{want}:\n{show}");
+    }
+    for n in ["fast-a", "fast-b", "slow-a", "slow-b"] {
+        assert!(dir.join(format!("out/{n}.hstb")).exists(), "{n}");
+    }
 }
 
 const SHARED: &str = r##"
@@ -289,20 +352,8 @@ fn read(r: Option<impl std::io::Read>) -> Vec<u8> {
 
 #[test]
 fn a_cancel_stops_the_running_entry_and_the_next_one_runs() {
-    // One long request: the 100-megapixel test image built and closed, many times over, in one
-    // step. Each round takes about a second in a debug build.
-    let rounds: String = (0..30)
-        .map(|_| {
-            r#"
-    command "doc.new_test" {
-      version = 1
-      pattern = "large"
-    }
-    command "file.close" {
-      version = 1
-    }"#
-        })
-        .collect();
+    // One long request: thirty rounds of the 100-megapixel test image.
+    let rounds = slow_rounds(30);
     let slow = format!("  step \"stub\" \"slow\" {{{rounds}\n  }}\n");
     let f = Fixture::new("cancel");
     let (long, next) = (f.workflow("long", &slow), f.workflow("next", ""));
