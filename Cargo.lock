@@ -35,6 +35,7 @@ dependencies = [
  "atomic-file",
  "command-registry",
  "dock-layout",
+ "font-library",
  "gpu-canvas",
  "hcl-rs",
  "interprocess",
@@ -95,6 +96,7 @@ dependencies = [
  "design-components",
  "design-tokens",
  "dock-layout",
+ "font-library",
  "gpu-canvas",
  "iced",
  "iced_test",
@@ -791,7 +793,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "173852283a9a57a3cbe365d86e74dc428a09c50421477d5ad6fe9d9509e37737"
 dependencies = [
  "bitflags 2.13.2",
- "fontdb",
+ "fontdb 0.23.0",
  "harfrust",
  "linebender_resource_handle",
  "log",
@@ -1169,6 +1171,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "font-library"
+version = "0.1.0"
+dependencies = [
+ "atomic-file",
+ "fontdb 0.24.0",
+ "read-fonts 0.47.0",
+ "serde",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
 name = "font-types"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1207,6 +1223,19 @@ dependencies = [
  "slotmap",
  "tinyvec",
  "ttf-parser",
+]
+
+[[package]]
+name = "fontdb"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
+dependencies = [
+ "fontconfig-parser",
+ "log",
+ "memmap2",
+ "slotmap",
+ "tinyvec",
 ]
 
 [[package]]

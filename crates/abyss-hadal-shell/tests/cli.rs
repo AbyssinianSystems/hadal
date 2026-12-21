@@ -115,6 +115,15 @@ fn bad_arguments_print_usage_and_exit_2() {
         &["--open"],
         &["--shot"],
         &["paths", "extra"],
+        &["fonts"],
+        &["fonts", "nope"],
+        &["fonts", "list", "Inter"],
+        &["fonts", "show"],
+        &["fonts", "show", "Inter", "--weight", "400"],
+        &["fonts", "find", "--weight", "400"],
+        &["fonts", "find", "Inter", "--weight", "heavy"],
+        &["fonts", "find", "Inter", "--project"],
+        &["fonts", "check"],
     ];
     for args in cases {
         let o = s.run(args);
@@ -309,4 +318,45 @@ fn serve_exits_when_stdin_closes_if_asked() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// Issue #15: the library changes through commands in a command file, and `hadal fonts` sees it.
+/// The font's weight is changed to one no real Inter has, so an installed Inter cannot answer.
+#[test]
+fn fonts_are_imported_found_checked_and_removed() {
+    let s = Scratch::new("fonts");
+    let mut font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf")).unwrap();
+    let record = (12..).step_by(16).find(|&r| &font[r..r + 4] == b"OS/2").unwrap();
+    let os2 = u32::from_be_bytes(font[record + 8..record + 12].try_into().unwrap()) as usize;
+    font[os2 + 4..os2 + 6].copy_from_slice(&437u16.to_be_bytes());
+    std::fs::write(s.0.join("odd.ttf"), font).unwrap();
+    let list = s.file("fonts.toml", "format = 1\n[[font]]\nfamily = \"Inter\"\nweight = 437\n");
+    let list = list.to_str().unwrap();
+    let find = ["fonts", "find", "Inter", "--weight", "437"];
+
+    let o = s.run(&find);
+    assert_eq!(o.code, Some(1));
+    assert!(o.stderr.starts_with("Inter 437: missing"), "{}", o.stderr);
+    assert_eq!(s.run(&["fonts", "check", list]).code, Some(1));
+
+    // A relative path is relative to the command file.
+    let import = s.file("import.hcl", "command \"font.import\" {\n  version = 1\n  path = \"odd.ttf\"\n}\n");
+    let o = s.run(&["run", import.to_str().unwrap()]);
+    assert_eq!(o.stdout.trim_end(), "ok   font.import v1: Imported: odd.ttf (Inter 437)", "{}", o.stderr);
+
+    let copy = s.0.join("fonts").join("odd.ttf");
+    let o = s.run(&find);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert!(o.stdout.starts_with(&format!("source: library\nfile: {}\n", copy.display())), "{}", o.stdout);
+    let o = s.run(&["fonts", "check", list]);
+    assert_eq!((o.code, o.stdout.trim_end()), (Some(0), "1 fonts found and embeddable"), "{}", o.stderr);
+    let o = s.run(&["fonts", "list"]);
+    assert!(o.stdout.lines().any(|l| l.starts_with("library") && l.contains("437")), "{}", o.stdout);
+    let o = s.run(&["fonts", "show", "Inter"]);
+    assert!(o.stdout.contains("embedding: installable") && o.stdout.contains("Open Font License"), "{}", o.stdout);
+
+    let remove = s.file("remove.hcl", "command \"font.remove\" {\n  version = 1\n  file = \"odd.ttf\"\n}\n");
+    assert_eq!(s.run(&["run", remove.to_str().unwrap()]).code, Some(0));
+    assert!(!copy.exists() && s.0.join("odd.ttf").exists());
+    assert_eq!(s.run(&find).code, Some(1));
 }

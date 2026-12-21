@@ -32,3 +32,4 @@ Rules:
 | [ADR-019](ADR-019-tab-drag-commands.md) | Panel tabs reorder, join and split by drag through three layout commands | Approved |
 | [ADR-020](ADR-020-export-queue-store.md) | The export queue is a plain-text store in the state folder, run by its own process | Approved |
 | [ADR-021](ADR-021-macos-unsigned-at-first-alpha.md) | macOS ships unsigned at the first public alpha | Approved |
+| [ADR-024](ADR-024-font-library.md) | Fonts come from one exact-match index, read in process | Approved |
