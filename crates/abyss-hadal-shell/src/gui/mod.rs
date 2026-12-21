@@ -1163,6 +1163,9 @@ fn nav_key(event: iced::Event, _status: iced::event::Status, _window: window::Id
 fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut> {
     use keyboard::key::Named;
     let name = match key.as_ref() {
+        // Shift turns `]` into `}` in the key iced reports; shortcuts name the unshifted key.
+        keyboard::Key::Character("}") => "]".into(),
+        keyboard::Key::Character("{") => "[".into(),
         keyboard::Key::Character(c) => c.to_lowercase(),
         keyboard::Key::Named(n) => match n {
             Named::Escape => "escape".into(),
@@ -1179,7 +1182,7 @@ fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut> {
         },
         _ => return None,
     };
-    Some(Shortcut { primary: m.command(), shift: m.shift(), alt: m.alt(), key: Key::new(&name) })
+    Some(Shortcut { primary: m.command(), ctrl: m.control(), shift: m.shift(), alt: m.alt(), key: Key::new(&name) })
 }
 
 fn file_dialog(id: &'static str, save: bool) -> Task<Message> {
@@ -1405,5 +1408,34 @@ mod tests {
         assert_eq!(l.groups()[1].tabs, ["layers"]);
         assert_eq!(&dock::from_panes(&app.panes), l, "panes rebuilt from the model");
         assert!(!app.tab_drag.dragging());
+    }
+
+    /// #66: Ctrl+Tab and Ctrl+Shift+Tab cycle documents through the key listener, wrapping.
+    #[test]
+    fn ctrl_tab_cycles_documents() {
+        let mut app = app();
+        let dirs: Vec<_> = (0..3).map(|_| open_stub(&mut app)).collect();
+        let active = |a: &App| a.shell.docs().active_id();
+        let press = |a: &mut App, shift: bool| {
+            let mut m = keyboard::Modifiers::CTRL;
+            m.set(keyboard::Modifiers::SHIFT, shift);
+            let _ = a.update(Message::Key(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Tab),
+                modified_key: keyboard::Key::Named(keyboard::key::Named::Tab),
+                physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Tab),
+                location: keyboard::Location::Standard,
+                modifiers: m,
+                text: None,
+                repeat: false,
+            }));
+        };
+        let last = active(&app);
+        press(&mut app, false);
+        assert_ne!(active(&app), last);
+        press(&mut app, true);
+        assert_eq!(active(&app), last);
+        for d in dirs {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }
