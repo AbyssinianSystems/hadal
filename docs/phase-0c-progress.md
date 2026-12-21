@@ -24,7 +24,7 @@ tide queue remove 1
 - Tests: `crates/abyss-hadal-tide/tests/queue.rs` (real `tide`, `hadal`, stub adapter): order and byte-identical exports, restart after a dead runner, shared and per-file pauses, failure text, cancel mid-request, the shell's commands.
 
 Second looks:
-- The restart test fakes a dead runner by editing `queue.toml`; a real kill also orphans the shell (#116).
+- The restart test fakes a dead runner by editing `queue.toml`; a follow-up switches it to a real kill now that #116 is fixed.
 - Cancel is polled (200 ms), and the GUI palette path is covered only through the shared registry and command files, not a GUI test.
 - Inputs finished in the 2 s before a runner dies rerun (state save interval, #47).
 

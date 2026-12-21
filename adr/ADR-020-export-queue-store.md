@@ -41,7 +41,7 @@ Open was how the shell, the CLI and the runner share one queue. Options:
 - Polling costs one small file read every 200 ms per running entry, and up to a second of idle delay with `-watch`. Fine for a local, serial queue; revisit if triggers need instant starts.
 - `queue.toml` is rewritten whole on every change. Fine for hundreds of entries; a long-lived queue will want a `prune` of finished entries.
 - Inputs finished in the last 2 s before a runner dies rerun (the state file's save interval, issue #47).
-- Killing the runner leaves its `hadal serve` running; that predates the queue and is issue #116.
+- Killing the runner also stops its `hadal serve` (issue #116, fixed in PR #121).
 - Store formats are versioned (`format = 1`) and refuse other versions rather than guess.
 
 ## Open Questions
@@ -51,6 +51,6 @@ Open was how the shell, the CLI and the runner share one queue. Options:
 
 ## Related
 
-- Issue #14 (scope and Rihoj's answers), #16 (watch folders), #18 (0c gate), #106 (recipe contents in the cache key, fixed alongside), #116 (orphaned shell).
+- Issue #14 (scope and Rihoj's answers), #16 (watch folders), #18 (0c gate), #106 (recipe contents in the cache key, fixed alongside), #116 (orphaned shell, fixed).
 - `docs/workflow-language.md` ("Workflow states"), `docs/phase-0c-progress.md` ("Export queue").
 - ADR-001 (Tide stays in hadal), ADR-003 (the shell links apps, not Tide), ADR-004 (state folder layout).

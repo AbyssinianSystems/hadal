@@ -388,7 +388,7 @@ command "layout.move_tab" {
 "#,
     )
     .unwrap();
-    let (mut s, _) = new_shell(Config { layout_path: Some(path.clone()) });
+    let (mut s, _) = new_shell(Config { layout_path: Some(path.clone()), ..Config::default() });
     let mut seen = vec![];
     for step in 1..=3 {
         let text = std::fs::read_to_string(&cmds).unwrap();
@@ -405,11 +405,11 @@ command "layout.move_tab" {
     assert_eq!(s.layout().groups().len(), 3);
 
     // The whole file replays to the same layout, and it survives a save and reload.
-    let (mut s2, _) = new_shell(Config { layout_path: Some(path.clone()) });
+    let (mut s2, _) = new_shell(Config { layout_path: Some(path.clone()), ..Config::default() });
     s2.run_file(&cmds).unwrap();
     assert_eq!(s2.layout(), s.layout());
     s2.run(&inv("layout.save")).unwrap();
-    let (s3, warn) = new_shell(Config { layout_path: Some(path) });
+    let (s3, warn) = new_shell(Config { layout_path: Some(path), ..Config::default() });
     assert!(warn.is_none());
     assert_eq!(s3.layout(), s.layout());
 
