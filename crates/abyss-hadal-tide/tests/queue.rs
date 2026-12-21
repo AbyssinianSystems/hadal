@@ -440,3 +440,68 @@ command "queue.cancel" {{
     assert_eq!(f.ok(&["run"]).trim(), "entry 1: complete");
     assert_eq!(f.statuses(), ["complete"]);
 }
+
+/// A `hadal serve` standing in for the GUI: killed on drop.
+struct Shell(Child);
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Add, cancel and approve over IPC (`hadal send`), and a running entry that outlives the shell
+/// that queued it: the runner is its own process (ADR-020), so closing every window leaves it be.
+#[test]
+fn ipc_reaches_the_queue_and_the_runner_outlives_the_shell() {
+    use std::io::{BufRead, BufReader, Write};
+    let rounds = slow_rounds(4);
+    let slow = format!("  step \"stub\" \"slow\" {{{rounds}\n  }}\n");
+    let f = Fixture::new("ipc");
+    let (long, cut) = (f.workflow("long", &slow), f.workflow("cut", ""));
+    let name = format!("queue-test-ipc-{}", std::process::id());
+    let mut child = Command::new(hadal())
+        .args(["serve", &name])
+        .env("HADAL_STATE_DIR", f.root.0.join("state"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start hadal serve");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert!(line.starts_with("listening on"), "got {line:?}");
+    let shell = Shell(child);
+    let send = |body: String| {
+        let mut c = Command::new(hadal())
+            .args(["send", "--to", &name, "-"])
+            .env("HADAL_STATE_DIR", f.root.0.join("state"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+        let o = wait(&mut c, Duration::from_secs(60));
+        assert!(o.status.success(), "{}", text(&o));
+        text(&o)
+    };
+    let esc = |p: &Path| p.display().to_string().replace('\\', "\\\\");
+    let add = |p: &Path| format!("command \"queue.add\" {{\n  version = 1\n  path    = \"{}\"\n}}\n", esc(p));
+    let out = send(format!("{}{}", add(&long), add(&cut)));
+    assert!(out.contains("as entry 1") && out.contains("as entry 2"), "{out}");
+    send("command \"queue.cancel\" {\n  version = 1\n  id      = 2\n}\n".into());
+    assert_eq!(f.statuses(), ["pending", "failed"]);
+
+    let mut runner = f.cmd(&["run"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    while f.statuses()[0] != "running" {
+        assert!(Instant::now() < until, "entry 1 never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Every window closed: the shell goes, the run carries on to the end.
+    drop(shell);
+    let o = wait(&mut runner, Duration::from_secs(120));
+    assert!(o.status.success() && text(&o).contains("entry 1: complete"), "{}", text(&o));
+    assert_eq!(f.statuses(), ["complete", "failed"]);
+}
