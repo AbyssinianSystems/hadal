@@ -275,3 +275,38 @@ fn send_runs_a_file_or_stdin_on_the_server_and_reports_failures() {
     assert_eq!(o.code, Some(1));
     assert!(o.stderr.starts_with(&format!("{nobody}: ")), "{}", o.stderr);
 }
+
+/// Issue #116: with `--exit-on-stdin-eof`, `serve` stops once its stdin closes, which is what
+/// happens to a killed parent's pipe. Without the flag it ignores stdin.
+#[test]
+fn serve_exits_when_stdin_closes_if_asked() {
+    let s = Scratch::new("stdin-eof");
+    let name = format!("cli-eof-{}", std::process::id());
+    let mut child = s
+        .hadal()
+        .args(["serve", &name, "--exit-on-stdin-eof"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start hadal serve");
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(line.starts_with("listening on"), "got {line:?}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "exited while stdin was open");
+    drop(child.stdin.take());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            break;
+        }
+        if std::time::Instant::now() > until {
+            let _ = child.kill();
+            panic!("serve still running 10 s after stdin closed");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}

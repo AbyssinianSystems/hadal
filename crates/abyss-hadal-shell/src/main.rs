@@ -6,7 +6,7 @@
 //! ```text
 //! hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench]   GUI
 //! hadal run FILE                                                    headless: run a command file
-//! hadal serve [NAME]                                                headless: run commands sent over local IPC
+//! hadal serve [NAME] [--exit-on-stdin-eof]                                              headless: run commands sent over local IPC
 //! hadal send [--to NAME] FILE                                       send a command file (`-`: stdin) to `hadal serve`
 //! hadal check FILE                                                  check a command file (`-`: stdin) without running it
 //! hadal commands                                                    list every command
@@ -84,7 +84,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands\n  hadal paths\n  hadal --version"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands\n  hadal paths\n  hadal --version"
     );
     ExitCode::from(2)
 }
@@ -114,11 +114,17 @@ fn main() -> ExitCode {
             _ => usage(),
         },
         Some("commands") if args.len() == 1 => headless::list(config()),
-        Some("serve") => match &args[1..] {
-            [] => ipc::serve(config(), ipc::DEFAULT_NAME),
-            [n] => ipc::serve(config(), n),
-            _ => usage(),
-        },
+        Some("serve") => {
+            // `--exit-on-stdin-eof`: stop when stdin closes, so a parent that holds the pipe
+            // takes the server down with it, even if it is killed.
+            let eof = args[1..].iter().any(|a| a == "--exit-on-stdin-eof");
+            let rest: Vec<&String> = args[1..].iter().filter(|a| *a != "--exit-on-stdin-eof").collect();
+            match rest.as_slice() {
+                [] => ipc::serve(config(), ipc::DEFAULT_NAME, eof),
+                [n] => ipc::serve(config(), n, eof),
+                _ => usage(),
+            }
+        }
         Some("send") => match &args[1..] {
             [f] => ipc::send(ipc::DEFAULT_NAME, f),
             [to, n, f] if to == "--to" => ipc::send(n, f),
