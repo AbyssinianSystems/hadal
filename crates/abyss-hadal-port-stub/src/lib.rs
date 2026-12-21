@@ -20,6 +20,7 @@ pub struct Stub;
 
 impl PortDescriptor for Stub {
     const NAME: &'static str = "stub";
+    const RESOURCE_PREFIX: &'static str = "hadal";
     const VERSION: Version = Version { major: 1, minor: 0, patch: 0 };
     const SCHEMA_HASH: u64 = fnv1a64(include_str!("messages.rs").as_bytes());
 
