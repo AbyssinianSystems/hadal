@@ -147,7 +147,8 @@ fn queued_workflows_run_in_order_and_write_what_tide_build_writes() {
     assert!(!show.contains("planned") && !show.contains("running"), "{show}");
     // The build's text log, as `tide build` prints it.
     let log = std::fs::read_to_string(f.queue().join("runs/1.log")).unwrap();
-    assert!(log.contains("+ a.hstb") && log.contains("export -> out/a.hstb") && log.contains("done; state in"), "{log}");
+    let export = format!("export -> {}", Path::new("out").join("a.hstb").display());
+    assert!(log.contains("+ a.hstb") && log.contains(&export) && log.contains("done; state in"), "{log}");
     // A drained queue: the runner has nothing to do and says nothing.
     assert_eq!(f.ok(&["run"]), "");
     f.ok(&["remove", "1"]);
