@@ -139,6 +139,15 @@ impl Context {
                 self.docs.set_image(id, pyramid);
                 Ok(Some(format!("Opened {name}")))
             }
+            Finished::Scan { wanted, result } => {
+                let b = &mut self.ui.harbor;
+                if wanted != b.wanted {
+                    return Ok(None);
+                }
+                b.reading = false;
+                b.listing = Some(result.clone());
+                result.map(|_| Some(b.summary()))
+            }
             Finished::Engine(e) => {
                 for (id, pyramid) in e.pixels {
                     self.docs.set_image(id, pyramid);

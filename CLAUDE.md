@@ -24,7 +24,7 @@ Docs, by question:
 - Issue and PR numbers: plain `#N` is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive` (everything before the repo went public on 2026-12-20).
 
 Crates (`crates/`, root workspace; suite crates are `abyss-hadal-*`, reusable ones have neutral names, `adr/ADR-011-crate-naming.md`). `spikes/` is throwaway Phase 0a code with its own workspace.
-- Shell: `abyss-hadal-shell` (iced GUI or headless runner), `abyss-hadal-core` (app seam, documents, commands, recipes; no UI toolkit), `abyss-hadal-log` (directories, logging), `abyss-hadal-tide` (workflow orchestrator, gate test).
+- Shell: `abyss-hadal-shell` (iced GUI or headless runner), `abyss-hadal-core` (app seam, documents, commands, recipes; no UI toolkit), `abyss-hadal-log` (directories, logging), `abyss-hadal-tide` (workflow orchestrator, gate test), `abyss-hadal-harbor` (asset browser: folder scans, XMP sidecars).
 - Stub app and port: `abyss-hadal-stub` (app 0), `abyss-hadal-port-stub`, `abyss-hadal-port-stub-conformance`, `abyss-hadal-adapter-stub` (out-of-process fake engine).
 - Reusable: `command-registry`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`.
 

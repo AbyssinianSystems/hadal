@@ -4,6 +4,7 @@
 //! UI state: the shell's, not any document's. Only shell commands change it (the fields are
 //! `pub(crate)`), so an app crate cannot reach it.
 
+use crate::harbor::Browser;
 use command_registry::Value;
 use dock_layout::{Axis, Group, Layout, Node, Side};
 use std::path::PathBuf;
@@ -15,6 +16,8 @@ pub(crate) struct Ui {
     pub(crate) layout_path: Option<PathBuf>,
     pub(crate) palette_open: bool,
     pub(crate) quit_requested: bool,
+    /// The asset browser: folder, listing and filter.
+    pub(crate) harbor: Browser,
     /// Canvas size in logical pixels. The GUI keeps it current through `Shell::set_viewport`;
     /// headless runs use the default. Not a command: it follows the window, it is not a user
     /// action.
@@ -25,7 +28,7 @@ impl Ui {
     pub(crate) const DEFAULT_VIEWPORT: [f64; 2] = [1280.0, 800.0];
 
     pub(crate) fn new(layout: Layout, layout_path: Option<PathBuf>) -> Ui {
-        Ui { layout, layout_path, palette_open: false, quit_requested: false, viewport: Ui::DEFAULT_VIEWPORT }
+        Ui { layout, layout_path, palette_open: false, quit_requested: false, harbor: Browser::default(), viewport: Ui::DEFAULT_VIEWPORT }
     }
 }
 
@@ -86,6 +89,7 @@ pub fn panel_title(id: &str) -> String {
         "properties" => "Properties".into(),
         "history" => "History".into(),
         "layers" => "Layers".into(),
+        "harbor" => "Harbor".into(),
         other => other.into(),
     }
 }
@@ -111,7 +115,30 @@ fn place_name(place: &[Side]) -> String {
     words.join(", ")
 }
 
-/// Canvas left; properties above history and layers on the right.
+/// `saved` with any panel of the default layout it lacks added to its last group, so a new panel
+/// does not throw away a layout saved before it existed. `None` if it holds a panel this build
+/// does not have.
+pub(crate) fn with_new_panels(mut saved: Layout) -> Option<Layout> {
+    fn last(n: &mut Node) -> &mut Group {
+        match n {
+            Node::Split { b, .. } => last(b),
+            Node::Group(g) => g,
+        }
+    }
+    let default = default_layout();
+    let known = default.panels();
+    if saved.panels().iter().any(|p| !known.contains(p)) {
+        return None;
+    }
+    for p in known {
+        if saved.group_of(p).is_none() {
+            last(&mut saved.root).tabs.push(p.to_string());
+        }
+    }
+    Some(saved)
+}
+
+/// Canvas left; properties above history, layers and Harbor on the right.
 pub fn default_layout() -> Layout {
     Layout::new(Node::Split {
         axis: Axis::Row,
@@ -121,7 +148,7 @@ pub fn default_layout() -> Layout {
             axis: Axis::Column,
             ratio: 0.45,
             a: Box::new(Node::Group(Group::new(&["properties"]))),
-            b: Box::new(Node::Group(Group::new(&["history", "layers"]))),
+            b: Box::new(Node::Group(Group::new(&["history", "layers", "harbor"]))),
         }),
     })
 }

@@ -204,7 +204,7 @@ jobs:
       # about 10x larger. Windows writes a .pdb and macOS a .dSYM (`packed`); Linux embeds the
       # DWARF (`off`) and the next step splits it out.
       # HADAL_COMMIT is compiled in: `--version`, the log's start line and crash reports show it.
-      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide
+      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide -p abyss-hadal-harbor
         env:
           HADAL_COMMIT: ${{ github.sha }}
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
@@ -214,7 +214,7 @@ jobs:
         run: |
           mkdir -p dist symbols
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
-          for b in hadal hadal-adapter-stub tide; do
+          for b in hadal hadal-adapter-stub tide harbor; do
             case "$RUNNER_OS" in
               Linux)
                 objcopy --only-keep-debug "target/release/$b" "symbols/$b.debug"
@@ -230,7 +230,7 @@ jobs:
             cp "target/release/$b$ext" dist/
           done
           # The build must name its own commit.
-          for b in hadal hadal-adapter-stub tide; do
+          for b in hadal hadal-adapter-stub tide harbor; do
             line=$("dist/$b$ext" --version)
             echo "$line"
             grep -q "(commit $GITHUB_SHA, " <<<"$line"

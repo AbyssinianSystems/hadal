@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// Command id groups the shell owns. No app may use one of these as its id.
-pub const SHELL_GROUPS: &[&str] = &["app", "doc", "file", "history", "layout", "palette", "queue", "recipe", "view"];
+pub const SHELL_GROUPS: &[&str] = &["app", "doc", "file", "harbor", "history", "layout", "palette", "queue", "recipe", "view"];
 
 /// The owner of documents the shell opens itself (PNG files, test images). Not an app id.
 pub const SHELL_DOCS: &str = "shell";

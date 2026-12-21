@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-harbor"
+description = "Harbor, the Hadal asset browser: folder scans, filters, and ratings and tags in XMP sidecars"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "harbor"
+path = "src/main.rs"
+
+[dependencies]
+# The binary only: version line and log file.
+abyss-hadal-log.workspace = true
+atomic-file.workspace = true
+globset.workspace = true
+# Reads XMP and gives byte ranges, so an edit touches only the fields Harbor owns.
+roxmltree.workspace = true

@@ -9,7 +9,7 @@ use crate::context::{AppEntry, Context};
 use crate::docs::{DocId, Document, Documents};
 use crate::jobs::{Done, EngineSlot, Job};
 use crate::recipe;
-use crate::ui::{Ui, default_layout};
+use crate::ui::{Ui, default_layout, with_new_panels};
 use command_registry::{CommandError, HistoryEntry, Invocation, Registry};
 use dock_layout::Layout;
 use std::collections::BTreeMap;
@@ -65,14 +65,18 @@ impl Shell {
             entries.push(AppEntry { app, id, file_types, ports });
         }
         let (layout, warning) = match &config.layout_path {
-            Some(p) if p.exists() => match std::fs::read_to_string(p)
-                .map_err(|e| e.to_string())
-                .and_then(|s| Layout::parse(&s).map_err(|e| e.to_string()))
-            {
-                Ok(l) if same_panels(&l, &default_layout()) => (l, None),
-                Ok(_) => (default_layout(), Some(format!("{}: panels changed since it was saved; using the default layout", p.display()))),
-                Err(e) => (default_layout(), Some(format!("{}: {e}; using the default layout", p.display()))),
-            },
+            Some(p) if p.exists() => {
+                match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|s| Layout::parse(&s).map_err(|e| e.to_string())) {
+                    Ok(l) => match with_new_panels(l) {
+                        Some(l) => (l, None),
+                        None => (
+                            default_layout(),
+                            Some(format!("{}: panels changed since it was saved; using the default layout", p.display())),
+                        ),
+                    },
+                    Err(e) => (default_layout(), Some(format!("{}: {e}; using the default layout", p.display()))),
+                }
+            }
             _ => (default_layout(), None),
         };
         let ctx = Context {
@@ -260,6 +264,11 @@ impl Shell {
         &self.ctx.ui.layout
     }
 
+    /// The asset browser: the open folder, its files and the filter.
+    pub fn harbor(&self) -> &crate::Browser {
+        &self.ctx.ui.harbor
+    }
+
     pub fn palette_open(&self) -> bool {
         self.ctx.ui.palette_open
     }
@@ -345,14 +354,6 @@ impl std::fmt::Display for EngineStatus {
         }
         Ok(())
     }
-}
-
-fn same_panels(a: &Layout, b: &Layout) -> bool {
-    let mut x = a.panels();
-    let mut y = b.panels();
-    x.sort();
-    y.sort();
-    x == y
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use crate::expr::{Expr, Scope, Value, eval};
 use crate::model::*;
 use crate::state::State;
 use abyss_hadal_core::recipe::encode_commands;
+use abyss_hadal_harbor::Query;
 use command_registry::{Invocation, Value as Arg};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 /// Apps that can run steps. Shell 0.1 has the stub app only; later this comes from each app's
 /// command registry.
 pub const KNOWN_APPS: &[&str] = &["stub"];
-pub const KNOWN_SOURCES: &[&str] = &["folder"];
+pub const KNOWN_SOURCES: &[&str] = &["folder", "harbor"];
 pub const KNOWN_POST: &[&str] = &["export", "checksum"];
 
 /// Bumped when the meaning of a key changes, so old state never counts as cached.
@@ -236,6 +237,12 @@ fn eval_str(e: &Expr, scope: &LoadScope, ctx: &str) -> Result<String, String> {
 }
 
 fn list_source(src: &Source, scope: &LoadScope, errs: &mut Vec<String>) -> Vec<PathBuf> {
+    if src.kind == "harbor" {
+        return harbor_source(src, scope).unwrap_or_else(|e| {
+            errs.extend(e);
+            vec![]
+        });
+    }
     let ctx = src.address();
     let path = match src.attrs.get("path").map(|e| eval_str(e, scope, &format!("{ctx}.path"))) {
         Some(Ok(p)) => p,
@@ -280,6 +287,54 @@ fn list_source(src: &Source, scope: &LoadScope, errs: &mut Vec<String>) -> Vec<P
     };
     files.sort();
     files
+}
+
+/// The files of a `source "harbor"` (ADR-025): `path`, and optionally `glob`, `min_rating` and
+/// `tags`, which must all be set. A sidecar that cannot be read is an error when the source asks
+/// about ratings or tags, rather than a file silently left out.
+fn harbor_source(src: &Source, scope: &LoadScope) -> Result<Vec<PathBuf>, Vec<String>> {
+    let ctx = src.address();
+    let mut errs = vec![];
+    let (mut path, mut q) = (None, Query::default());
+    for (k, e) in &src.attrs {
+        let at = format!("{ctx}.{k}");
+        let v = match eval(e, scope) {
+            Ok(v) => v,
+            Err(e) => {
+                errs.push(format!("{at}: {e}"));
+                continue;
+            }
+        };
+        match (k.as_str(), v) {
+            ("path", Value::Str(s)) => path = Some(s),
+            ("glob", Value::Str(s)) => match Query::default().glob(&s) {
+                Ok(g) => q.name = g.name,
+                Err(e) => errs.push(format!("{ctx}: {e}")),
+            },
+            ("min_rating", Value::Number(n)) if n.fract() == 0.0 && (0.0..=5.0).contains(&n) => q.min_rating = Some(n as i8),
+            ("min_rating", _) => errs.push(format!("{at}: expected a whole number from 0 to 5")),
+            ("tags", Value::Array(items)) if items.iter().all(|i| i.as_str().is_some()) => {
+                q.tags = items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect()
+            }
+            ("tags", _) => errs.push(format!("{at}: expected a list of strings")),
+            ("path" | "glob", v) => errs.push(format!("{at}: expected a string, got a {}", v.type_name())),
+            _ => errs.push(format!("{ctx}: unknown attribute `{k}`")),
+        }
+    }
+    if path.is_none() && !src.attrs.contains_key("path") {
+        errs.push(format!("{ctx}: needs `path`"));
+    }
+    let Some(path) = path.filter(|_| errs.is_empty()) else { return Err(errs) };
+    let listing = abyss_hadal_harbor::scan(&absolute_in(&scope.base_dir, &path), false).map_err(|e| vec![format!("{ctx}: {e}")])?;
+    if q.uses_meta() {
+        errs.extend(
+            listing.assets.iter().filter(|a| q.matches_file(&a.path)).filter_map(|a| a.problem.as_ref()).map(|p| format!("{ctx}: {p}")),
+        );
+        if !errs.is_empty() {
+            return Err(errs);
+        }
+    }
+    Ok(listing.assets.into_iter().filter(|a| q.matches(a)).map(|a| a.path).collect())
 }
 
 /// `input.*` for one file: `path`, `dir`, `name`, `stem`, `ext`.
@@ -603,6 +658,48 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `harbor` source picks files by rating, tag and glob, and says what is wrong with one
+    /// that is written badly or meets a broken sidecar.
+    #[test]
+    fn harbor_source_selects_by_sidecar() {
+        let dir = std::env::temp_dir().join(format!("tide-harbor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("shots")).unwrap();
+        for f in ["a.jpg", "b.jpg", "c.png"] {
+            std::fs::write(dir.join("shots").join(f), b"x").unwrap();
+            abyss_hadal_harbor::rate(&dir.join("shots").join(f), 4).unwrap();
+        }
+        abyss_hadal_harbor::tag(&dir.join("shots/a.jpg"), "final").unwrap();
+        abyss_hadal_harbor::tag(&dir.join("shots/c.png"), "final").unwrap();
+        let list = |attrs: &str| {
+            let wf = crate::parse::parse_workflow(&format!("source \"harbor\" \"s\" {{\n{attrs}\n}}\n")).unwrap();
+            assert!(validate(&wf).iter().all(|e| !e.contains("unknown source")));
+            let scope = LoadScope { vars: BTreeMap::new(), base_dir: dir.clone(), input: None };
+            let mut errs = vec![];
+            let files = list_source(&wf.sources[0], &scope, &mut errs);
+            (files.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>(), errs.join("; "))
+        };
+        let ok = |names: &[&str]| (names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), String::new());
+        assert_eq!(list("path = \"shots\""), ok(&["a.jpg", "b.jpg", "c.png"]));
+        assert_eq!(list("path = \"shots\"\nglob = \"*.jpg\"\nmin_rating = 4\ntags = [\"final\"]"), ok(&["a.jpg"]));
+        assert_eq!(list("path = \"shots\"\nmin_rating = 5"), ok(&[]));
+        for (bad, why) in [
+            ("glob = \"*\"", "needs `path`"),
+            ("path = \"shots\"\nmin_rating = \"4\"", "whole number"),
+            ("path = \"shots\"\ntags = \"final\"", "list of strings"),
+            ("path = \"shots\"\nrating = 4", "unknown attribute `rating`"),
+            ("path = \"nope\"", "nope"),
+        ] {
+            let (files, e) = list(bad);
+            assert!(files.is_empty() && e.contains(why), "{bad}: {e}");
+        }
+        std::fs::write(dir.join("shots/b.jpg.xmp"), "<oops").unwrap();
+        assert!(list("path = \"shots\"\nmin_rating = 1").1.contains("b.jpg.xmp"));
+        assert_eq!(list("path = \"shots\"\nglob = \"*.png\"\nmin_rating = 1"), ok(&["c.png"]), "other files' sidecars do not matter");
+        assert_eq!(list("path = \"shots\"").0.len(), 3, "nor any, when ratings are not asked about");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Streaming must give the key a whole-file read gives.
     #[test]

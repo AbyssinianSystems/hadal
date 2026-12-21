@@ -45,7 +45,8 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | toml | 0.9 | MIT OR Apache-2.0 | design-tokens, dock-layout, port-harness (manifests), stub conformance, abyss-hadal-tide (state) |
 | thiserror | 2 | MIT OR Apache-2.0 | all |
 | hcl-rs | 0.20 | MIT OR Apache-2.0 | abyss-hadal-core (recipes, command files), abyss-hadal-tide (workflow files) |
-| globset | 0.4 | Unlicense OR MIT | abyss-hadal-tide (source globs). Use it under MIT. |
+| roxmltree | 0.21 | MIT OR Apache-2.0 | abyss-hadal-harbor (reads XMP sidecars). Already in the tree. |
+| globset | 0.4 | Unlicense OR MIT | abyss-hadal-tide (source globs), abyss-hadal-harbor (name filters). Use it under MIT. |
 | sha2 | 0.10 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes) |
 | iced | 0.14 | MIT | abyss-hadal-shell |
 | iced_test | 0.14 | MIT | abyss-hadal-shell, dev-dependency only (headless GUI interaction tests, #62). Brings `iced_selector` (MIT) and `nom` (MIT). Not in the shipped binary. |

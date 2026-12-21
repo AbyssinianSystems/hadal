@@ -31,3 +31,28 @@ Second looks:
 ## Cache key reads recipe contents (issue #106, 2026-12-20)
 
 A step's `recipe` file is now hashed by its bytes into each input's key (key format `tide-key-3`), so editing a recipe reruns its inputs. A recipe that cannot be read fails `tide plan` and `tide build`, once per recipe. Existing state reruns every input once because the key format changed.
+
+## Harbor (issue #13, ADR-025, 2026-12-21)
+
+Built: library, `harbor` command line, shell commands, Tide source and a list-style GUI panel. Thumbnails wait for the image codec port (#72).
+
+```sh
+harbor find shots -min-rating 4 -tag final     # RATING TAGS PATH; -r, -name, -type, -paths
+harbor show shots/a.jpg
+harbor rate 5 shots/a.jpg shots/b.jpg
+harbor tag final shots/a.jpg                   # harbor untag final shots/a.jpg
+```
+
+- Ratings and tags are in an XMP sidecar, `a.jpg.xmp` (or an existing, unambiguous `a.xmp`). Other tools' fields stay as they are.
+- Shell commands: `harbor.browse`, `harbor.refresh`, `harbor.filter`, `harbor.rate`, `harbor.tag`, `harbor.untag`. Tide: `source "harbor"` (`workflow-language.md`).
+- Panel: a Harbor tab beside History and Layers. Lists the folder, filters it, rates, tags and opens files. A layout saved before the panel existed keeps its arrangement and gains the tab.
+- Tests: `crates/abyss-hadal-harbor` (XMP edits, folders, command line), `shell/tests.rs` (commands, stale reads, old layouts), Tide's `plan.rs` (source), the GUI's `harbor_panel_drives_the_commands`.
+
+For Claude Design (nothing on the board covers these; the panel uses existing tokens and the layer-row states):
+- The panel's layout, the star control, removable tag chips, and the "sidecar unreadable" row state.
+
+Second looks:
+- The panel draws at most 500 rows and says how many it left out; the list is not virtual.
+- It does not watch the folder: changes made elsewhere show after Refresh.
+- Rating and tagging are not undoable.
+- Sidecars were checked against hand-written Adobe-style XMP, not files saved by Lightroom, darktable or digiKam.

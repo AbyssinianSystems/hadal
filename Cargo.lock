@@ -32,6 +32,7 @@ dependencies = [
 name = "abyss-hadal-core"
 version = "0.1.0"
 dependencies = [
+ "abyss-hadal-harbor",
  "atomic-file",
  "command-registry",
  "dock-layout",
@@ -46,6 +47,16 @@ dependencies = [
  "tracing",
  "widestring",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "abyss-hadal-harbor"
+version = "0.1.0"
+dependencies = [
+ "abyss-hadal-log",
+ "atomic-file",
+ "globset",
+ "roxmltree",
 ]
 
 [[package]]
@@ -125,6 +136,7 @@ name = "abyss-hadal-tide"
 version = "0.1.0"
 dependencies = [
  "abyss-hadal-core",
+ "abyss-hadal-harbor",
  "abyss-hadal-log",
  "abyss-hadal-port-stub",
  "abyss-hadal-port-stub-conformance",
