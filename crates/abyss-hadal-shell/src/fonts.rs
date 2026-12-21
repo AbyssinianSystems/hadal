@@ -91,10 +91,17 @@ impl Options {
 }
 
 fn list(index: &Index) {
-    println!("{:<8} {:<6} {:<8} {:<16} {:<32} FILE", "SOURCE", "WEIGHT", "STYLE", "WIDTH", "FAMILY");
+    use std::io::Write;
+    let row = |source: &str, weight: &str, style: &str, width: &str, family: &str, file: &str| {
+        format!("{source:<8} {weight:<6} {style:<8} {width:<16} {family:<32} {file}\n")
+    };
+    let mut text = row("SOURCE", "WEIGHT", "STYLE", "WIDTH", "FAMILY", "FILE");
     for f in index.faces() {
-        println!("{:<8} {:<6} {:<8} {:<16} {:<32} {}", f.origin, f.weight, f.style, f.width, f.family, f.path.display());
+        let (source, weight, file) = (f.origin.to_string(), f.weight.to_string(), f.path.display().to_string());
+        text += &row(&source, &weight, &f.style.to_string(), &f.width.to_string(), &f.family, &file);
     }
+    // Not `println!`, which panics when the reader stops early (`hadal fonts list | head`).
+    let _ = std::io::stdout().write_all(text.as_bytes());
 }
 
 fn show(index: &Index, family: &str) -> Result<(), String> {
