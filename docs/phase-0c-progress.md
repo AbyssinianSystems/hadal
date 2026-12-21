@@ -1,0 +1,33 @@
+# Phase 0c progress
+
+Shell services (`docs/plan.md`, "Phase 0c"): asset browser, export queue as workflow runner, font manager, watch-folder triggers, policy checks on export. Gate: a watch folder starts a workflow that exports through a policy.
+
+## Export queue (issue #14, ADR-020, 2026-12-20)
+
+Headless half built. The GUI panel and status bar line are a separate issue (Claude Design input needed).
+
+```sh
+tide queue add w.tide.hcl -var tint=#ff8800   # queued entry 1
+tide queue run                                 # runs pending entries, one at a time, then exits
+tide queue list                                # ID STATUS WORKFLOW REASON
+tide queue show 1                              # each input and step with its state
+tide queue approve 1 review=a.hstb             # waiting -> pending
+tide queue cancel 1                            # failed: cancelled
+tide queue remove 1
+```
+
+- Store: `queue/` in the state folder (`hadal paths`), `-queue DIR` to use another. `queue.toml`, `runs/<id>.toml` (states), `runs/<id>.log` (the `tide build` text output).
+- Runner: `tide queue run` exits once nothing is pending; `-watch` keeps waiting for new entries. A waiting entry does not hold up the ones behind it. One runner per queue. `-hadal` and `-timeout` as for `tide build`.
+- Shell commands: `queue.add` (`path`, `state`, `vars` as `NAME=VALUE` lines), `queue.approve` (`id`, `pause`, `file`), `queue.cancel`, `queue.remove`.
+- States: entries are pending, running, waiting, complete or failed; inputs and rows use all seven (`workflow-language.md`). Cancelled is failed with reason `cancelled`.
+- `tide build` output and exit codes are unchanged; it passes no event sink and cannot be cancelled.
+- Tests: `crates/abyss-hadal-tide/tests/queue.rs` (real `tide`, `hadal`, stub adapter): order and byte-identical exports, restart after a dead runner, shared and per-file pauses, failure text, cancel mid-request, the shell's commands.
+
+Second looks:
+- The restart test fakes a dead runner by editing `queue.toml`; a follow-up switches it to a real kill now that #116 is fixed.
+- Cancel is polled (200 ms), and the GUI palette path is covered only through the shared registry and command files, not a GUI test.
+- Inputs finished in the 2 s before a runner dies rerun (state save interval, #47).
+
+## Cache key reads recipe contents (issue #106, 2026-12-20)
+
+A step's `recipe` file is now hashed by its bytes into each input's key (key format `tide-key-3`), so editing a recipe reruns its inputs. A recipe that cannot be read fails `tide plan` and `tide build`, once per recipe. Existing state reruns every input once because the key format changed.

@@ -46,7 +46,7 @@ const STUB_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-stub/stub
 const STUB_MANIFEST_NAME: &str = "hadal-adapter-stub.toml";
 
 fn config(paths: &Paths) -> Config {
-    Config { layout_path: paths.layout_file() }
+    Config { layout_path: paths.layout_file(), queue_dir: paths.queue_dir() }
 }
 
 /// Every app the suite links, in link order (ADR-003). App 0 is the stub.

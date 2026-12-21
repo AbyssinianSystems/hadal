@@ -21,7 +21,8 @@ pub const KNOWN_POST: &[&str] = &["export", "checksum"];
 
 /// Bumped when the meaning of a key changes, so old state never counts as cached.
 /// 2: paths in the key are relative to the workflow's folder (issue #12).
-const KEY_FORMAT: &str = "tide-key-2";
+/// 3: a step's recipe is hashed by its contents, not only its path (issue #106).
+const KEY_FORMAT: &str = "tide-key-3";
 
 /// What expressions see: `var.*`, per file `input.*`, and `file()`.
 pub struct LoadScope {
@@ -312,10 +313,29 @@ fn arg(v: Value, ctx: &str) -> Result<Arg, String> {
     })
 }
 
+/// Recipe files' SHA-256 by path, read once per plan however many inputs use them.
+type RecipeHashes = BTreeMap<PathBuf, Result<String, String>>;
+
 /// `for_key` gives the step as the cache key hashes it: the recipe's path relative to the
-/// workflow's folder (the scope's `input` is then [`key_input_value`]).
-fn step_plan(b: &str, st: &Step, segment: usize, scope: &LoadScope, for_key: bool, errs: &mut Vec<String>) -> StepPlan {
+/// workflow's folder and the SHA-256 of its contents (the scope's `input` is then
+/// [`key_input_value`]). Only that pass reads the recipe, so from it only a recipe that cannot
+/// be read reaches `errs`, once per recipe; its other errors repeat the run pass's and are
+/// dropped.
+fn step_plan(
+    b: &str,
+    st: &Step,
+    segment: usize,
+    scope: &LoadScope,
+    for_key: Option<&mut RecipeHashes>,
+    errs: &mut Vec<String>,
+) -> StepPlan {
     let ctx = format!("build.{b}.step.{}.{}", st.app, st.name);
+    let keep = for_key.is_none();
+    let push = |e: String, errs: &mut Vec<String>| {
+        if keep {
+            errs.push(e)
+        }
+    };
     let mut commands = vec![];
     for c in &st.commands {
         let mut inv = Invocation::new(&c.id, c.version);
@@ -323,7 +343,7 @@ fn step_plan(b: &str, st: &Step, segment: usize, scope: &LoadScope, for_key: boo
             let cctx = format!("{ctx}.command.{}.{k}", c.id);
             match eval(e, scope).map_err(|err| format!("{cctx}: {err}")).and_then(|v| arg(v, &cctx)) {
                 Ok(a) => inv = inv.arg(k, a),
-                Err(e) => errs.push(e),
+                Err(e) => push(e, errs),
             }
         }
         commands.push(inv);
@@ -332,10 +352,30 @@ fn step_plan(b: &str, st: &Step, segment: usize, scope: &LoadScope, for_key: boo
         match eval_str(r, scope, &format!("{ctx}.recipe")) {
             Ok(p) => {
                 let path = absolute_in(&scope.base_dir, &p);
-                let path = if for_key { portable(&scope.base_dir, &path) } else { path.display().to_string() };
-                commands.push(Invocation::new("recipe.apply", 1).arg("path", Arg::Text(path)));
+                let inv = match for_key {
+                    None => Invocation::new("recipe.apply", 1).arg("path", Arg::Text(path.display().to_string())),
+                    Some(hashes) => {
+                        let inv = Invocation::new("recipe.apply", 1).arg("path", Arg::Text(portable(&scope.base_dir, &path)));
+                        let sha = match hashes.get(&path) {
+                            Some(known) => known.clone().ok(),
+                            None => {
+                                let read = crate::state::sha256_file(&path).map_err(|e| format!("{ctx}.recipe: {}: {e}", path.display()));
+                                if let Err(e) = &read {
+                                    errs.push(e.clone());
+                                }
+                                hashes.insert(path.clone(), read.clone());
+                                read.ok()
+                            }
+                        };
+                        match sha {
+                            Some(sha) => inv.arg("sha256", Arg::Text(sha)),
+                            None => inv,
+                        }
+                    }
+                };
+                commands.push(inv);
             }
-            Err(e) => errs.push(e),
+            Err(e) => push(e, errs),
         }
     }
     StepPlan { label: format!("{}.{}", st.app, st.name), segment, commands, attempts: st.restart.map_or(0, |r| r.attempts) }
@@ -380,7 +420,7 @@ fn keys_and_cache(
 }
 
 /// The input's cache key: its bytes (streamed, never held whole), the step commands and the
-/// post-processors. `steps` come from `step_plan(.., for_key = true)` and export paths are
+/// post-processors. `steps` come from `step_plan(.., Some(recipes))` and export paths are
 /// hashed relative to `base`, so no absolute path reaches the key and a moved project stays
 /// cached. The input's own path is not part of the key.
 fn key(base: &Path, path: &Path, steps: &[StepPlan], post: &[PostPlan]) -> Result<String, String> {
@@ -417,6 +457,7 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
     let mut errs = vec![];
     let mut scope = LoadScope { vars, base_dir: base_dir.to_path_buf(), input: None };
     let mut builds = vec![];
+    let mut recipes = RecipeHashes::new();
     for b in &wf.builds {
         scope.input = None;
         let mut files = vec![];
@@ -451,13 +492,14 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
         let (mut inputs, mut key_steps) = (vec![], vec![]);
         for file in files {
             // Each step is evaluated twice: as it will run, and as the key hashes it. Errors
-            // are the same both times, so the second pass's are dropped.
+            // are the same both times, so the key pass reports only what it alone does: a
+            // recipe it cannot read.
             scope.input = Some(key_input_value(base_dir, &file));
             let mut segment = 0;
             let mut for_key = vec![];
             for item in &b.items {
                 match item {
-                    BuildItem::Step(st) => for_key.push(step_plan(&b.name, st, segment, &scope, true, &mut vec![])),
+                    BuildItem::Step(st) => for_key.push(step_plan(&b.name, st, segment, &scope, Some(&mut recipes), &mut errs)),
                     BuildItem::Pause { .. } => segment += 1,
                     BuildItem::PostProcessor { .. } => {}
                 }
@@ -467,7 +509,7 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
             let (mut steps, mut post, mut segment) = (vec![], vec![], 0);
             for item in &b.items {
                 match item {
-                    BuildItem::Step(st) => steps.push(step_plan(&b.name, st, segment, &scope, false, &mut errs)),
+                    BuildItem::Step(st) => steps.push(step_plan(&b.name, st, segment, &scope, None, &mut errs)),
                     BuildItem::Pause { .. } => segment += 1,
                     BuildItem::PostProcessor { kind, attrs } => match kind.as_str() {
                         "export" => match eval_str(&attrs["path"], &scope, &format!("build.{}.post-processor.export.path", b.name)) {

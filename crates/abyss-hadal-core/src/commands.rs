@@ -9,6 +9,7 @@ use crate::context::{Context, no_doc, read_command_file};
 use crate::docs::{DocId, Zoom, name_of};
 use crate::image_io;
 use crate::jobs::{Export, Job, snapshot};
+use crate::queue::{self, Queue};
 use crate::recipe;
 use crate::ui::{GROUPS, PANELS, SIDES, default_layout};
 use command_registry::{Args, CommandError, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Registry, Value};
@@ -402,6 +403,65 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             ctx.ui.layout.split_tab(a.text("panel"), a.int("group") as usize, side).map(|_| Effect::Done).map_err(|e| e.to_string())
         },
     );
+
+    // Queue: the export queue's store (ADR-020). These change the store only; the runner
+    // (`tide queue run`) is a separate process that picks the change up.
+    let entry = |help| ParamSpec::required("id", ParamKind::Int { min: Some(1), max: None }, help);
+    r.register(
+        CommandSpec::new("queue.add", 1, "Add workflow to export queue", App)
+            .param(path("Workflow file to run"))
+            .param(ParamSpec::optional("state", ParamKind::Path, Value::Text(String::new()), "State file; empty: beside the workflow"))
+            .param(ParamSpec::optional("vars", ParamKind::Text, Value::Text(String::new()), "Workflow variables, one NAME=VALUE per line"))
+            .help("Adds a run of a Tide workflow file to the end of the export queue; `tide queue run` runs it"),
+        |ctx, a| {
+            let vars = queue::parse_vars(a.text("vars"))?;
+            let state = Some(path_arg(a, "state")).filter(|p| !p.as_os_str().is_empty());
+            let e = the_queue(ctx)?.add(&path_arg(a, "path"), state.as_deref(), vars)?;
+            ctx.say(format!("Queued {} as entry {}", e.workflow, e.id));
+            Ok(Effect::Done)
+        },
+    );
+    r.register(
+        CommandSpec::new("queue.approve", 1, "Approve queued workflow pause", App)
+            .param(entry("Queue entry"))
+            .param(ParamSpec::required("pause", ParamKind::Text, "Pause name, or BUILD.NAME"))
+            .param(ParamSpec::optional(
+                "file",
+                ParamKind::Text,
+                Value::Text(String::new()),
+                "One input, for a per-file pause; empty: every file",
+            ))
+            .help("Approves a pause of a queued workflow and puts a waiting entry back in line"),
+        |ctx, a| {
+            let approval = match a.text("file") {
+                "" => a.text("pause").to_string(),
+                f => format!("{}={f}", a.text("pause")),
+            };
+            let e = the_queue(ctx)?.approve(a.int("id") as u64, &approval)?;
+            ctx.say(format!("Approved {approval} for entry {}; it is {}", e.id, e.status));
+            Ok(Effect::Done)
+        },
+    );
+    r.register(
+        CommandSpec::new("queue.cancel", 1, "Cancel queued workflow", App)
+            .param(entry("Queue entry"))
+            .help("Stops a queued workflow; it ends failed with the reason \"cancelled\". Inputs already finished stay finished"),
+        |ctx, a| {
+            let e = the_queue(ctx)?.cancel(a.int("id") as u64)?;
+            ctx.say(if e.cancel { format!("Cancelling entry {}", e.id) } else { format!("Cancelled entry {}", e.id) });
+            Ok(Effect::Done)
+        },
+    );
+    r.register(CommandSpec::new("queue.remove", 1, "Remove from export queue", App).param(entry("Queue entry")), |ctx, a| {
+        let e = the_queue(ctx)?.remove(a.int("id") as u64)?;
+        ctx.say(format!("Removed entry {} ({})", e.id, e.workflow));
+        Ok(Effect::Done)
+    });
+}
+
+/// The export queue, where the shell was told to keep it.
+fn the_queue(ctx: &Context) -> Result<Queue, String> {
+    ctx.queue_dir.as_ref().map(Queue::at).ok_or_else(|| "no export queue: the shell has no state folder".to_string())
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase
 
 Docs, by question:
 - What are we building, in what order, and what are the gates? `docs/plan.md`
-- What is built and its status? `docs/phase-0b-progress.md` (short status file). Dated notes and measurements: `docs/phase-0b-notes.md` (long: open one section, add new work as a new dated section). Departures from design: `docs/phase-0b-deviations.md`.
+- What is built and its status? `docs/phase-0b-progress.md` (short status file). Dated notes and measurements: `docs/phase-0b-notes.md` (long: open one section, add new work as a new dated section). Departures from design: `docs/phase-0b-deviations.md`. Phase 0c (shell services, export queue): `docs/phase-0c-progress.md`.
 - Why was it decided? `adr/` (one file per decision, rules in `adr/README.md`; every new decision gets one). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
 - Automation and workflow files: `docs/workflow-language.md`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`.
 - Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
