@@ -19,6 +19,7 @@ tide queue remove 1
 - Store: `queue/` in the state folder (`hadal paths`), `-queue DIR` to use another. `queue.toml`, `runs/<id>.toml` (states), `runs/<id>.log` (the `tide build` text output).
 - Runner: `tide queue run` exits once nothing is pending; `-watch` keeps waiting for new entries. A waiting entry does not hold up the ones behind it. One runner per queue. `-hadal` and `-timeout` as for `tide build`.
 - Shell commands: `queue.add` (`path`, `state`, `vars` as `NAME=VALUE` lines), `queue.approve` (`id`, `pause`, `file`), `queue.cancel`, `queue.remove`.
+- An approval goes to one run, then leaves the entry; the build keeps it in the Tide state, bound to the inputs' content (ADR-022).
 - States: entries are pending, running, waiting, complete or failed; inputs and rows use all seven (`workflow-language.md`). Cancelled is failed with reason `cancelled`.
 - `tide build` output and exit codes are unchanged; it passes no event sink and cannot be cancelled.
 - Tests: `crates/abyss-hadal-tide/tests/queue.rs` (real `tide`, `hadal`, stub adapter): order and byte-identical exports, restart after a killed runner, shared and per-file pauses, failure text, cancel mid-request, the shell's commands.

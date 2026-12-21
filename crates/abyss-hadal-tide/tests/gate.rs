@@ -171,6 +171,35 @@ fn a_pause_waits_until_approved_then_continues() {
     // The approval is remembered.
     let o = tide(&["plan", "w.tide.hcl"], &d.0);
     assert!(text(&o).contains("pause review (approved)"), "{}", text(&o));
+
+    // But only for that content (issue #48): a swapped input and a new one wait again.
+    let exported = std::fs::read(d.0.join("out/a.hstb")).unwrap();
+    let original = std::fs::read(d.0.join("in/a.hstb")).unwrap();
+    stub_file(&d.0.join("in/a.hstb"), 8, 8, 77);
+    stub_file(&d.0.join("in/c.hstb"), 6, 6, 9);
+    let o = tide(&["plan", "w.tide.hcl"], &d.0);
+    assert!(text(&o).contains("pause review (1 of 3 approved)"), "{}", text(&o));
+    let o = tide(&["build", "w.tide.hcl"], &d.0);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert_eq!(std::fs::read(d.0.join("out/a.hstb")).unwrap(), exported, "the swapped input is not exported");
+    assert!(!d.0.join("out/c.hstb").exists());
+    // Swapping the first content back does not bring its approval back. Drop the export so that
+    // it has to run.
+    std::fs::write(d.0.join("in/a.hstb"), original).unwrap();
+    std::fs::remove_file(d.0.join("out/a.hstb")).unwrap();
+    let o = tide(&["build", "w.tide.hcl"], &d.0);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    let o = tide(&["build", "w.tide.hcl", "-approve", "review"], &d.0);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(std::fs::read(d.0.join("out/a.hstb")).unwrap(), exported);
+
+    // A change to the work planned for the files asks again too, and says which files.
+    let wf = std::fs::read_to_string(d.0.join("w.tide.hcl")).unwrap();
+    std::fs::write(d.0.join("w.tide.hcl"), wf.replace("#ff8800", "#0088ff")).unwrap();
+    let o = tide(&["build", "w.tide.hcl", "-approve", "review=a.hstb"], &d.0);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    let t = text(&o);
+    assert!(t.contains("not approved as it is now: b.hstb") && !t.contains("as it is now: a.hstb"), "{t}");
 }
 
 #[test]

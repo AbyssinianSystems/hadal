@@ -566,13 +566,13 @@ impl Plan {
             for seg in 0..segments {
                 if seg > 0 {
                     let p = &b.pauses[seg - 1];
+                    let total = b.inputs.len();
+                    let n = b.inputs.iter().filter(|i| state.approved(&b.name, &p.name, &i.path, &i.key)).count();
                     let ok = match p.approval {
-                        _ if state.approved(&b.name, &p.name) => " (approved)".to_string(),
-                        Approval::Shared => String::new(),
-                        Approval::PerFile => {
-                            let n = b.inputs.iter().filter(|i| state.approved_file(&b.name, &p.name, &i.path)).count();
-                            format!(" (one approval per file: {n} of {} approved)", b.inputs.len())
-                        }
+                        _ if n == total && n > 0 => " (approved)".to_string(),
+                        Approval::Shared if n == 0 => String::new(),
+                        Approval::Shared => format!(" ({n} of {total} approved)"),
+                        Approval::PerFile => format!(" (one approval per file: {n} of {total} approved)"),
                     };
                     out += &format!("  || pause {}{ok}: {}\n", p.name, p.message);
                 }
