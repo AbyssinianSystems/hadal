@@ -1009,10 +1009,11 @@ impl<P: PortDescriptor> Sup<P> {
 /// Binds the socket, spawns the adapter in its sandbox and waits for it to connect.
 /// `pool`: the shared pool, which a macOS child inherits as an fd (`pool.rs`).
 async fn spawn_process<P: PortDescriptor>(m: &LoadedManifest, pool: Option<&HostPool>, timeout: Duration) -> Result<Conn<P>, PortError> {
+    const { assert!(crate::descriptor::valid_prefix(P::RESOURCE_PREFIX), "bad PortDescriptor::RESOURCE_PREFIX") };
     check_manifest::<P>(m)?;
     let mf = &m.manifest;
-    let policy = crate::sandbox::Policy::for_manifest(m);
-    let name = link::socket_name(P::NAME);
+    let policy = crate::sandbox::Policy::for_manifest(P::RESOURCE_PREFIX, m);
+    let name = link::socket_name(P::RESOURCE_PREFIX, P::NAME);
     let listener = bind_for::<P>(&name, policy.as_ref()).await?;
     let mut processes = mf.limits.processes;
     // Windows: a sandboxed adapter relaunches itself into its AppContainer, so the job holds
@@ -1032,6 +1033,7 @@ async fn spawn_process<P: PortDescriptor>(m: &LoadedManifest, pool: Option<&Host
     };
     let spec = spawn::SpawnSpec {
         label: mf.id.clone(),
+        prefix: P::RESOURCE_PREFIX.to_string(),
         program: m.program_path(),
         args: args.to_args(),
         memory_mb: mf.limits.memory_mb,
@@ -1153,6 +1155,7 @@ mod tests {
 
     impl PortDescriptor for T {
         const NAME: &'static str = "test";
+        const RESOURCE_PREFIX: &'static str = "test";
         const VERSION: Version = Version { major: 2, minor: 1, patch: 0 };
         const SCHEMA_HASH: u64 = 7;
         type Request = Req;

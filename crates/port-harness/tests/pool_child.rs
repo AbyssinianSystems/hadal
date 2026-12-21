@@ -33,7 +33,7 @@ fn write_through_read_lease_kills_child_and_keeps_bytes() {
         child_main(&arg);
     }
 
-    let pool = HostPool::create(4, 256 * 1024).unwrap();
+    let pool = HostPool::create("test", 4, 256 * 1024).unwrap();
     let w = pool.alloc_write().unwrap();
     pool.write(w).unwrap().fill(0x5A);
     let r = pool.seal(w).unwrap();

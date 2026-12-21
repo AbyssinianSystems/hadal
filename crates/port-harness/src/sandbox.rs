@@ -59,7 +59,7 @@ const VERSION: &str = "v1";
 
 impl Policy {
     /// From the environment and a manifest. `None` when `HADAL_SANDBOX=off`.
-    pub fn for_manifest(m: &crate::manifest::LoadedManifest) -> Option<Policy> {
+    pub fn for_manifest(prefix: &str, m: &crate::manifest::LoadedManifest) -> Option<Policy> {
         let mode = std::env::var("HADAL_SANDBOX").unwrap_or_default();
         if mode == "off" {
             tracing::warn!(adapter = %m.manifest.id, "HADAL_SANDBOX=off: adapter runs unconfined");
@@ -79,7 +79,7 @@ impl Policy {
             require: mode == "require",
             network: m.manifest.declared.network,
             read,
-            container: container_name(&m.manifest.id),
+            container: container_name(prefix, &m.manifest.id),
             scratch: None,
         })
     }
@@ -124,21 +124,21 @@ impl Policy {
     }
 
     /// Adds the adapter's temp dir as scratch space. The host points `TMPDIR` (`TEMP` on
-    /// Windows) at a fresh private dir named `hadal-<host pid>-<label>-<random>` (`spawn.rs`);
+    /// Windows) at a fresh private dir named `<prefix>-<host pid>-<label>-<random>` (`spawn.rs`);
     /// anything else (a shared `/tmp`, say) is not made writable. Runs before lockdown, while
     /// the adapter has seen no untrusted input, so its environment is still the host's.
-    pub fn with_scratch(mut self, host_pid: u32) -> Policy {
+    pub fn with_scratch(mut self, prefix: &str, host_pid: u32) -> Policy {
         let dir = std::env::temp_dir();
-        let ours = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("hadal-{host_pid}-")));
+        let ours = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("{prefix}-{host_pid}-")));
         self.scratch = if ours { dir.canonicalize().ok() } else { None };
         self
     }
 }
 
 /// AppContainer profile names: at most 64 characters, letters, digits, `.`, `-`, `_`.
-fn container_name(id: &str) -> String {
+fn container_name(prefix: &str, id: &str) -> String {
     let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
-    let mut name = format!("hadal.{safe}");
+    let mut name = format!("{prefix}.{safe}");
     name.truncate(64);
     name
 }
@@ -267,13 +267,13 @@ mod tests {
     fn scratch_is_only_the_hosts_private_dir() {
         let p = Policy::decode("v1").unwrap();
         // This test process's temp dir is not named after any host pid.
-        assert_eq!(p.clone().with_scratch(std::process::id()).scratch, None);
+        assert_eq!(p.clone().with_scratch("hadal", std::process::id()).scratch, None);
     }
 
     #[test]
     fn container_names_are_safe() {
-        assert_eq!(container_name("hadal.adapter.stub"), "hadal.hadal.adapter.stub");
-        assert_eq!(container_name("a/b c"), "hadal.a_b_c");
-        assert_eq!(container_name(&"x".repeat(100)).len(), 64);
+        assert_eq!(container_name("hadal", "hadal.adapter.stub"), "hadal.hadal.adapter.stub");
+        assert_eq!(container_name("hadal", "a/b c"), "hadal.a_b_c");
+        assert_eq!(container_name("hadal", &"x".repeat(100)).len(), 64);
     }
 }
