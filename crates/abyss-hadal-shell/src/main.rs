@@ -10,6 +10,7 @@
 //! hadal send [--to NAME] FILE                                       send a command file (`-`: stdin) to `hadal serve`
 //! hadal check FILE                                                  check a command file (`-`: stdin) without running it
 //! hadal commands                                                    list every command
+//! hadal fonts list|show|find|check ...                              headless: fonts from the project, the library and the OS
 //! hadal paths                                                       print the config, state, log and cache folders
 //! hadal --version                                                   print the version and commit of this build
 //! ```
@@ -27,6 +28,7 @@
 //! file under the state folder (ADR-004). Command output and usage text stay plain stdout and
 //! stderr.
 
+mod fonts;
 mod gui;
 mod headless;
 mod ipc;
@@ -46,7 +48,7 @@ const STUB_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-stub/stub
 const STUB_MANIFEST_NAME: &str = "hadal-adapter-stub.toml";
 
 fn config(paths: &Paths) -> Config {
-    Config { layout_path: paths.layout_file(), queue_dir: paths.queue_dir() }
+    Config { layout_path: paths.layout_file(), queue_dir: paths.queue_dir(), fonts_dir: paths.fonts_dir() }
 }
 
 /// Every app the suite links, in link order (ADR-003). App 0 is the stub.
@@ -84,7 +86,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands\n  hadal paths\n  hadal --version"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands\n  hadal fonts list [--project DIR]\n  hadal fonts show FAMILY [--project DIR]\n  hadal fonts find FAMILY [--weight N] [--style STYLE] [--width WIDTH] [--project DIR]\n  hadal fonts check FILE\n  hadal paths\n  hadal --version"
     );
     ExitCode::from(2)
 }
@@ -114,6 +116,7 @@ fn main() -> ExitCode {
             _ => usage(),
         },
         Some("commands") if args.len() == 1 => headless::list(config()),
+        Some("fonts") => fonts::run(paths.fonts_dir(), &args[1..]).unwrap_or_else(usage),
         Some("serve") => {
             // `--exit-on-stdin-eof`: stop when stdin closes, so a parent that holds the pipe
             // takes the server down with it, even if it is killed.

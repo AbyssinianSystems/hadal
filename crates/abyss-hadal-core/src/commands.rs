@@ -171,6 +171,24 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             Ok(Effect::Done)
         },
     );
+    // Tab order, wrapping at the ends. With no document or one document there is nothing to
+    // switch to, and the command succeeds without change.
+    r.register(
+        CommandSpec::new("doc.next", 1, "Next document", App)
+            .menu("Window")
+            .shortcut("Ctrl+Tab")
+            .also_on_macos("Mod+Shift+]")
+            .help("Switches to the next document tab, wrapping to the first"),
+        |ctx, _| cycle_doc(ctx, 1),
+    );
+    r.register(
+        CommandSpec::new("doc.previous", 1, "Previous document", App)
+            .menu("Window")
+            .shortcut("Ctrl+Shift+Tab")
+            .also_on_macos("Mod+Shift+[")
+            .help("Switches to the previous document tab, wrapping to the last"),
+        |ctx, _| cycle_doc(ctx, -1),
+    );
     r.register(
         CommandSpec::new("app.engine_status", 1, "Engine status", App)
             .help("Reports each engine: up or down, adapter process id, restarts, version, and why it last went down"),
@@ -457,11 +475,52 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         ctx.say(format!("Removed entry {} ({})", e.id, e.workflow));
         Ok(Effect::Done)
     });
+
+    // Fonts: the user's font library (ADR-024). OS and project fonts are never changed.
+    r.register(
+        CommandSpec::new("font.import", 1, "Import font", App)
+            .param(path("Font file to copy into the library (.ttf, .otf, .ttc, .otc)"))
+            .help("Copies a font file into the Hadal font library, where every app finds it"),
+        |ctx, a| {
+            let i = the_fonts(ctx)?.import(&path_arg(a, "path")).map_err(|e| e.to_string())?;
+            let what = if i.already_there { "Already in the font library" } else { "Imported" };
+            ctx.say(format!("{what}: {} ({})", i.file, i.faces.join(", ")));
+            Ok(Effect::Done)
+        },
+    );
+    r.register(
+        CommandSpec::new("font.remove", 1, "Remove font from library", App)
+            .param(ParamSpec::required("file", ParamKind::Text, "File name in the font library"))
+            .help("Deletes the library's copy of a font file; `hadal fonts list` shows the names"),
+        |ctx, a| {
+            the_fonts(ctx)?.remove(a.text("file")).map_err(|e| e.to_string())?;
+            ctx.say(format!("Removed {} from the font library", a.text("file")));
+            Ok(Effect::Done)
+        },
+    );
+}
+
+/// The user's font library, where the shell was told to keep it.
+fn the_fonts(ctx: &Context) -> Result<font_library::Library, String> {
+    ctx.fonts_dir.as_ref().map(font_library::Library::at).ok_or_else(|| "no font library: the shell has no state folder".to_string())
 }
 
 /// The export queue, where the shell was told to keep it.
 fn the_queue(ctx: &Context) -> Result<Queue, String> {
     ctx.queue_dir.as_ref().map(Queue::at).ok_or_else(|| "no export queue: the shell has no state folder".to_string())
+}
+
+/// Moves the active document `step` tabs along, wrapping. No change for fewer than two documents.
+fn cycle_doc(ctx: &mut Context, step: isize) -> Result<Effect<Context>, String> {
+    let n = ctx.docs.len();
+    if n < 2 {
+        return Ok(Effect::Done);
+    }
+    let at = ctx.docs.active_id().and_then(|id| ctx.docs.iter().position(|d| d.id == id)).unwrap_or(0);
+    let to = (at as isize + step).rem_euclid(n as isize) as usize;
+    let id = ctx.docs.by_index(to).expect("index in range").id;
+    ctx.docs.set_active(Some(id));
+    Ok(Effect::Done)
 }
 
 #[cfg(test)]

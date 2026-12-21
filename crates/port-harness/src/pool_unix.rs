@@ -53,8 +53,8 @@ fn close_with(fd: libc::c_int, err: io::Error) -> io::Error {
 #[cfg(target_os = "linux")]
 impl Region {
     /// Creates an anonymous memfd. Returns the region and `memfd:<pid>:<fd>` for `PoolSpec`.
-    pub fn create(size: usize, n: usize) -> io::Result<(Region, String)> {
-        let name = CString::new(format!("hadal-pool-{n}")).expect("no NUL in name");
+    pub fn create(prefix: &str, size: usize, n: usize) -> io::Result<(Region, String)> {
+        let name = CString::new(format!("{prefix}-pool-{n}")).expect("no NUL in name");
         // SAFETY: `name` is NUL-terminated; MFD_CLOEXEC keeps the fd out of spawned children
         // (they open it through /proc instead).
         let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
@@ -92,8 +92,8 @@ impl Region {
     /// (macOS cannot list shm names, so a leaked one stays until reboot). The fd is the only
     /// reference: an in-process adapter dups it, a spawned one inherits it as `POOL_FD`
     /// (`spawn.rs`). Returns the region and `fd:<fd>` for `PoolSpec`.
-    pub fn create(size: usize, n: usize) -> io::Result<(Region, String)> {
-        let name = CString::new(format!("/hadal-{}-{n}", std::process::id())).expect("no NUL in name");
+    pub fn create(prefix: &str, size: usize, n: usize) -> io::Result<(Region, String)> {
+        let name = CString::new(format!("/{prefix}-{}-{n}", std::process::id())).expect("no NUL in name");
         let fd = create_unlinked(&name)?;
         // SAFETY: `fd` is our open shm object.
         if unsafe { libc::ftruncate(fd, size as libc::off_t) } != 0 {
@@ -176,7 +176,7 @@ mod tests {
     /// leaves nothing behind.
     #[test]
     fn shm_name_is_unlinked_at_create() {
-        let name = CString::new(format!("/hadal-t{}", std::process::id())).unwrap();
+        let name = CString::new(format!("/test-t{}", std::process::id())).unwrap();
         let fd = create_unlinked(&name).unwrap();
         // SAFETY: `name` is NUL-terminated.
         let again = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR, 0 as libc::c_uint) };
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn region_opens_by_fd_and_shares_memory() {
-        let (host, id) = Region::create(4096, 9000).unwrap();
+        let (host, id) = Region::create("test", 4096, 9000).unwrap();
         assert_eq!(id, format!("fd:{}", host.raw_fd()));
         let other = Region::open(&id, 4096).unwrap();
         let (a, b) = (host.map(0, 4096, false).unwrap(), other.map(0, 4096, true).unwrap());

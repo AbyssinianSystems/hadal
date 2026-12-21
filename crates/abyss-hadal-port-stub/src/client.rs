@@ -107,7 +107,7 @@ impl StubClient {
     /// `slots` must cover every committed tile of every open document plus the in-flight
     /// renders (the adapter's `max_concurrency`); 0.1 has no eviction (3.14).
     pub async fn start(launch: Launch<Stub>, slots: u32) -> Result<StubClient, PortError> {
-        let pool = Arc::new(HostPool::create(slots, TILE_BYTES)?);
+        let pool = Arc::new(HostPool::create(<Stub as port_harness::PortDescriptor>::RESOURCE_PREFIX, slots, TILE_BYTES)?);
         let docs = Tracker::default();
         let restore: Arc<dyn Restore<Stub>> = Arc::new(StubRestore(docs.clone()));
         let client =

@@ -18,7 +18,7 @@ fn gbps(bytes: u64, secs: f64) -> f64 {
 #[test]
 fn numbers_1530_slots_of_256_kib() {
     let t = Instant::now();
-    let pool = HostPool::create(SLOTS, SLOT_BYTES).unwrap();
+    let pool = HostPool::create("test", SLOTS, SLOT_BYTES).unwrap();
     let create = t.elapsed();
     let total = u64::from(SLOTS) * pool.spec().slot_bytes;
 

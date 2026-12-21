@@ -27,7 +27,7 @@ pub mod sandbox;
 pub mod supervisor;
 pub mod wire;
 
-pub use descriptor::{Lane, PortDescriptor, Version, fnv1a64};
+pub use descriptor::{Lane, MAX_PREFIX_LEN, PortDescriptor, Version, fnv1a64, valid_prefix};
 pub use error::PortError;
 pub use link::{AdapterLink, HostLink, LinkError};
 pub use wire::{Frame, Hello, RequestId, Revision};

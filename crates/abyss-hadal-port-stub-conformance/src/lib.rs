@@ -117,7 +117,7 @@ impl Fixtures<Stub> for StubFixtures {
     }
 
     fn new_pool(&self) -> Result<Option<Arc<HostPool>>, PortError> {
-        HostPool::create(SLOTS, TILE_BYTES).map(|p| Some(Arc::new(p)))
+        HostPool::create(<Stub as port_harness::PortDescriptor>::RESOURCE_PREFIX, SLOTS, TILE_BYTES).map(|p| Some(Arc::new(p)))
     }
 
     fn commit_tiles<'a>(&'a self, session: &'a Session<Stub>) -> BoxFuture<'a, Result<Vec<Lease>, PortError>> {
