@@ -125,6 +125,8 @@ pub struct CommandSpec {
     /// Top-level menu the command appears in, if any.
     pub menu: Option<&'static str>,
     pub shortcut: Option<Shortcut>,
+    /// More shortcuts for the same command. Not shown in menus.
+    pub also: Vec<Shortcut>,
     pub params: Vec<ParamSpec>,
     pub help: &'static str,
     /// The command acts on the active document. Without one, surfaces show it disabled and
@@ -134,7 +136,7 @@ pub struct CommandSpec {
 
 impl CommandSpec {
     pub fn new(id: &'static str, version: u32, title: &'static str, kind: Kind) -> CommandSpec {
-        CommandSpec { id, version, title, kind, menu: None, shortcut: None, params: vec![], help: "", needs_document: false }
+        CommandSpec { id, version, title, kind, menu: None, shortcut: None, also: vec![], params: vec![], help: "", needs_document: false }
     }
     pub fn menu(mut self, menu: &'static str) -> Self {
         self.menu = Some(menu);
@@ -144,6 +146,15 @@ impl CommandSpec {
     pub fn shortcut(mut self, s: &str) -> Self {
         self.shortcut = Some(s.parse().unwrap_or_else(|e| panic!("{}: {e}", self.id)));
         self
+    }
+    /// An extra shortcut. Panics on a malformed one.
+    pub fn also(mut self, s: &str) -> Self {
+        self.also.push(s.parse().unwrap_or_else(|e| panic!("{}: {e}", self.id)));
+        self
+    }
+    /// An extra shortcut that exists only on macOS builds.
+    pub fn also_on_macos(self, s: &str) -> Self {
+        if cfg!(target_os = "macos") { self.also(s) } else { self }
     }
     pub fn param(mut self, p: ParamSpec) -> Self {
         self.params.push(p);
@@ -311,7 +322,7 @@ impl<C> Registry<C> {
 
     fn add(&mut self, spec: CommandSpec, check: Option<Check<C>>, handler: Handler<C>) {
         assert!(self.spec(spec.id).is_none(), "duplicate command `{}`", spec.id);
-        if let Some(s) = &spec.shortcut
+        if let Some(s) = spec.shortcut.iter().chain(&spec.also).find(|s| self.by_shortcut(s).is_some())
             && let Some(other) = self.by_shortcut(s)
         {
             panic!("shortcut {s} of `{}` is already used by `{}`", spec.id, other.id);
@@ -339,7 +350,8 @@ impl<C> Registry<C> {
     }
 
     pub fn by_shortcut(&self, sc: &Shortcut) -> Option<&CommandSpec> {
-        self.specs().find(|s| s.shortcut.as_ref() == Some(sc))
+        let sc = sc.canonical();
+        self.specs().find(|s| s.shortcut.iter().chain(&s.also).any(|x| x.canonical() == sc))
     }
 
     pub fn menu(&self, menu: &str) -> Vec<&CommandSpec> {

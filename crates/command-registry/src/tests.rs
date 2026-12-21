@@ -128,7 +128,10 @@ fn shortcuts_parse_and_look_up() {
     assert_eq!(r.by_shortcut(&sc).unwrap().id, "n.add");
     assert_eq!(sc.to_string(), "Mod+Shift+A");
     assert_eq!("Escape".parse::<Shortcut>().unwrap().to_string(), "Escape");
-    assert!("Ctrl+Z".parse::<Shortcut>().is_err(), "only Mod is accepted");
+    assert!("Cmd+Z".parse::<Shortcut>().is_err(), "only Mod and Ctrl are accepted");
+    let ctrl: Shortcut = "Ctrl+Tab".parse().unwrap();
+    assert!(ctrl.ctrl && !ctrl.primary);
+    assert_eq!(ctrl.to_string(), "Ctrl+Tab");
     assert!("Mod+Mod+Z".parse::<Shortcut>().is_err());
     assert_eq!(r.menu("Edit").len(), 1);
 }
@@ -189,4 +192,14 @@ fn a_failing_check_refuses_the_command_before_its_handler() {
     // Commands without a check always pass it; unknown ids do not.
     assert_eq!(r.check(&n, "n.peek"), Ok(()));
     assert_eq!(r.check(&n, "n.nope"), Err(CommandError::Unknown("n.nope".into())));
+}
+
+#[test]
+fn ctrl_is_mod_off_macos_and_distinct_on_macos() {
+    let mut r = registry();
+    r.register(CommandSpec::new("n.next", 1, "Next", Kind::App).shortcut("Ctrl+Tab").also("Mod+Shift+]"), |_, _| Ok(Effect::Done));
+    assert_eq!(r.by_shortcut(&"Ctrl+Tab".parse().unwrap()).unwrap().id, "n.next");
+    assert_eq!(r.by_shortcut(&"Mod+Shift+]".parse().unwrap()).unwrap().id, "n.next", "extra shortcuts match too");
+    let mod_tab = r.by_shortcut(&"Mod+Tab".parse().unwrap()).map(|s| s.id);
+    assert_eq!(mod_tab.is_some(), !cfg!(target_os = "macos"));
 }

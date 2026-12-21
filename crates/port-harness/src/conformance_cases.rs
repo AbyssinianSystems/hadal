@@ -365,7 +365,7 @@ impl<P: PortDescriptor> RawAdapter<P> {
                 Ok(RawAdapter { link: host, child: None, _listener: None, thread: Some(thread) })
             }
             Launch::Process(manifest) => {
-                let name = link::socket_name(P::NAME);
+                let name = link::socket_name(P::RESOURCE_PREFIX, P::NAME);
                 let listener = Listener::<P>::bind(&name).await.map_err(|e| format!("bind {name}: {e}"))?;
                 let args =
                     AdapterArgs { socket: name, parent: std::process::id(), extra: manifest.manifest.args.clone(), ..Default::default() };

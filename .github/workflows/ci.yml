@@ -237,7 +237,10 @@ jobs:
           done
           cp crates/abyss-hadal-adapter-stub/stub.toml dist/hadal-adapter-stub.toml
           cp -r examples dist/
-          cp LICENSES/GPL-3.0-or-later.txt dist/
+          # Licence texts and notices travel with the binaries: Hadal's own licence, the OFL-1.1 text
+          # for the fonts compiled in (gui/style.rs), and every linked crate's licence (issue #55).
+          cp LICENSES/GPL-3.0-or-later.txt LICENSES/OFL-1.1.txt dist/
+          python3 scripts/third-party-notices dist/THIRD-PARTY-NOTICES.txt
           printf 'Hadal shell 0.1, %s, commit %s. Unsigned internal build: not for distribution.\n' "$RUNNER_OS" "$GITHUB_SHA" > dist/README.txt
           printf 'Debug symbols for the Hadal shell 0.1 %s build of commit %s. Not for distribution.\n' "$RUNNER_OS" "$GITHUB_SHA" > symbols/README.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

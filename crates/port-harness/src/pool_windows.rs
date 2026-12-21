@@ -37,9 +37,9 @@ impl View {
 }
 
 impl Region {
-    /// Creates `hadal-<pid>-<n>`. Returns the region and the id for `PoolSpec`.
-    pub fn create(size: usize, n: usize) -> io::Result<(Region, String)> {
-        let id = format!("hadal-{}-{n}", std::process::id());
+    /// Creates `<prefix>-<pid>-<n>`. Returns the region and the id for `PoolSpec`.
+    pub fn create(prefix: &str, size: usize, n: usize) -> io::Result<(Region, String)> {
+        let id = format!("{prefix}-{}-{n}", std::process::id());
         let name = wide(&id);
         let size = size as u64;
         // SAFETY: INVALID_HANDLE_VALUE asks for a pagefile-backed section; null security

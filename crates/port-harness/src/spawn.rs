@@ -58,6 +58,8 @@ pub(crate) const KEPT_ENV: &[&str] = &["RUST_BACKTRACE", "RUST_LOG"];
 pub(crate) struct SpawnSpec {
     /// For log lines and the temp dir name, e.g. the manifest id.
     pub label: String,
+    /// The port's `RESOURCE_PREFIX`: the temp dir name starts with it.
+    pub prefix: String,
     pub program: PathBuf,
     pub args: Vec<String>,
     /// 0: no limit.
@@ -136,17 +138,24 @@ impl Drop for TempDir {
     }
 }
 
-/// A fresh private temp dir for one adapter: `<tmp>/hadal-<pid>-<label>-<random>`, created by
+/// A fresh private temp dir for one adapter: `<tmp>/<prefix>-<pid>-<label>-<random>`, created by
 /// `mkdtemp` (mode 0700 on Unix, fails if the name exists), so another user cannot pre-create
 /// or read it (archive issue #72). The first call in a process also sweeps dirs left by dead hosts.
-fn make_temp_dir(label: &str) -> io::Result<TempDir> {
-    static SWEEP: std::sync::Once = std::sync::Once::new();
+fn make_temp_dir(prefix: &str, label: &str) -> io::Result<TempDir> {
     let root = std::env::temp_dir();
-    SWEEP.call_once(|| sweep_stale(&root));
+    // One sweep per prefix, not per process: two ports with different prefixes each get theirs.
+    static SWEPT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    {
+        let mut swept = SWEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if !swept.iter().any(|p| p == prefix) {
+            swept.push(prefix.to_string());
+            sweep_stale(&root, prefix);
+        }
+    }
     let safe: String = label.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
-    let prefix = format!("hadal-{}-{safe}-", std::process::id());
+    let name_prefix = format!("{prefix}-{}-{safe}-", std::process::id());
     let mut b = tempfile::Builder::new();
-    b.prefix(&prefix);
+    b.prefix(&name_prefix);
     // tempfile leaves dir permissions to the umask (often 0755); ask for 0700.
     #[cfg(unix)]
     b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
@@ -155,15 +164,15 @@ fn make_temp_dir(label: &str) -> io::Result<TempDir> {
     Ok(TempDir(dir.keep()))
 }
 
-/// Removes `hadal-<pid>-*` dirs in `root` whose host process is gone: a host killed before its
+/// Removes `<prefix>-<pid>-*` dirs in `root` whose host process is gone: a host killed before its
 /// `Spawned` dropped leaks its adapter temp dirs. Only dirs this user owns (Unix), and never
 /// through a symlink. Best effort: failures are logged and skipped.
-fn sweep_stale(root: &Path) {
+fn sweep_stale(root: &Path, prefix: &str) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     let me = std::process::id();
     for e in entries.flatten() {
         let name = e.file_name();
-        let Some(pid) = name.to_str().and_then(host_pid) else { continue };
+        let Some(pid) = name.to_str().and_then(|n| host_pid(prefix, n)) else { continue };
         if pid == me || platform::process_alive(pid) {
             continue;
         }
@@ -178,9 +187,9 @@ fn sweep_stale(root: &Path) {
     }
 }
 
-/// The host pid in an adapter temp dir name `hadal-<pid>-<label>-<suffix>`.
-fn host_pid(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix("hadal-")?;
+/// The host pid in an adapter temp dir name `<prefix>-<pid>-<label>-<suffix>`.
+fn host_pid(prefix: &str, name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(prefix)?.strip_prefix('-')?;
     let (pid, rest) = rest.split_once('-')?;
     if rest.is_empty() {
         return None;
@@ -232,7 +241,7 @@ pub(crate) fn build_command(spec: &SpawnSpec, temp: &Path, grant_fd: Option<i32>
 /// Starts the adapter inside its sandbox and forwards its output to the log. Logs the declared
 /// access once. Must run inside a tokio runtime (the forwarders are tasks).
 pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
-    let temp_dir = make_temp_dir(&spec.label)?;
+    let temp_dir = make_temp_dir(&spec.prefix, &spec.label)?;
     #[cfg(unix)]
     let pair = if spec.grant_channel { Some(std::os::unix::net::UnixStream::pair()?) } else { None };
     #[cfg(unix)]
@@ -310,6 +319,7 @@ mod tests {
     #[cfg(windows)]
     fn spec(program: &str, args: &[&str], processes: u32) -> SpawnSpec {
         SpawnSpec {
+            prefix: "hadal".into(),
             label: "test".into(),
             program: program.into(),
             args: args.iter().map(|s| s.to_string()).collect(),
@@ -326,7 +336,7 @@ mod tests {
     #[tokio::test]
     async fn env_is_scrubbed_and_cwd_is_temp_dir() {
         let s = spec("cmd.exe", &["/d", "/c", "set & cd"], 0);
-        let temp = make_temp_dir("envtest").unwrap();
+        let temp = make_temp_dir("hadal", "envtest").unwrap();
         let out = build_command(&s, &temp.0, None).stdout(Stdio::piped()).output().await.unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let names: Vec<String> =
@@ -381,6 +391,7 @@ mod tests {
     #[tokio::test]
     async fn env_rlimit_and_cwd_on_unix() {
         let s = SpawnSpec {
+            prefix: "hadal".into(),
             label: "test".into(),
             program: "/bin/sh".into(),
             args: vec!["-c".into(), "ulimit -v; env; pwd".into()],
@@ -391,7 +402,7 @@ mod tests {
             grant_channel: false,
             pool_fd: None,
         };
-        let temp = make_temp_dir("envtest").unwrap();
+        let temp = make_temp_dir("hadal", "envtest").unwrap();
         let out = build_command(&s, &temp.0, None).stdout(Stdio::piped()).output().await.unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let mut lines = text.lines();
@@ -412,6 +423,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_and_kill_on_unix() {
         let s = SpawnSpec {
+            prefix: "hadal".into(),
             label: "test".into(),
             program: "/bin/sleep".into(),
             args: vec!["30".into()],
@@ -438,6 +450,7 @@ mod tests {
     async fn memory_watchdog_kills_an_adapter_over_its_limit() {
         use std::os::unix::process::ExitStatusExt as _;
         let s = SpawnSpec {
+            prefix: "hadal".into(),
             label: "hog".into(),
             program: "/usr/bin/perl".into(),
             // About 256 MB, touched, then a long sleep the watchdog must cut short.
@@ -466,6 +479,7 @@ mod tests {
     #[test]
     fn adapter_outlives_the_thread_that_started_it() {
         let s = SpawnSpec {
+            prefix: "hadal".into(),
             label: "orphan".into(),
             program: "/bin/sleep".into(),
             args: vec!["30".into()],
@@ -492,12 +506,12 @@ mod tests {
 
     #[test]
     fn temp_dir_is_fresh_and_private() {
-        let a = make_temp_dir("same").unwrap();
-        let b = make_temp_dir("same").unwrap();
+        let a = make_temp_dir("hadal", "same").unwrap();
+        let b = make_temp_dir("hadal", "same").unwrap();
         assert_ne!(a.0, b.0);
         let name = a.0.file_name().unwrap().to_str().unwrap().to_string();
         assert!(name.starts_with(&format!("hadal-{}-same-", std::process::id())), "{name}");
-        assert_eq!(host_pid(&name), Some(std::process::id()));
+        assert_eq!(host_pid("hadal", &name), Some(std::process::id()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -506,11 +520,20 @@ mod tests {
     }
 
     #[test]
+    fn temp_dir_name_follows_the_prefix() {
+        let a = make_temp_dir("acme", "x").unwrap();
+        let name = a.0.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(name.starts_with(&format!("acme-{}-x-", std::process::id())), "{name}");
+        assert_eq!(host_pid("acme", &name), Some(std::process::id()));
+        assert_eq!(host_pid("hadal", &name), None, "another prefix is not ours to sweep");
+    }
+
+    #[test]
     fn host_pid_parses_only_adapter_dirs() {
-        assert_eq!(host_pid("hadal-123-stub-0"), Some(123));
-        assert_eq!(host_pid("hadal-123-"), None);
-        assert_eq!(host_pid("hadal-x-stub"), None);
-        assert_eq!(host_pid("other-123-stub"), None);
+        assert_eq!(host_pid("hadal", "hadal-123-stub-0"), Some(123));
+        assert_eq!(host_pid("hadal", "hadal-123-"), None);
+        assert_eq!(host_pid("hadal", "hadal-x-stub"), None);
+        assert_eq!(host_pid("hadal", "other-123-stub"), None);
     }
 
     #[test]
@@ -525,7 +548,7 @@ mod tests {
             std::fs::create_dir(d).unwrap();
             std::fs::write(d.join("f"), b"x").unwrap();
         }
-        sweep_stale(root.path());
+        sweep_stale(root.path(), "hadal");
         assert!(!dead.exists());
         assert!(alive.exists());
         assert!(other.exists());
@@ -558,6 +581,7 @@ mod tests {
         // Current-thread runtime: the forwarder tasks run on this thread, under this default.
         let _default = tracing::subscriber::set_default(sub);
         let s = SpawnSpec {
+            prefix: "hadal".into(),
             label: "fwd".into(),
             program: "/bin/sh".into(),
             args: vec!["-c".into(), "echo to-out; echo to-err >&2; printf 'no-newline' >&2".into()],

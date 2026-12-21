@@ -296,11 +296,17 @@ unsafe impl Sync for HostPool {}
 
 impl HostPool {
     /// Creates a pool of `slots` slots of `slot_bytes` each (rounded up to the page size).
-    pub fn create(slots: u32, slot_bytes: u64) -> Result<HostPool, PortError> {
+    ///
+    /// `prefix` names the OS object (see [`PortDescriptor::RESOURCE_PREFIX`](crate::PortDescriptor::RESOURCE_PREFIX));
+    /// pass the port's own.
+    pub fn create(prefix: &str, slots: u32, slot_bytes: u64) -> Result<HostPool, PortError> {
+        if !crate::descriptor::valid_prefix(prefix) {
+            return Err(PortError::InvalidRequest(format!("bad resource prefix {prefix:?}")));
+        }
         let layout = Layout::new(slots, slot_bytes)?;
         let n = NEXT_POOL.fetch_add(1, Ordering::Relaxed);
         let (region, id) =
-            sys::Region::create(layout.total, n).map_err(|e| PortError::ResourceLimit(format!("create shared pool: {e}")))?;
+            sys::Region::create(prefix, layout.total, n).map_err(|e| PortError::ResourceLimit(format!("create shared pool: {e}")))?;
         let view = region.map(0, layout.total, false).map_err(|e| PortError::ResourceLimit(format!("map shared pool: {e}")))?;
         let base = view.as_ptr();
         // SAFETY: `view` maps the whole region read-write, at least `header_bytes` long, and
@@ -596,7 +602,7 @@ mod tests {
     /// Archive issue #71: a compromised adapter can rewrite the shared table. The host must not care.
     #[test]
     fn host_ignores_a_forged_shared_table() {
-        let pool = HostPool::create(2, 64).unwrap();
+        let pool = HostPool::create("test", 2, 64).unwrap();
         let w = pool.alloc_write().unwrap();
         pool.write(w).unwrap().fill(9);
         let r = pool.seal(w).unwrap();
@@ -619,7 +625,7 @@ mod tests {
 
     #[test]
     fn read_is_a_copy_and_checks_the_buffer() {
-        let pool = HostPool::create(1, 100).unwrap();
+        let pool = HostPool::create("test", 1, 100).unwrap();
         let w = pool.alloc_write().unwrap();
         let n = pool.write(w).unwrap().len();
         for (i, b) in pool.write(w).unwrap().iter_mut().enumerate() {
