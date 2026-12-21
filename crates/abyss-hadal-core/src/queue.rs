@@ -146,6 +146,21 @@ pub struct RunInput {
 pub struct RunStep {
     pub name: String,
     pub state: State,
+    /// Set when the row is a pause: what `approve` takes for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<RunPause>,
+}
+
+/// A pause as an approval names it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunPause {
+    /// `BUILD.NAME`.
+    pub name: String,
+    /// Each file can be approved on its own (`BUILD.NAME=FILE`). One file's approval does
+    /// not release a shared pause, so a UI must not offer it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub per_file: bool,
 }
 
 impl Run {
@@ -192,7 +207,7 @@ impl Queue {
 
     fn load(&self) -> Result<Stored, String> {
         let p = self.file();
-        match std::fs::read_to_string(&p) {
+        match settled(|| std::fs::read_to_string(&p)) {
             Ok(s) => {
                 let q: Stored = toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display()))?;
                 if q.format != FORMAT {
@@ -229,7 +244,7 @@ impl Queue {
             toml::to_string(&q).map_err(|e| e.to_string())?
         );
         let p = self.file();
-        atomic_file::write(&p, text.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))?;
+        settled(|| atomic_file::write(&p, text.as_bytes())).map_err(|e| format!("{}: {e}", p.display()))?;
         Ok(out)
     }
 
@@ -335,7 +350,7 @@ impl Queue {
     /// The entry's inputs and steps, once it has been planned. `None` before that.
     pub fn run(&self, id: u64) -> Result<Option<Run>, String> {
         let p = self.run_file(id);
-        match std::fs::read_to_string(&p) {
+        match settled(|| std::fs::read_to_string(&p)) {
             Ok(s) => toml::from_str(&s).map(Some).map_err(|e| format!("{}: {e}", p.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{}: {e}", p.display())),
@@ -348,8 +363,26 @@ impl Queue {
         let dir = p.parent().expect("runs/");
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let text = toml::to_string(run).map_err(|e| e.to_string())?;
-        atomic_file::write(&p, text.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))
+        settled(|| atomic_file::write(&p, text.as_bytes())).map_err(|e| format!("{}: {e}", p.display()))
     }
+}
+
+/// Runs a file operation, trying again for up to half a second while Windows refuses it because
+/// another process has the file open: it will not replace a file someone is reading, nor open
+/// one being replaced. The GUI reads the store twice a second, and a refused write would
+/// otherwise stop the runner. Elsewhere this is one plain call.
+fn settled<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    for _ in 0..50 {
+        match f() {
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION)) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            r => return r,
+        }
+    }
+    f()
 }
 
 fn no_entry(id: u64) -> String {
@@ -469,8 +502,13 @@ mod tests {
                 path: "in/a.hstb".into(),
                 state: State::Running,
                 steps: vec![
-                    RunStep { name: "stub.invert".into(), state: State::Complete },
-                    RunStep { name: "export".into(), state: State::Planned },
+                    RunStep { name: "stub.invert".into(), state: State::Complete, pause: None },
+                    RunStep {
+                        name: "pause review".into(),
+                        state: State::Waiting,
+                        pause: Some(RunPause { name: "b.review".into(), per_file: true }),
+                    },
+                    RunStep { name: "export".into(), state: State::Planned, pause: None },
                 ],
             }],
         }]);
@@ -478,6 +516,36 @@ mod tests {
         assert_eq!(q.run(1).unwrap(), Some(run));
         q.remove(1).unwrap();
         assert_eq!(q.run(1).unwrap(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A UI polls the store while the runner writes it: neither side may see an error or half a
+    /// file (on Windows a reader can block the replace).
+    #[test]
+    fn a_polling_reader_never_breaks_a_writer() {
+        let (dir, q, wf) = temp("poll");
+        q.add(&wf, None, BTreeMap::new()).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    assert_eq!(q.list().unwrap().len(), 1);
+                    q.run(1).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            });
+            let writes: Result<(), String> = (0..100).try_for_each(|i| {
+                q.update(|e| {
+                    e[0].reason = format!("write {i}");
+                    Ok(())
+                })?;
+                q.write_run(1, &Run::new(vec![]))
+            });
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            reader.join().unwrap();
+            writes.unwrap();
+        });
+        assert_eq!(q.get(1).unwrap().reason, "write 99");
         let _ = std::fs::remove_dir_all(dir);
     }
 

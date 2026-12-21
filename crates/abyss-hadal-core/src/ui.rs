@@ -86,6 +86,7 @@ pub fn panel_title(id: &str) -> String {
         "properties" => "Properties".into(),
         "history" => "History".into(),
         "layers" => "Layers".into(),
+        "queue" => "Queue".into(),
         other => other.into(),
     }
 }
@@ -111,7 +112,7 @@ fn place_name(place: &[Side]) -> String {
     words.join(", ")
 }
 
-/// Canvas left; properties above history and layers on the right.
+/// Canvas left; properties above history, layers and the export queue on the right.
 pub fn default_layout() -> Layout {
     Layout::new(Node::Split {
         axis: Axis::Row,
@@ -121,7 +122,7 @@ pub fn default_layout() -> Layout {
             axis: Axis::Column,
             ratio: 0.45,
             a: Box::new(Node::Group(Group::new(&["properties"]))),
-            b: Box::new(Node::Group(Group::new(&["history", "layers"]))),
+            b: Box::new(Node::Group(Group::new(&["history", "layers", "queue"]))),
         }),
     })
 }
