@@ -233,3 +233,38 @@ fn a_document_the_engine_refuses_is_closed_again() {
     assert!(e.to_string().contains("unlucky"), "{e}");
     assert!(s.docs().is_empty());
 }
+
+#[test]
+fn doc_next_and_previous_cycle_tabs_and_wrap() {
+    let d = TempDir::new("cycle");
+    let next = Invocation::new("doc.next", 1);
+    let prev = Invocation::new("doc.previous", 1);
+    let (mut s, _) = shell();
+
+    // Zero documents: nothing to switch, no error.
+    s.run(&next).unwrap();
+    s.run(&prev).unwrap();
+    assert!(s.active_doc().is_none());
+
+    // One document: stays put.
+    let files: Vec<PathBuf> = (1..=3).map(|i| d.0.join(format!("{i}.cnt"))).collect();
+    for f in &files {
+        std::fs::write(f, "1").unwrap();
+    }
+    s.run(&open(&files[0])).unwrap();
+    let first = s.active_doc().unwrap().id();
+    s.run(&next).unwrap();
+    s.run(&prev).unwrap();
+    assert_eq!(s.active_doc().unwrap().id(), first);
+
+    // Three documents, last opened is active. Next wraps to the first, previous back to the last.
+    s.run(&open(&files[1])).unwrap();
+    s.run(&open(&files[2])).unwrap();
+    let last = s.active_doc().unwrap().id();
+    s.run(&next).unwrap();
+    assert_eq!(s.active_doc().unwrap().id(), first);
+    s.run(&prev).unwrap();
+    assert_eq!(s.active_doc().unwrap().id(), last);
+    s.run(&prev).unwrap();
+    assert_ne!(s.active_doc().unwrap().id(), last);
+}
