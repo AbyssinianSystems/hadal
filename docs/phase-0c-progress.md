@@ -21,10 +21,10 @@ tide queue remove 1
 - Shell commands: `queue.add` (`path`, `state`, `vars` as `NAME=VALUE` lines), `queue.approve` (`id`, `pause`, `file`), `queue.cancel`, `queue.remove`.
 - States: entries are pending, running, waiting, complete or failed; inputs and rows use all seven (`workflow-language.md`). Cancelled is failed with reason `cancelled`.
 - `tide build` output and exit codes are unchanged; it passes no event sink and cannot be cancelled.
-- Tests: `crates/abyss-hadal-tide/tests/queue.rs` (real `tide`, `hadal`, stub adapter): order and byte-identical exports, restart after a dead runner, shared and per-file pauses, failure text, cancel mid-request, the shell's commands.
+- Tests: `crates/abyss-hadal-tide/tests/queue.rs` (real `tide`, `hadal`, stub adapter): order and byte-identical exports, restart after a killed runner, shared and per-file pauses, failure text, cancel mid-request, the shell's commands.
 
 Second looks:
-- The restart test fakes a dead runner by editing `queue.toml`; a follow-up switches it to a real kill now that #116 is fixed.
+- The restart test kills the runner outright while a build runs (its shell goes too, #116).
 - Cancel is polled (200 ms), and the GUI palette path is covered only through the shared registry and command files, not a GUI test.
 - Inputs finished in the 2 s before a runner dies rerun (state save interval, #47).
 
