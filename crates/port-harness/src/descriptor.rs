@@ -32,9 +32,35 @@ pub enum Liveness {
     Watchdog(Duration),
 }
 
+/// Longest allowed [`PortDescriptor::RESOURCE_PREFIX`]: `/` + prefix + `-` + a 10 digit pid + `-`
+/// + a 10 digit counter is 31 bytes at 8.
+pub const MAX_PREFIX_LEN: usize = 8;
+
+/// Whether `p` is a valid resource prefix (see [`PortDescriptor::RESOURCE_PREFIX`]).
+pub const fn valid_prefix(p: &str) -> bool {
+    let b = p.as_bytes();
+    if b.is_empty() || b.len() > MAX_PREFIX_LEN || !b[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        if !(b[i].is_ascii_alphanumeric() || b[i] == b'-') {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// A port: implemented once per domain, on a marker type, in `abyss-hadal-port-<domain>`.
 pub trait PortDescriptor: Send + Sync + 'static {
     const NAME: &'static str;
+    /// Names the OS resources this port creates (adapter temp dirs, sockets, sandbox profiles),
+    /// so the harness itself carries no product name. The suite's ports use `"hadal"`. At most
+    /// [`MAX_PREFIX_LEN`] bytes of ASCII letters, digits and `-`, starting with a letter; a
+    /// bad value fails to compile where the port is used. The limit keeps `/<prefix>-<pid>-<n>`
+    /// inside macOS's 31 byte POSIX shared memory name limit.
+    const RESOURCE_PREFIX: &'static str;
     const VERSION: Version;
     /// Hash of the message schema source, so a stale adapter binary is refused before any frame
     /// is decoded. Use `fnv1a64(include_str!("messages.rs").as_bytes())`.
@@ -63,4 +89,28 @@ pub const fn fnv1a64(bytes: &[u8]) -> u64 {
         i += 1;
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_rules() {
+        assert!(valid_prefix("hadal"));
+        assert!(valid_prefix("a-b9"));
+        assert!(valid_prefix("abcdefgh"), "8 bytes");
+        assert!(!valid_prefix(""));
+        assert!(!valid_prefix("toolongpx"), "9 bytes");
+        assert!(!valid_prefix("1abc"), "must start with a letter");
+        assert!(!valid_prefix("a/b"));
+        assert!(!valid_prefix("a.b"));
+        assert!(!valid_prefix("a b"));
+    }
+
+    #[test]
+    fn longest_prefix_fits_a_macos_shm_name() {
+        let name = format!("/{}-{}-{}", "x".repeat(MAX_PREFIX_LEN), u32::MAX, u32::MAX);
+        assert!(name.len() <= 31, "{name}");
+    }
 }

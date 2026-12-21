@@ -45,7 +45,7 @@ async fn adapter_exits_when_its_host_dies() {
     }
 
     let bin = adapter_binary().expect("build the stub adapter");
-    let name = socket_name(Stub::NAME);
+    let name = socket_name(Stub::RESOURCE_PREFIX, Stub::NAME);
     let listener = Listener::<Stub>::bind(&name).await.expect("bind");
     let mut host = Command::new("/bin/sh")
         .args(["-c", HOST_SCRIPT])

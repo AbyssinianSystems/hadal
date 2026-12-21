@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "font-library"
+description = "Index of project, user and OS fonts: exact lookup, embedding permission, a user library folder and required-font checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+atomic-file.workspace = true
+serde.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+# Finds the OS font folders and reads names, weight, width and style.
+fontdb = "0.24"
+# What fontdb does not read: variable axes, embedding permission, licence text.
+read-fonts = "0.47"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile.workspace = true

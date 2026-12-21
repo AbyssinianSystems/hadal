@@ -10,7 +10,7 @@ const KIB: u64 = 1024;
 
 #[test]
 fn slot_size_rounds_up_to_mapping_granularity() {
-    let pool = HostPool::create(2, 100).unwrap();
+    let pool = HostPool::create("test", 2, 100).unwrap();
     let spec = pool.spec();
     assert!(spec.slot_bytes >= 4 * KIB, "rounded to at least a page");
     assert_eq!(spec.slot_bytes % (4 * KIB), 0);
@@ -21,13 +21,13 @@ fn slot_size_rounds_up_to_mapping_granularity() {
 
 #[test]
 fn zero_sized_pool_is_refused() {
-    assert!(matches!(HostPool::create(0, 4096), Err(PortError::InvalidRequest(_))));
-    assert!(matches!(HostPool::create(1, 0), Err(PortError::InvalidRequest(_))));
+    assert!(matches!(HostPool::create("test", 0, 4096), Err(PortError::InvalidRequest(_))));
+    assert!(matches!(HostPool::create("test", 1, 0), Err(PortError::InvalidRequest(_))));
 }
 
 #[test]
 fn lease_lifecycle_and_generations() {
-    let pool = HostPool::create(1, 64 * KIB).unwrap();
+    let pool = HostPool::create("test", 1, 64 * KIB).unwrap();
     let w = pool.alloc_write().unwrap();
     assert_eq!(w.access, Access::Write);
     assert!(pool.is_current(w));
@@ -66,7 +66,7 @@ fn lease_lifecycle_and_generations() {
 
 #[test]
 fn forged_leases_are_refused() {
-    let pool = HostPool::create(2, 64 * KIB).unwrap();
+    let pool = HostPool::create("test", 2, 64 * KIB).unwrap();
     let never = Lease { slot: 0, generation: 0, access: Access::Read };
     assert!(!pool.is_current(never), "free slot is never current");
     let outside = Lease { slot: 9, generation: 0, access: Access::Write };
@@ -80,7 +80,7 @@ fn forged_leases_are_refused() {
 
 #[test]
 fn budget_exhaustion_gives_resource_limit() {
-    let pool = HostPool::create(3, 64 * KIB).unwrap();
+    let pool = HostPool::create("test", 3, 64 * KIB).unwrap();
     let leases: Vec<_> = (0..3).map(|_| pool.alloc_write().unwrap()).collect();
     assert_eq!(pool.free_slots(), 0);
     assert!(matches!(pool.alloc_write(), Err(PortError::ResourceLimit(_))));
@@ -92,7 +92,7 @@ fn budget_exhaustion_gives_resource_limit() {
 
 #[test]
 fn host_and_adapter_mappings_share_bytes() {
-    let pool = HostPool::create(4, 64 * KIB).unwrap();
+    let pool = HostPool::create("test", 4, 64 * KIB).unwrap();
     let adapter = AdapterPool::open(&pool.spec()).unwrap();
 
     // Adapter writes a fresh slot, host sees it.
@@ -113,7 +113,7 @@ fn host_and_adapter_mappings_share_bytes() {
 
 #[test]
 fn adapter_refuses_wrong_access_and_stale_leases() {
-    let pool = HostPool::create(2, 64 * KIB).unwrap();
+    let pool = HostPool::create("test", 2, 64 * KIB).unwrap();
     let adapter = AdapterPool::open(&pool.spec()).unwrap();
     let w = pool.alloc_write().unwrap();
     adapter.write(w).unwrap().fill(1);
@@ -136,7 +136,7 @@ fn adapter_refuses_wrong_access_and_stale_leases() {
 
 #[test]
 fn adapter_refuses_a_mismatched_spec() {
-    let pool = HostPool::create(2, 64 * KIB).unwrap();
+    let pool = HostPool::create("test", 2, 64 * KIB).unwrap();
     let mut spec = pool.spec();
     spec.slots = 3;
     assert!(AdapterPool::open(&spec).is_err());
@@ -147,7 +147,7 @@ fn adapter_refuses_a_mismatched_spec() {
 
 #[test]
 fn pool_is_usable_from_many_threads() {
-    let pool = std::sync::Arc::new(HostPool::create(64, 64 * KIB).unwrap());
+    let pool = std::sync::Arc::new(HostPool::create("test", 64, 64 * KIB).unwrap());
     let threads: Vec<_> = (0..8u8)
         .map(|t| {
             let pool = pool.clone();

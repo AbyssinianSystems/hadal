@@ -32,6 +32,7 @@ enum Req {
 struct T;
 impl PortDescriptor for T {
     const NAME: &'static str = "test";
+    const RESOURCE_PREFIX: &'static str = "test";
     const VERSION: Version = Version { major: 1, minor: 0, patch: 0 };
     const SCHEMA_HASH: u64 = fnv1a64(b"test schema v1");
     type Request = Req;
@@ -59,6 +60,7 @@ impl PortDescriptor for T {
 struct Stale;
 impl PortDescriptor for Stale {
     const NAME: &'static str = "test";
+    const RESOURCE_PREFIX: &'static str = "test";
     const VERSION: Version = T::VERSION;
     const SCHEMA_HASH: u64 = fnv1a64(b"test schema v0");
     type Request = Req;
@@ -156,7 +158,7 @@ async fn start(mode: Mode, workers: u32) -> (HostLink<T>, Served, Arc<Ctl>) {
     let h = TestHandler { ctl: ctl.clone(), workers };
     match mode {
         Mode::Socket => {
-            let name = socket_name(T::NAME);
+            let name = socket_name(T::RESOURCE_PREFIX, T::NAME);
             let listener = Listener::<T>::bind(&name).await.expect("bind");
             let served = std::thread::spawn(move || serve(connect::<T>(&name).map_err(|e| e.to_string())?, h));
             // The adapter thread is in this process, so the kernel reports our own pid.
@@ -300,7 +302,7 @@ fn args_parse() {
 /// byte, and the host keeps waiting.
 #[tokio::test(flavor = "multi_thread")]
 async fn accept_from_refuses_other_pids() {
-    let name = socket_name(T::NAME);
+    let name = socket_name(T::RESOURCE_PREFIX, T::NAME);
     let listener = Listener::<T>::bind(&name).await.unwrap();
     let n = name.clone();
     let impostor = std::thread::spawn(move || connect::<T>(&n).map(|_| ()));
@@ -313,16 +315,16 @@ async fn accept_from_refuses_other_pids() {
 
 #[test]
 fn socket_names_are_unique() {
-    let a = socket_name("stub");
-    let b = socket_name("stub");
+    let a = socket_name("test", "stub");
+    let b = socket_name("test", "stub");
     assert_ne!(a, b);
-    assert!(a.starts_with(&format!("hadal-{}-stub-", std::process::id())));
-    assert!(!socket_name("a/b c").contains(['/', ' ']));
+    assert!(a.starts_with(&format!("test-{}-stub-", std::process::id())));
+    assert!(!socket_name("test", "a/b c").contains(['/', ' ']));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn preamble_mismatch_closes() {
-    let name = socket_name(T::NAME);
+    let name = socket_name(T::RESOURCE_PREFIX, T::NAME);
     let listener = Listener::<T>::bind(&name).await.unwrap();
     let adapter = std::thread::spawn(move || connect::<Stale>(&name).map(|_| ()));
     let host = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.unwrap();
@@ -541,7 +543,7 @@ async fn adapter_close_gives_one_err_then_end() {
     use interprocess::local_socket::traits::Stream as _;
     use interprocess::local_socket::{GenericNamespaced, Stream, ToNsName};
     use std::io::{Read, Write};
-    let name = socket_name(T::NAME);
+    let name = socket_name(T::RESOURCE_PREFIX, T::NAME);
     let listener = Listener::<T>::bind(&name).await.unwrap();
     let n2 = name.clone();
     // A raw adapter: preamble, one frame, then the process "dies" (stream dropped).
@@ -566,7 +568,7 @@ async fn oversized_length_is_decode_error() {
     use interprocess::local_socket::traits::Stream as _;
     use interprocess::local_socket::{GenericNamespaced, Stream, ToNsName};
     use std::io::{Read, Write};
-    let name = socket_name(T::NAME);
+    let name = socket_name(T::RESOURCE_PREFIX, T::NAME);
     let listener = Listener::<T>::bind(&name).await.unwrap();
     let n2 = name.clone();
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();

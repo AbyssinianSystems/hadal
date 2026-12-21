@@ -468,6 +468,7 @@ pub fn adapter_main_checked<P: PortDescriptor, H: Handler<P>>(
     make: impl FnOnce(&AdapterArgs) -> Result<H, String>,
 ) -> std::process::ExitCode {
     use std::process::ExitCode;
+    const { assert!(crate::descriptor::valid_prefix(P::RESOURCE_PREFIX), "bad PortDescriptor::RESOURCE_PREFIX") };
     let args = match AdapterArgs::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
@@ -476,7 +477,7 @@ pub fn adapter_main_checked<P: PortDescriptor, H: Handler<P>>(
         }
     };
     let sandbox = match args.sandbox.as_deref().map(crate::sandbox::Policy::decode).transpose() {
-        Ok(p) => p.map(|p| p.with_scratch(args.parent)),
+        Ok(p) => p.map(|p| p.with_scratch(P::RESOURCE_PREFIX, args.parent)),
         Err(e) => {
             eprintln!("{}: --sandbox: {e}", P::NAME);
             return ExitCode::from(EXIT_USAGE);

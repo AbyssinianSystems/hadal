@@ -12,10 +12,10 @@ Unmodified files from upstream releases, compiled into `hadal` (`abyss-hadal-she
 
 | Files | Upstream | Release | Licence | SHA-256 |
 | --- | --- | --- | --- | --- |
-| `assets/fonts/Inter-Regular.ttf` | https://github.com/rsms/inter, `Inter-4.1.zip`, `extras/ttf/` | v4.1 (zip SHA-256 `9883fdd4a49d4fb6...`) | OFL-1.1 | `40d692fce188e447...` |
-| `assets/fonts/Inter-Medium.ttf` | same | v4.1 | OFL-1.1 | `97ad806f526e4154...` |
-| `assets/fonts/Inter-SemiBold.ttf` | same | v4.1 | OFL-1.1 | `78a843fade9d4612...` |
-| `assets/fonts/JetBrainsMono-Regular.ttf` | https://github.com/JetBrains/JetBrainsMono, `JetBrainsMono-2.304.zip`, `fonts/ttf/` | v2.304 (zip SHA-256 `6f6376c6ed2960ea...`) | OFL-1.1 | `a0bf60ef0f83c5ed...` |
+| `assets/fonts/Inter-Regular.ttf` | https://github.com/rsms/inter, `Inter-4.1.zip`, `extras/ttf/` | v4.1 (zip SHA-256 `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`) | OFL-1.1 | `40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82` |
+| `assets/fonts/Inter-Medium.ttf` | same | v4.1 | OFL-1.1 | `97ad806f526e41546d46365bb3a393145f75b7b1568913db74549ad8b8dba872` |
+| `assets/fonts/Inter-SemiBold.ttf` | same | v4.1 | OFL-1.1 | `78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3` |
+| `assets/fonts/JetBrainsMono-Regular.ttf` | https://github.com/JetBrains/JetBrainsMono, `JetBrainsMono-2.304.zip`, `fonts/ttf/` | v2.304 (zip SHA-256 `6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf`) | OFL-1.1 | `a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f` |
 
 OFL-1.1 lets the fonts be bundled with GPL software; the fonts stay under OFL and are not relicensed. Only the weights the token file uses are included (Inter 400, 500, 600; JetBrains Mono 400).
 
@@ -46,7 +46,9 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | thiserror | 2 | MIT OR Apache-2.0 | all |
 | hcl-rs | 0.20 | MIT OR Apache-2.0 | abyss-hadal-core (recipes, command files), abyss-hadal-tide (workflow files) |
 | globset | 0.4 | Unlicense OR MIT | abyss-hadal-tide (source globs). Use it under MIT. |
-| sha2 | 0.10 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes) |
+| sha2 | 0.10 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes), font-library (font file hashes) |
+| fontdb | 0.24 | MIT | font-library (OS font folders, names, weight, width, style). A second version next to the 0.23 iced brings. |
+| read-fonts | 0.47 | MIT OR Apache-2.0 | font-library (variable axes, embedding permission, licence text). Already in the tree through iced. |
 | iced | 0.14 | MIT | abyss-hadal-shell |
 | iced_test | 0.14 | MIT | abyss-hadal-shell, dev-dependency only (headless GUI interaction tests, #62). Brings `iced_selector` (MIT) and `nom` (MIT). Not in the shipped binary. |
 | dirs | 6 | MIT OR Apache-2.0 | abyss-hadal-log (directory layout); port-harness (Windows: profile folders for the AppContainer relaunch) |

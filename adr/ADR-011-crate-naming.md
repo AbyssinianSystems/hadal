@@ -50,7 +50,7 @@ Standalone crates, reusable pieces with no suite imports:
 
 - One rule per kind of crate, so a new crate's name follows from what it is and where it lives.
 - Neutral names can be lost before we publish. Accepted: nothing is published before an app phase, and a rename of an unpublished crate is a mechanical change inside our own repos.
-- `port-harness` still names files after the suite at runtime: temp directories `hadal-<pid>-...` (`spawn.rs`) and shared memory `/hadal-<pid>-<n>` and `hadal-pool-<n>` (`pool_unix.rs`). That breaks "neutral" in spirit, not in the crate's dependencies. It needs a caller-set prefix before the crate is published.
+- `port-harness` took its runtime resource names from the suite (temp directories, shared memory, sockets, AppContainer profiles). Fixed in #73: each `PortDescriptor` sets `RESOURCE_PREFIX` (at most 8 bytes, checked at compile time; the suite uses `hadal`) and `HostPool::create` takes it as an argument. The `HADAL_SANDBOX` environment variable still carries the suite name.
 - App repos must name their crate by this rule; the app repo template (when one exists) should carry it.
 
 ## Open Questions

@@ -86,7 +86,7 @@ fn forward<P: PortDescriptor>(mut from: UnboundedReceiver<Frame<P>>, to: Unbound
 /// name is not a secret and not the defence: 64 random bits only stop another process from
 /// binding it first (a denial of service). The defence is [`Listener::accept_from`], which
 /// only takes a connection from the spawned child's pid (archive issue #72).
-pub fn socket_name(port: &str) -> String {
+pub fn socket_name(prefix: &str, port: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let port: String = port.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let mut r = [0u8; 8];
@@ -95,7 +95,7 @@ pub fn socket_name(port: &str) -> String {
     if getrandom::fill(&mut r).is_err() {
         r = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64).to_le_bytes();
     }
-    format!("hadal-{}-{}-{}-{:016x}", std::process::id(), port, NEXT.fetch_add(1, Ordering::Relaxed), u64::from_le_bytes(r))
+    format!("{prefix}-{}-{}-{}-{:016x}", std::process::id(), port, NEXT.fetch_add(1, Ordering::Relaxed), u64::from_le_bytes(r))
 }
 
 fn to_name(name: &str) -> Result<Name<'_>, LinkError> {
