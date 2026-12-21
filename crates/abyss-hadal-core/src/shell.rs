@@ -22,6 +22,8 @@ pub struct Config {
     pub layout_path: Option<PathBuf>,
     /// The export queue's folder (`queue.rs`); `None` leaves the `queue.*` commands refusing.
     pub queue_dir: Option<PathBuf>,
+    /// The user's font library (ADR-024); `None` leaves the `font.*` commands refusing.
+    pub fonts_dir: Option<PathBuf>,
 }
 
 /// The shell: the command registry, the apps, the documents, the UI state, history and engines.
@@ -81,6 +83,7 @@ impl Shell {
             docs: Documents::default(),
             ui: Ui::new(layout, config.layout_path),
             queue_dir: config.queue_dir,
+            fonts_dir: config.fonts_dir,
             engines,
             histories: BTreeMap::new(),
             status: None,
