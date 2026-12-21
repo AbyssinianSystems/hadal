@@ -184,6 +184,19 @@ impl Look {
         }
     }
 
+    /// A selectable list row (`row` in `design-components`).
+    pub fn list_row(&self, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
+        let t = self.t.clone();
+        move |_, status| {
+            let r = match (selected, status) {
+                (true, _) => dc::Row::Selected,
+                (false, button::Status::Hovered | button::Status::Pressed) => dc::Row::Hover,
+                _ => dc::Row::Default,
+            };
+            button_style(&dc::row(&t, r).look)
+        }
+    }
+
     /// A tab's label button. The underline is drawn by the caller ([`Look::tab_indicator`]), since
     /// iced borders cannot draw one side.
     pub fn tab(&self, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {

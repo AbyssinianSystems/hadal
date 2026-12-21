@@ -491,7 +491,7 @@ mod tests {
             [
                 (Value::Int(0), "Left: Canvas".into()),
                 (Value::Int(1), "Right, top: Properties".into()),
-                (Value::Int(2), "Right, bottom: History, Layers".into()),
+                (Value::Int(2), "Right, bottom: History, Layers, Queue".into()),
             ]
         );
         assert!(ui.choices("nope").is_empty());
