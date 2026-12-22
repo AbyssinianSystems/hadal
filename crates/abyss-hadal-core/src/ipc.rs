@@ -23,6 +23,8 @@
 //!
 //! Requests are capped at [`MAX_MESSAGE_BYTES`], responses at [`MAX_REPLY_BYTES`].
 
+#![allow(unsafe_code)]
+
 use crate::reply::Reply;
 use interprocess::local_socket::{Listener, Stream};
 use std::io::{self, BufRead, BufReader, Read, Write};

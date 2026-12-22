@@ -13,6 +13,15 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+# Every crate opts in with `[lints] workspace = true`. A crate, module or test file that needs
+# `unsafe` allows it at its top, so new `unsafe` anywhere else fails to build.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+# Every `unsafe` block carries a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "warn"
+
 [workspace.dependencies]
 design-tokens = { path = "crates/design-tokens" }
 design-components = { path = "crates/design-components" }
