@@ -21,7 +21,7 @@ tide queue remove 1
 - Shell commands: `queue.add` (`path`, `state`, `vars` as `NAME=VALUE` lines), `queue.approve` (`id`, `pause`, `file`), `queue.cancel`, `queue.remove`.
 - States: entries are pending, running, waiting, complete or failed; inputs and rows use all seven (`workflow-language.md`). Cancelled is failed with reason `cancelled`.
 - `tide build` output and exit codes are unchanged; it passes no event sink and cannot be cancelled.
-- Tests: `crates/abyss-hadal-tide/tests/queue.rs` (real `tide`, `hadal`, stub adapter): order and byte-identical exports, restart after a killed runner, shared and per-file pauses, failure text, cancel mid-request, the shell's commands.
+- Tests: `crates/abyss-hadal-tide/tests/queue.rs` (real `tide`, `hadal`, stub adapter): order and byte-identical exports, restart after a killed runner, shared and per-file pauses, failure text, cancel mid-request, the shell's commands, the same over IPC (`hadal send`), and a running entry that outlives the shell that queued it.
 
 Second looks:
 - The restart test kills the runner outright while a build runs (its shell goes too, #116).
