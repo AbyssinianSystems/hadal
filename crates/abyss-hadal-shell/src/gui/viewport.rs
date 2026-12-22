@@ -10,10 +10,10 @@ use super::Message;
 use abyss_hadal_core::frames::Frames;
 use abyss_hadal_core::{Image, Invocation, Value, View};
 use abyss_hadal_log::TIMING_TARGET;
-use gpu_canvas::render::{CanvasRenderer, Checker, FrameInfo};
+use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer, Checker, FrameInfo};
 use iced::widget::shader;
 use iced::{Rectangle, mouse};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// One `prepare` call, for `--bench`: when it started, how long it took on the render thread,
@@ -46,14 +46,22 @@ pub struct Canvas {
     pub frames: Arc<Frames>,
 }
 
-#[derive(Default)]
+/// iced keeps one per canvas on screen, from frame to frame, so it carries the canvas's id.
 pub struct State {
+    id: CanvasId,
     drag: Option<iced::Point>,
     size: Option<[f32; 2]>,
     /// Image, its pyramid's generation (it counts edits that keep the image id) and view of the
     /// last frame seen, to ask for one more frame after a change (the frame that shows the
     /// change sets `pending`).
     seen: Option<(u64, u64, View)>,
+}
+
+impl Default for State {
+    fn default() -> State {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        State { id: CanvasId(NEXT.fetch_add(1, Ordering::Relaxed)), drag: None, size: None, seen: None }
+    }
 }
 
 fn run(id: &str, args: &[(&str, f64)]) -> Message {
@@ -119,10 +127,11 @@ impl shader::Program<Message> for Canvas {
         }
     }
 
-    fn draw(&self, _state: &State, _cursor: mouse::Cursor, bounds: Rectangle) -> Primitive {
+    fn draw(&self, state: &State, _cursor: mouse::Cursor, bounds: Rectangle) -> Primitive {
         // The document's view was computed for the last reported size; use the drawn size.
         let view = View { size: [bounds.width as f64, bounds.height as f64], ..self.view };
         Primitive {
+            id: state.id,
             image: self.image.clone(),
             view,
             surround: self.surround,
@@ -135,6 +144,7 @@ impl shader::Program<Message> for Canvas {
 }
 
 pub struct Primitive {
+    id: CanvasId,
     image: Image,
     view: View,
     surround: [f64; 4],
@@ -169,9 +179,10 @@ impl shader::Primitive for Primitive {
         let at = std::time::Instant::now();
         p.0.checker = Some(Checker { size: self.checker.size * scale as f32, ..self.checker });
         // An engine edit keeps the image id: only the tiles it changed upload again (ADR-029).
-        p.0.invalidate_changed(&self.image.pyramid, self.image.id);
-        p.0.prepare(device, queue, &self.image.pyramid, self.image.id, &view, self.surround);
-        p.0.set_origin(queue, [(bounds.x as f64 * scale) as f32, (bounds.y as f64 * scale) as f32]);
+        p.0.invalidate_changed(self.image.id, &self.image.pyramid);
+        let show = CanvasFrame { canvas: self.id, pyramid: &self.image.pyramid, image: self.image.id, view, surround: self.surround };
+        p.0.prepare(device, queue, &show);
+        p.0.set_origin(queue, self.id, [(bounds.x as f64 * scale) as f32, (bounds.y as f64 * scale) as f32]);
         let last = p.0.last;
         self.pending.store(last.unbuilt + last.stale + last.deferred, Ordering::Relaxed);
         let took = at.elapsed();
@@ -182,7 +193,7 @@ impl shader::Primitive for Primitive {
     }
 
     fn draw(&self, p: &Pipeline, pass: &mut wgpu::RenderPass<'_>) -> bool {
-        p.0.draw(pass);
+        p.0.draw(self.id, pass);
         true
     }
 }
@@ -242,5 +253,12 @@ mod tests {
         let after = canvas(Image::new(1, pyr));
         assert!(wants_frame(&after, &mut state));
         assert!(!wants_frame(&after, &mut state));
+    }
+
+    /// iced makes one state per canvas widget. Two on screen need different ids, or the second
+    /// draws over the first (issue #45).
+    #[test]
+    fn each_canvas_widget_has_its_own_id() {
+        assert_ne!(State::default().id, State::default().id);
     }
 }

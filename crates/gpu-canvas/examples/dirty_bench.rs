@@ -20,10 +20,12 @@
 
 use gpu_canvas::bench::stats;
 use gpu_canvas::patterns::{LARGE, large};
-use gpu_canvas::render::CanvasRenderer;
+use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer};
 use gpu_canvas::{TILE, View};
 use std::time::Instant;
 
+/// The one canvas on screen.
+const CANVAS: CanvasId = CanvasId(0);
 const SIZE: [f64; 2] = [1920.0, 1080.0];
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -90,7 +92,7 @@ fn main() {
         let view = View { center: [c[0] as f64, c[1] as f64], zoom, size: SIZE };
         // Warm up: load every visible tile.
         for _ in 0..256 {
-            r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+            r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view, surround: [0.0, 0.0, 0.0, 1.0] });
             wait();
             if r.last.uploads == 0 && r.last.deferred == 0 && r.last.stale == 0 {
                 break;
@@ -108,11 +110,11 @@ fn main() {
             pyr.write_rgba8(x, y, w, h, &block);
             edit_ms.push(t.elapsed().as_secs_f64() * 1e3);
             let started = Instant::now();
-            marked.push(r.invalidate(&pyr, [x, y, x + w, y + h]) as f64);
+            marked.push(r.invalidate(1, &pyr, [x, y, x + w, y + h]) as f64);
             let mut n = 0;
             loop {
                 let t = Instant::now();
-                r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+                r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view, surround: [0.0, 0.0, 0.0, 1.0] });
                 wait();
                 frame_ms.push(t.elapsed().as_secs_f64() * 1e3);
                 upload_cpu.push(r.last.upload_cpu_ms);

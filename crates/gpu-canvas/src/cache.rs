@@ -99,11 +99,12 @@ impl Default for UploadBudget {
     }
 }
 
-/// GPU slot cache: which tile lives in which slot, least recently used evicted first.
+/// GPU slot cache: which tile of which image lives in which slot, least recently used evicted
+/// first. Images are told apart by the caller's ids, so several can be resident at once.
 pub struct TileCache {
     pub slots: u32,
-    map: HashMap<TileKey, u32>,
-    owner: Vec<Option<TileKey>>,
+    map: HashMap<(u64, TileKey), u32>,
+    owner: Vec<Option<(u64, TileKey)>>,
     last_used: Vec<u64>,
     pinned: Vec<bool>,
     /// Resident but invalidated: re-upload before trusting the slot's pixels.
@@ -112,6 +113,11 @@ pub struct TileCache {
     /// Tiles `plan` may upload per frame. The renderer sets it each frame from its
     /// [`UploadBudget`]; a caller that plans without the renderer sets it directly.
     pub upload_budget: usize,
+    /// Canvases that share the cache, each planned once per screen frame. Slots drawn in that
+    /// many latest plans are on screen: a new tile does not take one, it stays coarse instead.
+    /// Without this, canvases that together want more than `slots` would evict each other's
+    /// tiles on every frame.
+    pub canvases: usize,
 }
 
 impl TileCache {
@@ -125,18 +131,28 @@ impl TileCache {
             dirty: vec![false; slots as usize],
             frame: 0,
             upload_budget,
+            canvases: 1,
         }
     }
 
-    /// Forgets every slot, e.g. when a different image is shown.
-    pub fn clear(&mut self) {
-        *self = TileCache::new(self.slots, self.upload_budget);
+    /// For an image no canvas shows any more: its tiles stay for when it comes back, its root
+    /// included, but any other image may now take their slots.
+    pub fn unpin(&mut self, image: u64) {
+        for (owner, pinned) in self.owner.iter().zip(&mut self.pinned) {
+            *pinned &= owner.is_none_or(|(i, _)| i != image);
+        }
     }
 
-    fn alloc(&mut self, k: TileKey) -> Option<u32> {
-        // A free slot, else the least recently used one not touched this frame.
+    /// True when any slot holds a tile of `image`.
+    pub fn has_image(&self, image: u64) -> bool {
+        self.owner.iter().flatten().any(|&(i, _)| i == image)
+    }
+
+    /// A slot for `k`: a free one, else the least recently used one not drawn in the last
+    /// `recent` plans (this one included).
+    fn alloc(&mut self, k: (u64, TileKey), recent: usize) -> Option<u32> {
         let slot = (0..self.slots as usize)
-            .filter(|&s| !self.pinned[s] && self.last_used[s] < self.frame)
+            .filter(|&s| !self.pinned[s] && (self.owner[s].is_none() || self.last_used[s] + recent as u64 <= self.frame))
             .min_by_key(|&s| (self.owner[s].is_some(), self.last_used[s]))? as u32;
         if let Some(old) = self.owner[slot as usize].take() {
             self.map.remove(&old);
@@ -148,14 +164,14 @@ impl TileCache {
         Some(slot)
     }
 
-    /// Marks resident tiles among `keys` as dirty, e.g. from [`Pyramid::dirty_tiles`]. They stay
+    /// Marks resident tiles of `image` among `keys` as dirty, e.g. from [`Pyramid::dirty_tiles`]. They stay
     /// drawn with their old pixels until `plan` re-uploads them into the same slot, which it does
     /// for visible tiles first, within the frame's upload budget. Tiles not resident need
     /// nothing: they load fresh when next wanted. Returns how many slots were marked.
-    pub fn invalidate(&mut self, keys: &[TileKey]) -> usize {
+    pub fn invalidate(&mut self, image: u64, keys: &[TileKey]) -> usize {
         let mut marked = 0;
-        for k in keys {
-            if let Some(&s) = self.map.get(k)
+        for &k in keys {
+            if let Some(&s) = self.map.get(&(image, k))
                 && !self.dirty[s as usize]
             {
                 self.dirty[s as usize] = true;
@@ -165,16 +181,17 @@ impl TileCache {
         marked
     }
 
-    /// Marks every resident tile written since `pyr` was at `generation`, gutter neighbours
+    /// Marks every resident tile of `image` written since `pyr` was at `generation`, gutter neighbours
     /// included, as [`TileCache::invalidate`] does. Returns how many slots were marked.
-    pub fn invalidate_since(&mut self, pyr: &Pyramid, generation: u64) -> usize {
-        let changed: Vec<TileKey> = self.map.keys().copied().filter(|&k| !pyr.unchanged_since(k, generation)).collect();
-        self.invalidate(&changed)
+    pub fn invalidate_since(&mut self, image: u64, pyr: &Pyramid, generation: u64) -> usize {
+        let changed: Vec<TileKey> =
+            self.map.keys().filter(|&&(i, k)| i == image && !pyr.unchanged_since(k, generation)).map(|&(_, k)| k).collect();
+        self.invalidate(image, &changed)
     }
 
-    /// True when `slot` holds `k`.
-    pub fn holds(&self, slot: u32, k: TileKey) -> bool {
-        self.owner.get(slot as usize).copied().flatten() == Some(k)
+    /// True when `slot` holds `image`'s tile `k`.
+    pub fn holds(&self, slot: u32, image: u64, k: TileKey) -> bool {
+        self.owner.get(slot as usize).copied().flatten() == Some((image, k))
     }
 
     /// Slots currently marked dirty, visible or not.
@@ -187,20 +204,27 @@ impl TileCache {
         ((1.0 / zoom).log2().floor().max(0.0) as u8).min(pyr.coarsest())
     }
 
-    /// Plans one frame. `view` is in the renderer's pixels (physical).
-    pub fn plan(&mut self, pyr: &Pyramid, view: &View) -> FramePlan {
+    /// Plans one frame of one canvas showing `pyr`, the pyramid of `image`. `view` is in the
+    /// renderer's pixels (physical).
+    pub fn plan(&mut self, image: u64, pyr: &Pyramid, view: &View) -> FramePlan {
         self.frame += 1;
         let mut plan = FramePlan::default();
         // The coarsest tile stays resident so there is always something to draw, once its mips
         // exist. For a fresh image that is the whole pyramid; until then frames draw what is
         // resident, possibly nothing, rather than wait for it.
         let root = TileKey { level: pyr.coarsest(), x: 0, y: 0 };
-        if !self.map.contains_key(&root) {
+        if let Some(&s) = self.map.get(&(image, root)) {
+            // Again, for an image that is back on screen after `unpin`.
+            self.pinned[s as usize] = true;
+        } else {
             if pyr.gutter_ready(root) {
-                let s = self.alloc(root).expect("cache has a free slot");
-                self.pinned[s as usize] = true;
-                plan.uploads.push((s, root));
-                plan.in_place.push(false);
+                // It may take a slot another canvas draws: without a root this one shows holes.
+                // `None` only when every slot is another image's root.
+                if let Some(s) = self.alloc((image, root), 1) {
+                    self.pinned[s as usize] = true;
+                    plan.uploads.push((s, root));
+                    plan.in_place.push(false);
+                }
             } else {
                 plan.unbuilt.push(root);
             }
@@ -238,7 +262,7 @@ impl TileCache {
         // shows a coarser version of the right ones. Touching every visible resident slot here
         // also keeps `alloc` below from evicting one that this frame draws or re-uploads.
         for &(want, _) in &visible {
-            let Some(s) = self.map.get(&want).copied() else { continue };
+            let Some(s) = self.map.get(&(image, want)).copied() else { continue };
             self.last_used[s as usize] = self.frame;
             if self.dirty[s as usize] {
                 if plan.uploads.len() < self.upload_budget {
@@ -256,7 +280,7 @@ impl TileCache {
             let a = view.image_to_screen([r[0], r[1]]);
             let b = view.image_to_screen([r[2], r[3]]);
             let rect = [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
-            let slot = match self.map.get(&want).copied() {
+            let slot = match self.map.get(&(image, want)).copied() {
                 Some(s) => Some(s),
                 None if !pyr.gutter_ready(want) => {
                     plan.unbuilt.push(want);
@@ -264,7 +288,7 @@ impl TileCache {
                     None
                 }
                 None if plan.uploads.len() < self.upload_budget => {
-                    let s = self.alloc(want);
+                    let s = self.alloc((image, want), self.canvases);
                     if let Some(s) = s {
                         plan.uploads.push((s, want));
                         plan.in_place.push(false);
@@ -281,7 +305,7 @@ impl TileCache {
             let mut found = slot;
             while found.is_none() && k.level < pyr.coarsest() {
                 k = TileKey { level: k.level + 1, x: k.x / 2, y: k.y / 2 };
-                found = self.map.get(&k).copied();
+                found = self.map.get(&(image, k)).copied();
             }
             let Some(s) = found else { continue };
             self.last_used[s as usize] = self.frame;
@@ -298,7 +322,7 @@ impl TileCache {
         // brush at 100% should not pay for it every dab. Like the root's first upload, this sits
         // outside the budget.
         if plan.deferred > 0
-            && let Some(s) = self.map.get(&root).copied()
+            && let Some(s) = self.map.get(&(image, root)).copied()
             && self.dirty[s as usize]
         {
             self.dirty[s as usize] = false;
@@ -315,6 +339,9 @@ impl TileCache {
 mod tests {
     use super::*;
 
+    /// The image id where a test needs only one.
+    const IMG: u64 = 1;
+
     /// With every mip built, as the plan only uploads tiles whose mips exist.
     fn flat(w: u32, h: u32) -> Pyramid {
         let p = Pyramid::from_rgba8(w, h, &vec![128u8; (w * h * 4) as usize]);
@@ -329,19 +356,19 @@ mod tests {
         let root = TileKey { level: p.coarsest(), x: 0, y: 0 };
         // Zoomed out to level 2: nothing built above level 0.
         let view = View { center: [1500.0, 1000.0], zoom: 0.25, size: [1920.0, 1080.0] };
-        let plan = cache.plan(&p, &view);
+        let plan = cache.plan(IMG, &p, &view);
         assert!(plan.uploads.is_empty(), "no slot for a tile whose mips are missing");
         assert!(plan.quads.is_empty(), "nothing resident to fall back to yet");
         assert!(plan.unbuilt.contains(&root));
         assert_eq!(plan.deferred, plan.unbuilt.len() - 1, "every visible tile waits; the root is not visible");
         assert!(plan.unbuilt.iter().all(|k| !p.gutter_ready(*k)));
         // Level 0 needs no mips: at 100% tiles upload at once, root aside.
-        let plan = cache.plan(&p, &View { zoom: 1.0, ..view });
+        let plan = cache.plan(IMG, &p, &View { zoom: 1.0, ..view });
         assert!(!plan.uploads.is_empty());
         assert_eq!(plan.unbuilt, [root]);
         // Once built, the waiting tiles upload as usual.
-        p.build_gutters(&cache.plan(&p, &view).unbuilt, 2);
-        let plan = cache.plan(&p, &view);
+        p.build_gutters(&cache.plan(IMG, &p, &view).unbuilt, 2);
+        let plan = cache.plan(IMG, &p, &view);
         assert!(plan.unbuilt.is_empty());
         assert!(plan.uploads.iter().any(|&(_, k)| k == root));
     }
@@ -406,14 +433,14 @@ mod tests {
         let p = flat(3000, 2000);
         let mut cache = TileCache::new(256, 4);
         let view = View { center: [1500.0, 1000.0], zoom: 1.0, size: [1920.0, 1080.0] };
-        let plan = cache.plan(&p, &view);
+        let plan = cache.plan(IMG, &p, &view);
         assert_eq!(plan.uploads.len(), 4, "budget includes the pinned root tile");
         assert!(plan.deferred > 0);
         let visible = plan.quads.len();
         // x 540..2460 is tiles 2..=9, y 460..1540 is tiles 1..=6.
         assert_eq!(visible, 8 * 6, "every visible tile is drawn, some from the root");
         let mut frames = 1;
-        while cache.plan(&p, &view).deferred > 0 {
+        while cache.plan(IMG, &p, &view).deferred > 0 {
             frames += 1;
         }
         assert!(frames < 20, "{frames}");
@@ -424,7 +451,7 @@ mod tests {
         let p = flat(300, 100);
         let mut cache = TileCache::new(16, 16);
         let view = View::fit([300.0, 100.0], [600.0, 600.0]);
-        let plan = cache.plan(&p, &view);
+        let plan = cache.plan(IMG, &p, &view);
         let right = plan.quads.iter().map(|q| q.rect[2]).fold(f32::MIN, f32::max);
         let edge = view.image_to_screen([300.0, 0.0])[0] as f32;
         assert!((right - edge).abs() < 1e-3, "{right} vs {edge}");
@@ -437,7 +464,7 @@ mod tests {
         let p = flat(1024, 1024);
         let mut cache = TileCache::new(64, 1); // only the root uploads on the first frame
         let view = View { center: [768.0, 768.0], zoom: 1.0, size: [256.0, 256.0] };
-        let plan = cache.plan(&p, &view);
+        let plan = cache.plan(IMG, &p, &view);
         let q = plan.quads.iter().find(|q| q.rect[0] <= 1.0 && q.rect[1] <= 1.0 && q.rect[2] > 100.0).unwrap();
         // Tile (2,2) at level 0 is image 512..768, which is texels 128..192 of the level-2 root.
         assert_eq!(q.uv, [128.0, 128.0, 192.0, 192.0]);
@@ -446,9 +473,9 @@ mod tests {
     /// Plans frames until nothing is left to upload, returning the slot of each resident key.
     fn settle(cache: &mut TileCache, p: &Pyramid, view: &View) -> HashMap<TileKey, u32> {
         for _ in 0..64 {
-            let plan = cache.plan(p, view);
+            let plan = cache.plan(IMG, p, view);
             if plan.uploads.is_empty() && plan.deferred == 0 && plan.stale == 0 {
-                return cache.map.clone();
+                return cache.map.iter().map(|(&(_, k), &s)| (k, s)).collect();
             }
         }
         panic!("never settled");
@@ -463,10 +490,10 @@ mod tests {
         let dirty = p.dirty_tiles([600, 600, 610, 610]);
         assert_eq!(dirty.len(), 3, "one tile per level");
         // Level 1's tile is not resident, so only tile (2,2) and the root are marked.
-        assert_eq!(cache.invalidate(&dirty), 2);
-        assert_eq!(cache.invalidate(&dirty), 0, "already marked");
+        assert_eq!(cache.invalidate(IMG, &dirty), 2);
+        assert_eq!(cache.invalidate(IMG, &dirty), 0, "already marked");
         assert_eq!(cache.dirty_count(), 2);
-        let plan = cache.plan(&p, &view);
+        let plan = cache.plan(IMG, &p, &view);
         let tile = TileKey { level: 0, x: 2, y: 2 };
         assert_eq!(plan.uploads, vec![(slots[&tile], tile)], "same slot as before");
         assert_eq!(plan.in_place, [true]);
@@ -474,10 +501,10 @@ mod tests {
         // Nothing falls back to the root at this zoom, so it stays dirty rather than rebuilding
         // the mip chain under it.
         assert_eq!(cache.dirty_count(), 1);
-        assert!(cache.plan(&p, &view).uploads.is_empty(), "nothing visible left to upload");
+        assert!(cache.plan(IMG, &p, &view).uploads.is_empty(), "nothing visible left to upload");
         // Zoomed out to the root's level, it re-uploads into its pinned slot.
         let root = TileKey { level: 2, x: 0, y: 0 };
-        let plan = cache.plan(&p, &View::fit([1024.0, 1024.0], [256.0, 256.0]));
+        let plan = cache.plan(IMG, &p, &View::fit([1024.0, 1024.0], [256.0, 256.0]));
         assert_eq!(plan.uploads, vec![(slots[&root], root)]);
         assert_eq!(cache.dirty_count(), 0);
     }
@@ -488,13 +515,13 @@ mod tests {
         let mut cache = TileCache::new(64, 4);
         let view = View { center: [512.0, 512.0], zoom: 1.0, size: [1024.0, 1024.0] }; // 16 tiles
         settle(&mut cache, &p, &view);
-        assert_eq!(cache.invalidate(&p.dirty_tiles([0, 0, 1024, 1024])), 17, "16 visible tiles and the root");
-        let plan = cache.plan(&p, &view);
+        assert_eq!(cache.invalidate(IMG, &p.dirty_tiles([0, 0, 1024, 1024])), 17, "16 visible tiles and the root");
+        let plan = cache.plan(IMG, &p, &view);
         assert_eq!(plan.uploads.len(), 4, "within the budget");
         assert_eq!((plan.reuploads, plan.stale), (4, 12));
         assert_eq!(plan.quads.len(), 16, "stale tiles are still drawn: no holes, no fallback");
         let mut frames = 1;
-        while cache.plan(&p, &view).stale > 0 {
+        while cache.plan(IMG, &p, &view).stale > 0 {
             frames += 1;
         }
         // 16 at 4 a frame: frames 1 to 3 leave some stale, frame 4 clears the last.
@@ -510,8 +537,8 @@ mod tests {
         settle(&mut cache, &p, &left);
         // Shift right by one tile column: 4 new tiles come into view, 12 stay resident.
         let shifted = View { center: [768.0, 512.0], ..left };
-        cache.invalidate(&p.dirty_tiles([700, 0, 701, 1024])); // column 2, plus the mips above
-        let plan = cache.plan(&p, &shifted);
+        cache.invalidate(IMG, &p.dirty_tiles([700, 0, 701, 1024])); // column 2, plus the mips above
+        let plan = cache.plan(IMG, &p, &shifted);
         // Column 2's four dirty tiles take the whole budget; the new column waits.
         assert_eq!(plan.deferred, 4, "new column waits, drawn from a coarser level");
         assert_eq!(plan.stale, 0);
@@ -529,12 +556,80 @@ mod tests {
         let slots = settle(&mut cache, &p, &left);
         settle(&mut cache, &p, &right);
         let tile = TileKey { level: 0, x: 0, y: 0 };
-        assert_eq!(cache.invalidate(&[tile]), 1);
-        let plan = cache.plan(&p, &right);
+        assert_eq!(cache.invalidate(IMG, &[tile]), 1);
+        let plan = cache.plan(IMG, &p, &right);
         assert!(plan.uploads.is_empty(), "off screen: no upload yet");
         assert_eq!(cache.dirty_count(), 1);
-        let plan = cache.plan(&p, &left);
+        let plan = cache.plan(IMG, &p, &left);
         assert_eq!(plan.uploads, vec![(slots[&tile], tile)]);
         assert_eq!(plan.reuploads, 1);
+    }
+
+    #[test]
+    fn images_share_the_slots_without_mixing_tiles() {
+        let p = flat(1024, 1024);
+        let mut cache = TileCache::new(64, 32);
+        let view = View { center: [512.0, 512.0], zoom: 1.0, size: [1024.0, 1024.0] }; // 16 tiles
+        let a = cache.plan(1, &p, &view);
+        let b = cache.plan(2, &p, &view);
+        assert_eq!((a.uploads.len(), b.uploads.len()), (17, 17), "16 tiles and the root, each");
+        assert!(a.quads.iter().all(|q| b.quads.iter().all(|r| q.slot != r.slot)));
+        assert!(cache.plan(1, &p, &view).uploads.is_empty(), "image 2 took none of image 1's slots");
+        let tile = TileKey { level: 0, x: 1, y: 1 };
+        assert_eq!(cache.invalidate(2, &[tile]), 1);
+        assert!(cache.plan(1, &p, &view).uploads.is_empty(), "an edit of image 2 leaves image 1 alone");
+        assert_eq!(cache.plan(2, &p, &view).reuploads, 1);
+    }
+
+    #[test]
+    fn a_hidden_image_keeps_its_tiles_until_others_need_the_slots() {
+        let p = flat(1024, 1024);
+        let mut cache = TileCache::new(20, 32);
+        let view = View { center: [512.0, 512.0], zoom: 1.0, size: [1024.0, 1024.0] }; // 16 tiles
+        let small = View { size: [200.0, 200.0], center: [128.0, 128.0], ..view }; // 1 tile
+        cache.plan(1, &p, &view);
+        cache.unpin(1);
+        cache.plan(2, &p, &small);
+        assert!(cache.plan(1, &p, &view).uploads.is_empty(), "back without an upload");
+        assert_eq!(cache.pinned.iter().filter(|&&p| p).count(), 2, "its root is pinned again");
+        cache.unpin(1);
+        cache.plan(2, &p, &view);
+        cache.plan(3, &p, &view);
+        assert!(!cache.has_image(1), "the slots, root included, went to images on screen");
+    }
+
+    /// Two canvases that want more tiles than there are slots settle, the second one coarse in
+    /// part, instead of evicting each other's tiles on every frame.
+    #[test]
+    fn canvases_over_the_slot_count_do_not_thrash() {
+        let p = flat(1024, 1024);
+        let mut cache = TileCache::new(20, 32);
+        cache.canvases = 2;
+        let view = View { center: [512.0, 512.0], zoom: 1.0, size: [1024.0, 1024.0] };
+        for _ in 0..3 {
+            cache.plan(1, &p, &view);
+            cache.plan(2, &p, &view);
+        }
+        for image in [1, 2] {
+            let plan = cache.plan(image, &p, &view);
+            assert_eq!((plan.uploads.len(), plan.deferred), (0, 0), "image {image} settled");
+            assert_eq!(plan.quads.len(), 16, "image {image} has no holes");
+        }
+        // With image 1 gone, image 2 gets its detail.
+        cache.unpin(1);
+        cache.canvases = 1;
+        assert!(!cache.plan(2, &p, &view).uploads.is_empty());
+        assert_eq!(cache.map.keys().filter(|k| k.0 == 2).count(), 17);
+    }
+
+    #[test]
+    fn a_cache_full_of_roots_draws_nothing_and_does_not_panic() {
+        let p = flat(1024, 1024);
+        let mut cache = TileCache::new(2, 32);
+        let view = View { center: [512.0, 512.0], zoom: 1.0, size: [256.0, 256.0] };
+        for image in [1, 2] {
+            assert!(!cache.plan(image, &p, &view).quads.is_empty());
+        }
+        assert!(cache.plan(3, &p, &view).quads.is_empty());
     }
 }

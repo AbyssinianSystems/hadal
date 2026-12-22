@@ -40,11 +40,13 @@
 
 use gpu_canvas::bench::{self, stats};
 use gpu_canvas::patterns::{LARGE, large};
-use gpu_canvas::render::{CanvasRenderer, FrameInfo};
+use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer, FrameInfo};
 use gpu_canvas::{TileCache, View};
 use std::sync::Arc;
 use std::time::Instant;
 
+/// The one canvas on screen.
+const CANVAS: CanvasId = CanvasId(0);
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -161,7 +163,17 @@ fn main() {
         let mut r = CanvasRenderer::new(&device, FORMAT);
         let t = Instant::now();
         let tiny = gpu_canvas::Pyramid::from_rgba8(1, 1, &[0, 0, 0, 255]);
-        r.prepare(&device, &queue, &tiny, u64::MAX, &View { center: [0.5, 0.5], zoom: 1.0, size }, [0.0; 4]);
+        r.prepare(
+            &device,
+            &queue,
+            &CanvasFrame {
+                canvas: CANVAS,
+                pyramid: &tiny,
+                image: u64::MAX,
+                view: View { center: [0.5, 0.5], zoom: 1.0, size },
+                surround: [0.0; 4],
+            },
+        );
         wait();
         println!("  renderer first use (pipelines, atlas), not counted: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
         if budget.is_some() || upload_ms.is_some() {
@@ -184,7 +196,11 @@ fn main() {
             let view = View { center, zoom, size };
             let t = Instant::now();
             let at_ms = (t - started).as_secs_f64() * 1e3;
-            r.prepare(&device, &queue, &pyr, run as u64, &view, [0.02, 0.02, 0.02, 1.0]);
+            r.prepare(
+                &device,
+                &queue,
+                &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: run as u64, view, surround: [0.02, 0.02, 0.02, 1.0] },
+            );
             let prepare_ms = t.elapsed().as_secs_f64() * 1e3;
             wait();
             frames.push(Frame { at_ms, prepare_ms, total_ms: t.elapsed().as_secs_f64() * 1e3, info: r.last });
