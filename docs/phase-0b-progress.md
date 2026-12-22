@@ -45,7 +45,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance` | suite | The stub port, its adapter (binary `hadal-adapter-stub`) and its conformance suite |
 | `abyss-hadal-port-image`, `abyss-hadal-adapter-image`, `abyss-hadal-port-image-conformance`, `abyss-hadal-port-image-host` | suite | The image codec port (`design-image-port.md`), its adapter (binary `hadal-adapter-image`), its conformance suite, and the host side the shell and apps use |
 | `abyss-hadal-tide` | suite, binary `tide` | Workflow orchestrator v0: parse, plan and build HCL workflows against `hadal serve` |
-| `abyss-hadal-harbor` | suite, binary `harbor` | Asset browser: folder scans, filters, ratings and tags in XMP sidecars (ADR-025) |
+| `abyss-hadal-harbor`, `abyss-hadal-harbor-cli` | suite, binary `harbor` in the second | Asset browser: folder scans, filters, ratings and tags in XMP sidecars (ADR-025) |
 | `atomic-file` | standalone | One atomic replace for every file Hadal writes (Tide state, exports, layouts, recipes): random temp name in the same folder, fsync, rename, folder fsync on Unix (archive issue #84). `Pending` hands out the temp file's handle for writers in another process. |
 | `abyss-hadal-log` | suite | Directory layout (`Paths`) and log setup for the binaries: stderr plus a daily log file, `HADAL_LOG` filter, panic logging and crash reports, build identity for `--version` (ADR-004, issue #51). Libraries only emit `tracing` events. |
 
