@@ -7,7 +7,7 @@
 //! repeats a fixed set of edits. Each edit writes new pixels into the pyramid, calls
 //! `CanvasRenderer::invalidate`, and prepares frames until no visible tile is stale. Per edit
 //! it reports how many slots were marked and how many frames that took; per frame, the CPU cost
-//! of the uploads on the calling thread (gutters, premultiply, `write_texture`, and any mip rebuild
+//! of the uploads on the calling thread (gutters, premultiply, copy to staging, and any mip rebuild
 //! that cannot go to the background) and the wall time of `prepare` plus waiting for the GPU to
 //! finish, which includes the transfer; per background rebuild, its wall time.
 //!
@@ -137,7 +137,7 @@ fn main() {
         println!("  slots marked per edit: {}; frames to clean: {}; tiles re-uploaded: {reuploads}", counts(&marked), counts(&frames));
         for (label, v) in [
             ("edit (write_rgba8, mips dropped), not part of upload", edit_ms),
-            ("upload CPU per frame, calling thread (gutter + premultiply + write_texture)", upload_cpu),
+            ("upload CPU per frame, calling thread (gutter + premultiply + copy to staging)", upload_cpu),
             ("background mip rebuild, wall time per job", rebuild_ms),
             ("frame: prepare + GPU wait", frame_ms),
             ("invalidate to last stale tile uploaded and drawn", to_clean),

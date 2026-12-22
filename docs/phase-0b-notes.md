@@ -321,6 +321,36 @@ Second looks:
 - The 4 ms target is a fixed number, not taken from the display's refresh rate. The renderer does not know the rate; a host can set `uploads.target_ms`.
 - The maximum is not bounded: the slowest frame in the table (6.13 ms) is a first slow frame. Bounding it needs gutters built ahead on a worker (`docs/backlog.md`).
 
+### Cheaper tile uploads (issue #49, 2026-12-22)
+
+- Edge tiles: `write_tile_with_gutter` builds each row from the tile and its two side neighbours. Past the image edge it repeats the last pixel or the last row instead of looking up every pixel. Same bytes as before, checked against the per-pixel version, also for images that end on a tile seam or are one pixel wide.
+- Aligned staging: a frame's tiles go through one buffer at 1280 bytes a row (a slot is 1032; copies need a multiple of 256), then one `copy_buffer_to_texture` per slot in the same command buffer as the draw. The gutter threads write into that memory themselves, so the repacking `write_texture` did on the calling thread is gone.
+- Each gutter thread builds its tiles in one ordinary buffer and copies the result over, because staging memory can be uncached and slow to read. That replaces a new 267 KB buffer per tile. Background rebuilds still allocate one per tile.
+- A background rebuild that outgrows the staging buffer (32 slots, 10.6 MB) gets a larger one for that frame only.
+- wgpu's `StagingBelt` was tried first and was as fast here, but it panics on the first upload after the GPU device is lost, where `write_texture` did nothing. `Queue::write_buffer_with` returns `None` instead. A test covers it.
+
+Cloud box (4 CPUs, lavapipe; smoke numbers only). One 100 MP tile, gutter plus premultiply, p50 of 2,000 on one thread, two rounds:
+
+| | before | after |
+|---|---|---|
+| Interior | 0.048 to 0.060 ms | 0.039 ms |
+| Right edge | 0.320 to 0.329 ms | 0.035 to 0.056 ms |
+| Bottom edge | 0.308 to 0.313 ms | 0.034 to 0.050 ms |
+| Corner | 0.317 to 0.346 ms | 0.041 to 0.050 ms |
+
+`pan_bench --mips prebuilt --upload-ms 1000000` at 1080p, two runs each, old and new alternated:
+
+| | before | after |
+|---|---|---|
+| Upload CPU per uploading frame, p50 | 2.02, 2.38 ms | 1.13, 1.05 ms |
+| p95 | 6.52, 6.37 ms | 2.43, 2.10 ms |
+| Max | 16.19, 8.62 ms | 4.45, 3.33 ms |
+| `prepare` p99 | 6.06, 5.52 ms | 2.33, 2.20 ms |
+
+Second looks:
+- Not measured on a real GPU. The pixels now take one more copy on the GPU (staging to buffer to atlas) than `write_texture` needed; that should be small next to the frame, but lavapipe cannot show it. An owner `pan_bench` run at 4K would.
+- Gutter threads are still started per upload frame.
+
 ### Frame watchdog and present timing (issue #54, ADR-030, 2026-12-22)
 
 - Every GUI frame is split into update, view, wait, draw, acquire, render and present (`abyss-hadal-core/src/frames.rs`). Acquire and present are wgpu's own spans around `get_current_texture` and `present`.

@@ -304,3 +304,54 @@ fn edits_under_the_same_id_show_after_invalidate_changed() {
     let after = row(&device, &queue, &mut r, &shown, &view, 32);
     assert_eq!((after[100], after[300], after[700], after[900]), (10, 128, 128, 200));
 }
+
+/// Tiles reach the atlas byte for byte through the staging buffers: whole tiles, tiles cut off by
+/// the right and bottom edges, more tiles than one staging buffer holds, and again once those
+/// buffers are reused for new pixels.
+#[test]
+fn staged_uploads_show_the_exact_pixels() {
+    let Some((device, queue)) = gpu("staged_uploads_show_the_exact_pixels") else { return };
+    let (w, h) = (1101u32, 997u32); // 5x4 tiles at level 0
+    let image = |seed: u32| -> Vec<u8> {
+        (0..w * h)
+            .flat_map(|i| {
+                let v = (i ^ seed).wrapping_mul(2_654_435_761) >> 24;
+                [v as u8, 0, 0, 255]
+            })
+            .collect()
+    };
+    let mut pyr = Pyramid::from_rgba8(w, h, &image(0));
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    let view = View { center: [w as f64 / 2.0, h as f64 / 2.0], zoom: 1.0, size: [w as f64, h as f64] };
+    for seed in 0..4 {
+        let want = image(seed);
+        pyr.write_rgba8(0, 0, w, h, &want);
+        r.invalidate(&pyr, [0, 0, w, h]);
+        row(&device, &queue, &mut r, &pyr, &view, 0);
+        for y in [0, 1, 255, 256, 500, 767, 768, h - 1] {
+            let got = read_row(&device, &queue, &mut r, &view, y);
+            let want: Vec<u8> = (0..w).map(|x| want[((y * w + x) * 4) as usize]).collect();
+            assert!(got == want, "image {seed}, row {y}");
+        }
+    }
+}
+
+/// After the device is lost, `prepare` uploads nothing and does not panic; reacting to the
+/// loss is up to the host. The second budget is over what the renderer's own
+/// staging buffer holds, so those frames ask the lost device for another one.
+#[test]
+fn a_lost_device_does_not_panic_in_uploads() {
+    let Some((device, queue)) = gpu("a_lost_device_does_not_panic_in_uploads") else { return };
+    let (w, h) = (4096u32, 2048u32);
+    let pyr = Pyramid::from_rgba8(w, h, &[128u8, 128, 128, 255].repeat((w * h) as usize));
+    pyr.build_all_levels();
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    let view = |x: f64| View { center: [x, 1024.0], zoom: 1.0, size: [1024.0, 2048.0] };
+    r.prepare(&device, &queue, &pyr, 1, &view(512.0), [0.0; 4]);
+    device.destroy();
+    for (tiles, x) in [(32, 1536.0), (64, 3000.0)] {
+        r.uploads = gpu_canvas::UploadBudget::new(tiles, 1e9);
+        r.prepare(&device, &queue, &pyr, 1, &view(x), [0.0; 4]);
+        assert!(r.last.uploads > tiles / 2, "the frame did try to upload: {:?}", r.last);
+    }
+}
