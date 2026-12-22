@@ -4,7 +4,7 @@
 # Component gallery (#160): an image of every section of the component sheet, and on a pull request
 # the sections whose pixels it changed. The same for the user guides' screenshots (ADR-038): a changed
 # one names a guide whose text to read again. It reports and never blocks: not a required check, and a
-# changed image is not a failure. Separate from ci.yml because `paths` applies to a whole workflow.
+# changed image is not a failure. It also builds the docs site, as an artifact (ADR-039). Separate from ci.yml because `paths` applies to a whole workflow.
 
 name: gallery
 
@@ -17,6 +17,7 @@ on:
       - assets/tokens/**
       - crates/abyss-hadal-guide/**
       - docs/guide/**
+      - scripts/build-guides
       - scripts/gallery-diff
       - .github/workflows/gallery.yml
   workflow_dispatch:
@@ -79,6 +80,14 @@ jobs:
           "$RUNNER_TEMP/capture-guides" "$RUNNER_TEMP/guides-after" out/gallery/guides
           cp target/debug/hadal "$RUNNER_TEMP/hadal-after"
           "$RUNNER_TEMP/capture" "$RUNNER_TEMP/hadal-after" out/gallery/sections
+      # The site as docs-site.yml publishes it, to look at before it is public.
+      - name: Build the docs site
+        run: timeout 600 scripts/build-guides
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: out/guides/book
+          retention-days: 14
       - name: Compare with the base
         if: github.event_name == 'pull_request'
         run: |

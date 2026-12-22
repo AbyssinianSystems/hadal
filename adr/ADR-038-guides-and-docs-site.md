@@ -48,7 +48,7 @@ What stops a guide going stale:
 
 ## Open Questions
 
-- Where the site is published (issue #163).
+- None. Where the site is published: ADR-039.
 
 ## Related
 
