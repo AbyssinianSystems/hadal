@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-port-image"
+description = "Image codec port (ADR-009, docs/design-image-port.md): messages, descriptor and host client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+port-harness.workspace = true
+serde.workspace = true
+atomic-file.workspace = true
+tracing.workspace = true

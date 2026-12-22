@@ -16,7 +16,7 @@ use std::sync::Arc;
 /// Command id groups the shell owns. No app may use one of these as its id.
 pub const SHELL_GROUPS: &[&str] = &["app", "doc", "file", "font", "harbor", "history", "layout", "palette", "queue", "recipe", "view"];
 
-/// The owner of documents the shell opens itself (PNG files, test images). Not an app id.
+/// The owner of documents the shell opens itself (image files, test images). Not an app id.
 pub const SHELL_DOCS: &str = "shell";
 
 /// One app linked into the suite. See ADR-003.
@@ -140,6 +140,26 @@ pub struct EngineHealth {
     pub last_loss: Option<String>,
     /// What is running: adapter and engine, with versions.
     pub version: Option<String>,
+}
+
+/// Opens image files for the shell: `file.open` uses it for files no app claims (ADR-009). The
+/// image codec port's host side implements it (`abyss-hadal-port-image-host`); the core knows no
+/// port.
+pub trait ImageOpener: std::fmt::Debug + Send + Sync {
+    /// The port behind it, for the engine status line.
+    fn port(&self) -> &'static str;
+
+    /// Extensions it opens, lowercase, without the dot.
+    fn file_types(&self) -> &'static [&'static str];
+
+    /// Decodes a file to viewport pixels. Runs on a load's own thread, so it may block.
+    fn open(&self, path: &Path) -> Result<Pyramid, String>;
+
+    /// An open is running now. Must not block.
+    fn busy(&self) -> bool;
+
+    /// The engine's condition after its last open. Must not block.
+    fn health(&self) -> EngineHealth;
 }
 
 /// Pixels an engine hands back for one document.

@@ -33,6 +33,10 @@ use std::time::{Duration, Instant};
 
 #[path = "conformance_cases.rs"]
 mod cases;
+#[path = "conformance_launch.rs"]
+mod launch;
+
+pub use launch::AdapterBinary;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaseKind {
