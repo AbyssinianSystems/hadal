@@ -1,0 +1,83 @@
+# Open, edit, undo, export
+
+This guide takes one image from file to file: open it, make two edits, take one back, and export the result.
+
+```hadal-guide
+hadal {
+  required_commands {
+    hadal = 1
+    stub  = 1
+  }
+}
+
+project {
+  files = ["../../examples/stub/photo.hstb"]
+}
+```
+
+## Open a file
+
+Choose {{menu file.open}} or press {{shortcut file.open}}, and pick `photo.hstb`. The image opens in a tab, scaled to fit the canvas.
+
+```hadal-step
+command "file.open" {
+  path = "photo.hstb"
+}
+capture "open" {}
+```
+
+## Invert the colours
+
+Choose {{menu stub.invert}} or press {{shortcut stub.invert}}.
+
+```hadal-step
+command "stub.invert" {}
+capture "invert" {
+  menu    = "Image"
+  outline = "Invert"
+}
+```
+
+## Add a tint
+
+Type a colour in the Properties panel, such as `#ff8800`, and press **Set**. This runs {{command stub.set_tint}}.
+
+```hadal-step
+command "stub.set_tint" {
+  color = "#ff8800"
+}
+capture "tint" {
+  outline = "Set"
+}
+```
+
+## Undo and redo
+
+The History panel lists every edit, oldest first. Choose {{menu history.undo}} or press {{shortcut history.undo}} to take back the last one. The tint goes, and its row in the panel dims.
+
+```hadal-step
+command "history.undo" {}
+capture "undo" {
+  crop = "history"
+}
+```
+
+{{menu history.redo}}, or {{shortcut history.redo}}, puts it back.
+
+```hadal-step
+command "history.redo" {}
+capture "redo" {
+  crop = "history"
+}
+```
+
+## Export the result
+
+Choose {{menu file.export}} or press {{shortcut file.export}}, and name the new file. The export has your edits applied; `photo.hstb` does not change.
+
+```hadal-step
+command "file.export" {
+  path = "photo-tinted.hstb"
+}
+capture "export" {}
+```

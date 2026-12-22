@@ -64,6 +64,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "abyss-hadal-guide"
+version = "0.2.0"
+dependencies = [
+ "abyss-hadal-core",
+ "design-tokens",
+ "tempfile",
+]
+
+[[package]]
 name = "abyss-hadal-harbor"
 version = "0.2.0"
 dependencies = [

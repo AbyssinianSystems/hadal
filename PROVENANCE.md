@@ -19,6 +19,12 @@ Unmodified files from upstream releases, compiled into `hadal` (`abyss-hadal-she
 
 OFL-1.1 lets the fonts be bundled with GPL software; the fonts stay under OFL and are not relicensed. Only the weights the token file uses are included (Inter 400, 500, 600; JetBrains Mono 400).
 
+## Tools that write into what we publish
+
+| Tool | Version | Licence | What of it ends up in the output |
+| --- | --- | --- | --- |
+| mdBook (https://github.com/rust-lang/mdBook) | 0.5.4, pinned by checksum in `scripts/build-guides` | MPL-2.0 | The docs site's page template, CSS and scripts, unmodified, with the fonts and libraries mdBook bundles (Open Sans and Source Code Pro, with their licence files; highlight.js, elasticlunr.js and mark.js). None of it is in this repo. |
+
 ## Internal reuse from the Phase 0a spikes
 
 Spike code is the owner's own GPL-3.0-or-later code; listed so the origin is traceable.
