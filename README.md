@@ -10,6 +10,10 @@ Pre-alpha. Hadal is at shell 0.1, an internal feasibility build. [Releases](http
 
 All product names are working names until their name checks pass ([`docs/names.md`](docs/names.md)).
 
+## Known issues
+
+- **Windows: a short freeze when the accent colour changes** ([#145](https://github.com/AbyssinianSystems/hadal/issues/145)). The window can stop for up to about half a second. With automatic accent colour and a desktop slideshow, this can happen at every wallpaper change; a theme change probably does the same. To avoid it, set the accent colour to Manual in Settings > Personalisation > Colours. A fix is not planned soon.
+
 ## Build and run
 
 Needs the Rust toolchain pinned in `rust-toolchain.toml`.
