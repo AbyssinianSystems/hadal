@@ -321,6 +321,25 @@ Second looks:
 - The 4 ms target is a fixed number, not taken from the display's refresh rate. The renderer does not know the rate; a host can set `uploads.target_ms`.
 - The maximum is not bounded: the slowest frame in the table (6.13 ms) is a first slow frame. Bounding it needs gutters built ahead on a worker (`docs/backlog.md`).
 
+### Frame watchdog and present timing (issue #54, ADR-030, 2026-12-22)
+
+- Every GUI frame is split into update, view, wait, draw, acquire, render and present (`abyss-hadal-core/src/frames.rs`). Acquire and present are wgpu's own spans around `get_current_texture` and `present`.
+- `hadal --bench` prints stats per phase, and each frame over 25 ms by phase, after its older numbers. Those run from present to present, so they differ a little from the `frames()` intervals above them.
+- In normal use, a frame of 100 ms or more is one `long frame` line in the log. `app.save_frame_times` saves the last 1,024 frames.
+
+Cloud box (4 CPUs, lavapipe under Xvfb, release; smoke numbers, the software rasteriser runs inside render and present):
+- 902 frames: total p50 19.0, p99 26.7, max 198 ms. Update, view, draw and acquire together stay under 1 ms at p99.
+- The two frames over 100 ms were frame 1 (first use) and the first frame with uploads: 26 tiles, 198 ms, `prepare` 7.9 ms, nearly all of it in render. The RTX box's frame 3 has the same shape (26 uploads, 180 ms, `prepare` 6.4 ms).
+- Lead for that frame: in two `HADAL_TRACE` runs, a single `Queue::submit` spent 161 and 197 ms in wgpu's `drop command buffer trackers`, right after the first uploads. That is wgpu freeing resources of finished work, not drawing or uploading. Which resource, and whether the RTX frame is the same, is not known. The span lands in `prepare` or in iced's own submit, whichever submits first once the work is done.
+- 12 s idle after opening the 100 MP image: no line for the idle time.
+
+RTX run, still to do (owner; quiet machine, PresentMon recording `hadal.exe` alongside):
+```text
+cargo build --release -p abyss-hadal-shell --bin hadal
+$env:HADAL_TRACE = "trace.json"; .\target\release\hadal.exe --bench
+```
+Open `trace.json` in https://ui.perfetto.dev. The trace itself costs some time per frame, so take frame statistics from a run without it.
+
 ## Stub documents through the engine (2026-12-18)
 
 - `abyss-hadal-stub/src/engine.rs` (moved from `abyss-hadal-core/src/engine.rs` by the app seam, 2026-12-20): desired-state sync. The documents stay the truth (document list, `StubState`); after every command the shell syncs the engine to it: opens new `.hstb` documents, applies the state difference as `StubDelta`s, re-renders and replaces the document's image; closes documents that went away. Undo, redo and `recipe.apply` therefore reach the engine with no engine-specific code in history.

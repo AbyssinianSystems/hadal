@@ -38,3 +38,4 @@ Rules:
 | [ADR-025](ADR-025-harbor-sidecars-no-index.md) | Harbor reads folders live and keeps ratings and tags in XMP sidecars | Approved |
 | [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved |
 | [ADR-029](ADR-029-engine-tile-path.md) | Engine tiles are canvas-sized, cross in a small pool, and edits report what they changed | Approved |
+| [ADR-030](ADR-030-frame-watchdog.md) | The frame watchdog is always on and times wgpu through its own profiling scopes | Approved |
