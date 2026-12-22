@@ -167,11 +167,14 @@ impl State {
 
     /// Drops the build's approvals of anything but `current` (each input and its key), so an
     /// approval does not come back when a changed input is changed back.
-    pub fn retain_approvals<'a>(&mut self, build: &str, current: impl Iterator<Item = (&'a Path, &'a str)>) {
+    ///
+    /// `partial`: `current` is only some of the build's inputs, so approvals of the others stay;
+    /// they are another run's.
+    pub fn retain_approvals<'a>(&mut self, build: &str, current: impl Iterator<Item = (&'a Path, &'a str)>, partial: bool) {
         let current: BTreeMap<String, &str> = current.map(|(p, k)| (self.stored(p), k)).collect();
         if let Some(b) = self.builds.get_mut(build) {
             for files in b.approvals.values_mut() {
-                files.retain(|p, k| current.get(p).is_some_and(|c| c == k));
+                files.retain(|p, k| current.get(p).map_or(partial, |c| c == k));
             }
             b.approvals.retain(|_, files| !files.is_empty());
         }

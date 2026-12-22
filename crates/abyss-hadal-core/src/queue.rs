@@ -16,6 +16,7 @@
 //! - `runner.lock`: held for as long as a runner lives. The OS drops it when the runner dies,
 //!   however it dies, so "is a runner up" never depends on a pid file being cleaned up.
 //! - `runs/<id>.toml`: one entry's inputs and steps with their states. Only the runner writes it.
+//! - `watches.toml` and `watches/<id>.toml`: watch folders ([`Watch`], ADR-027).
 //!
 //! This module holds the store only. Running a workflow is Tide's (`abyss-hadal-tide`), which
 //! the shell does not link.
@@ -24,6 +25,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+
+mod watch;
+pub use watch::{Seen, Watch};
 
 /// Format of `queue.toml` and of `runs/<id>.toml`.
 const FORMAT: u32 = 1;
@@ -92,6 +96,13 @@ pub struct Entry {
     /// Set by a cancel while the entry runs; the runner stops the run when it sees it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancel: bool,
+    /// The watch that queued the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<u64>,
+    /// The only inputs the entry runs (and so the only ones an approval of it covers), relative
+    /// to the workflow's folder. Empty: every input the workflow finds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     /// `-var` values.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub vars: BTreeMap<String, String>,
@@ -234,9 +245,15 @@ impl Queue {
         self.change(|q| f(&mut q.entries))
     }
 
-    fn change<T>(&self, f: impl FnOnce(&mut Stored) -> Result<T, String>) -> Result<T, String> {
+    /// Held while a store file is read, changed and written back.
+    fn lock(&self) -> Result<File, String> {
         let lock = self.open_lock("queue.lock")?;
         lock.lock().map_err(|e| format!("{}: {e}", self.dir.join("queue.lock").display()))?;
+        Ok(lock)
+    }
+
+    fn change<T>(&self, f: impl FnOnce(&mut Stored) -> Result<T, String>) -> Result<T, String> {
+        let _lock = self.lock()?;
         let mut q = self.load()?;
         let out = f(&mut q)?;
         let text = format!(
@@ -255,10 +272,28 @@ impl Queue {
         if !workflow.is_file() {
             return Err(format!("not a file: {}", workflow.display()));
         }
-        let abs = |p: &Path| {
-            std::path::absolute(p).map(|a| crate::paths::normalize(&a).display().to_string()).map_err(|e| format!("{}: {e}", p.display()))
-        };
-        let (workflow, state_file) = (abs(workflow)?, state_file.map(abs).transpose()?.unwrap_or_default());
+        let (workflow, state_file) = (absolute(workflow)?, state_file.map(absolute).transpose()?.unwrap_or_default());
+        self.push(workflow, state_file, vars, None, vec![])
+    }
+
+    /// Adds a run of a watch's workflow over `files` only. The watch's paths are absolute
+    /// already.
+    pub fn add_watched(&self, w: &Watch, files: Vec<String>) -> Result<Entry, String> {
+        // An empty list would mean every file.
+        if files.is_empty() {
+            return Err(format!("watch {}: no files to run", w.id));
+        }
+        self.push(w.workflow.clone(), w.state_file.clone(), w.vars.clone(), Some(w.id), files)
+    }
+
+    fn push(
+        &self,
+        workflow: String,
+        state_file: String,
+        vars: BTreeMap<String, String>,
+        watch: Option<u64>,
+        files: Vec<String>,
+    ) -> Result<Entry, String> {
         self.change(|q| {
             let e = Entry {
                 id: q.next_id,
@@ -268,6 +303,8 @@ impl Queue {
                 reason: String::new(),
                 approve: BTreeSet::new(),
                 cancel: false,
+                watch,
+                files,
                 vars,
             };
             q.next_id += 1;
@@ -383,6 +420,10 @@ fn settled<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
         }
     }
     f()
+}
+
+fn absolute(p: &Path) -> Result<String, String> {
+    std::path::absolute(p).map(|a| crate::paths::normalize(&a).display().to_string()).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 fn no_entry(id: u64) -> String {

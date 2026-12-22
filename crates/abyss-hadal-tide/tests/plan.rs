@@ -254,7 +254,7 @@ fn an_approval_covers_one_input_with_one_key() {
     assert!(st.approved("b", "review", a, "k1"));
     assert!(!st.approved("b", "review", a, "k2") && !st.approved("b", "other", a, "k1") && !st.approved("c", "review", a, "k1"));
     // a changed, b is gone: both approvals are dropped, and a's old key does not come back.
-    st.retain_approvals("b", [(a, "k2")].into_iter());
+    st.retain_approvals("b", [(a, "k2")].into_iter(), false);
     assert!(!st.approved("b", "review", a, "k1") && !st.approved("b", "review", b, "k1"));
 }
 
@@ -413,4 +413,38 @@ build "b" {
     assert_eq!(key().unwrap(), before, "same recipe, same key");
     std::fs::write(d.0.join("look.hcl"), "recipe {}\n# edited\n").unwrap();
     assert_ne!(key().unwrap(), before, "an edited recipe must rerun its inputs");
+}
+
+fn watching(wf: &str) -> String {
+    wf.replace("source \"folder\"", "source \"watch\"").replace("source.folder.in", "source.watch.in")
+}
+
+/// A watch folder is a folder to `tide plan`; an export the watch would pick up is refused.
+#[test]
+fn a_watch_source_lists_its_folder_and_must_not_catch_its_own_exports() {
+    let (d, wf) = setup("watch-source", &watching(WF));
+    let st = State::new(&d.0);
+    assert_eq!(load(&wf, &BTreeMap::new(), &st).unwrap().builds[0].inputs.len(), 2);
+    std::fs::write(&wf, watching(WF).replace("out/$", "in/$")).unwrap();
+    let errs = load(&wf, &BTreeMap::new(), &st).unwrap_err().join("; ");
+    assert!(errs.contains("source.watch.in watches"), "{errs}");
+    // Same folder, but a name the glob does not match.
+    std::fs::write(&wf, watching(WF).replace("out/${input.stem}.done.hstb", "in/${input.stem}.done")).unwrap();
+    assert!(load(&wf, &BTreeMap::new(), &st).is_ok());
+}
+
+/// A run over some files plans those only, and leaves other runs' approvals alone.
+#[test]
+fn a_partial_plan_holds_its_files_and_keeps_other_approvals() {
+    let (d, wf) = setup("partial", &watching(WF));
+    let mut st = State::new(&d.0);
+    let (a, b) = (d.0.join("in/a.hstb"), d.0.join("in/b.hstb"));
+    let only = std::collections::BTreeSet::from([normalize(&b)]);
+    let plan = abyss_hadal_tide::load_files(&wf, &BTreeMap::new(), &st, Some(&only)).unwrap();
+    assert!(plan.partial);
+    assert_eq!(plan.builds[0].inputs.iter().map(|i| i.path.clone()).collect::<Vec<_>>(), [normalize(&b)]);
+    st.approve("b", "review", &a, "k1");
+    st.approve("b", "review", &b, "old");
+    st.retain_approvals("b", [(b.as_path(), "new")].into_iter(), true);
+    assert!(st.approved("b", "review", &a, "k1") && !st.approved("b", "review", &b, "old"));
 }
