@@ -99,5 +99,5 @@ Still to design: video editor and PDF tool reference screens, history panel, exp
 - Command palette in every app.
 - Shared components built once and reused.
 - One vocabulary (Export, Layer, Clip, Frame); glossary ships with the design system.
-- Autosave, non-destructive edits by default, visible history.
+- Non-destructive edits by default, visible history, a crash journal that is always on, and optional autosave (ADR-045).
 - "Open in" sends the current document to another app and returns the result.
