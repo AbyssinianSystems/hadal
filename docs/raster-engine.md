@@ -44,6 +44,8 @@ Exceptions agreed with Rihoj: none.
 
 ## Devices
 
+The setting belongs to the shell and applies to every app (ADR-049). Cuttle has no control of its own for it.
+
 | Setting | Meaning |
 | --- | --- |
 | Automatic | The fastest GPU that passes a start-up check, else the CPU |
