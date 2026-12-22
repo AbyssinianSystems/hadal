@@ -46,3 +46,4 @@ Rules:
 | [ADR-033](ADR-033-export-policies.md) | An export reaches its path only after its policies pass | Approved |
 | [ADR-034](ADR-034-release-branch-and-merge-queue.md) | Work merges through a queue into release/next; macOS gates only the merge into main | Approved |
 | [ADR-035](ADR-035-tide-pins-its-own-commands.md) | Tide pins the commands it writes itself, and results carry no version | Approved |
+| [ADR-036](ADR-036-shared-cpu-pool.md) | One CPU pool with strict priorities, and one port runtime | Approved |
