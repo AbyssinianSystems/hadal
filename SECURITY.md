@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-None. Hadal is pre-alpha (shell 0.1, internal feasibility testing). There are no releases, and the code must not be used to open untrusted files.
+None. Hadal is pre-alpha (shell 0.1, internal feasibility testing). Releases are unsigned test builds that get no security fixes, and the code must not be used to open untrusted files.
 
 ## Known weaknesses
 

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 /// Apps that can run steps. Shell 0.1 has the stub app only; later this comes from each app's
 /// command registry.
 pub const KNOWN_APPS: &[&str] = &["stub"];
-pub const KNOWN_SOURCES: &[&str] = &["folder", "harbor"];
+pub const KNOWN_SOURCES: &[&str] = &["folder", "watch", "harbor"];
 pub const KNOWN_POST: &[&str] = &["export", "checksum"];
 
 /// Bumped when the meaning of a key changes, so old state never counts as cached.
@@ -158,6 +158,8 @@ pub fn resolve_vars(wf: &Workflow, overrides: &BTreeMap<String, String>) -> Resu
 pub struct Plan {
     /// The workflow's folder: relative paths resolve against it.
     pub base_dir: PathBuf,
+    /// Planned for some of the workflow's files only ([`plan_files`]).
+    pub partial: bool,
     pub builds: Vec<BuildPlan>,
 }
 
@@ -243,37 +245,7 @@ fn list_source(src: &Source, scope: &LoadScope, errs: &mut Vec<String>) -> Vec<P
             vec![]
         });
     }
-    let ctx = src.address();
-    let path = match src.attrs.get("path").map(|e| eval_str(e, scope, &format!("{ctx}.path"))) {
-        Some(Ok(p)) => p,
-        Some(Err(e)) => {
-            errs.push(e);
-            return vec![];
-        }
-        None => {
-            errs.push(format!("{ctx}: needs `path`"));
-            return vec![];
-        }
-    };
-    let glob = match src.attrs.get("glob").map(|e| eval_str(e, scope, &format!("{ctx}.glob"))) {
-        Some(Ok(g)) => g,
-        Some(Err(e)) => {
-            errs.push(e);
-            return vec![];
-        }
-        None => "*".into(),
-    };
-    for k in src.attrs.keys().filter(|k| *k != "path" && *k != "glob") {
-        errs.push(format!("{ctx}: unknown attribute `{k}`"));
-    }
-    let dir = absolute_in(&scope.base_dir, &path);
-    let matcher = match globset::Glob::new(&glob) {
-        Ok(g) => g.compile_matcher(),
-        Err(e) => {
-            errs.push(format!("{ctx}: bad glob: {e}"));
-            return vec![];
-        }
-    };
+    let Some((dir, matcher)) = folder_source(src, scope, errs) else { return vec![] };
     let mut files: Vec<PathBuf> = match std::fs::read_dir(&dir) {
         Ok(rd) => rd
             .filter_map(Result::ok)
@@ -281,12 +253,63 @@ fn list_source(src: &Source, scope: &LoadScope, errs: &mut Vec<String>) -> Vec<P
             .filter(|p| p.is_file() && p.file_name().is_some_and(|n| matcher.is_match(Path::new(n))))
             .collect(),
         Err(e) => {
-            errs.push(format!("{ctx}: {}: {e}", dir.display()));
+            errs.push(format!("{}: {}: {e}", src.address(), dir.display()));
             vec![]
         }
     };
     files.sort();
     files
+}
+
+/// The folder and file name pattern of a `folder` or `watch` source.
+fn folder_source(src: &Source, scope: &LoadScope, errs: &mut Vec<String>) -> Option<(PathBuf, globset::GlobMatcher)> {
+    let ctx = src.address();
+    let path = match src.attrs.get("path").map(|e| eval_str(e, scope, &format!("{ctx}.path"))) {
+        Some(Ok(p)) => p,
+        Some(Err(e)) => {
+            errs.push(e);
+            return None;
+        }
+        None => {
+            errs.push(format!("{ctx}: needs `path`"));
+            return None;
+        }
+    };
+    let glob = match src.attrs.get("glob").map(|e| eval_str(e, scope, &format!("{ctx}.glob"))) {
+        Some(Ok(g)) => g,
+        Some(Err(e)) => {
+            errs.push(e);
+            return None;
+        }
+        None => "*".into(),
+    };
+    for k in src.attrs.keys().filter(|k| *k != "path" && *k != "glob") {
+        errs.push(format!("{ctx}: unknown attribute `{k}`"));
+    }
+    let dir = absolute_in(&scope.base_dir, &path);
+    match globset::Glob::new(&glob) {
+        Ok(g) => Some((dir, g.compile_matcher())),
+        Err(e) => {
+            errs.push(format!("{ctx}: bad glob: {e}"));
+            None
+        }
+    }
+}
+
+/// The files now in the folders the workflow's builds watch (`source "watch"`).
+pub fn watched(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path) -> Result<Vec<PathBuf>, Vec<String>> {
+    let scope = LoadScope { vars, base_dir: base_dir.to_path_buf(), input: None };
+    let mut errs = vec![];
+    let sources: Vec<&Source> = watch_sources(wf).collect();
+    if sources.is_empty() {
+        return Err(vec!["no build uses a `source \"watch\"`".into()]);
+    }
+    let files: BTreeSet<PathBuf> = sources.into_iter().flat_map(|s| list_source(s, &scope, &mut errs)).collect();
+    if errs.is_empty() { Ok(files.into_iter().collect()) } else { Err(errs) }
+}
+
+fn watch_sources(wf: &Workflow) -> impl Iterator<Item = &Source> {
+    wf.sources.iter().filter(|s| s.kind == "watch" && wf.builds.iter().any(|b| b.sources.contains(&s.address())))
 }
 
 /// The files of a `source "harbor"` (ADR-025): `path`, and optionally `glob`, `min_rating` and
@@ -509,6 +532,17 @@ pub fn hex(bytes: &[u8]) -> String {
 /// Resolves every expression and expands each build into per-file work, marking inputs whose
 /// key and outputs match `state` as cached.
 pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state: &State) -> Result<Plan, Vec<String>> {
+    plan_files(wf, vars, base_dir, state, None)
+}
+
+/// [`plan`] for the inputs in `only` (absolute paths) and no others; `None` plans them all.
+pub fn plan_files(
+    wf: &Workflow,
+    vars: BTreeMap<String, Value>,
+    base_dir: &Path,
+    state: &State,
+    only: Option<&BTreeSet<PathBuf>>,
+) -> Result<Plan, Vec<String>> {
     let mut errs = vec![];
     let mut scope = LoadScope { vars, base_dir: base_dir.to_path_buf(), input: None };
     let mut builds = vec![];
@@ -524,7 +558,7 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
         // A file two sources match is one input; keep first-seen order (issue #47: `dedup`
         // dropped only neighbours, and the duplicate then failed the export-collision check).
         let mut seen = std::collections::HashSet::new();
-        files.retain(|f| seen.insert(f.clone()));
+        files.retain(|f| only.is_none_or(|o| o.contains(f)) && seen.insert(f.clone()));
         let mut pauses = vec![];
         for item in &b.items {
             if let BuildItem::Pause { name, message, approval } = item {
@@ -587,6 +621,26 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
         inputs.retain(|i| !i.key.is_empty());
         builds.push(BuildPlan { name: b.name.clone(), pauses, inputs });
     }
+    // An export a watch would pick up starts the next run, whose export starts another, for ever.
+    scope.input = None;
+    let watching: Vec<_> =
+        watch_sources(wf).filter_map(|s| folder_source(s, &scope, &mut vec![]).map(|(dir, m)| (s.address(), dir, m))).collect();
+    for b in &builds {
+        for (i, p) in b.inputs.iter().flat_map(|i| i.post.iter().map(move |p| (i, p))) {
+            let PostPlan::Export { path } = p else { continue };
+            let caught = |dir: &Path, m: &globset::GlobMatcher| {
+                path.parent() == Some(dir) && path.file_name().is_some_and(|n| m.is_match(Path::new(n)))
+            };
+            if let Some((source, ..)) = watching.iter().find(|(_, dir, m)| caught(dir, m)) {
+                errs.push(format!(
+                    "build `{}`: {} exports to {}, which {source} watches; export to another folder or narrow its glob",
+                    b.name,
+                    i.path.display(),
+                    path.display()
+                ));
+            }
+        }
+    }
     // Two inputs exporting to one file would overwrite each other.
     for b in &builds {
         let mut outs = BTreeMap::new();
@@ -606,7 +660,7 @@ pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state
             }
         }
     }
-    if errs.is_empty() { Ok(Plan { base_dir: base_dir.to_path_buf(), builds }) } else { Err(errs) }
+    if errs.is_empty() { Ok(Plan { base_dir: base_dir.to_path_buf(), partial: only.is_some(), builds }) } else { Err(errs) }
 }
 
 impl Plan {

@@ -13,6 +13,9 @@
 //! tide queue approve ID PAUSE[=FILE]
 //! tide queue cancel ID
 //! tide queue remove ID
+//! tide queue watch FILE [-var NAME=VALUE]... [-state PATH]
+//! tide queue watches
+//! tide queue unwatch ID
 //! tide queue run [-watch] [-hadal PATH] [-timeout SECONDS]
 //! tide --version
 //! ```
@@ -22,6 +25,9 @@
 //! a time, as `tide build` would, until none is pending (`-watch`: keeps waiting for more). It
 //! exits 0 once the queue is drained, whatever became of the entries; `list` and `show` say
 //! that.
+//!
+//! `watch` registers a workflow with a `source "watch"` (ADR-027): while `run -watch` runs, files
+//! that land in its watch folders are queued as a run over those files.
 //!
 //! All three check every step command with the shell (`hadal check`: id, version, argument
 //! names and types) before anything runs, so all three need `hadal` (issue #101).
@@ -46,7 +52,7 @@ use std::time::Duration;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  tide validate FILE [-var NAME=VALUE]... [-hadal PATH]\n  tide plan FILE [-var NAME=VALUE]... [-state PATH] [-hadal PATH]\n  tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-timeout SECONDS]\n  tide queue add FILE [-var NAME=VALUE]... [-state PATH]\n  tide queue list | show ID | approve ID PAUSE[=FILE] | cancel ID | remove ID\n  tide queue run [-watch] [-hadal PATH] [-timeout SECONDS]\n  (every queue verb takes -queue DIR)\n  tide --version"
+        "usage:\n  tide validate FILE [-var NAME=VALUE]... [-hadal PATH]\n  tide plan FILE [-var NAME=VALUE]... [-state PATH] [-hadal PATH]\n  tide build FILE [-var NAME=VALUE]... [-state PATH] [-approve PAUSE[=FILE]]... [-hadal PATH] [-timeout SECONDS]\n  tide queue add FILE [-var NAME=VALUE]... [-state PATH]\n  tide queue list | show ID | approve ID PAUSE[=FILE] | cancel ID | remove ID\n  tide queue watch FILE [-var NAME=VALUE]... [-state PATH]\n  tide queue watches | unwatch ID\n  tide queue run [-watch] [-hadal PATH] [-timeout SECONDS]\n  (every queue verb takes -queue DIR)\n  tide --version"
     );
     ExitCode::from(2)
 }
@@ -175,13 +181,13 @@ fn queue_main(args: &[String]) -> ExitCode {
         let Some(v) = rest.next() else { return usage() };
         match a.as_str() {
             "-queue" => dir = Some(PathBuf::from(v)),
-            "-var" if verb == "add" => match v.split_once('=') {
+            "-var" if matches!(verb, "add" | "watch") => match v.split_once('=') {
                 Some((k, val)) => {
                     vars.insert(k.to_string(), val.to_string());
                 }
                 None => return usage(),
             },
-            "-state" if verb == "add" => state = Some(PathBuf::from(v)),
+            "-state" if matches!(verb, "add" | "watch") => state = Some(PathBuf::from(v)),
             "-hadal" if verb == "run" => hadal = Some(PathBuf::from(v)),
             "-timeout" if verb == "run" => match parse_timeout(v) {
                 Some(t) => timeout = t,
@@ -207,6 +213,30 @@ fn queue_main(args: &[String]) -> ExitCode {
         ("add", 1) => match q.add(pos[0].as_ref(), state.as_deref(), vars) {
             Ok(e) => say(&format!("queued entry {}: {}\n", e.id, e.workflow), ExitCode::SUCCESS),
             Err(e) => fail(&[e]),
+        },
+        ("watch", 1) => {
+            // The shell's `queue.watch` cannot read workflows; here the mistake shows at once.
+            if let Err(errs) = abyss_hadal_tide::watched(pos[0].as_ref(), &vars) {
+                return fail(&errs);
+            }
+            match q.watch(pos[0].as_ref(), state.as_deref(), vars) {
+                Ok(w) => say(&format!("watch {}: {}\n", w.id, w.workflow), ExitCode::SUCCESS),
+                Err(e) => fail(&[e]),
+            }
+        }
+        ("watches", 0) => {
+            let seen = |w: abyss_hadal_core::queue::Watch| q.seen(w.id).map(|s| (w, s));
+            match q.watches().and_then(|ws| ws.into_iter().map(seen).collect::<Result<Vec<_>, _>>()) {
+                Ok(ws) => say(&queue::render_watches(&ws), ExitCode::SUCCESS),
+                Err(e) => fail(&[e]),
+            }
+        }
+        ("unwatch", 1) => match id(0) {
+            Some(n) => match q.unwatch(n) {
+                Ok(w) => say(&format!("stopped watch {}\n", w.id), ExitCode::SUCCESS),
+                Err(e) => fail(&[e]),
+            },
+            None => usage(),
         },
         ("list", 0) => match q.list() {
             Ok(entries) => say(&queue::render_list(&entries), ExitCode::SUCCESS),
