@@ -54,7 +54,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | iced | 0.14 | MIT | abyss-hadal-shell |
 | iced_test | 0.14 | MIT | abyss-hadal-shell, dev-dependency only (headless GUI interaction tests, #62). Brings `iced_selector` (MIT) and `nom` (MIT). Not in the shipped binary. |
 | dirs | 6 | MIT OR Apache-2.0 | abyss-hadal-log (directory layout); port-harness (Windows: profile folders for the AppContainer relaunch) |
-| rfd | 0.15 | MIT | abyss-hadal-shell (file dialogs) |
+| rfd | 0.18 | MIT | abyss-hadal-shell (file dialogs) |
 | png | 0.18 | MIT OR Apache-2.0 | abyss-hadal-shell (`--shot` screenshots); abyss-hadal-adapter-image (PNG); image port conformance and host tests |
 | image | 0.25 | MIT OR Apache-2.0 | abyss-hadal-adapter-image (JPEG, TIFF, WebP decoding; ADR-031). Features `jpeg`, `tiff`, `webp` only. |
 | image-webp | 0.2 | MIT OR Apache-2.0 | abyss-hadal-adapter-image (WebP encoding). Already in the tree through image. |
