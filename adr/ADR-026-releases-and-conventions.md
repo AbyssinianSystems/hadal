@@ -34,7 +34,7 @@ Conventions:
 - A mistyped PR title gives a wrong version or a missing note, and `main` cannot be rewritten to fix it.
 - Every release after 0.1.0 needs a small version PR first. The alternative, a tag whose code reports the previous version, cannot be repaired once published.
 - Commits from before this record are not checked. Some of the oldest do not conform.
-- The release job needs Node and npm packages in a Rust repo. They are pinned by a lockfile in `tools/release`, install scripts are off, and only that job uses them. `npm audit` reports advisories in the npm CLI that semantic-release bundles; this setup does not run it.
+- The release job needs Node and npm packages in a Rust repo. They are pinned by a lockfile in `tools/release`, install scripts are off, and only that job uses them. The npm plugin semantic-release installs by default is overridden away in `package.json`: this setup never loads it, and it bundles an npm CLI with its own advisories.
 - The check blocks merges only once `conventional commits and branch` is a required check in the `main` ruleset.
 
 ## Open Questions
