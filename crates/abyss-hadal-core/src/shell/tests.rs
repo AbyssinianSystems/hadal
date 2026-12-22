@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use crate::{Args, CommandSpec, Effect, Kind, ParamKind, ParamSpec, Value};
+use crate::{Args, CommandSpec, Effect, Kind, ParamKind, ParamSpec, Pyramid, Value};
 
 /// A minimal app for the shell's own tests: `.tdoc` files, a flag and an optional label.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -489,28 +489,59 @@ fn fit_never_enlarges_past_actual_size() {
     assert!((fit - 500.0 / 1024.0 * 0.95).abs() < 1e-9, "{fit}");
 }
 
+/// Stands in for the image port: a file that says "image" is two pixels, red and blue.
+#[derive(Debug)]
+struct FakeImages;
+
+impl ImageOpener for FakeImages {
+    fn port(&self) -> &'static str {
+        "fake"
+    }
+    fn file_types(&self) -> &'static [&'static str] {
+        &["png"]
+    }
+    fn open(&self, path: &Path) -> Result<Pyramid, String> {
+        match std::fs::read(path).map_err(|e| e.to_string())?.as_slice() {
+            b"image" => Ok(Pyramid::from_rgba8(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255])),
+            _ => Err("not an image".into()),
+        }
+    }
+    fn busy(&self) -> bool {
+        false
+    }
+    fn health(&self) -> EngineHealth {
+        EngineHealth { state: EngineState::Up, ..EngineHealth::default() }
+    }
+}
+
+fn with_images() -> Config {
+    Config { images: Some(Arc::new(FakeImages)), ..Config::default() }
+}
+
 #[test]
-fn png_files_open_with_pixels() {
+fn image_files_open_with_pixels() {
     let d = TempDir::new("png");
     let p = d.0.join("two.png");
-    let mut enc = png::Encoder::new(std::fs::File::create(&p).unwrap(), 2, 1);
-    enc.set_color(png::ColorType::Rgb);
-    enc.write_header().unwrap().write_image_data(&[255, 0, 0, 0, 0, 255]).unwrap();
-    let (mut s, _) = new_shell(Config::default());
+    std::fs::write(&p, b"image").unwrap();
+    let (mut s, _) = new_shell(with_images());
     s.run(&with("file.open", "path", p.to_str().unwrap())).unwrap();
     let img = s.active_doc().unwrap().image().cloned().expect("pixels");
     assert_eq!(img.size(), [2.0, 1.0]);
     assert_eq!(img.pyramid.pixel(0, 1, 0), [0, 0, 255, 255]);
+    let statuses: Vec<String> = s.engines().iter().map(ToString::to_string).collect();
+    assert_eq!(statuses, ["fake: up"]);
+    // Without an opener an image is a file like any other that no app claims.
+    let (mut s, _) = new_shell(Config::default());
+    let e = s.run(&with("file.open", "path", p.to_str().unwrap())).unwrap_err().to_string();
+    assert!(e.contains("no app opens .png files"), "{e}");
 }
 
 #[test]
 fn submitted_open_adds_the_document_only_when_its_load_finishes() {
     let d = TempDir::new("deferred");
     let p = d.0.join("two.png");
-    let mut enc = png::Encoder::new(std::fs::File::create(&p).unwrap(), 2, 1);
-    enc.set_color(png::ColorType::Rgb);
-    enc.write_header().unwrap().write_image_data(&[255, 0, 0, 0, 0, 255]).unwrap();
-    let (mut s, _) = new_shell(Config::default());
+    std::fs::write(&p, b"image").unwrap();
+    let (mut s, _) = new_shell(with_images());
     let (msg, jobs) = s.submit(&with("file.open", "path", p.to_str().unwrap()));
     assert_eq!(msg.unwrap(), "Loading two.png");
     assert_eq!(jobs.len(), 1);
@@ -534,8 +565,8 @@ fn submitted_open_adds_the_document_only_when_its_load_finishes() {
 fn submitted_load_errors_report_at_finish_and_add_nothing() {
     let d = TempDir::new("deferred-bad");
     let p = d.0.join("bad.png");
-    std::fs::write(&p, b"not a png").unwrap();
-    let (mut s, _) = new_shell(Config::default());
+    std::fs::write(&p, b"broken").unwrap();
+    let (mut s, _) = new_shell(with_images());
     let (_, jobs) = s.submit(&with("file.open", "path", p.to_str().unwrap()));
     let done = jobs.into_iter().next().unwrap().run();
     assert!(matches!(s.finish(done).0, Err(CommandError::Failed(_))));
