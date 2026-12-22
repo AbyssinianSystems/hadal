@@ -1,0 +1,103 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Publishes the user guides (ADR-039): builds the site and commits it to the `site/` folder of
+# AbyssinianSystems/hadal-docs, whose own workflow puts it on GitHub Pages. Only from main, which
+# moves only at a promotion (ADR-034), so the public guides match released code. Pull requests build
+# the same site in gallery.yml.
+#
+# The push uses a GitHub App installed on hadal-docs alone. Its settings are in this repository's
+# `docs-site` environment, which only main may use: variable DOCS_APP_CLIENT_ID, secret
+# DOCS_APP_PRIVATE_KEY.
+
+name: docs site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time and never cut short, so an older build can't land on top of a newer one.
+concurrency:
+  group: docs-site
+  cancel-in-progress: false
+
+env:
+  # Must match rust-toolchain.toml, as in ci.yml.
+  RUST_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  build:
+    name: build the site
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # lavapipe (mesa-vulkan-drivers) draws on the CPU; Xvfb is the display.
+      - name: GUI build dependencies, software Vulkan and Xvfb
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 mesa-vulkan-drivers xvfb xauth
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      # The page footers name this commit.
+      - run: timeout 1200 scripts/build-guides
+        env:
+          HADAL_COMMIT: ${{ github.sha }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: out/guides/book
+          if-no-files-found: error
+          retention-days: 14
+
+  # A job of its own, so nothing that compiles or runs project code sees the App's key. It does not
+  # run if the build failed: the old site stays up.
+  publish:
+    name: publish to hadal-docs
+    needs: build
+    runs-on: ubuntu-latest
+    environment: docs-site
+    permissions: {}
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.DOCS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DOCS_APP_PRIVATE_KEY }}
+          owner: AbyssinianSystems
+          repositories: hadal-docs
+          permission-contents: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AbyssinianSystems/hadal-docs
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          path: hadal-docs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: site
+      - name: Replace the site and push
+        env:
+          APP: ${{ steps.app.outputs.app-slug }}
+        run: |
+          test -s site/index.html
+          rm -rf hadal-docs/site
+          mv site hadal-docs/site
+          cd hadal-docs
+          git add --all site
+          if git diff --cached --quiet; then
+            echo "The site is already up to date." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git -c user.name="$APP[bot]" -c user.email="$APP[bot]@users.noreply.github.com" commit --quiet \
+            -m "docs: publish the guides from hadal ${GITHUB_SHA::7}" \
+            -m "Source: https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+          git push origin HEAD:main
+          echo "Pushed to [hadal-docs](https://github.com/AbyssinianSystems/hadal-docs/commits/main)." >> "$GITHUB_STEP_SUMMARY"
