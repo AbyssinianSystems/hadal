@@ -3,7 +3,8 @@
 #
 # Runs semantic-release on main, by hand only (ADR-026): it picks the next version from the
 # conventional commits since the last tag, then pushes the tag and publishes a GitHub release with
-# notes. No binaries are attached. Settings: release.config.mjs. Pinned tool: tools/release.
+# notes and the unsigned builds ci.yml made of the same commit (ADR-032). Settings:
+# release.config.mjs. Pinned tool: tools/release.
 
 name: release
 
@@ -14,6 +15,10 @@ on:
         description: Show the next version and its notes without releasing
         type: boolean
         default: false
+      attach_to:
+        description: Add builds to this existing release (a tag such as v0.1.0) instead of releasing
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -29,25 +34,61 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # the tag and the GitHub release
+      actions: read # the builds from ci.yml
     env:
       DRY_RUN: ${{ inputs.dry_run }}
+      ATTACH_TO: ${{ inputs.attach_to }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - if: inputs.attach_to == ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.15.1"
       # Without an earlier tag semantic-release starts at 1.0.0. This one makes the first release
       # 0.1.0. It sits on the last commit whose #N numbers mean the archive repo, so the notes link
       # only to this repo's issues. A real run pushes it with the release tag; a dry run does not.
       - name: Baseline tag, first release only
+        if: inputs.attach_to == ''
         run: |
           if [ -z "$(git tag --list 'v*')" ]; then
             git tag v0.0.0 a413869ec21ac1ef0c06922c99575324bc9239e0
           fi
-      - run: npm ci --ignore-scripts --prefix tools/release
+      # The builds that passed CI for this exact commit, not a rebuild. They expire after 14 days;
+      # running the ci workflow on main makes them again for its newest commit only.
+      - name: Fetch and package the commit's CI builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$GITHUB_SHA
+          if [ -n "$ATTACH_TO" ]; then commit=$(git rev-parse --verify "refs/tags/$ATTACH_TO^{commit}"); fi
+          run=$(gh run list --workflow ci.yml --branch main --commit "$commit" --status success \
+            --limit 1 --json databaseId --jq '.[].databaseId')
+          if [ -z "$run" ]; then
+            echo "::error::No successful ci run on main for $commit. Wait for it or fix it, then run this again."
+            exit 1
+          fi
+          gh run download "$run" --dir "$RUNNER_TEMP/builds" --pattern "hadal-0.1-*-$commit"
+          # The version the builds were compiled with. semantic-release stops unless it is also the
+          # version it is about to release.
+          version=$(git show "$commit:Cargo.toml" |
+            python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])')
+          if [ -n "$ATTACH_TO" ] && [ "$ATTACH_TO" != "v$version" ]; then
+            echo "::error::$ATTACH_TO was built as $version"
+            exit 1
+          fi
+          scripts/package-release "$version" "$commit" "$RUNNER_TEMP/builds" release-assets
+      # Fails rather than replace a file the release already has.
+      - name: Attach to the existing release
+        if: inputs.attach_to != '' && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$ATTACH_TO" release-assets/*
+      - if: inputs.attach_to == ''
+        run: npm ci --ignore-scripts --prefix tools/release
       - name: semantic-release
+        if: inputs.attach_to == ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
