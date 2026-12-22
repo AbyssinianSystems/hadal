@@ -118,6 +118,7 @@ fn bad_arguments_print_usage_and_exit_2() {
         &["--bogus"],
         &["--open"],
         &["--shot"],
+        &["--gallery"],
         &["paths", "extra"],
         &["fonts"],
         &["fonts", "nope"],

@@ -7,6 +7,7 @@
 
 mod dock;
 pub mod frames;
+mod gallery;
 mod harbor;
 mod loads;
 mod palette;
@@ -50,6 +51,8 @@ pub struct Options {
     /// Show the component sheet (every shared component in every state) instead of the shell,
     /// for token review.
     pub components: bool,
+    /// Save an image of each section of the component sheet to this folder, then exit.
+    pub gallery: Option<PathBuf>,
     /// Crash reports written since the GUI last started, to mention once in the status bar.
     pub crash_reports: Vec<PathBuf>,
 }
@@ -57,7 +60,15 @@ pub struct Options {
 pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> {
     let look = Look::new(tokens);
     let theme = look.theme();
-    let app = iced::application(move || App::boot(config.clone(), look.clone(), opts.clone()), App::timed_update, App::timed_view);
+    let gallery = opts.gallery.is_some();
+    let outcome = gallery::Outcome::default();
+    let reported = outcome.clone();
+    let boot = move || {
+        let (mut app, task) = App::boot(config.clone(), look.clone(), opts.clone());
+        app.gallery = opts.gallery.clone().map(|dir| gallery::Gallery::new(dir, outcome.clone()));
+        (app, task)
+    };
+    let app = iced::application(boot, App::timed_update, App::timed_view);
     style::FONTS
         .iter()
         .fold(app, |app, f| app.font(*f))
@@ -65,10 +76,14 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
         .title("Hadal")
         .subscription(App::subscription)
         .theme(move |_: &App| theme.clone())
-        .window_size((1600.0, 1000.0))
+        .window_size(WINDOW)
         .run()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if gallery { reported.take() } else { Ok(()) }
 }
+
+/// The window's size at start, in logical pixels.
+const WINDOW: (f32, f32) = (1600.0, 1000.0);
 
 /// Commands whose path parameter names a file to write, so the GUI shows a save dialog.
 const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export", "app.save_frame_times"];
@@ -111,6 +126,7 @@ pub enum Message {
     /// The window gained (true) or lost focus; the frame watchdog and `--bench` record it.
     Focus(bool),
     Shot(window::Screenshot),
+    Gallery(gallery::Msg),
     /// The canvas widget's size in logical pixels (window state, not a command).
     CanvasSize([f32; 2]),
     /// A job a command started (a load or an engine call) has finished (`Shell::submit`).
@@ -144,6 +160,8 @@ struct App {
     loads: loads::Loads,
     /// `--components`: draw the component sheet instead of the shell.
     components: bool,
+    /// `--gallery`: draw one section of the sheet at a time and save each.
+    gallery: Option<gallery::Gallery>,
     /// Shared with the canvas: renderer work still owed after the last frame.
     canvas_pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Dragging a panel tab to reorder, join or split (presentational until the drop runs a command).
@@ -192,6 +210,7 @@ impl App {
             next_job: 0,
             loads: loads::Loads::default(),
             components: opts.components,
+            gallery: None,
             canvas_pending: Default::default(),
             tab_drag: Default::default(),
             queue: Default::default(),
@@ -511,12 +530,19 @@ impl App {
                 if !self.jobs.is_empty() {
                     return Task::none();
                 }
+                if let Some(g) = &mut self.gallery {
+                    return g.frame();
+                }
                 self.frames += 1;
                 if self.frames == 20 && self.shot.is_some() {
                     return window::latest().and_then(window::screenshot).map(Message::Shot);
                 }
                 Task::none()
             }
+            Message::Gallery(m) => match &mut self.gallery {
+                Some(g) => g.update(m),
+                None => Task::none(),
+            },
             Message::Shot(img) => {
                 if let Some(path) = self.shot.take() {
                     match save_png(&path, &img) {
@@ -638,10 +664,10 @@ impl App {
         self.run(Invocation::new("layout.set").arg("layout", Value::Text(l.to_text())))
     }
 
-    /// `--shot` and `--bench` runs take focus when the window opens; they ignore the keyboard so
+    /// `--shot`, `--gallery` and `--bench` runs take focus when the window opens; they ignore the keyboard so
     /// stray typing cannot change what they capture or measure.
     fn capturing(&self) -> bool {
-        self.shot.is_some() || self.bench.is_some()
+        self.shot.is_some() || self.gallery.is_some() || self.bench.is_some()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -663,6 +689,9 @@ impl App {
     // ---------- view ----------
 
     fn view(&self) -> Element<'_, Message> {
+        if let Some(g) = &self.gallery {
+            return g.view(self);
+        }
         if self.components {
             return sheet::view(self);
         }
@@ -1316,6 +1345,7 @@ mod tests {
         ("viewport.rs", include_str!("viewport.rs")),
         ("dock.rs", include_str!("dock.rs")),
         ("frames.rs", include_str!("frames.rs")),
+        ("gallery.rs", include_str!("gallery.rs")),
         ("tabdrag.rs", include_str!("tabdrag.rs")),
         ("queue.rs", include_str!("queue.rs")),
         ("sheet.rs", include_str!("sheet.rs")),
