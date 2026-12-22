@@ -20,12 +20,14 @@
 //! On start the runner takes `runner.lock`; a second runner refuses. An entry still marked
 //! `running` was being run by a runner that died: it is run again, and Tide's state skips the
 //! inputs that finished.
+//!
+//! With `watch` the runner also looks at the watch folders between entries ([`crate::watch`]).
 
 use crate::apply::{self, Event, Options, Outcome, Sink};
 use crate::plan::{Approval, BuildPlan, Plan};
 use crate::state::State as BuildState;
 use abyss_hadal_core::paths::portable;
-use abyss_hadal_core::queue::{CANCELLED, Entry, Queue, Run, RunBuild, RunInput, RunPause, RunStep, State};
+use abyss_hadal_core::queue::{CANCELLED, Entry, Queue, Run, RunBuild, RunInput, RunPause, RunStep, Seen, State, Watch};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -47,7 +49,8 @@ const IDLE_LOOK: Duration = Duration::from_secs(1);
 pub struct RunnerOptions {
     pub hadal: PathBuf,
     pub request_timeout: Option<Duration>,
-    /// Keep running once nothing is pending, waiting for new entries. Otherwise the runner
+    /// Keep running once nothing is pending, waiting for new entries and queueing runs for files
+    /// that land in watch folders. Otherwise the runner
     /// returns when no entry is pending.
     pub watch: bool,
 }
@@ -80,7 +83,13 @@ pub fn run(queue: &Queue, opts: &RunnerOptions, say: &mut dyn FnMut(&Ran)) -> Re
         }
         Ok(())
     })?;
+    let mut watcher = opts.watch.then(crate::watch::Watcher::default);
     loop {
+        if let Some(w) = &mut watcher {
+            for e in w.look(queue)? {
+                tracing::info!(entry = e.id, watch = e.watch, files = e.files.len(), "queued for a watch folder");
+            }
+        }
         let next = queue.update(|entries| {
             Ok(entries.iter_mut().find(|e| e.status == State::Pending).map(|e| {
                 e.status = State::Running;
@@ -131,7 +140,10 @@ fn run_entry(queue: &Queue, entry: &Entry, opts: &RunnerOptions) -> (State, Stri
         Ok(s) => s,
         Err(e) => return fail(&mut log, e),
     };
-    let plan = match crate::load(&file, &entry.vars, &state) {
+    let base = crate::workflow_dir(&file);
+    let only: BTreeSet<PathBuf> = entry.files.iter().map(|f| crate::plan::normalize(&base.join(f))).collect();
+    let only = Some(&only).filter(|o| !o.is_empty());
+    let plan = match crate::load_files(&file, &entry.vars, &state, only) {
         Ok(p) => p,
         Err(errs) => return fail(&mut log, errs.join("\n")),
     };
@@ -314,6 +326,21 @@ pub fn render_list(entries: &[Entry]) -> String {
     out
 }
 
+/// `tide queue watches`: one line per watch, then what stops it from working.
+pub fn render_watches(watches: &[(Watch, Seen)]) -> String {
+    let mut out = format!("{:<5} {}\n", "ID", "WORKFLOW");
+    for (w, seen) in watches {
+        out += &format!("{:<5} {}\n", w.id, w.workflow);
+        for (k, v) in &w.vars {
+            out += &format!("      var {k} = {v}\n");
+        }
+        for l in seen.problem.lines() {
+            out += &format!("      problem: {l}\n");
+        }
+    }
+    out
+}
+
 /// `tide queue show ID`: the entry, then each input and its rows.
 pub fn render_show(e: &Entry, run: Option<&Run>) -> String {
     let mut out = format!("entry {}: {}\n  workflow: {}\n", e.id, e.status, e.workflow);
@@ -322,6 +349,12 @@ pub fn render_show(e: &Entry, run: Option<&Run>) -> String {
     }
     for (k, v) in &e.vars {
         out += &format!("  var {k} = {v}\n");
+    }
+    if let Some(w) = e.watch {
+        out += &format!("  watch {w}\n");
+    }
+    for f in &e.files {
+        out += &format!("  file {f}\n");
     }
     for a in &e.approve {
         out += &format!("  approve {a}\n");
@@ -363,6 +396,8 @@ mod tests {
             reason: "in/a.hstb: step stub.broken: nothing to redo\nsecond line".into(),
             approve: BTreeSet::from(["review=a.hstb".to_string()]),
             cancel: false,
+            watch: Some(2),
+            files: vec!["in/a.hstb".into()],
             vars: BTreeMap::from([("tint".to_string(), "#ff8800".to_string())]),
         };
         let list = render_list(std::slice::from_ref(&e));

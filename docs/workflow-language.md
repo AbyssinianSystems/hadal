@@ -113,6 +113,15 @@ Sources, ordered steps, per-file runs, one pause type, post-processors, plan, ap
 
 Shell services get triggers: a watch folder or asset tag can start a workflow; the export queue is the workflow runner. The queue (ADR-020) lines up workflow runs in a plain-text store and runs them one at a time with `tide queue run`; `tide queue` and the shell's `queue.*` commands add, approve, cancel and remove entries.
 
+A `watch` source (ADR-027) is a folder that starts runs. Register the workflow once with `tide queue watch FILE` (or `queue.watch` in the shell); while `tide queue run -watch` runs, each batch of new or changed files is queued as a run over those files only. A pause still waits for a person. Export somewhere the watch does not look:
+
+```hcl
+source "watch" "drop" {
+  path = "drop"
+  glob = "*.hstb"
+}
+```
+
 A `harbor` source (ADR-025) picks a folder's files by the ratings and tags in their XMP sidecars. `glob`, `min_rating` and `tags` are optional; a file must match all of them:
 
 ```hcl
