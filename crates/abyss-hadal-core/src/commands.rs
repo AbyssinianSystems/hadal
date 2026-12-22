@@ -422,6 +422,8 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
 
+    crate::harbor::register(r);
+
     // Queue: the export queue's store (ADR-020). These change the store only; the runner
     // (`tide queue run`) is a separate process that picks the change up.
     let entry = |help| ParamSpec::required("id", ParamKind::Int { min: Some(1), max: None }, help);
@@ -550,7 +552,7 @@ mod tests {
             [
                 (Value::Int(0), "Left: Canvas".into()),
                 (Value::Int(1), "Right, top: Properties".into()),
-                (Value::Int(2), "Right, bottom: History, Layers, Queue".into()),
+                (Value::Int(2), "Right, bottom: History, Layers, Queue, Harbor".into()),
             ]
         );
         assert!(ui.choices("nope").is_empty());

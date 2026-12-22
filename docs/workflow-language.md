@@ -107,6 +107,17 @@ Sources, ordered steps, per-file runs, one pause type, post-processors, plan, ap
 
 Shell services get triggers: a watch folder or asset tag can start a workflow; the export queue is the workflow runner. The queue (ADR-020) lines up workflow runs in a plain-text store and runs them one at a time with `tide queue run`; `tide queue` and the shell's `queue.*` commands add, approve, cancel and remove entries.
 
+A `harbor` source (ADR-025) picks a folder's files by the ratings and tags in their XMP sidecars. `glob`, `min_rating` and `tags` are optional; a file must match all of them:
+
+```hcl
+source "harbor" "picks" {
+  path       = "shots"
+  glob       = "*.hstb"
+  min_rating = 4
+  tags       = ["final"]
+}
+```
+
 ## Watch out for
 
 - GPU engines may not be bit-identical across OSes. Cache keys use input hashes, not output hashes.

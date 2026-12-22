@@ -13,6 +13,7 @@
 
 use crate::app::{EngineDocs, EngineHealth, PortEngine};
 use crate::docs::{DocId, DocState, Documents};
+use abyss_hadal_harbor::Listing;
 use gpu_canvas::Pyramid;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -113,8 +114,17 @@ pub struct Done(pub(crate) Finished);
 
 #[derive(Clone)]
 pub(crate) enum Finished {
-    Load { name: String, source: PathBuf, result: Result<Arc<Pyramid>, String> },
+    Load {
+        name: String,
+        source: PathBuf,
+        result: Result<Arc<Pyramid>, String>,
+    },
     Engine(EngineDone),
+    /// A folder read for the asset browser, and which request it answers.
+    Scan {
+        wanted: u64,
+        result: Result<Arc<Listing>, String>,
+    },
 }
 
 #[derive(Clone)]
@@ -133,6 +143,7 @@ impl std::fmt::Debug for Done {
             Finished::Load { source, result, .. } => {
                 write!(f, "Done(load {}: {})", source.display(), if result.is_ok() { "ok" } else { "failed" })
             }
+            Finished::Scan { result, .. } => write!(f, "Done(folder: {})", if result.is_ok() { "ok" } else { "failed" }),
             Finished::Engine(e) => write!(
                 f,
                 "Done({} engine: {} pixels, {} refused, {})",
@@ -156,12 +167,17 @@ pub struct Job {
 enum JobKind {
     Load { name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<Pyramid, String> + Send> },
     Engine { port: &'static str, reply: mpsc::Receiver<Done> },
+    Scan { folder: PathBuf, wanted: u64 },
     Ready(Done),
 }
 
 impl Job {
     pub(crate) fn load(name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<Pyramid, String> + Send>) -> Job {
         Job { label: format!("Loading {name}"), kind: JobKind::Load { name, source, build } }
+    }
+
+    pub(crate) fn scan(folder: PathBuf, wanted: u64) -> Job {
+        Job { label: format!("Reading {}", folder.display()), kind: JobKind::Scan { folder, wanted } }
     }
 
     /// Whether this job adds a document when it finishes (a load), rather than waiting on an engine.
@@ -177,6 +193,9 @@ impl Job {
                 Done(Finished::Load { name, source, result })
             }
             JobKind::Engine { port, reply } => reply.recv().unwrap_or_else(|_| stopped(port, None)),
+            JobKind::Scan { folder, wanted } => {
+                Done(Finished::Scan { wanted, result: abyss_hadal_harbor::scan(&folder, false).map(Arc::new) })
+            }
             JobKind::Ready(d) => d,
         }
     }

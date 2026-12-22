@@ -26,11 +26,14 @@ abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
 abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }
 abyss-hadal-port-stub-conformance = { path = "crates/abyss-hadal-port-stub-conformance" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
+abyss-hadal-harbor = { path = "crates/abyss-hadal-harbor" }
 atomic-file = { path = "crates/atomic-file" }
 font-library = { path = "crates/font-library" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 hcl-rs = "0.20"
+globset = "0.4"
+roxmltree = "0.21"
 thiserror = "2"
 iced = { version = "0.14", features = ["advanced"] }
 # Dev only: drives the GUI's widget tree headless in tests (click by label, read messages).

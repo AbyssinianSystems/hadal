@@ -6,11 +6,11 @@
 # the shipped packages link on the host platform (normal dependencies only), with its licence
 # expression, source and the licence and notice files found in its source. Identical texts are
 # printed once. Needs crate sources on disk (run after `cargo build` or `cargo fetch`).
-# Usage: scripts/third-party-notices OUTPUT [PACKAGE...]   (default packages: the three CI ships)
+# Usage: scripts/third-party-notices OUTPUT [PACKAGE...]   (default packages: the ones CI ships)
 import hashlib, json, pathlib, subprocess, sys
 
 PREFIXES = ("LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE")
-DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-adapter-stub", "abyss-hadal-tide"]
+DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-adapter-stub", "abyss-hadal-tide", "abyss-hadal-harbor"]
 
 
 def host_triple():

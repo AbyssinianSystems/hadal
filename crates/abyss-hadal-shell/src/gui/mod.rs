@@ -6,6 +6,7 @@
 //! stays here is purely presentational state (the palette's query, a text field's draft).
 
 mod dock;
+mod harbor;
 mod palette;
 mod queue;
 mod sheet;
@@ -98,6 +99,7 @@ pub enum Message {
     /// Escape, an arrow key, Tab or Shift+Tab, seen even when a focused text field captured it.
     NavKey(&'static str),
     Palette(palette::Msg),
+    Harbor(harbor::Msg),
     TintDraft(String),
     Frame(std::time::Instant),
     /// The window gained (true) or lost focus; `--bench` records it.
@@ -122,6 +124,7 @@ struct App {
     /// The layout `panes` was built from or last reported.
     synced: Layout,
     palette: Palette,
+    harbor: harbor::Harbor,
     status: String,
     status_error: bool,
     tint_draft: String,
@@ -167,6 +170,7 @@ impl App {
             shell,
             look,
             palette: Palette::default(),
+            harbor: Default::default(),
             status: "Ready".into(),
             status_error: false,
             tint_draft: "#FF8800".into(),
@@ -419,6 +423,7 @@ impl App {
             }
             Message::Key(_) => Task::none(),
             Message::Palette(pm) => palette::update(self, pm),
+            Message::Harbor(m) => harbor::update(self, m),
             Message::TintDraft(s) => {
                 self.tint_draft = s;
                 Task::none()
@@ -884,6 +889,7 @@ impl App {
             "canvas" => self.canvas_panel(),
             "properties" => self.properties_panel(),
             "history" => self.history_panel(),
+            "harbor" => harbor::view(self),
             "layers" => self.note("Layers arrive with the raster app."),
             "queue" => queue::panel(self),
             other => self.note(format!("Unknown panel `{other}`")),
@@ -1231,12 +1237,12 @@ fn file_dialog(id: &'static str, save: bool) -> Task<Message> {
     } else if id == "file.export" {
         d = d.add_filter("Stub file", &[abyss_hadal_stub::STUB_EXT]);
     }
-    let name = if id == "file.export" { "export.hstb" } else { "history.recipe.hcl" };
-    if save {
-        Task::perform(d.set_file_name(name).save_file(), move |h| Message::PathChosen(id, h.map(|h| h.path().to_path_buf())))
-    } else {
-        Task::perform(d.pick_file(), move |h| Message::PathChosen(id, h.map(|h| h.path().to_path_buf())))
+    let chosen = move |h: Option<rfd::FileHandle>| Message::PathChosen(id, h.map(|h| h.path().to_path_buf()));
+    if id == "harbor.browse" {
+        return Task::perform(d.pick_folder(), chosen);
     }
+    let name = if id == "file.export" { "export.hstb" } else { "history.recipe.hcl" };
+    if save { Task::perform(d.set_file_name(name).save_file(), chosen) } else { Task::perform(d.pick_file(), chosen) }
 }
 
 fn save_png(path: &std::path::Path, img: &window::Screenshot) -> Result<(), String> {
@@ -1263,6 +1269,7 @@ mod tests {
     /// The GUI's source, for the static check below. Add a file here when the GUI gains one.
     const SOURCES: &[(&str, &str)] = &[
         ("mod.rs", include_str!("mod.rs")),
+        ("harbor.rs", include_str!("harbor.rs")),
         ("palette.rs", include_str!("palette.rs")),
         ("viewport.rs", include_str!("viewport.rs")),
         ("dock.rs", include_str!("dock.rs")),
@@ -1429,6 +1436,54 @@ mod tests {
         assert!(shows(&app, "No edits yet."));
         let _ = app.update(Message::Run(Invocation::new("stub.invert", 1)));
         assert!(shows(&app, "stub.invert"), "the edit is listed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Runs what a command started, as the runtime's threads would.
+    fn run_waiting(app: &mut App, inv: Invocation) {
+        app.shell.run(&inv).unwrap();
+        app.sync_layout();
+    }
+
+    /// The Harbor panel filters, selects, rates, tags and opens through commands, and shows what
+    /// they did.
+    #[test]
+    fn harbor_panel_drives_the_commands() {
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("hadal-gui-harbor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("more")).unwrap();
+        for f in ["one.hstb", "two.hstb"] {
+            std::fs::write(dir.join(f), b"not read here").unwrap();
+        }
+        let _ = app.update(Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text("harbor".into()))));
+        assert!(shows(&app, "No folder open."));
+        run_waiting(&mut app, Invocation::new("harbor.browse", 1).arg("path", Value::Text(dir.display().to_string())));
+        assert!(shows(&app, "more/") && shows(&app, "one.hstb"));
+
+        assert_eq!(click(&mut app, "one.hstb"), 1);
+        assert_eq!(click(&mut app, "Add"), 0, "nothing typed yet");
+        let _ = app.update(Message::Harbor(harbor::Msg::TagDraft("final".into())));
+        assert_eq!(click(&mut app, "Add"), 1);
+        assert!(shows(&app, "final ×"), "{}", app.status);
+        assert!(app.harbor.tag_draft.is_empty());
+        let on_disk = std::fs::read_to_string(dir.join("one.hstb.xmp")).unwrap();
+        assert!(on_disk.contains("final"));
+
+        let _ = app.update(Message::Harbor(harbor::Msg::TagFilter("final".into())));
+        assert!(!shows(&app, "two.hstb"));
+        // A pattern being typed stays in the field; the last good filter stays on.
+        let _ = app.update(Message::Harbor(harbor::Msg::Name("[".into())));
+        assert_eq!(app.harbor.refused_name.as_deref(), Some("["));
+        assert!(shows(&app, "one.hstb"));
+        let _ = app.update(Message::Harbor(harbor::Msg::Name(String::new())));
+        assert!(app.harbor.refused_name.is_none());
+
+        assert_eq!(click(&mut app, "final ×"), 1);
+        assert!(shows(&app, "No file matches the filter."));
+        let _ = app.update(Message::Harbor(harbor::Msg::TagFilter(String::new())));
+        assert_eq!(click(&mut app, "Open"), 1);
+        assert_eq!(app.shell.active_doc().unwrap().name(), "one.hstb");
         let _ = std::fs::remove_dir_all(dir);
     }
 

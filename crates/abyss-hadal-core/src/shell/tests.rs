@@ -399,9 +399,9 @@ command "layout.move_tab" {
         assert_eq!(dock_layout::Layout::parse(&l.to_text()).unwrap(), l, "step {step} round-trips");
         seen.push(l);
     }
-    assert_eq!(seen[0].groups()[2].tabs, ["layers", "history", "queue"]);
+    assert_eq!(seen[0].groups()[2].tabs, ["layers", "history", "queue", "harbor"]);
     // Properties joined the new group under the canvas; its old group closed.
-    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "layers", "queue"]);
+    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "layers", "queue", "harbor"]);
     assert_eq!(s.layout().groups().len(), 3);
 
     // The whole file replays to the same layout, and it survives a save and reload.
@@ -633,4 +633,78 @@ fn an_app_cannot_take_a_shell_group_as_its_id() {
 #[should_panic(expected = "linked twice")]
 fn an_app_id_is_linked_once() {
     let _ = Shell::new(Config::default(), vec![Box::new(TestApp), Box::new(TestApp)]);
+}
+
+// ---- Harbor ----
+
+fn shown(s: &Shell) -> Vec<String> {
+    s.harbor().shown().map(|a| a.name()).collect()
+}
+
+#[test]
+fn harbor_browses_filters_rates_and_tags() {
+    let d = TempDir::new("harbor");
+    for f in ["a.tdoc", "b.tdoc"] {
+        std::fs::write(d.0.join(f), b"x").unwrap();
+    }
+    std::fs::create_dir(d.0.join("sub")).unwrap();
+    let (mut s, _) = new_shell(Config::default());
+    assert!(s.run(&inv("harbor.refresh")).is_err(), "nothing to refresh yet");
+    let dir = d.0.to_str().unwrap();
+    assert!(s.run(&with("harbor.browse", "path", dir)).unwrap().starts_with("2 of 2 files in "));
+    assert_eq!(s.harbor().listing().unwrap().unwrap().folders, [d.0.join("sub")]);
+    assert_eq!(s.layout().groups()[2].active_tab(), "harbor", "browsing shows the panel");
+
+    // The same commands from a file, with a path relative to it.
+    let file = "command \"harbor.rate\" {\n  version = 1\n  path    = \"a.tdoc\"\n  rating  = 4\n}\ncommand \"harbor.tag\" {\n  version = 1\n  path    = \"a.tdoc\"\n  tag     = \"final\"\n}\n";
+    s.run_text(file, Some(&d.0)).unwrap();
+    s.run(&inv("harbor.filter").arg("min_rating", Value::Int(4)).arg("tag", Value::Text("Final".into()))).unwrap();
+    assert_eq!(shown(&s), ["a.tdoc"], "the listing follows the change");
+    assert!(s.run(&with("harbor.filter", "name", "[")).is_err());
+    assert_eq!(shown(&s), ["a.tdoc"], "a refused filter changes nothing");
+    s.run(&inv("harbor.filter")).unwrap();
+    assert_eq!(shown(&s).len(), 2);
+    let untag = with("harbor.untag", "tag", "final").arg("path", Value::Text(d.0.join("a.tdoc").display().to_string()));
+    s.run(&untag).unwrap();
+    assert!(s.harbor().shown().all(|a| a.meta.tags.is_empty()));
+    assert!(s.run(&with("harbor.browse", "path", d.0.join("nope").to_str().unwrap())).is_err());
+}
+
+/// A slow read that started before a newer one, or before a rating, never shows old details.
+#[test]
+fn harbor_drops_a_stale_read() {
+    let d = TempDir::new("harbor-stale");
+    let a = d.0.join("a.tdoc");
+    std::fs::write(&a, b"x").unwrap();
+    let (mut s, _) = new_shell(Config::default());
+    let (r, first) = s.submit(&with("harbor.browse", "path", d.0.to_str().unwrap()));
+    assert!(r.unwrap().starts_with("Reading "));
+    let first = first.into_iter().next().unwrap().run();
+    let rate = with("harbor.rate", "path", a.to_str().unwrap()).arg("rating", Value::Int(5));
+    let (r, second) = s.submit(&rate);
+    r.unwrap();
+    assert!(s.finish(first).0.unwrap().is_none());
+    assert!(s.harbor().listing().is_none(), "the old read is dropped");
+    for j in second {
+        s.finish(j.run()).0.unwrap();
+    }
+    assert_eq!(s.harbor().shown().next().unwrap().meta.rating, 5);
+}
+
+/// A layout saved before a panel existed keeps its arrangement and gains the panel.
+#[test]
+fn an_older_saved_layout_gains_new_panels() {
+    let d = TempDir::new("old-layout");
+    let path = d.0.join("layout.toml");
+    let (mut s, _) = new_shell(Config { layout_path: Some(path.clone()), ..Config::default() });
+    s.run(&with("layout.move_tab", "panel", "layers").arg("group", Value::Int(1))).unwrap();
+    s.run(&inv("layout.save")).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let old = text.replace(", \"harbor\"", "");
+    assert_ne!(old, text);
+    std::fs::write(&path, old.replace("active = 1", "active = 0")).unwrap();
+    let (s2, warn) = new_shell(Config { layout_path: Some(path), ..Config::default() });
+    assert!(warn.is_none(), "{warn:?}");
+    assert_eq!(s2.layout().groups()[1].tabs, ["properties", "layers"]);
+    assert_eq!(s2.layout().groups()[2].tabs, ["history", "queue", "harbor"]);
 }
