@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Component gallery (#160): an image of every section of the component sheet, and on a pull request
-# the sections whose pixels it changed. It reports and never blocks: not a required check, and a
+# the sections whose pixels it changed. The same for the user guides' screenshots (ADR-038): a changed
+# one names a guide whose text to read again. It reports and never blocks: not a required check, and a
 # changed image is not a failure. Separate from ci.yml because `paths` applies to a whole workflow.
 
 name: gallery
@@ -14,6 +15,8 @@ on:
       - crates/design-components/**
       - crates/design-tokens/**
       - assets/tokens/**
+      - crates/abyss-hadal-guide/**
+      - docs/guide/**
       - scripts/gallery-diff
       - .github/workflows/gallery.yml
   workflow_dispatch:
@@ -62,8 +65,18 @@ jobs:
           export WINIT_X11_SCALE_FACTOR=2
           timeout 180 xvfb-run -a -s "-screen 0 3400x2200x24" "$1" --gallery "$2"
           EOF
-          chmod +x "$RUNNER_TEMP/capture"
-          cargo build --locked -p abyss-hadal-shell --bin hadal
+          cat > "$RUNNER_TEMP/capture-guides" <<'EOF'
+          #!/usr/bin/env bash
+          # capture-guides WORK DIR: runs the guides of the checkout it is started in, with the binaries
+          # last built, and puts every screenshot in DIR as GUIDE-NAME.png.
+          set -euo pipefail
+          timeout 300 xvfb-run -a -s "-screen 0 3400x2200x24" "$CARGO_TARGET_DIR/debug/hadal-guide" build docs/guide "$1"
+          mkdir -p "$2"
+          for f in "$1"/src/images/*/*.png; do cp "$f" "$2/$(basename "$(dirname "$f")")-$(basename "$f")"; done
+          EOF
+          chmod +x "$RUNNER_TEMP/capture" "$RUNNER_TEMP/capture-guides"
+          cargo build --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-guide --bins
+          "$RUNNER_TEMP/capture-guides" "$RUNNER_TEMP/guides-after" out/gallery/guides
           cp target/debug/hadal "$RUNNER_TEMP/hadal-after"
           "$RUNNER_TEMP/capture" "$RUNNER_TEMP/hadal-after" out/gallery/sections
       - name: Compare with the base
@@ -80,7 +93,16 @@ jobs:
           "$RUNNER_TEMP/capture" "$RUNNER_TEMP/hadal-before" "$RUNNER_TEMP/before"
           scripts/gallery-diff "$RUNNER_TEMP/before" out/gallery/sections out/gallery/changed > "$RUNNER_TEMP/report.md"
           cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
-          printf '\nImages: the `gallery` artifact of this run (`changed/`, and every section in `sections/`).\n' >> "$GITHUB_STEP_SUMMARY"
+          printf '\n## Guide screenshots\n\n' >> "$GITHUB_STEP_SUMMARY"
+          if [ -d "$RUNNER_TEMP/base/docs/guide" ]; then
+            (cd "$RUNNER_TEMP/base" && cargo build --locked -p abyss-hadal-adapter-stub -p abyss-hadal-guide --bins)
+            (cd "$RUNNER_TEMP/base" && "$RUNNER_TEMP/capture-guides" "$RUNNER_TEMP/guides-base" "$RUNNER_TEMP/guides-before")
+            scripts/gallery-diff "$RUNNER_TEMP/guides-before" out/gallery/guides out/gallery/guides-changed > "$RUNNER_TEMP/guides.md"
+            cat "$RUNNER_TEMP/guides.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The base has no guides to compare with." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf '\nImages: the `gallery` artifact of this run (`changed/` and `guides-changed/`; all of them in `sections/` and `guides/`).\n' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

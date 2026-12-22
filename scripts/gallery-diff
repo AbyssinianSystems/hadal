@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Compares two component galleries (folders written by `hadal --gallery DIR`) and prints a Markdown
-# report of the sections whose images differ. Each one's images go to OUT as NAME.before.png and
-# NAME.after.png. The comparison is byte for byte, which is exact only when both galleries were
+# Compares two folders of images (component galleries written by `hadal --gallery DIR`, or guide
+# screenshots) and prints a Markdown report of the images that differ. Each one's images go to OUT as NAME.before.png and
+# NAME.after.png. The comparison is byte for byte, which is exact only when both folders were
 # captured on the same machine: do not compare across machines or graphics drivers.
 # Changes are reported, not failed: the exit code is 0 unless something could not be read.
 # Usage: scripts/gallery-diff BEFORE AFTER OUT
@@ -38,9 +38,9 @@ for name in $(for f in "$before"/*.png "$after"/*.png; do basename "$f" .png; do
 done
 
 if [ ${#rows[@]} -eq 0 ]; then
-  echo "No section changed ($same compared)."
+  echo "No image changed ($same compared)."
 else
-  printf '| Section | Change | Images |\n| --- | --- | --- |\n'
+  printf '| Name | Change | Images |\n| --- | --- | --- |\n'
   printf '%s\n' "${rows[@]}"
-  printf '\n%s sections unchanged.\n' "$same"
+  printf '\n%s unchanged.\n' "$same"
 fi
