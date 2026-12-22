@@ -10,7 +10,8 @@
 //! - `runs/<id>.toml` gets every input and row (steps, pauses, post-processors) with its state,
 //!   written as the build reports changes (at most every [`WRITE_EVERY`], and at the end).
 //! - `runs/<id>.log` gets the build's text output, as `tide build` prints it.
-//! - Approvals given through the queue go to the build as `-approve` flags.
+//! - Approvals given through the queue go to the build as `-approve` flags, once: the build binds
+//!   them to the inputs as they are (ADR-022), and a later run must not approve newer content.
 //! - A cancel flag on the entry stops the build ([`apply::Options::cancel`]).
 //!
 //! The entry ends `complete`, `waiting` (at a pause: the runner moves on to the next entry), or
@@ -84,7 +85,11 @@ pub fn run(queue: &Queue, opts: &RunnerOptions, say: &mut dyn FnMut(&Ran)) -> Re
             Ok(entries.iter_mut().find(|e| e.status == State::Pending).map(|e| {
                 e.status = State::Running;
                 e.reason.clear();
-                e.clone()
+                // Handed to this run only. A runner that dies before the build has recorded them
+                // loses them, and the pause asks again.
+                let run = e.clone();
+                e.approve.clear();
+                run
             }))
         })?;
         let Some(entry) = next else {

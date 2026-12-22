@@ -18,8 +18,10 @@
 //! - `approval = "per_file"`: approved files continue; the rest wait, and the build ends waiting
 //!   once the approved files are done.
 //!
-//! Approvals come from `-approve` and are remembered in state. Post-processors run per file at
-//! the end; each finished file is recorded in state at once.
+//! Approvals come from `-approve` and are remembered in state, each bound to the input's key at
+//! that moment (ADR-022): an input that is added or changed later, or whose planned work changes,
+//! waits again. Post-processors run per file at the end; each finished file is recorded in state
+//! at once.
 //!
 //! A file closes as soon as it is done with this run: after its post-processors, or when it
 //! starts waiting at a per-file pause. Files still running stay open, so a build with pauses
@@ -49,9 +51,9 @@ use std::time::{Duration, Instant};
 pub struct Options {
     /// The `hadal` binary.
     pub hadal: PathBuf,
-    /// Approvals given on this run: `NAME` or `BUILD.NAME` approves the pause for every file;
-    /// `NAME=FILE` (or `BUILD.NAME=FILE`) one file, by file name or by path from the workflow's
-    /// folder.
+    /// Approvals given on this run: `NAME` or `BUILD.NAME` approves the pause for every file
+    /// as it is now; `NAME=FILE` (or `BUILD.NAME=FILE`) one file, by file name or by path from
+    /// the workflow's folder.
     pub approve: BTreeSet<String>,
     /// How long one request to the shell may take before the build gives up and stops the
     /// shell. `None` waits for ever.
@@ -508,8 +510,9 @@ fn name(p: &Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// Applies `-approve` flags for this build to state.
+/// Drops this build's approvals of content that is no longer there, then applies `-approve` flags.
 fn record_approvals(b: &BuildPlan, base: &Path, state: &mut State, approve: &BTreeSet<String>) -> Result<(), String> {
+    state.retain_approvals(&b.name, b.inputs.iter().map(|i| (i.path.as_path(), i.key.as_str())));
     for a in approve {
         let (target, file) = match a.split_once('=') {
             Some((t, f)) => (t, Some(f)),
@@ -521,13 +524,13 @@ fn record_approvals(b: &BuildPlan, base: &Path, state: &mut State, approve: &BTr
         }
         let Some(p) = b.pauses.iter().find(|p| p.name == pause) else { continue };
         match file {
-            None => state.approve(&b.name, &p.name),
+            None => b.inputs.iter().for_each(|i| state.approve(&b.name, &p.name, &i.path, &i.key)),
             Some(f) => {
                 let full = crate::plan::normalize(&base.join(f));
                 let hits: Vec<&InputPlan> =
                     b.inputs.iter().filter(|i| i.path == full || i.path.file_name().is_some_and(|n| n == f)).collect();
                 match hits.as_slice() {
-                    [i] => state.approve_file(&b.name, &p.name, &i.path),
+                    [i] => state.approve(&b.name, &p.name, &i.path, &i.key),
                     [] => return Err(format!("-approve {a}: no input `{f}` in build `{}`", b.name)),
                     _ => return Err(format!("-approve {a}: `{f}` matches more than one input; give its path")),
                 }
@@ -573,7 +576,6 @@ fn build_one(
     out: &mut Out<'_>,
 ) -> Result<Outcome, String> {
     let _ = writeln!(out, "build \"{}\"", b.name);
-    record_approvals(b, base, state, &opts.approve)?;
     let run: Vec<&InputPlan> = b.inputs.iter().filter(|i| !i.cached).collect();
     for i in b.inputs.iter().filter(|i| i.cached) {
         let _ = writeln!(out, "  = {:<24} cached", name(&i.path));
@@ -605,10 +607,17 @@ fn run_inputs(
     for seg in 0..=b.pauses.len() {
         if seg > 0 {
             let p = &b.pauses[seg - 1];
+            let approved = |i: &InputPlan| state.approved(&b.name, &p.name, &i.path, &i.key);
             match p.approval {
-                Approval::Shared if !state.approved(&b.name, &p.name) => {
+                Approval::Shared if !run.iter().all(|i| approved(i)) => {
                     let _ =
                         writeln!(out, "  || pause {}: {}\n     waiting: run again with -approve {} to continue", p.name, p.message, p.name);
+                    // Some approved, some not: say which files are why it waits again.
+                    if run.iter().any(|i| approved(i)) {
+                        for i in run.iter().filter(|i| !approved(i)) {
+                            let _ = writeln!(out, "     not approved as it is now: {}", name(&i.path));
+                        }
+                    }
                     for input in run {
                         out.row(&input.path, pause_row(input, seg - 1), Step::Waiting);
                         out.input(&input.path, Step::Waiting);
@@ -633,7 +642,7 @@ fn run_inputs(
                         if !active[i] {
                             continue;
                         }
-                        if state.approved_file(&b.name, &p.name, &input.path) {
+                        if approved(input) {
                             let _ = writeln!(out, "  || pause {} {:<18} approved", p.name, name(&input.path));
                             out.row(&input.path, pause_row(input, seg - 1), Step::Complete);
                         } else {
@@ -735,9 +744,14 @@ pub fn build(
     out: &mut dyn Write,
     sink: &mut dyn Sink,
 ) -> Result<Outcome, String> {
+    // For every build before the first runs, so one that stops at a pause does not lose the
+    // approvals given for a later one.
+    for b in &plan.builds {
+        record_approvals(b, &plan.base_dir, state, &opts.approve)?;
+    }
     // Fail before any work if the state file cannot be written (a read-only folder, say):
-    // otherwise the first input's work is done and then lost. This writes the state as loaded,
-    // through the same temp file and rename every later save uses.
+    // otherwise the first input's work is done and then lost. This writes the state as loaded
+    // plus the approvals, through the same temp file and rename every later save uses.
     state
         .save(state_path)
         .map_err(|e| format!("cannot write the state file, nothing was run: {e} (use -state PATH to put it elsewhere)"))?;

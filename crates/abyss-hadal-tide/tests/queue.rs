@@ -289,10 +289,19 @@ fn a_waiting_entry_does_not_hold_up_the_queue_and_continues_once_approved() {
     assert!(f.ok(&["run"]).contains("entry 3: waiting"));
     let out = per_file.parent().unwrap().join("out");
     assert!(out.join("a.hstb").exists() && !out.join("b.hstb").exists());
+    // a changes after its approval. Approving b must not approve a again (issue #48).
+    let a = per_file.parent().unwrap().join("in/a.hstb");
+    let original = std::fs::read(&a).unwrap();
+    stub_file(&a, 8, 8, 77);
     f.ok(&["approve", "3", "review=b.hstb"]);
+    assert!(f.ok(&["run"]).contains("entry 3: waiting"));
+    let show = f.ok(&["show", "3"]);
+    assert!(show.contains("waiting   in/a.hstb") && show.contains("complete  in/b.hstb"), "{show}");
+    std::fs::write(&a, original).unwrap();
+    f.ok(&["approve", "3", "review=a.hstb"]);
     assert_eq!(f.ok(&["run"]).trim(), "entry 3: complete");
     let show = f.ok(&["show", "3"]);
-    assert!(show.contains("cached    in/a.hstb") && show.contains("complete  in/b.hstb"), "{show}");
+    assert!(show.contains("cached    in/a.hstb") && show.contains("cached    in/b.hstb"), "{show}");
     assert!(out.join("b.hstb").exists());
 
     // Nothing is left waiting, so there is nothing to approve.

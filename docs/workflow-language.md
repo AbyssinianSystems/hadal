@@ -83,6 +83,12 @@ policy "web_safe" {
 
 Step states: pending, planned, running, waiting (paused for a person), complete, cached (inputs unchanged, skipped), failed. Each has a status colour token (`design-system.md`).
 
+## Pause approvals
+
+An approval covers each input as it is when the approval is given: its bytes and the work planned for it (ADR-022). A file that is added or changed later, or whose steps, recipe or export change, waits at the pause again.
+
+The state file (`<workflow>.tidestate.toml`) is trusted: anyone who can write it can approve a pause or mark work as done. If a pause is a review gate, keep the state file where only the reviewer can write it.
+
 ## v0 scope (fixed)
 
 Sources, ordered steps, per-file runs, one pause type, post-processors, plan, apply, state with content hashes, restart on failure. Not in v0: conditionals, parallel branches, remote runners, schedules.

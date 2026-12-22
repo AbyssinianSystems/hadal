@@ -126,11 +126,11 @@ fn state_round_trips_and_refuses_garbage() {
     let p = d.0.join("s.tidestate.toml");
     assert_eq!(State::load(&p, &d.0).unwrap().builds.len(), 0, "missing state is empty");
     let mut st = State::load(&p, &d.0).unwrap();
-    st.approve("b", "review");
+    st.approve("b", "review", &d.0.join("in/a.hstb"), "k");
     st.record("b", &d.0.join("in/a.hstb"), "k", vec![OutputState { path: "out/o".into(), sha256: "s".into() }]);
     st.save(&p).unwrap();
     assert_eq!(State::load(&p, &d.0).unwrap(), st);
-    std::fs::write(&p, "format = 2\nbogus = 2\n").unwrap();
+    std::fs::write(&p, "format = 3\nbogus = 2\n").unwrap();
     assert!(State::load(&p, &d.0).is_err(), "unknown fields are an error, not a silent reset");
     std::fs::write(&p, "format = 9\n").unwrap();
     assert!(State::load(&p, &d.0).unwrap_err().contains("format 9"));
@@ -186,12 +186,12 @@ build "b" {
     let out = here.join("out/a.hstb");
     let sha = abyss_hadal_tide::state::sha256_file(&out).unwrap();
     st.record("b", &a.path, &a.key, vec![OutputState { path: out.display().to_string(), sha256: sha }]);
-    st.approve_file("b", "review", &a.path);
+    st.approve("b", "review", &a.path, &a.key);
     let state_file = here.join("w.tidestate.toml");
     st.save(&state_file).unwrap();
     let text = std::fs::read_to_string(&state_file).unwrap();
     assert!(text.contains("[builds.b.inputs.\"in/a.hstb\"]") && text.contains("path = \"out/a.hstb\""), "{text}");
-    assert!(text.contains("\"review=in/a.hstb\"") && !text.contains("here"), "{text}");
+    assert!(text.contains(&format!("[builds.b.approvals.review]\n\"in/a.hstb\" = \"{}\"", a.key)) && !text.contains("here"), "{text}");
 
     // The same project somewhere else, with the state file copied along.
     let f2 = project(&there);
@@ -201,7 +201,7 @@ build "b" {
     let a2 = &p2.builds[0].inputs[0];
     assert_eq!(a2.key, a.key, "the key does not depend on the folder");
     assert!(a2.cached);
-    assert!(st2.approved_file("b", "review", &a2.path));
+    assert!(st2.approved("b", "review", &a2.path, &a2.key));
     // A changed output there is still noticed.
     std::fs::write(there.join("out/a.hstb"), b"edited").unwrap();
     assert!(!load(&f2, &BTreeMap::new(), &st2).unwrap().builds[0].inputs[0].cached);
@@ -219,11 +219,43 @@ fn a_format_1_state_is_read_and_its_paths_made_relative() {
     );
     std::fs::write(&p, old).unwrap();
     let st = State::load(&p, &d.0).unwrap();
-    assert!(st.approved("b", "gate") && st.approved_file("b", "review", &d.0.join("in/a.hstb")));
+    assert!(st.builds["b"].approvals.is_empty(), "approvals that name no content are dropped");
     let i = &st.builds["b"].inputs["in/a.hstb"];
     assert_eq!((i.key.as_str(), i.outputs[0].path.as_str()), ("k", "out/a.hstb"));
     st.save(&p).unwrap();
-    assert!(std::fs::read_to_string(&p).unwrap().contains("format = 2"));
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(text.contains("format = 3") && !text.contains("approved"), "{text}");
+}
+
+/// Format 2 approvals name a pause or a path, never content (issue #48): they are asked for
+/// again, while the finished inputs stay recorded.
+#[test]
+fn a_format_2_state_keeps_its_inputs_and_drops_its_approvals() {
+    let d = TempDir::new("state2");
+    let p = d.0.join("s.tidestate.toml");
+    std::fs::write(
+        &p,
+        "format = 2\n\n[builds.b]\napproved = [\"gate\", \"review=in/a.hstb\"]\n\n[builds.b.inputs.\"in/a.hstb\"]\nkey = \"k\"\noutputs = []\n",
+    )
+    .unwrap();
+    let st = State::load(&p, &d.0).unwrap();
+    assert!(st.builds["b"].approvals.is_empty());
+    assert!(st.is_cached("b", &d.0.join("in/a.hstb"), "k"));
+    st.save(&p).unwrap();
+    assert_eq!(State::load(&p, &d.0).unwrap(), st);
+}
+
+#[test]
+fn an_approval_covers_one_input_with_one_key() {
+    let (a, b) = (Path::new("in/a"), Path::new("in/b"));
+    let mut st = State::default();
+    st.approve("b", "review", a, "k1");
+    st.approve("b", "review", b, "k1");
+    assert!(st.approved("b", "review", a, "k1"));
+    assert!(!st.approved("b", "review", a, "k2") && !st.approved("b", "other", a, "k1") && !st.approved("c", "review", a, "k1"));
+    // a changed, b is gone: both approvals are dropped, and a's old key does not come back.
+    st.retain_approvals("b", [(a, "k2")].into_iter());
+    assert!(!st.approved("b", "review", a, "k1") && !st.approved("b", "review", b, "k1"));
 }
 
 #[test]
