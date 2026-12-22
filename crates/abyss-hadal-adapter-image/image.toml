@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Manifest for the image codec adapter (docs/design-image-port.md). Copied next to the binary.
+format = 1
+id = "hadal.adapter.image"
+adapter = "hadal-adapter-image"
+port = "image"
+port_version = "1.0.0"
+engine = "image"
+engine_licence = "MIT AND (MIT OR Apache-2.0)"
+program = "hadal-adapter-image"
+args = []
+
+[limits]
+# 1 GiB of decoded pixels (MAX_PIXEL_BYTES), a decoder's own copy of them, and the input file.
+memory_mb = 4096
+processes = 1
+
+[declared]
+network = false
+folders = []
