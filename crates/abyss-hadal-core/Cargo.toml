@@ -20,6 +20,8 @@ font-library.workspace = true
 # The export queue store (`queue.rs`).
 serde.workspace = true
 toml.workspace = true
+# IPC replies (`reply.rs`) and `hadal commands --json` (`schema.rs`).
+serde_json.workspace = true
 thiserror.workspace = true
 # Engine request timing (ADR-004 events; the binary installs the subscriber).
 tracing.workspace = true

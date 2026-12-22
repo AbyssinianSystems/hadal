@@ -21,12 +21,16 @@
 use crate::state::State as BuildState;
 use abyss_hadal_core::paths::portable;
 use abyss_hadal_core::queue::{Entry, Queue, Seen, State, Watch};
+use abyss_hadal_core::schema::Schema;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// How long a file must stay unchanged before it counts as landed.
 pub const SETTLE: Duration = Duration::from_secs(2);
+
+/// Asks the shell for its build and engine versions.
+type AskShell<'a> = &'a dyn Fn() -> Result<Schema, Vec<String>>;
 
 /// The runner's memory of the watches.
 #[derive(Default)]
@@ -44,7 +48,10 @@ struct Looked {
 impl Watcher {
     /// Looks at every watch once and returns the runs it queued. Fails only when the queue's own
     /// store does; what is wrong with one watch is recorded on that watch.
-    pub fn look(&mut self, queue: &Queue) -> Result<Vec<Entry>, String> {
+    ///
+    /// `shell` asks the shell what it is ([`crate::check::shell`]), for the cache keys. It starts a
+    /// process, so it is called only once files have landed.
+    pub fn look(&mut self, queue: &Queue, shell: AskShell<'_>) -> Result<Vec<Entry>, String> {
         let watches = queue.watches()?;
         self.watches.retain(|id, _| watches.iter().any(|w| w.id == *id));
         let mut queued = vec![];
@@ -53,14 +60,14 @@ impl Watcher {
                 std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
                 std::collections::hash_map::Entry::Vacant(v) => v.insert(Looked { seen: queue.seen(w.id)?, settling: BTreeMap::new() }),
             };
-            queued.extend(looked.look(queue, w, Instant::now())?);
+            queued.extend(looked.look(queue, w, shell, Instant::now())?);
         }
         Ok(queued)
     }
 }
 
 impl Looked {
-    fn look(&mut self, queue: &Queue, w: &Watch, now: Instant) -> Result<Option<Entry>, String> {
+    fn look(&mut self, queue: &Queue, w: &Watch, shell: AskShell<'_>, now: Instant) -> Result<Option<Entry>, String> {
         let workflow = Path::new(&w.workflow);
         let mut seen = self.seen.clone();
         let mut queued = None;
@@ -77,7 +84,7 @@ impl Looked {
                 let base = crate::workflow_dir(workflow);
                 let landed = self.landed(&base, files, &mut seen, now);
                 if !landed.is_empty() {
-                    let run = to_run(queue, w, &base, landed.keys().cloned().collect())?;
+                    let run = to_run(queue, w, shell, &base, landed.keys().cloned().collect())?;
                     if !run.is_empty() {
                         queued = Some(queue.add_watched(w, run.iter().map(|p| portable(&base, p)).collect())?);
                     }
@@ -129,9 +136,9 @@ fn stamp(p: &Path) -> Option<String> {
 }
 
 /// The files of `landed` that need a run of their own: not in a pending or waiting run of this
-/// watch, and not cached in every build. A workflow that cannot be planned keeps them all: its
-/// run fails and says why.
-fn to_run(queue: &Queue, w: &Watch, base: &Path, mut landed: BTreeSet<PathBuf>) -> Result<BTreeSet<PathBuf>, String> {
+/// watch, and not cached in every build. A workflow that cannot be planned, or a shell that cannot
+/// be asked, keeps them all: their run fails and says why.
+fn to_run(queue: &Queue, w: &Watch, shell: AskShell<'_>, base: &Path, mut landed: BTreeSet<PathBuf>) -> Result<BTreeSet<PathBuf>, String> {
     for e in queue.list()?.iter().filter(|e| e.watch == Some(w.id) && matches!(e.status, State::Pending | State::Waiting)) {
         for f in &e.files {
             landed.remove(&crate::plan::normalize(&base.join(f)));
@@ -143,7 +150,8 @@ fn to_run(queue: &Queue, w: &Watch, base: &Path, mut landed: BTreeSet<PathBuf>) 
     let workflow = Path::new(&w.workflow);
     let state_path = if w.state_file.is_empty() { crate::default_state_path(workflow) } else { PathBuf::from(&w.state_file) };
     let Ok(state) = BuildState::load(&state_path, base) else { return Ok(landed) };
-    let Ok(plan) = crate::load_files(workflow, &w.vars, &state, Some(&landed)) else { return Ok(landed) };
+    let Ok(shell) = shell() else { return Ok(landed) };
+    let Ok(plan) = crate::load_files(workflow, &w.vars, &state, &shell, Some(&landed)) else { return Ok(landed) };
     Ok(plan.builds.iter().flat_map(|b| &b.inputs).filter(|i| !i.cached).map(|i| i.path.clone()).collect())
 }
 
@@ -196,7 +204,7 @@ build "b" {
         /// The files of the run a look `secs` later queued.
         fn after(&mut self, secs: u64) -> Vec<String> {
             self.now += Duration::from_secs(secs);
-            self.looked.look(&self.queue, &self.watch, self.now).unwrap().map(|e| e.files).unwrap_or_default()
+            self.looked.look(&self.queue, &self.watch, &|| Ok(Schema::default()), self.now).unwrap().map(|e| e.files).unwrap_or_default()
         }
 
         fn restart(&mut self) {
@@ -262,11 +270,20 @@ build "b" {
         f.put("b.txt", "1");
         let wf = f.dir.join("w.tide.hcl");
         let mut state = BuildState::load(&crate::default_state_path(&wf), &f.dir).unwrap();
-        let plan = crate::load(&wf, &BTreeMap::new(), &state).unwrap();
+        let plan = crate::load(&wf, &BTreeMap::new(), &state, &Schema::default()).unwrap();
         state.record("b", &plan.builds[0].inputs[0].path, &plan.builds[0].inputs[0].key, vec![]);
         state.save(&crate::default_state_path(&wf)).unwrap();
         f.after(0);
         assert_eq!(f.after(2), ["in/b.txt"]);
+    }
+
+    #[test]
+    fn a_shell_that_cannot_be_asked_loses_no_files() {
+        let mut f = Fixture::new("no-shell");
+        f.put("a.txt", "1");
+        assert!(f.after(0).is_empty());
+        let e = f.looked.look(&f.queue, &f.watch, &|| Err(vec!["no hadal".into()]), f.now + SETTLE).unwrap();
+        assert_eq!(e.expect("a run, to fail with the reason").files, ["in/a.txt"]);
     }
 
     #[test]

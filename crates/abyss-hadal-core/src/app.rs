@@ -102,6 +102,14 @@ pub trait PortEngine: Send {
     /// export it.
     fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String>;
 
+    /// The adapter and engine behind this port, with their versions, as the adapter's handshake
+    /// gave them. Starts the engine if it is not running, since only a started one can say. Tide
+    /// puts this in its cache keys (ADR-028): two engines whose output may differ must not
+    /// report the same text. May block: it runs on the engine's thread.
+    fn version(&mut self) -> Result<String, String> {
+        self.health().version.ok_or_else(|| format!("the {} engine reports no version", self.port()))
+    }
+
     /// The engine's condition now. The shell reads it after each request and shows it
     /// (`app.engine_status`, the status bar).
     fn health(&self) -> EngineHealth {

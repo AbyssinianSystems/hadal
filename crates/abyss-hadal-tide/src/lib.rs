@@ -18,13 +18,15 @@ pub mod queue;
 pub mod state;
 pub mod watch;
 
+use abyss_hadal_core::schema::Schema;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Loads, validates and plans a workflow file. Every error, not just the first. The step
-/// commands themselves are the shell's to judge: [`check::commands`].
-pub fn load(file: &Path, vars: &BTreeMap<String, String>, state: &state::State) -> Result<plan::Plan, Vec<String>> {
-    load_files(file, vars, state, None)
+/// commands themselves are the shell's to judge: [`check::commands`]. `shell` is the one that will
+/// run the plan ([`check::shell`]): its build and engines are part of every cache key.
+pub fn load(file: &Path, vars: &BTreeMap<String, String>, state: &state::State, shell: &Schema) -> Result<plan::Plan, Vec<String>> {
+    load_files(file, vars, state, shell, None)
 }
 
 /// [`load`] for the inputs in `only` (absolute paths) and no others; `None` plans them all.
@@ -32,10 +34,11 @@ pub fn load_files(
     file: &Path,
     vars: &BTreeMap<String, String>,
     state: &state::State,
+    shell: &Schema,
     only: Option<&BTreeSet<PathBuf>>,
 ) -> Result<plan::Plan, Vec<String>> {
     let (wf, vars) = read(file, vars)?;
-    plan::plan_files(&wf, vars, &workflow_dir(file), state, only)
+    plan::plan_files(&wf, vars, &workflow_dir(file), state, shell, only)
 }
 
 /// The files now in the folders a workflow watches (`source "watch"`).

@@ -212,10 +212,10 @@ fn every_verb_refuses_commands_the_shell_would_refuse_before_anything_runs() {
     // names one for every verb.
     std::fs::write(dir.0.join("w.tide.hcl"), WORKFLOW).unwrap();
     let hadal = common::hadal();
-    for verb in ["validate", "plan"] {
+    for (verb, cannot) in [("validate", "check the step commands with no-such-hadal"), ("plan", "ask no-such-hadal for its build")] {
         let (code, out, err) = tide(&dir, &[verb, "w.tide.hcl", "-var", "tint=#ff8800", "-hadal", "no-such-hadal"]);
         assert_eq!(code, Some(1), "{verb}: {out}");
-        assert!(err.starts_with("error: cannot check the step commands with no-such-hadal: ") && out.is_empty(), "{verb}: {err}");
+        assert!(err.starts_with(&format!("error: cannot {cannot}")) && out.is_empty(), "{verb}: {err}");
         let (code, _, err) = tide(&dir, &[verb, "w.tide.hcl", "-var", "tint=#ff8800", "-hadal", hadal.to_str().unwrap()]);
         assert_eq!(code, Some(0), "{verb}: {err}");
     }
@@ -242,4 +242,28 @@ fn plan_lists_the_work_and_reads_the_state_file_it_is_given() {
     assert_eq!(code, Some(1), "{out}");
     assert!(err.starts_with("error: ") && err.contains("broken.json") && out.is_empty(), "{err}");
     assert!(!dir.0.join("fresh.json").exists(), "plan wrote a state file");
+}
+
+/// Issue #46: the shell names itself in the handshake, so a build does not record another
+/// build's outputs under the planned one's keys.
+#[test]
+fn a_build_refuses_a_shell_other_than_the_planned_one() {
+    use abyss_hadal_tide::{apply, check, load, state::State};
+    let dir = project("cli-swapped");
+    let (file, state_path) = (dir.0.join("w.tide.hcl"), dir.0.join("s.toml"));
+    let shell = check::shell(&common::hadal()).unwrap();
+    assert_eq!(shell.build, abyss_hadal_log::build_id());
+    let stub = shell.engines.iter().find(|e| e.port == "stub").expect("the stub engine");
+    assert!(stub.version.as_ref().is_some_and(|v| v.contains(env!("CARGO_PKG_VERSION"))), "{stub:?}");
+
+    let mut state = State::new(&dir.0);
+    let vars = [("tint".to_string(), "#ff8800".to_string())].into();
+    let mut plan = load(&file, &vars, &state, &shell).unwrap();
+    let opts = apply::Options { hadal: common::hadal(), approve: Default::default(), request_timeout: None, cancel: None };
+    plan.shell = "0.1.0+another".into();
+    let e = apply::build(&plan, &mut state, &state_path, &opts, &mut vec![], &mut ()).unwrap_err();
+    assert!(e.contains("changed since the plan (build 0.1.0+another, now ") && e.contains(&shell.build), "{e}");
+    assert!(!dir.0.join("out").exists(), "it ran something");
+    plan.shell = shell.build;
+    assert_eq!(apply::build(&plan, &mut state, &state_path, &opts, &mut vec![], &mut ()).unwrap(), apply::Outcome::Done);
 }

@@ -13,6 +13,7 @@ use crate::docs::{DocId, DocState, Document, Documents};
 use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Finished, Job, snapshot};
 use crate::recipe;
+use crate::reply::Exported;
 use crate::ui::Ui;
 use command_registry::{CommandError, Effect, History, Invocation, Kind, ParamKind, Registry, Value};
 use std::any::Any;
@@ -55,6 +56,8 @@ pub struct Context {
     /// reports on what those jobs do (`app.engine_status`). Headless runs use it; the GUI, which
     /// does not wait, shows the line the handler set.
     pub(crate) status_after: Option<fn(&Context) -> String>,
+    /// The file the last finished export wrote, for a structured reply (`reply.rs`).
+    pub(crate) exported: Option<Exported>,
 }
 
 pub(crate) fn no_doc() -> String {
@@ -173,7 +176,15 @@ impl Context {
                 slot.failed = e.synced.is_err();
                 match e.export {
                     None => e.synced.map(|()| None),
-                    Some((x, Ok(bytes))) => Ok(Some(format!("Exported {} ({bytes} bytes)", x.path.display()))),
+                    Some((x, Ok(bytes))) => {
+                        self.exported = Some(Exported {
+                            path: x.path.display().to_string(),
+                            bytes,
+                            port: e.port.to_string(),
+                            engine: slot.health().version,
+                        });
+                        Ok(Some(format!("Exported {} ({bytes} bytes)", x.path.display())))
+                    }
                     // The sync failed: that is the reason.
                     Some((_, Err(_))) if e.synced.is_err() => e.synced.map(|()| None),
                     // This engine cannot export it: try the app's next port, if any.

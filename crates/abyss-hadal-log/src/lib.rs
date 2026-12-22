@@ -32,7 +32,7 @@ mod paths;
 mod profile;
 
 pub use crash::{KEEP_CRASH_REPORTS, take_unseen_crash_reports};
-pub use identity::{COMMIT, VERSION, build_line, wants_version};
+pub use identity::{COMMIT, VERSION, build_id, build_line, wants_version};
 pub use paths::Paths;
 pub use profile::{SpanProbe, SpanSink, TIMING_TARGET};
 

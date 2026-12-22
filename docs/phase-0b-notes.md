@@ -333,12 +333,46 @@ Cloud box (4 CPUs, lavapipe under Xvfb, release; smoke numbers, the software ras
 - Lead for that frame: in two `HADAL_TRACE` runs, a single `Queue::submit` spent 161 and 197 ms in wgpu's `drop command buffer trackers`, right after the first uploads. That is wgpu freeing resources of finished work, not drawing or uploading. Which resource, and whether the RTX frame is the same, is not known. The span lands in `prepare` or in iced's own submit, whichever submits first once the work is done.
 - 12 s idle after opening the 100 MP image: no line for the idle time.
 
-RTX run, still to do (owner; quiet machine, PresentMon recording `hadal.exe` alongside):
+To capture a timeline on Windows:
 ```text
 cargo build --release -p abyss-hadal-shell --bin hadal
 $env:HADAL_TRACE = "trace.json"; .\target\release\hadal.exe --bench
 ```
 Open `trace.json` in https://ui.perfetto.dev. The trace itself costs some time per frame, so take frame statistics from a run without it.
+
+#### RTX hitch traced (2026-12-22)
+
+Windows, RTX 5060 Ti (driver 610.88), release, no focus changes in the first four runs.
+
+First, `6808db8` as merged, three clean runs and one with `HADAL_TRACE`:
+- Interval p50 16.7, p99 21.3 to 21.9 ms. Two runs had one hitch each: 323 ms (frame 670) and 374 ms (frame 868), all but about 1 ms of it in wait. No uploads, `prepare` 0.3 ms.
+- The software-GPU lead above does not apply here: `drop command buffer trackers` took at most 0.44 ms, and the 26-upload frame stayed under 25 ms.
+
+Then ten traced runs of a local build with spans added to iced's and winit's event loop (not in the repo). Three hitched: 266, 395 and 379 ms. In each:
+- The redraw had already been requested. `MsgWaitForMultipleObjectsEx` returned at once, so the thread was not waiting for a message.
+- One `PeekMessageW` call then took 215 to 322 ms; an ordinary frame spends about 0.01 ms there. In the run listed in full, it held 10 rounds of `WM_SETTINGCHANGE` and `WM_THEMECHANGED` with frame repaints, after 12 queued `WM_DWMCOLORIZATIONCOLORCHANGED`. `WM_PAINT` came after that, and the frame itself took about 1 ms.
+- A second thread that wakes every 2 ms was never late, so neither the process nor the machine was frozen.
+
+Why it happens on this box:
+- The desktop slideshow changes the wallpaper every 60 s, and Windows takes the accent colour from the picture.
+- Every hitch fell on a full minute. Over all 14 runs, the 5 that crossed one hitched and the 9 that did not had none.
+- A separate listener saw the `ImmersiveColorSet` broadcast just after a full minute, and the wallpaper and accent values in the registry changed over the same minute.
+
+Confirming test, same day: the accent colour set by hand, the slideshow left running, and three more traced runs timed to cross a full minute. None hitched.
+
+| | Automatic accent (the 379 ms run) | Manual accent (three runs) |
+|---|---|---|
+| Slowest frame after the first 10 | 379 ms | 22.4 ms |
+| Longest `PeekMessageW` call | 322 ms | 0.24 ms |
+| Theme messages received | 36 | 0 |
+
+The wallpaper was seen to change during two of the three; the first run had no such check. So the trigger is Windows changing the accent colour, not the new wallpaper. Automatic accent was not switched back on to see the hitch return.
+
+Still open (#145, not planned soon):
+- About 60% of the long call is inside the window's message handlers. Where the rest goes, and why one change sends so many rounds, is not known.
+- The 2026-12-19 stalls are the same size, but have no clock times to match. The 180 ms frame 3 of 2026-12-20 did not recur and is not explained by this.
+
+For later runs: turn the automatic accent colour off, and keep the screen unlocked. Behind the lock screen a run drew about 4 frames a second, all of it in acquire.
 
 ## Stub documents through the engine (2026-12-18)
 
@@ -467,9 +501,9 @@ build "invert_and_tint" {
 
 - Steps hold the same `command` blocks as command files and recipes, or `recipe = "file.hcl"`. `on_failure { restart { attempts = N } }` retries a step.
 - Expressions: `var.*`, `input.{path,dir,name,stem,ext}`, `file()`. `-var name=value` overrides defaults.
-- `tide validate`, `plan` and `build` check every step command with the shell before anything runs (issue #101): Tide sends the plan's distinct commands to `hadal check -` and reports each refusal with its build, step and first input. So all three need `hadal` (`-hadal PATH`, then `HADAL_BIN`, then next to `tide`); a shell that cannot be run is an error, not a skipped check. The registry stays in `hadal`, which links every app (ADR-003); Tide links none. Second look: the commands inside a step's `recipe` file are not checked until `recipe.apply` runs (it validates them all before running any), and the check starts one extra `hadal` process per Tide run.
+- `tide validate`, `plan` and `build` check every step command with the shell before anything runs (issue #101): Tide sends the plan's distinct commands to `hadal check -` and reports each refusal with its build, step and first input. So all three need `hadal` (`-hadal PATH`, then `HADAL_BIN`, then next to `tide`); a shell that cannot be run is an error, not a skipped check. The registry stays in `hadal`, which links every app (ADR-003); Tide links none. Second look: the commands inside a step's `recipe` file are not checked until `recipe.apply` runs (it validates them all before running any), and the check starts one extra `hadal` process per Tide run (`plan` and `build` start another to ask for the build and engine versions, ADR-028).
 - `tide plan` prints `+` to run, `=` cached, `||` pause, `>` post-processor. `tide build` starts one `hadal serve` per build, sends each step over local IPC, exports, and records the result. Diagnosability (archive issue #81): the state file is test-written before any step (a read-only or missing folder fails at once, with nothing run); each request has a timeout (`-timeout SECONDS`, default 600, 0 for none) after which Tide stops the shell and names the commands in flight; a lost connection names the commands and the shell's exit status; the shell's stdout is drained and its stderr goes to Tide's log (target `tide::shell`), warnings and errors also to Tide's stderr.
-- State: `<workflow>.tidestate.toml` next to the workflow (git-ignored), or `-state PATH`. Per input: a key (SHA-256 of the input bytes, the step commands and the post-processors) and each output with its SHA-256. An input is cached when its key matches and every output is unchanged on disk. Approvals are kept there too, each with the key of the input it was given for (ADR-022). Every path in the state (inputs, outputs, per-file approvals) is relative to the workflow's folder with `/` separators, the ADR-008 rule, and the key hashes paths the same way (`input.path`, `input.dir`, recipe and export paths), so a project that moves or is checked out elsewhere stays cached (issue #12). State format 3; a format 1 file (absolute paths) is read and rewritten, and its inputs rerun once because the key changed. Approvals in format 1 and 2 files are dropped, so their pauses ask again. An export path outside the workflow's folder is stored as `../..` steps, so moving the project away from it reruns those inputs. A failed input is not recorded, so it reruns. During a build the state is written at most every 2 s after finished inputs, and always at a pause, a failure and the end, so a crash loses at most 2 s of finished inputs (they rerun). `tide plan` streams and hashes inputs and recorded outputs in parallel (issue #47: 400 inputs of 4 MB plan in 0.40 s instead of 1.47 s on 4 cores). A file two sources match is one input.
+- State: `<workflow>.tidestate.toml` next to the workflow (git-ignored), or `-state PATH`. Per input: a key (SHA-256 of the input bytes, the step commands, the post-processors, the hadal build id and the versions of the engines the input uses, ADR-028) and each output with its SHA-256. An input is cached when its key matches and every output is unchanged on disk. Approvals are kept there too, each with the key of the input it was given for (ADR-022). Every path in the state (inputs, outputs, per-file approvals) is relative to the workflow's folder with `/` separators, the ADR-008 rule, and the key hashes paths the same way (`input.path`, `input.dir`, recipe and export paths), so a project that moves or is checked out elsewhere stays cached (issue #12). State format 3; a format 1 file (absolute paths) is read and rewritten, and its inputs rerun once because the key changed. Approvals in format 1 and 2 files are dropped, so their pauses ask again. An export path outside the workflow's folder is stored as `../..` steps, so moving the project away from it reruns those inputs. A failed input is not recorded, so it reruns. During a build the state is written at most every 2 s after finished inputs, and always at a pause, a failure and the end, so a crash loses at most 2 s of finished inputs (they rerun). `tide plan` streams and hashes inputs and recorded outputs in parallel (issue #47: 400 inputs of 4 MB plan in 0.40 s instead of 1.47 s on 4 cores). A file two sources match is one input.
 - Pauses: every file runs the steps before the pause, then (owner decision, `decisions.md`):
   - `approval = "shared"` (default): the build stops (exit 3) until `-approve NAME`; one approval continues every file as it is then.
   - `approval = "per_file"`: each file waits on its own. `-approve NAME=FILE` (file name, or path from the workflow's folder) lets that file continue and export; the build exits 3 while any file waits. `-approve NAME` approves every file.

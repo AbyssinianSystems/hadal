@@ -86,7 +86,7 @@ pub fn run(queue: &Queue, opts: &RunnerOptions, say: &mut dyn FnMut(&Ran)) -> Re
     let mut watcher = opts.watch.then(crate::watch::Watcher::default);
     loop {
         if let Some(w) = &mut watcher {
-            for e in w.look(queue)? {
+            for e in w.look(queue, &|| crate::check::shell(&opts.hadal))? {
                 tracing::info!(entry = e.id, watch = e.watch, files = e.files.len(), "queued for a watch folder");
             }
         }
@@ -140,10 +140,14 @@ fn run_entry(queue: &Queue, entry: &Entry, opts: &RunnerOptions) -> (State, Stri
         Ok(s) => s,
         Err(e) => return fail(&mut log, e),
     };
+    let shell = match crate::check::shell(&opts.hadal) {
+        Ok(s) => s,
+        Err(errs) => return fail(&mut log, errs.join("\n")),
+    };
     let base = crate::workflow_dir(&file);
     let only: BTreeSet<PathBuf> = entry.files.iter().map(|f| crate::plan::normalize(&base.join(f))).collect();
     let only = Some(&only).filter(|o| !o.is_empty());
-    let plan = match crate::load_files(&file, &entry.vars, &state, only) {
+    let plan = match crate::load_files(&file, &entry.vars, &state, &shell, only) {
         Ok(p) => p,
         Err(errs) => return fail(&mut log, errs.join("\n")),
     };

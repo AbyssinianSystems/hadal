@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Checks a plan's step commands against the shell's command registry before anything runs
+//! What Tide asks the shell before anything runs. [`shell`]: its build and engine versions, for the
+//! cache keys (ADR-028). [`commands`]: checks a plan's step commands against the shell's command registry before anything runs
 //! (issue #101). The registry is the shell's: `hadal` links every app, Tide links none
 //! (ADR-003), so Tide asks `hadal check` instead of keeping its own list.
 
 use crate::plan::Plan;
 use abyss_hadal_core::recipe::encode_commands;
+use abyss_hadal_core::schema::Schema;
 use command_registry::Invocation;
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -30,6 +32,31 @@ fn distinct(plan: &Plan) -> Vec<(Invocation, String)> {
         }
     }
     out
+}
+
+/// Asks `hadal commands --json --engines` for the shell's build, apps and engine versions: what a
+/// plan's cache keys need. An engine that cannot start is a warning here; a build that needs it
+/// fails with the engine's own error.
+pub fn shell(hadal: &Path) -> Result<Schema, Vec<String>> {
+    let cannot = |why: String| vec![format!("cannot ask {} for its build and engine versions: {why}", hadal.display())];
+    let out = Command::new(hadal)
+        .args(["commands", "--json", "--engines"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| cannot(format!("{e} (name the shell with -hadal PATH or HADAL_BIN)")))?;
+    match out.status.code() {
+        Some(0) => {}
+        // Usage: a shell from before `--json` existed.
+        Some(2) => return Err(cannot("this hadal has no `commands --json --engines`; use a hadal built with this tide".into())),
+        _ => return Err(cannot(format!("{}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim()))),
+    }
+    let schema = Schema::parse(&String::from_utf8_lossy(&out.stdout)).map_err(|e| cannot(format!("its answer is not valid: {e}")))?;
+    for e in &schema.engines {
+        if let Some(why) = &e.error {
+            tracing::warn!(port = e.port, "engine version unknown, so its inputs do not count as cached: {why}");
+        }
+    }
+    Ok(schema)
 }
 
 /// Asks `hadal check` whether the shell accepts every step command: id, version, argument

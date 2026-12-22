@@ -8,6 +8,7 @@ use crate::expr::{Expr, Scope, Value, eval};
 use crate::model::*;
 use crate::state::State;
 use abyss_hadal_core::recipe::encode_commands;
+use abyss_hadal_core::schema::Schema;
 use abyss_hadal_harbor::Query;
 use command_registry::{Invocation, Value as Arg};
 use sha2::{Digest, Sha256};
@@ -23,7 +24,8 @@ pub const KNOWN_POST: &[&str] = &["export", "checksum"];
 /// Bumped when the meaning of a key changes, so old state never counts as cached.
 /// 2: paths in the key are relative to the workflow's folder (issue #12).
 /// 3: a step's recipe is hashed by its contents, not only its path (issue #106).
-const KEY_FORMAT: &str = "tide-key-3";
+/// 4: the shell's build and the engines an input uses are in the key (ADR-028).
+const KEY_FORMAT: &str = "tide-key-4";
 
 /// What expressions see: `var.*`, per file `input.*`, and `file()`.
 pub struct LoadScope {
@@ -158,6 +160,8 @@ pub fn resolve_vars(wf: &Workflow, overrides: &BTreeMap<String, String>) -> Resu
 pub struct Plan {
     /// The workflow's folder: relative paths resolve against it.
     pub base_dir: PathBuf,
+    /// The build id of the shell the keys were computed for. `tide build` runs on no other.
+    pub shell: String,
     /// Planned for some of the workflow's files only ([`plan_files`]).
     pub partial: bool,
     pub builds: Vec<BuildPlan>,
@@ -469,6 +473,7 @@ fn keys_and_cache(
     inputs: &mut [InputPlan],
     key_steps: &[Vec<StepPlan>],
     state: &State,
+    shell: &Schema,
 ) -> Vec<(usize, Result<(), String>)> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(inputs.len()).max(1);
     let chunk = inputs.len().div_ceil(threads).max(1);
@@ -481,7 +486,7 @@ fn keys_and_cache(
                 s.spawn(move || {
                     let mut failed = vec![];
                     for (j, (i, steps)) in part.iter_mut().zip(steps).enumerate() {
-                        match key(base, &i.path, steps, &i.post) {
+                        match key(base, &i.path, steps, &i.post, shell) {
                             Ok(k) => {
                                 i.cached = state.is_cached(build, &i.path, &k);
                                 i.key = k;
@@ -497,11 +502,25 @@ fn keys_and_cache(
     })
 }
 
-/// The input's cache key: its bytes (streamed, never held whole), the step commands and the
-/// post-processors. `steps` come from `step_plan(.., Some(recipes))` and export paths are
+/// What serves the ports this input uses, as `port version` in port order: those of the apps its
+/// steps name (as the step's app or a command's prefix) and of the app that opens its file type,
+/// which also exports it. An engine that could not say its version reads as `unknown`, so the
+/// input reruns once it can.
+fn engines(shell: &Schema, path: &Path, steps: &[StepPlan]) -> Vec<String> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let prefix = |id: &str| id.split('.').next().unwrap_or_default().to_string();
+    let named: BTreeSet<String> = steps.iter().flat_map(|s| s.commands.iter().map(|c| prefix(&c.id)).chain([prefix(&s.label)])).collect();
+    let used = shell.apps.iter().filter(|a| named.contains(&a.id) || a.file_types.contains(&ext));
+    let ports: BTreeSet<&String> = used.flat_map(|a| &a.ports).collect();
+    let version = |p: &String| shell.engines.iter().find(|e| e.port == *p).and_then(|e| e.version.clone());
+    ports.into_iter().map(|p| format!("{p} {}", version(p).unwrap_or_else(|| "unknown".into()))).collect()
+}
+
+/// The input's cache key: its bytes (streamed, never held whole), the step commands, the
+/// post-processors, and what runs them (the shell's build and the [`engines`] it uses). `steps` come from `step_plan(.., Some(recipes))` and export paths are
 /// hashed relative to `base`, so no absolute path reaches the key and a moved project stays
 /// cached. The input's own path is not part of the key.
-fn key(base: &Path, path: &Path, steps: &[StepPlan], post: &[PostPlan]) -> Result<String, String> {
+fn key(base: &Path, path: &Path, steps: &[StepPlan], post: &[PostPlan], shell: &Schema) -> Result<String, String> {
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut f = std::fs::File::open(path).map_err(err)?;
     let len = f.metadata().map_err(err)?.len();
@@ -511,6 +530,10 @@ fn key(base: &Path, path: &Path, steps: &[StepPlan], post: &[PostPlan]) -> Resul
     let copied = std::io::copy(&mut f, &mut h).map_err(err)?;
     if copied != len {
         return Err(format!("{}: changed while being read ({len} bytes, then {copied})", path.display()));
+    }
+    h.update(format!("\nshell {}", shell.build).as_bytes());
+    for e in engines(shell, path, steps) {
+        h.update(format!("\nengine {e}").as_bytes());
     }
     for s in steps {
         h.update(format!("\nstep {} segment {} attempts {}\n", s.label, s.segment, s.attempts).as_bytes());
@@ -530,9 +553,9 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// Resolves every expression and expands each build into per-file work, marking inputs whose
-/// key and outputs match `state` as cached.
-pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state: &State) -> Result<Plan, Vec<String>> {
-    plan_files(wf, vars, base_dir, state, None)
+/// key and outputs match `state` as cached. `shell` is what will run it.
+pub fn plan(wf: &Workflow, vars: BTreeMap<String, Value>, base_dir: &Path, state: &State, shell: &Schema) -> Result<Plan, Vec<String>> {
+    plan_files(wf, vars, base_dir, state, shell, None)
 }
 
 /// [`plan`] for the inputs in `only` (absolute paths) and no others; `None` plans them all.
@@ -541,6 +564,7 @@ pub fn plan_files(
     vars: BTreeMap<String, Value>,
     base_dir: &Path,
     state: &State,
+    shell: &Schema,
     only: Option<&BTreeSet<PathBuf>>,
 ) -> Result<Plan, Vec<String>> {
     let mut errs = vec![];
@@ -612,7 +636,7 @@ pub fn plan_files(
             // Key and cache check come after, in parallel: they read every input and output.
             inputs.push(InputPlan { path: file, key: String::new(), steps, post, cached: false });
         }
-        for (i, r) in keys_and_cache(&b.name, base_dir, &mut inputs, &key_steps, state) {
+        for (i, r) in keys_and_cache(&b.name, base_dir, &mut inputs, &key_steps, state, shell) {
             if let Err(e) = r {
                 errs.push(e);
                 inputs[i].key.clear();
@@ -660,7 +684,11 @@ pub fn plan_files(
             }
         }
     }
-    if errs.is_empty() { Ok(Plan { base_dir: base_dir.to_path_buf(), partial: only.is_some(), builds }) } else { Err(errs) }
+    if errs.is_empty() {
+        Ok(Plan { base_dir: base_dir.to_path_buf(), shell: shell.build.clone(), partial: only.is_some(), builds })
+    } else {
+        Err(errs)
+    }
 }
 
 impl Plan {
@@ -770,12 +798,13 @@ mod tests {
         h.update(KEY_FORMAT.as_bytes());
         h.update((bytes.len() as u64).to_le_bytes());
         h.update(&bytes);
+        h.update(b"\nshell ");
         for s in &steps {
             h.update(format!("\nstep {} segment {} attempts {}\n", s.label, s.segment, s.attempts).as_bytes());
             h.update(encode_commands(&s.commands).as_bytes());
         }
         h.update(b"\npost checksum");
-        assert_eq!(key(&dir, &p, &steps, &post).unwrap(), hex(&h.finalize()));
+        assert_eq!(key(&dir, &p, &steps, &post, &Schema::default()).unwrap(), hex(&h.finalize()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
