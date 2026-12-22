@@ -17,3 +17,5 @@ default-theme = "navy"
 preferred-dark-theme = "navy"
 additional-css = ["hadal.css"]
 git-repository-url = "https://github.com/AbyssinianSystems/hadal"
+# Where hadal-docs serves it (ADR-039); only the 404 page needs to know.
+site-url = "/hadal-docs/"

@@ -54,13 +54,15 @@ pub fn css() -> Result<String, String> {
     for (name, colour) in vars {
         out.push_str(&format!("  --{name}: {};\n", colour.hex()));
     }
-    let (code, border, quiet) = (c.surface_1.hex(), c.border_subtle.hex(), c.text_secondary.hex());
+    let (code, border, quiet, warn) = (c.surface_1.hex(), c.border_subtle.hex(), c.text_secondary.hex(), c.status_warn.hex());
     out.push_str(&format!(
         "}}\n\n/* One theme, so nothing to pick. */\n#mdbook-theme-toggle {{ display: none; }}\n\n\
          .hljs {{ background: {code}; }}\n\
          .content img {{ border: 1px solid {border}; }}\n\
          .content details {{ margin-block: {gap}px; }}\n\
-         .content summary {{ cursor: pointer; color: {quiet}; }}\n"
+         .content summary {{ cursor: pointer; color: {quiet}; }}\n\
+         .content .notice {{ border-inline-start: 3px solid {warn}; padding-inline-start: {gap}px; color: {quiet}; }}\n\
+         .content footer {{ margin-block-start: {gap}px; border-block-start: 1px solid {border}; color: {quiet}; }}\n"
     ));
     Ok(out)
 }
