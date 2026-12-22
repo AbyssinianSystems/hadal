@@ -6,7 +6,7 @@ Every user action is a typed command. The GUI and plain-text workflow files driv
 
 ## Status
 
-Pre-alpha. Hadal is at shell 0.1, an internal feasibility build: there are no releases, installers or signed binaries, and no app is usable yet. Do not open untrusted files with it. Status per item: [`docs/phase-0b-progress.md`](docs/phase-0b-progress.md).
+Pre-alpha. Hadal is at shell 0.1, an internal feasibility build. [Releases](https://github.com/AbyssinianSystems/hadal/releases) carry unsigned test builds for Linux, Windows and macOS; there are no installers, and no app is usable yet. Do not open untrusted files with it. Status per item: [`docs/phase-0b-progress.md`](docs/phase-0b-progress.md).
 
 All product names are working names until their name checks pass ([`docs/names.md`](docs/names.md)).
 
