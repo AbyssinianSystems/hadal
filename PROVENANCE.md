@@ -89,10 +89,10 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | wgpu | 27 | MIT OR Apache-2.0 | gpu-canvas (feature `wgpu`), abyss-hadal-shell. Pinned to the major iced 0.14 uses. |
 | bytemuck | 1 | Zlib OR Apache-2.0 OR MIT | gpu-canvas (feature `wgpu`) |
 | pollster | 0.4 | Apache-2.0 OR MIT | gpu-canvas tests only |
-| tokio | 1 | MIT | port-harness (host supervisor), stub port client, conformance |
+| tokio | 1 | MIT | port-harness (host supervisor), stub and raster port clients, conformance |
 | interprocess | 2 | 0BSD OR Apache-2.0 | port-harness (local sockets: named pipes on Windows, Unix domain sockets elsewhere) |
 | postcard | 1 | MIT OR Apache-2.0 | port-harness (wire format) |
-| postcard-schema | 0.2 | MIT OR Apache-2.0 | port-harness, abyss-hadal-port-stub, abyss-hadal-port-image (compile-time hash of the message types, #65). Brings `postcard-derive` (MIT OR Apache-2.0). |
+| postcard-schema | 0.2 | MIT OR Apache-2.0 | port-harness, abyss-hadal-port-stub, abyss-hadal-port-image, abyss-hadal-port-raster (compile-time hash of the message types, #65). Brings `postcard-derive` (MIT OR Apache-2.0). |
 | libc | 0.2 | MIT OR Apache-2.0 | port-harness (Unix: shared memory, rlimits, parent-death signal, parent watch, `SCM_RIGHTS` file grants, Landlock and seccomp syscalls, macOS `sandbox_init`); abyss-hadal-adapter-stub (Unix: `SIGSTOP` debug op) |
 | windows-sys | 0.101 | MIT OR Apache-2.0 | port-harness (Windows: file mappings, job objects, ToolHelp, parent watch, handle duplication, AppContainer, ACLs). The stub adapter declares `NtSuspendProcess` (ntdll) itself for its hang debug op. |
 | tracing | 0.1 | MIT | port-harness, abyss-hadal-shell, abyss-hadal-tide, abyss-hadal-log (diagnostic events, ADR-004). Already in the tree through iced and wgpu. |

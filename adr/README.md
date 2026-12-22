@@ -39,7 +39,7 @@ Rules:
 | [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved (no-binaries clause superseded by ADR-032, squash merging by ADR-034) |
 | [ADR-027](ADR-027-watch-folders.md) | The queue runner watches folders and runs each batch on its own | Approved |
 | [ADR-028](ADR-028-serve-handshake-and-engine-keys.md) | hadal serve opens with a versioned handshake, answers in JSON, and its build is in Tide's cache key | Approved (protocol version, result fields and key format amended by ADR-035) |
-| [ADR-029](ADR-029-engine-tile-path.md) | Engine tiles are canvas-sized, cross in a small pool, and edits report what they changed | Approved |
+| [ADR-029](ADR-029-engine-tile-path.md) | Engine tiles are canvas-sized, cross in a small pool, and edits report what they changed | Approved (open question on earlier output settled by ADR-048) |
 | [ADR-030](ADR-030-frame-watchdog.md) | The frame watchdog is always on and times wgpu through its own profiling scopes | Approved |
 | [ADR-031](ADR-031-image-codec-engine.md) | The image codec port uses Rust crates and keeps each file's pixel depth | Approved (open question on untagged float files settled by ADR-043) |
 | [ADR-032](ADR-032-unsigned-builds-on-releases.md) | Releases carry the unsigned CI builds | Approved |
@@ -58,4 +58,5 @@ Rules:
 | [ADR-045](ADR-045-document-history-and-native-formats.md) | History is saved only in Hadal's own file formats | Approved |
 | [ADR-046](ADR-046-board-intake-workflow.md) | A workflow adds new issues to the roadmap board, signing in by workload identity | Approved |
 | [ADR-047](ADR-047-own-raster-engine.md) | Cuttle runs on our own raster and brush engine, on CPU and GPU | Approved |
+| [ADR-048](ADR-048-raster-port-contract.md) | The raster port carries layers, and the host keeps the pixels | Approved |
 | [ADR-049](ADR-049-device-choice-in-the-shell.md) | The GPU or CPU choice is one setting in the shell | Approved |

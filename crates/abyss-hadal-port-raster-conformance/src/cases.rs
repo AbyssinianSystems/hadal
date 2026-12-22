@@ -1,0 +1,706 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The port's functional cases. Each starts its own adapter through [`RasterClient`].
+
+use crate::pictures::{COVER, SIZE, Shown, all_tiles, err, flat, mask_tile, noise, pixel_tile, pixels, smooth};
+use abyss_hadal_port_raster::{
+    BlendMode, ColorSpace, Content, DebugOp, Depth, DocSpec, Graph, GraphDelta, Layer, LayerId, MAX_LEVEL, MAX_PIXELS, Mask, Op, Plane,
+    RasterClient, RasterPort, Reply, Request,
+};
+use port_harness::conformance::{CASE_TIMEOUT, Case, CaseKind, Env, Outcome, SHUTDOWN_GRACE};
+use port_harness::device::{Device, DeviceChoice, DeviceReply, DeviceRequest};
+use port_harness::pool::Lease;
+use port_harness::supervisor::CallOptions;
+use port_harness::{BoxFuture, PortError};
+use std::collections::HashSet;
+use std::time::Duration;
+
+type Done<'a> = BoxFuture<'a, Result<(), String>>;
+type Body = Box<dyn for<'a> Fn(&'a RasterClient) -> Done<'a> + Send + Sync>;
+
+struct Functional {
+    name: String,
+    requires: Vec<&'static str>,
+    /// How many times the case itself brings the adapter down, per run.
+    crashes: u32,
+    /// Runs once on every device the adapter lists. The others choose their devices themselves.
+    each_device: bool,
+    body: Body,
+}
+
+impl Case<RasterPort> for Functional {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn kind(&self) -> CaseKind {
+        CaseKind::Functional
+    }
+    fn requires(&self) -> &[&str] {
+        &self.requires
+    }
+    fn process_only(&self) -> bool {
+        self.crashes > 0
+    }
+    /// Every device gets a run.
+    fn timeout(&self) -> Duration {
+        CASE_TIMEOUT * 4
+    }
+    fn run<'a>(&'a self, env: &'a Env<RasterPort>) -> BoxFuture<'a, Outcome> {
+        Box::pin(async move { Outcome::from_result(self.run_all(env).await) })
+    }
+}
+
+impl Functional {
+    async fn run_all(&self, env: &Env<RasterPort>) -> Result<(), String> {
+        if !self.each_device {
+            return self.run_once(env, None).await;
+        }
+        let rc = RasterClient::start((env.launch)()).await.map_err(err("start"))?;
+        let devices = rc.devices().await;
+        rc.client.shutdown(SHUTDOWN_GRACE).await;
+        for device in devices.map_err(err("list devices"))? {
+            self.run_once(env, Some(&device)).await.map_err(|e| format!("on {}: {e}", device.name))?;
+        }
+        Ok(())
+    }
+
+    /// Runs the case on a fresh adapter.
+    async fn run_once(&self, env: &Env<RasterPort>, device: Option<&Device>) -> Result<(), String> {
+        let rc = RasterClient::start((env.launch)()).await.map_err(err("start"))?;
+        let r = self.run_with(&rc, device).await;
+        rc.client.shutdown(SHUTDOWN_GRACE).await;
+        r
+    }
+
+    async fn run_with(&self, rc: &RasterClient, device: Option<&Device>) -> Result<(), String> {
+        if let Some(device) = device {
+            rc.use_device(choose(device)).await.map_err(err("use the device"))?;
+        }
+        (self.body)(rc).await?;
+        let restarts = rc.client.restarts();
+        if restarts != self.crashes {
+            return Err(format!("the case cost {restarts} adapter restart(s), expected {}", self.crashes));
+        }
+        // Or a GPU that fails would pass on the CPU's work. Crashing twice is a reason to leave it.
+        match rc.device().and_then(|d| d.fell_back) {
+            Some(why) if device.is_some() && self.crashes == 0 => Err(format!("the device failed: {why}")),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The choice that names `device`.
+fn choose(device: &Device) -> DeviceChoice {
+    let id = device.id.clone();
+    if device.kind.is_gpu() { DeviceChoice::Gpu { id } } else { DeviceChoice::Cpu { id: Some(id), threads: None } }
+}
+
+const MULTIPLY: &str = "raster.blend.multiply";
+const INVERT: &str = "raster.op.invert";
+const LEVELS: &str = "raster.op.levels";
+const BLUR: &str = "raster.op.box-blur";
+
+pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
+    let mut cases: Vec<Functional> = vec![];
+    let mut add = |name: &str, requires: &[&'static str], body: Body| {
+        cases.push(Functional { name: name.into(), requires: requires.to_vec(), crashes: 0, each_device: true, body });
+    };
+    for mode in BlendMode::ALL {
+        let requires: Vec<_> = mode.capability().into_iter().collect();
+        add(&format!("blend {mode:?}"), &requires, Box::new(move |rc| Box::pin(blend(rc, mode))));
+    }
+    add("one layer comes back as written", &[], Box::new(|rc| Box::pin(one_layer(rc, Depth::U8))));
+    add("U16 documents", &["raster.depth.u16"], Box::new(|rc| Box::pin(one_layer(rc, Depth::U16))));
+    add("F32 documents", &["raster.depth.f32"], Box::new(|rc| Box::pin(one_layer(rc, Depth::F32))));
+    add("F32 colours outside 0 to 1", &["raster.depth.f32", MULTIPLY, "raster.blend.screen"], Box::new(|rc| Box::pin(wide_floats(rc))));
+    add("F32 samples that are not numbers", &["raster.depth.f32"], Box::new(|rc| Box::pin(not_numbers(rc))));
+    add("layers off the grid and off the canvas", &[], Box::new(|rc| Box::pin(offsets(rc))));
+    add("masks", &[], Box::new(|rc| Box::pin(masks(rc))));
+    add("groups, isolated and pass through", &[MULTIPLY], Box::new(|rc| Box::pin(groups(rc))));
+    add("clipping", &[MULTIPLY, INVERT], Box::new(|rc| Box::pin(clipping(rc))));
+    add("invert adjustment", &[INVERT, MULTIPLY], Box::new(|rc| Box::pin(invert(rc))));
+    add("levels adjustment", &[LEVELS], Box::new(|rc| Box::pin(levels(rc))));
+    add("a blur crosses tiles and stops at its group", &[BLUR], Box::new(|rc| Box::pin(blur(rc))));
+    add("edits report what they change", &[], Box::new(|rc| Box::pin(edits(rc))));
+    add("edits under blurs report the spread", &[BLUR], Box::new(|rc| Box::pin(edits_under_blur(rc))));
+    add("refused edits change nothing", &[], Box::new(|rc| Box::pin(refused_edits(rc))));
+    add("bad requests are refused", &[], Box::new(|rc| Box::pin(bad_requests(rc))));
+    add("what is not declared is Unsupported", &[], Box::new(|rc| Box::pin(undeclared(rc))));
+    add("previews", &[], Box::new(|rc| Box::pin(previews(rc))));
+    add("documents are separate", &[], Box::new(|rc| Box::pin(separate_documents(rc))));
+    add("colour spaces are taken", &[], Box::new(|rc| Box::pin(color_spaces(rc))));
+    cases.push(Functional {
+        name: "documents survive a crash".into(),
+        requires: vec!["debug.ops"],
+        crashes: 2,
+        each_device: true,
+        body: Box::new(|rc| Box::pin(crash(rc))),
+    });
+    cases.push(Functional {
+        name: "devices are listed and chosen".into(),
+        requires: vec![],
+        crashes: 0,
+        each_device: false,
+        body: Box::new(|rc| Box::pin(choose_devices(rc))),
+    });
+    cases.push(Functional {
+        name: "a lost GPU is reported and the CPU takes over".into(),
+        requires: vec!["debug.ops"],
+        crashes: 0,
+        each_device: false,
+        body: Box::new(|rc| Box::pin(lose_devices(rc))),
+    });
+    cases.into_iter().map(|c| Box::new(c) as Box<dyn Case<_>>).collect()
+}
+
+fn spec(depth: Depth) -> DocSpec {
+    DocSpec { width: SIZE.0, height: SIZE.1, depth, color_space: ColorSpace::Srgb }
+}
+
+fn within(parent: u64, layer: Layer) -> Layer {
+    Layer { parent: Some(LayerId(parent)), ..layer }
+}
+
+fn group(id: u64, isolated: bool) -> Layer {
+    Layer::new(LayerId(id), Content::Group { isolated })
+}
+
+fn adjust(id: u64, op: Op) -> Layer {
+    Layer::new(LayerId(id), Content::Adjustment(op))
+}
+
+fn mask(outside: f32) -> Option<Mask> {
+    Some(Mask { offset: [0, 0], outside, enabled: true })
+}
+
+/// A mask with every value in it, changing fast.
+fn stripes(x: i32, y: i32) -> f64 {
+    f64::from((x * 5 + y * 3).rem_euclid(256)) / 255.0
+}
+
+/// For the harness's robustness cases: a rendered document's tiles, still in the pool.
+pub(crate) async fn commit_tiles(rc: &RasterClient) -> Result<Vec<Lease>, PortError> {
+    let mut doc = rc.create(spec(Depth::U8), Graph { layers: vec![pixels(1)] }).await?;
+    let tiles = COVER.iter().map(|&at| (at, Some(pixel_tile(Depth::U8, at, &noise(1))))).collect();
+    rc.write_tiles(&mut doc, LayerId(1), Plane::Pixels, tiles).await?;
+    let mut leases = vec![];
+    for at in all_tiles(SIZE, 0) {
+        leases.push(rc.render_to_slot(&mut doc, 0, at).await?);
+    }
+    Ok(leases)
+}
+
+async fn blend(rc: &RasterClient, mode: BlendMode) -> Result<(), String> {
+    let top = Layer { blend: mode, ..pixels(2) };
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), top]).await?;
+    s.paint(1, noise(1)).await?;
+    s.paint(2, noise(2)).await?;
+    s.check("full opacity").await?;
+    s.set(2, |l| l.opacity = 0.6).await?;
+    s.check("opacity 0.6").await
+}
+
+async fn one_layer(rc: &RasterClient, depth: Depth) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(depth), vec![pixels(1), pixels(2)]).await?;
+    s.check("without tiles").await?;
+    s.paint(1, noise(3)).await?;
+    s.check("one layer").await?;
+    s.paint(2, noise(4)).await?;
+    s.set(2, |l| {
+        l.mask = mask(0.5);
+        l.opacity = 0.7;
+    })
+    .await?;
+    s.paint_mask(2, &COVER[..2], stripes).await?;
+    s.check("a masked layer on top").await
+}
+
+async fn wide_floats(rc: &RasterClient) -> Result<(), String> {
+    let wide = |seed| {
+        let n = noise(seed);
+        move |x, y| {
+            let [r, g, b, a] = n(x, y);
+            [r * 6.0 - 1.0, g * 6.0 - 1.0, b * 6.0 - 1.0, a]
+        }
+    };
+    let mut s = Shown::open(rc, spec(Depth::F32), vec![pixels(1), pixels(2)]).await?;
+    s.paint(1, wide(5)).await?;
+    s.paint(2, wide(6)).await?;
+    s.check("Normal keeps them").await?;
+    s.set(2, |l| l.blend = BlendMode::Multiply).await?;
+    s.check("Multiply keeps them").await?;
+    s.set(2, |l| l.blend = BlendMode::Screen).await?;
+    s.check("Screen clamps them").await
+}
+
+async fn not_numbers(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::F32), vec![pixels(1), Layer { mask: mask(1.0), ..pixels(2) }]).await?;
+    s.paint(1, noise(7)).await?;
+    let bad = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0, -3.0, 5.0];
+    let pick = move |x: i32, y: i32, c: i32| bad[(x + 2 * y + 3 * c).rem_euclid(6) as usize];
+    s.paint(2, move |x, y| std::array::from_fn(|c| pick(x, y, c as i32))).await?;
+    s.paint_mask(2, &COVER, move |x, y| pick(x, y / 6, 0)).await?;
+    s.check("colour, alpha and mask").await
+}
+
+async fn offsets(rc: &RasterClient) -> Result<(), String> {
+    let at = |offset| Layer { content: Content::Pixels { offset }, ..pixels(2) };
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), at([-37, 101])]).await?;
+    s.paint(1, noise(8)).await?;
+    // With a hole at (0, 0), tiles before the origin, and one that is never on the canvas.
+    s.paint_at(2, &[(-1, 0), (0, -1), (1, 0), (0, 1), (9, 9)], noise(9)).await?;
+    s.check("moved, with a hole").await?;
+    for offset in [[256, -256], [1, 269], [299, 0], [-4_000_000, 4_000_000], [130, 40]] {
+        s.apply(vec![GraphDelta::Set(at(offset))]).await?;
+        s.check(&format!("moved to {offset:?}")).await?;
+    }
+    Ok(())
+}
+
+async fn masks(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), Layer { mask: mask(0.0), ..pixels(2) }]).await?;
+    s.paint(1, noise(10)).await?;
+    s.paint(2, noise(11)).await?;
+    s.check("an empty mask that hides").await?;
+    s.set(2, |l| l.mask = mask(0.25)).await?;
+    s.paint_mask(2, &[(0, 0)], stripes).await?;
+    s.check("one tile, the rest from outside").await?;
+    s.set(2, |l| l.mask.as_mut().unwrap().offset = [33, -70]).await?;
+    s.check("a mask moves on its own").await?;
+    s.set(2, |l| l.mask.as_mut().unwrap().enabled = false).await?;
+    s.check("switched off").await?;
+    s.set(2, |l| l.mask.as_mut().unwrap().enabled = true).await?;
+    s.check("switched on again, with its tiles").await?;
+    s.write(2, Plane::Mask, vec![((0, 0), None)]).await?;
+    s.check("its tile cleared").await?;
+    s.paint_mask(2, &[(0, 0)], stripes).await?;
+    s.set(2, |l| l.mask = None).await?;
+    s.set(2, |l| l.mask = mask(0.5)).await?;
+    s.check("a new mask starts without the old one's tiles").await
+}
+
+async fn groups(rc: &RasterClient) -> Result<(), String> {
+    let inner = Layer { blend: BlendMode::Multiply, ..pixels(3) };
+    // The group stands after one child and before the other: only its place among siblings counts.
+    let layers = vec![pixels(1), within(9, pixels(2)), group(9, true), within(9, inner), pixels(4)];
+    let mut s = Shown::open(rc, spec(Depth::U8), layers).await?;
+    for id in 1..=3 {
+        s.paint(id, noise(11 + id as u32)).await?;
+    }
+    s.paint_at(4, &[(1, 1)], noise(16)).await?;
+    s.check("isolated").await?;
+    s.set(9, |l| {
+        l.opacity = 0.6;
+        l.mask = mask(0.3);
+    })
+    .await?;
+    s.paint_mask(9, &[(0, 0)], stripes).await?;
+    s.check("isolated, with opacity and a mask").await?;
+    s.set(9, |l| l.content = Content::Group { isolated: false }).await?;
+    s.check("pass through, with opacity and a mask").await?;
+    // Only layer 3's Multiply tells the two apart here: it now meets layer 1.
+    s.set(2, |l| l.visible = false).await?;
+    s.check("pass through, straight onto the layers below").await?;
+    s.set(9, |l| {
+        l.content = Content::Group { isolated: true };
+        l.blend = BlendMode::Multiply;
+    })
+    .await?;
+    s.check("an isolated group with a blend mode").await?;
+    s.apply(vec![GraphDelta::Place { layer: within(9, group(8, true)), before: None }]).await?;
+    s.apply(vec![GraphDelta::Place { layer: within(8, pixels(4)), before: None }]).await?;
+    s.check("a layer moved into a nested group keeps its tiles").await?;
+    s.set(9, |l| l.visible = false).await?;
+    s.check("a hidden group hides everything in it").await
+}
+
+async fn clipping(rc: &RasterClient) -> Result<(), String> {
+    let clipped = |l: Layer| Layer { clip: true, ..l };
+    let top = Layer { opacity: 0.8, blend: BlendMode::Multiply, ..pixels(3) };
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), pixels(2), clipped(top), pixels(5)]).await?;
+    for id in 1..=3 {
+        s.paint(id, noise(20 + id as u32)).await?;
+    }
+    s.check("a clipped layer").await?;
+    s.set(2, |l| {
+        l.mask = mask(0.0);
+        l.opacity = 0.5;
+    })
+    .await?;
+    s.paint_mask(2, &COVER[..2], stripes).await?;
+    s.check("the base's mask and opacity count for both").await?;
+    let invert = Layer { mask: mask(0.7), ..clipped(adjust(4, Op::Invert)) };
+    s.apply(vec![GraphDelta::Place { layer: invert, before: Some(LayerId(5)) }]).await?;
+    s.check("a clipped adjustment on top of it").await?;
+    s.set(3, |l| l.visible = false).await?;
+    s.check("a hidden clipped layer").await?;
+    s.set(2, |l| l.blend = BlendMode::Multiply).await?;
+    s.check("the base's blend mode").await?;
+    s.set(2, |l| l.visible = false).await?;
+    s.check("a hidden base hides what is clipped to it").await?;
+    s.apply(vec![
+        GraphDelta::Set(group(2, true)),
+        GraphDelta::Place { layer: within(2, pixels(6)), before: None },
+        GraphDelta::Set(clipped(pixels(3))),
+    ])
+    .await?;
+    s.paint_at(6, &[(0, 0), (1, 1)], noise(26)).await?;
+    s.check("clipped to a group").await
+}
+
+async fn invert(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), adjust(2, Op::Invert), pixels(3)]).await?;
+    s.paint(1, noise(30)).await?;
+    s.paint_at(3, &[(0, 1)], noise(31)).await?;
+    s.check("on everything below").await?;
+    s.set(2, |l| {
+        l.opacity = 0.7;
+        l.mask = mask(1.0);
+    })
+    .await?;
+    s.paint_mask(2, &[(0, 0)], stripes).await?;
+    s.check("with opacity and a mask").await?;
+    s.set(2, |l| l.blend = BlendMode::Multiply).await?;
+    s.check("with a blend mode").await?;
+    s.apply(vec![
+        GraphDelta::Place { layer: group(9, true), before: Some(LayerId(3)) },
+        GraphDelta::Set(within(9, adjust(2, Op::Invert))),
+        GraphDelta::Place { layer: within(9, pixels(4)), before: Some(LayerId(2)) },
+    ])
+    .await?;
+    s.paint_at(4, &[(0, 0)], noise(32)).await?;
+    s.check("inside an isolated group").await?;
+    s.set(9, |l| l.content = Content::Group { isolated: false }).await?;
+    s.check("inside a pass through group").await
+}
+
+async fn levels(rc: &RasterClient) -> Result<(), String> {
+    let op = |in_black, in_white, gamma, out_black, out_white| Op::Levels { in_black, in_white, gamma, out_black, out_white };
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), adjust(2, op(0.0, 1.0, 1.0, 0.0, 1.0))]).await?;
+    s.paint(1, noise(33)).await?;
+    s.check("neutral").await?;
+    for (what, op) in [
+        ("input range", op(0.2, 0.7, 1.0, 0.0, 1.0)),
+        ("gamma", op(0.0, 1.0, 2.2, 0.0, 1.0)),
+        ("everything, output reversed", op(0.1, 0.9, 0.6, 0.8, 0.1)),
+    ] {
+        s.set(2, |l| l.content = Content::Adjustment(op)).await?;
+        s.check(what).await?;
+    }
+    Ok(())
+}
+
+async fn blur(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), adjust(2, Op::BoxBlur { radius: 9 })]).await?;
+    s.paint(1, noise(34)).await?;
+    s.check("radius 9").await?;
+    s.set(2, |l| l.content = Content::Adjustment(Op::BoxBlur { radius: 280 })).await?;
+    s.check("wider than a tile").await?;
+    s.apply(vec![
+        GraphDelta::Place { layer: group(9, true), before: None },
+        GraphDelta::Place { layer: within(9, pixels(3)), before: None },
+        GraphDelta::Place { layer: within(9, adjust(2, Op::BoxBlur { radius: 5 })), before: None },
+    ])
+    .await?;
+    // Ends inside the canvas, so the blur also softens alpha.
+    s.paint_at(3, &[(0, 0)], flat([0.9, 0.4, 0.1, 1.0])).await?;
+    s.check("only its own group").await
+}
+
+/// Each edit is checked against what a host shows that only renders the reported area again.
+async fn edits(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1)]).await?;
+    s.check("empty").await?;
+    s.paint(1, noise(40)).await?;
+    s.check("painted").await?;
+    s.paint_at(1, &[(1, 0)], noise(41)).await?;
+    s.check("one tile painted over").await?;
+    s.write(1, Plane::Pixels, vec![((0, 0), None)]).await?;
+    s.check("one tile cleared").await?;
+    s.apply(vec![GraphDelta::Place { layer: pixels(2), before: Some(LayerId(1)) }]).await?;
+    s.paint_at(2, &[(0, 0)], noise(42)).await?;
+    s.check("a layer added below").await?;
+    s.set(2, |l| l.content = Content::Pixels { offset: [280, 0] }).await?;
+    s.check("moved: also where it was").await?;
+    s.set(2, |l| l.content = Content::Pixels { offset: [20, 5] }).await?;
+    s.apply(vec![GraphDelta::Place { layer: s.doc.graph().layers[0].clone(), before: None }]).await?;
+    s.check("raised to the top").await?;
+    s.set(2, |l| l.opacity = 0.2).await?;
+    s.check("opacity").await?;
+    s.set(2, |l| l.visible = false).await?;
+    s.check("hidden").await?;
+    s.paint_at(2, &[(0, 0)], noise(43)).await?;
+    s.set(2, |l| l.visible = true).await?;
+    s.check("painted while hidden").await?;
+    s.apply(vec![GraphDelta::Remove(LayerId(2))]).await?;
+    s.check("removed").await?;
+    s.apply(vec![GraphDelta::Place { layer: pixels(2), before: None }]).await?;
+    s.check("added again: it starts empty").await?;
+    s.apply(vec![]).await?;
+    s.check("no edit at all").await
+}
+
+async fn edits_under_blur(rc: &RasterClient) -> Result<(), String> {
+    let blur = |id, radius| adjust(id, Op::BoxBlur { radius });
+    let layers = vec![pixels(1), blur(2, 6), within(9, pixels(3)), within(9, blur(4, 7)), group(9, false), blur(5, 8)];
+    let mut s = Shown::open(rc, spec(Depth::U8), layers).await?;
+    s.paint(1, flat([0.2, 0.2, 0.2, 1.0])).await?;
+    s.check("before").await?;
+    s.paint_at(1, &[(0, 0)], flat([1.0, 0.9, 0.8, 1.0])).await?;
+    s.check("one tile, under three blurs").await?;
+    s.paint_at(3, &[(1, 1)], flat([0.0, 1.0, 0.0, 1.0])).await?;
+    s.check("one tile in the group").await?;
+    s.set(3, |l| l.content = Content::Pixels { offset: [0, -256] }).await?;
+    s.check("a layer moved in the group").await
+}
+
+fn expect<T: std::fmt::Debug>(what: &str, kind: &str, got: Result<T, PortError>, ok: fn(&PortError) -> bool) -> Result<(), String> {
+    match got {
+        Err(e) if ok(&e) => Ok(()),
+        other => Err(format!("{what} returned {other:?}, expected {kind}")),
+    }
+}
+
+fn expect_invalid<T: std::fmt::Debug>(what: &str, got: Result<T, PortError>) -> Result<(), String> {
+    expect(what, "InvalidRequest", got, |e| matches!(e, PortError::InvalidRequest(_)))
+}
+
+/// Past [`RasterClient`], which would refuse bad requests itself.
+async fn raw(rc: &RasterClient, req: Request) -> Result<Reply, PortError> {
+    rc.client.call(req, CallOptions::default()).await
+}
+
+async fn refused_edits(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), Layer { clip: true, ..pixels(2) }]).await?;
+    s.paint(1, noise(50)).await?;
+    s.paint(2, noise(51)).await?;
+    s.check("before").await?;
+    let hide = GraphDelta::Set(Layer { visible: false, ..pixels(1) });
+    for (what, bad) in [
+        ("a layer that does not exist", GraphDelta::Set(pixels(77))),
+        ("a place before nothing", GraphDelta::Place { layer: pixels(3), before: Some(LayerId(77)) }),
+        ("a parent that does not exist", GraphDelta::Place { layer: within(77, pixels(3)), before: None }),
+        ("a parent that is no group", GraphDelta::Place { layer: within(1, pixels(3)), before: None }),
+        ("a group in itself", GraphDelta::Place { layer: within(3, group(3, true)), before: None }),
+        ("removing the base of a clipped layer", GraphDelta::Remove(LayerId(1))),
+        ("opacity over 1", GraphDelta::Set(Layer { opacity: 1.5, ..pixels(1) })),
+        ("opacity that is no number", GraphDelta::Set(Layer { opacity: f32::NAN, ..pixels(1) })),
+        ("an offset out of range", GraphDelta::Set(Layer { content: Content::Pixels { offset: [i32::MIN, 0] }, ..pixels(1) })),
+    ] {
+        let deltas = vec![hide.clone(), bad];
+        expect_invalid(what, raw(rc, Request::ApplyDelta { doc: s.doc.id(), deltas }).await)?;
+        s.forget_all();
+        s.check(&format!("after {what}")).await?;
+    }
+    Ok(())
+}
+
+async fn bad_requests(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1)]).await?;
+    s.paint(1, noise(52)).await?;
+    let doc = s.doc.id();
+    let clear = |doc, layer, plane, tx| Request::WriteTile { doc, layer: LayerId(layer), plane, tx, ty: 0, tile: None };
+    expect_invalid("a tile for no document", raw(rc, clear(u64::MAX, 1, Plane::Pixels, 0)).await)?;
+    expect_invalid("a tile for no layer", raw(rc, clear(doc, 77, Plane::Pixels, 0)).await)?;
+    expect_invalid("a tile for no mask", raw(rc, clear(doc, 1, Plane::Mask, 0)).await)?;
+    expect_invalid("a tile too far out", raw(rc, clear(doc, 1, Plane::Pixels, i32::MIN)).await)?;
+    let deltas = vec![];
+    expect_invalid("an edit of no document", raw(rc, Request::ApplyDelta { doc: u64::MAX, deltas }).await)?;
+
+    let out = rc.pool.alloc_write().map_err(err("alloc"))?;
+    let render = |doc, level, tx, out| Request::RenderTile { doc, level, tx, ty: 0, out };
+    expect_invalid("a tile outside the grid", raw(rc, render(doc, 0, 2, out)).await)?;
+    expect_invalid("a tile outside a preview's grid", raw(rc, render(doc, 1, 1, out)).await)?;
+    expect_invalid("a level that does not exist", raw(rc, render(doc, MAX_LEVEL + 1, 0, out)).await)?;
+    expect_invalid("a render of no document", raw(rc, render(u64::MAX, 0, 0, out)).await)?;
+    let sealed = rc.pool.seal(out).map_err(err("seal"))?;
+    expect_invalid("a render into a read lease", raw(rc, render(doc, 0, 0, sealed)).await)?;
+    rc.pool.release(sealed).map_err(err("release"))?;
+
+    let open = |spec: DocSpec| Request::SetDocument { doc: u64::MAX, spec, graph: Graph::default() };
+    expect_invalid("a canvas without pixels", raw(rc, open(DocSpec { width: 0, ..spec(Depth::U8) })).await)?;
+    let side = MAX_PIXELS.isqrt() as u32 + 1;
+    let huge = raw(rc, open(DocSpec { width: side, height: side, ..spec(Depth::U8) })).await;
+    expect("a canvas over the limit", "ResourceLimit", huge, |e| matches!(e, PortError::ResourceLimit(_)))?;
+    s.check("still serving").await
+}
+
+async fn undeclared(rc: &RasterClient) -> Result<(), String> {
+    let declared = rc.client.hello().ok_or("no handshake")?.capabilities;
+    let lacks = |capability: &str| !declared.iter().any(|d| d == capability);
+    let mut refused = vec![];
+    for mode in BlendMode::ALL {
+        if mode.capability().is_some_and(lacks) {
+            refused.push((format!("{mode:?}"), Depth::U8, Layer { blend: mode, ..pixels(1) }));
+        }
+    }
+    for op in
+        [Op::Invert, Op::Levels { in_black: 0.0, in_white: 1.0, gamma: 1.0, out_black: 0.0, out_white: 1.0 }, Op::BoxBlur { radius: 1 }]
+    {
+        if lacks(op.capability()) {
+            refused.push((format!("{op:?}"), Depth::U8, adjust(1, op)));
+        }
+    }
+    for depth in [Depth::U16, Depth::F32] {
+        if depth.capability().is_some_and(lacks) {
+            refused.push((format!("{depth:?}"), depth, pixels(1)));
+        }
+    }
+    let doc = rc.create(spec(Depth::U8), Graph { layers: vec![pixels(1)] }).await.map_err(err("create"))?;
+    let unsupported = |e: &PortError| matches!(e, PortError::Unsupported(_));
+    for (what, depth, layer) in refused {
+        let graph = Graph { layers: vec![layer.clone()] };
+        expect(&what, "Unsupported", raw(rc, Request::SetDocument { doc: u64::MAX, spec: spec(depth), graph }).await, unsupported)?;
+        if depth == Depth::U8 {
+            let deltas = vec![GraphDelta::Set(layer)];
+            expect(&what, "Unsupported", raw(rc, Request::ApplyDelta { doc: doc.id(), deltas }).await, unsupported)?;
+        }
+    }
+    Ok(())
+}
+
+async fn previews(rc: &RasterClient) -> Result<(), String> {
+    // Large enough that level 1 still has more than one tile.
+    let size = DocSpec { width: 700, height: 530, ..spec(Depth::U8) };
+    let cover: Vec<_> = (0..3).flat_map(|ty| (0..3).map(move |tx| (tx, ty))).collect();
+    let mut s = Shown::open(rc, size, vec![pixels(1), Layer { opacity: 0.5, ..pixels(2) }]).await?;
+    s.paint_at(1, &cover, smooth(0.0)).await?;
+    s.paint_at(2, &cover, smooth(0.4)).await?;
+    for level in [1, 2, 3] {
+        s.check_preview(level).await?;
+    }
+    s.set(2, |l| l.opacity = 1.0).await?;
+    s.check_preview(1).await.map_err(|e| format!("after an edit: {e}"))?;
+    // Every other pixel black: a preview that skips pixels is all black or all white.
+    s.paint_at(2, &cover, |x, y| if (x + y) % 2 == 0 { [0.0, 0.0, 0.0, 1.0] } else { [1.0; 4] }).await?;
+    for level in [1, 4, MAX_LEVEL] {
+        s.check_preview(level).await.map_err(|e| format!("a fine pattern: {e}"))?;
+    }
+    Ok(())
+}
+
+async fn separate_documents(rc: &RasterClient) -> Result<(), String> {
+    let mut a = Shown::open(rc, spec(Depth::U8), vec![pixels(1)]).await?;
+    let mut b = Shown::open(rc, DocSpec { width: 40, height: 600, ..spec(Depth::U8) }, vec![pixels(1)]).await?;
+    a.paint(1, noise(60)).await?;
+    b.paint_at(1, &[(0, 0), (0, 1), (0, 2)], noise(61)).await?;
+    a.check("the first").await?;
+    b.check("the second").await?;
+    a.set(1, |l| l.opacity = 0.5).await?;
+    b.forget_all();
+    b.check("the second, after an edit of the first").await?;
+    let id = a.doc.id();
+    rc.close(a.doc).await.map_err(err("close"))?;
+    expect_invalid("an edit of a closed document", raw(rc, Request::ApplyDelta { doc: id, deltas: vec![] }).await)?;
+    raw(rc, Request::Close { doc: id }).await.map_err(err("close twice"))?;
+    b.forget_all();
+    b.check("the second, after the first was closed").await
+}
+
+async fn color_spaces(rc: &RasterClient) -> Result<(), String> {
+    // A header and nothing else: the port promises no more than that it is looked at.
+    let mut icc = vec![0; 132];
+    icc[..4].copy_from_slice(&132u32.to_be_bytes());
+    icc[36..40].copy_from_slice(b"acsp");
+    for color_space in [
+        ColorSpace::LinearSrgb,
+        ColorSpace::Icc(icc),
+        ColorSpace::Cicp([9, 16, 0, 1]),
+        ColorSpace::Gamma { gama: 45470, chrm: Some([31270, 32900, 64000, 33000, 21000, 71000, 15000, 6000]) },
+    ] {
+        let what = format!("{color_space:?}").chars().take(12).collect::<String>();
+        let mut s = Shown::open(rc, DocSpec { color_space, ..spec(Depth::U8) }, vec![pixels(1), pixels(2)]).await?;
+        s.paint(1, noise(62)).await?;
+        s.paint(2, noise(63)).await?;
+        s.check(&format!("{what}: blended as stored")).await?;
+    }
+    Ok(())
+}
+
+async fn crash(rc: &RasterClient) -> Result<(), String> {
+    let crash = async || match raw(rc, Request::Debug(DebugOp::CrashNow)).await {
+        Err(PortError::AdapterLost(_)) => Ok(()),
+        other => Err(format!("a crash returned {other:?}, expected AdapterLost")),
+    };
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), Layer { mask: mask(0.4), ..pixels(2) }]).await?;
+    s.paint(1, noise(64)).await?;
+    s.paint(2, noise(65)).await?;
+    let half = mask_tile(Depth::U8, (0, 0), &stripes);
+    s.write(2, Plane::Mask, vec![((0, 0), Some(half))]).await?;
+    crash().await?;
+    s.check("rendered by the new adapter").await?;
+    crash().await?;
+    s.set(2, |l| l.opacity = 0.5).await?;
+    s.check("edited in the new adapter").await
+}
+
+async fn choose_devices(rc: &RasterClient) -> Result<(), String> {
+    let devices = rc.devices().await.map_err(err("list devices"))?;
+    if !devices.iter().any(|d| !d.kind.is_gpu()) {
+        return Err(format!("there is no CPU in {devices:?}"));
+    }
+    let ids: HashSet<_> = devices.iter().map(|d| &d.id).collect();
+    if ids.len() != devices.len() || devices.iter().any(|d| !d.has_valid_id() || d.name.is_empty()) {
+        return Err(format!("ids must be unique and in the shared form, and names not empty: {devices:?}"));
+    }
+    if rc.devices().await.map_err(err("list devices again"))? != devices {
+        return Err("a second list differs from the first".into());
+    }
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1)]).await?;
+    s.paint(1, noise(70)).await?;
+    s.check("before any choice").await?;
+    let uses = |got: &Device, want: &Device| if got == want { Ok(()) } else { Err(format!("chose {want:?}, it uses {got:?}")) };
+    // Through all of them and back to the first: an open document comes along.
+    for device in devices.iter().chain(&devices[..1]) {
+        uses(&rc.use_device(choose(device)).await.map_err(err("use a device"))?, device)?;
+        s.forget_all();
+        s.check(&format!("moved to {}", device.name)).await?;
+    }
+    let auto = rc.use_device(DeviceChoice::Auto).await.map_err(err("automatic"))?;
+    if !devices.contains(&auto) {
+        return Err(format!("automatic chose {auto:?}, which is not in the list"));
+    }
+    s.forget_all();
+    s.check("automatic").await?;
+    let some_cpu = rc.use_device(DeviceChoice::Cpu { id: None, threads: Some(1) }).await.map_err(err("any CPU, one thread"))?;
+    if some_cpu.kind.is_gpu() {
+        return Err(format!("asked for a CPU, it uses {some_cpu:?}"));
+    }
+    let nowhere = Device::gpu_id(0, 0, u32::MAX);
+    let no_cpu = Device::cpu_id(u32::MAX);
+    for choice in [
+        DeviceChoice::Gpu { id: nowhere },
+        DeviceChoice::Cpu { id: Some(no_cpu), threads: None },
+        DeviceChoice::Cpu { id: None, threads: Some(0) },
+    ] {
+        expect_invalid(&format!("{choice:?}"), raw(rc, Request::Device(DeviceRequest::Use { choice })).await)?;
+    }
+    s.forget_all();
+    s.check("still on the last one after refused choices").await
+}
+
+async fn lose_devices(rc: &RasterClient) -> Result<(), String> {
+    let devices = rc.devices().await.map_err(err("list devices"))?;
+    let lose = || raw(rc, Request::Debug(DebugOp::LoseDevice));
+    for gpu in devices.iter().filter(|d| d.kind.is_gpu()) {
+        rc.use_device(choose(gpu)).await.map_err(err("use a GPU"))?;
+        let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1)]).await?;
+        s.paint(1, noise(71)).await?;
+        s.check("before").await?;
+        lose().await.map_err(err("lose the device"))?;
+        for _ in 0..2 {
+            match raw(rc, Request::ApplyDelta { doc: s.doc.id(), deltas: vec![] }).await {
+                Ok(Reply::Device(DeviceReply::Lost { .. })) => {}
+                other => return Err(format!("an edit on a lost {} returned {other:?}, expected Lost", gpu.name)),
+            }
+        }
+        s.set(1, |l| l.opacity = 0.5).await?;
+        s.check("an edit after the loss").await?;
+        match rc.device() {
+            Some(d) if !d.device.kind.is_gpu() && d.fell_back.is_some() => {}
+            other => return Err(format!("after losing {} the client reports {other:?}", gpu.name)),
+        }
+    }
+    Ok(())
+}
