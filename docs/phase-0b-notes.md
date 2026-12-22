@@ -333,12 +333,37 @@ Cloud box (4 CPUs, lavapipe under Xvfb, release; smoke numbers, the software ras
 - Lead for that frame: in two `HADAL_TRACE` runs, a single `Queue::submit` spent 161 and 197 ms in wgpu's `drop command buffer trackers`, right after the first uploads. That is wgpu freeing resources of finished work, not drawing or uploading. Which resource, and whether the RTX frame is the same, is not known. The span lands in `prepare` or in iced's own submit, whichever submits first once the work is done.
 - 12 s idle after opening the 100 MP image: no line for the idle time.
 
-RTX run, still to do (owner; quiet machine, PresentMon recording `hadal.exe` alongside):
+To capture a timeline on Windows:
 ```text
 cargo build --release -p abyss-hadal-shell --bin hadal
 $env:HADAL_TRACE = "trace.json"; .\target\release\hadal.exe --bench
 ```
 Open `trace.json` in https://ui.perfetto.dev. The trace itself costs some time per frame, so take frame statistics from a run without it.
+
+#### RTX hitch traced (2026-12-22)
+
+Windows, RTX 5060 Ti (driver 610.88), release, no focus changes in the first four runs.
+
+First, `6808db8` as merged, three clean runs and one with `HADAL_TRACE`:
+- Interval p50 16.7, p99 21.3 to 21.9 ms. Two runs had one hitch each: 323 ms (frame 670) and 374 ms (frame 868), all but about 1 ms of it in wait. No uploads, `prepare` 0.3 ms.
+- The software-GPU lead above does not apply here: `drop command buffer trackers` took at most 0.44 ms, and the 26-upload frame stayed under 25 ms.
+
+Then ten traced runs of a local build with spans added to iced's and winit's event loop (not in the repo). Three hitched: 266, 395 and 379 ms. In each:
+- The redraw had already been requested. `MsgWaitForMultipleObjectsEx` returned at once, so the thread was not waiting for a message.
+- One `PeekMessageW` call then took 215 to 322 ms; an ordinary frame spends about 0.01 ms there. In the run listed in full, it held 10 rounds of `WM_SETTINGCHANGE` and `WM_THEMECHANGED` with frame repaints, after 12 queued `WM_DWMCOLORIZATIONCOLORCHANGED`. `WM_PAINT` came after that, and the frame itself took about 1 ms.
+- A second thread that wakes every 2 ms was never late, so neither the process nor the machine was frozen.
+
+Why it happens on this box:
+- The desktop slideshow changes the wallpaper every 60 s, and Windows takes the accent colour from the picture.
+- Every hitch fell on a full minute. Over all 14 runs, the 5 that crossed one hitched and the 9 that did not had none.
+- A separate listener saw the `ImmersiveColorSet` broadcast just after a full minute, and the wallpaper and accent values in the registry changed over the same minute.
+
+Not proven:
+- No run was made with the slideshow or the automatic accent colour off. That is the confirming test.
+- About 60% of the long call is inside the window's message handlers. Where the rest goes, and why one change sends so many rounds, is not known.
+- The 2026-12-19 stalls are the same size, but have no clock times to match. The 180 ms frame 3 of 2026-12-20 did not recur and is not explained by this.
+
+For later runs: turn the slideshow off, and keep the screen unlocked. Behind the lock screen a run drew about 4 frames a second, all of it in acquire.
 
 ## Stub documents through the engine (2026-12-18)
 
