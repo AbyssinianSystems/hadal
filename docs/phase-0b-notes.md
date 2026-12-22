@@ -284,6 +284,16 @@ Second looks:
 - Two hitches outside `prepare` in those five runs: 62 ms (run 1, frame 698) and 417 ms (run 5, frame 280, `prepare` 0.7 ms, 6 uploads). Same size as the unexplained mid-path stalls in the first RTX runs (250 to 417 ms). In the backlog.
 - The 32-upload frames are still the slowest renderer frames (up to 5 ms of `prepare` at 4K). Fine at 60 Hz; a 120 Hz panel (8.3 ms) needs the time-based upload budget, built since (issue #10, "Upload time budget" below); not yet measured on this box.
 
+### Stale-tile redraw and post-edit tiles pinned by tests (issues #39, #40, 2026-12-21)
+
+Both issues describe the renderer before "Pan and zoom without mip stalls", which fixed them: the canvas asks for frames while tiles are owed, and a tile whose mips an edit dropped waits for the background worker, drawn from its nearest resident ancestor. Neither case had its own test.
+
+- `crates/gpu-canvas/tests/dirty.rs`: edit under tiles never on screen, pan to them, and check that the next `prepare` builds none of their mips, draws the ancestor with no holes, and later shows the edit.
+- `viewport.rs` unit tests: the canvas asks for frames while `pending` is above zero and stops at zero.
+- One gap closed: the canvas asks for a second frame after a change of image id or view, but not after an edit that keeps the id. Nothing edits that way yet (every edit makes a new image), but issue #43 will. The check now includes `Pyramid::generation`.
+
+The ancestor can itself show pixels from before the edit until its own rebuild lands.
+
 ### Upload time budget (issue #10, 2026-12-20)
 
 Tile uploads were capped by count only: 32 a frame, whatever they cost. The worst upload frame seen was 10.9 ms of CPU inside `prepare`, and a 120 Hz frame is 8.3 ms.
