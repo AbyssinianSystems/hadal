@@ -147,7 +147,7 @@ struct App {
     /// Dragging a panel tab to reorder, join or split (presentational until the drop runs a command).
     tab_drag: tabdrag::TabDrag,
     queue: queue::View,
-    /// The frame watchdog (ADR-027), shared with the canvas and the present timing.
+    /// The frame watchdog (ADR-030), shared with the canvas and the present timing.
     frame_times: Arc<Frames>,
 }
 

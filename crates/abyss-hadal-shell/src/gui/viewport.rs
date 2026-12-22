@@ -202,6 +202,7 @@ mod tests {
             checker: Checker { light: [0.0; 3], dark: [0.0; 3], size: 8.0 },
             log: None,
             pending: Arc::default(),
+            frames: Arc::default(),
         }
     }
 

@@ -25,7 +25,7 @@ pub struct Config {
     pub queue_dir: Option<PathBuf>,
     /// The user's font library (ADR-024); `None` leaves the `font.*` commands refusing.
     pub fonts_dir: Option<PathBuf>,
-    /// The GUI's frame watchdog (ADR-027); `None` (no window) leaves `app.save_frame_times` refusing.
+    /// The GUI's frame watchdog (ADR-030); `None` (no window) leaves `app.save_frame_times` refusing.
     pub frames: Option<Arc<Frames>>,
 }
 

@@ -20,7 +20,7 @@
 //! Environment: `HADAL_CONFIG_DIR`, `HADAL_STATE_DIR` and `HADAL_CACHE_DIR` override the folders
 //! (`abyss_hadal_log::Paths`; `hadal paths` prints them); `HADAL_LOG` (else `RUST_LOG`) sets the
 //! log filter; `HADAL_TOKENS` loads a token file from disk instead of the built-in dark set;
-//! `HADAL_TRACE` names a file for a timeline of a GUI run (Chrome trace JSON, ADR-027);
+//! `HADAL_TRACE` names a file for a timeline of a GUI run (Chrome trace JSON, ADR-030);
 //! `HADAL_ADAPTER_DIR` is where the stub adapter binary (`hadal-adapter-stub`) lives, by default
 //! next to `hadal`.
 //!

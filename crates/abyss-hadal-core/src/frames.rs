@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The frame watchdog (ADR-027): what each GUI frame spent its time on, and a report when one
+//! The frame watchdog (ADR-030): what each GUI frame spent its time on, and a report when one
 //! took too long.
 //!
 //! The GUI redraws on demand, so the time between two frames is mostly idle time and says

@@ -1,4 +1,4 @@
-# ADR-027: The Frame Watchdog Is Always On and Times wgpu Through Its Own Profiling Scopes
+# ADR-030: The Frame Watchdog Is Always On and Times wgpu Through Its Own Profiling Scopes
 
 Status: Approved
 Date: 2026-12-22

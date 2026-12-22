@@ -20,7 +20,7 @@
 //! - **Build identity**: [`build_line`] (version and commit) is what `--version` prints, and it
 //!   is in the start line of every log and at the top of every crash report.
 //!
-//! - **Timing** (ADR-027): [`init_with`] can also time chosen spans ([`SpanProbe`]) and write a
+//! - **Timing** (ADR-030): [`init_with`] can also time chosen spans ([`SpanProbe`]) and write a
 //!   timeline file. The logs never show spans that exist only for timing.
 //!
 //! If the log folder cannot be created or opened, logging carries on with stderr only and says

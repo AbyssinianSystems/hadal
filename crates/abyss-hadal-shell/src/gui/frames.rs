@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Connects the frame watchdog (`abyss_hadal_core::frames`, ADR-027) to the window: acquire and
+//! Connects the frame watchdog (`abyss_hadal_core::frames`, ADR-030) to the window: acquire and
 //! present times from wgpu's own spans, long frames to the log, and the `--bench` breakdown.
 
 use abyss_hadal_core::frames::{Frame, Frames, Phase, Report};

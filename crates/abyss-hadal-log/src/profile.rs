@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Timing from `tracing` spans (ADR-027): [`SpanProbe`] hands chosen spans' times to the caller,
+//! Timing from `tracing` spans (ADR-030): [`SpanProbe`] hands chosen spans' times to the caller,
 //! and [`chrome_layer`] writes every span to a timeline file.
 
 use std::path::Path;

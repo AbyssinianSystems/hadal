@@ -30,7 +30,7 @@ rfd.workspace = true
 png.workspace = true
 gpu-canvas = { workspace = true, features = ["wgpu"] }
 wgpu.workspace = true
-# For its feature only: wgpu's scopes as `tracing` spans, read by the frame watchdog (ADR-027).
+# For its feature only: wgpu's scopes as `tracing` spans, read by the frame watchdog (ADR-030).
 profiling.workspace = true
 
 [dev-dependencies]

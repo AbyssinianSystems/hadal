@@ -321,7 +321,7 @@ Second looks:
 - The 4 ms target is a fixed number, not taken from the display's refresh rate. The renderer does not know the rate; a host can set `uploads.target_ms`.
 - The maximum is not bounded: the slowest frame in the table (6.13 ms) is a first slow frame. Bounding it needs gutters built ahead on a worker (`docs/backlog.md`).
 
-### Frame watchdog and present timing (issue #54, ADR-027, 2026-12-22)
+### Frame watchdog and present timing (issue #54, ADR-030, 2026-12-22)
 
 - Every GUI frame is split into update, view, wait, draw, acquire, render and present (`abyss-hadal-core/src/frames.rs`). Acquire and present are wgpu's own spans around `get_current_texture` and `present`.
 - `hadal --bench` prints stats per phase, and each frame over 25 ms by phase, after its older numbers. Those run from present to present, so they differ a little from the `frames()` intervals above them.

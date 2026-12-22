@@ -60,10 +60,10 @@ getrandom = "0.4"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "registry"] }
 tracing-appender = "0.2"
-# Timeline files (ADR-027).
+# Timeline files (ADR-030).
 tracing-chrome = "0.7"
 # Never called: its feature turns wgpu's own profiling scopes into `tracing` spans, the only way
-# to time `get_current_texture` and `present` inside iced (ADR-027). Must stay the major wgpu uses.
+# to time `get_current_texture` and `present` inside iced (ADR-030). Must stay the major wgpu uses.
 profiling = { version = "1", default-features = false, features = ["profile-with-tracing"] }
 # Windows wide strings for named pipe security descriptors (interprocess takes `U16CStr`).
 widestring = "1"
