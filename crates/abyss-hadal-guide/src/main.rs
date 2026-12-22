@@ -13,6 +13,7 @@
 
 mod guide;
 mod reference;
+mod site;
 mod theme;
 
 use abyss_hadal_core::schema::Schema;
@@ -22,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 const SUMMARY: &str = "SUMMARY.md";
+/// The component gallery's page, without `.md`.
+const GALLERY: &str = "component-gallery";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -68,8 +71,9 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
     let hadal = Hadal::find()?;
     let schema = hadal.schema()?;
     let src = out.join("src");
+    let page = |path: PathBuf, text: &str| write(&src.join(path), &site::framed(text, &schema.build));
     for g in &read(dir, &schema)? {
-        write(&src.join(format!("{}.md", g.name)), &g.page())?;
+        page(format!("{}.md", g.name).into(), &g.page())?;
         let Some(steps) = g.step_file() else { continue };
         copy_files(g, dir, &src.join("files").join(&g.name))?;
         // Beside its project files, which it names without a folder.
@@ -81,11 +85,14 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
         let said = hadal.run(&["--steps".as_ref(), &file, "--out".as_ref(), &images]);
         print!("{}", said.map_err(|e| format!("{}.md: {e}", g.name))?);
     }
+    let images = src.join("images/gallery");
+    print!("{}", hadal.run(&["--gallery".as_ref(), &images])?);
+    page(format!("{GALLERY}.md").into(), &site::gallery(&image_names(&images)?))?;
     let mut summary = read_text(&dir.join(SUMMARY))?;
-    summary.push_str("\n# Command reference\n\n");
+    summary.push_str(&format!("\n# Reference\n\n- [Component gallery]({GALLERY}.md)\n"));
     for set in &schema.sets {
         summary.push_str(&format!("- [`{0}` commands](reference/{0}.md)\n", set.name));
-        write(&src.join("reference").join(format!("{}.md", set.name)), &reference::page(&schema, set))?;
+        page(Path::new("reference").join(format!("{}.md", set.name)), &reference::page(&schema, set))?;
     }
     write(&src.join(SUMMARY), &summary)?;
     write(&out.join("book.toml"), &read_text(&dir.join("book.toml"))?)?;
@@ -118,6 +125,14 @@ fn read(dir: &Path, schema: &Schema) -> Result<Vec<Guide>, String> {
         }
     }
     if errs.is_empty() { Ok(guides) } else { Err(errs.join("\n")) }
+}
+
+/// The PNG files in `dir`, without `.png`, in name order.
+fn image_names(dir: &Path) -> Result<Vec<String>, String> {
+    let entries = dir.read_dir().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".png").map(String::from)).collect();
+    names.sort();
+    if names.is_empty() { Err(format!("{}: the gallery is empty", dir.display())) } else { Ok(names) }
 }
 
 fn copy_files(g: &Guide, dir: &Path, to: &Path) -> Result<(), String> {
@@ -160,6 +175,9 @@ impl Hadal {
     /// Its output, or everything it printed if it failed.
     fn run(&self, args: &[&Path]) -> Result<String, String> {
         let mut c = Command::new(&self.exe);
+        // Screenshots have two pixels per logical one. `--steps` sees to that itself (ADR-037);
+        // `--gallery` draws at the display's scale, which only X11 lets a program set.
+        c.env("WINIT_X11_SCALE_FACTOR", "2");
         for (var, folder) in [("HADAL_CONFIG_DIR", "config"), ("HADAL_STATE_DIR", "state"), ("HADAL_CACHE_DIR", "cache")] {
             c.env(var, self.home.path().join(folder));
         }

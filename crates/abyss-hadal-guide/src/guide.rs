@@ -9,6 +9,7 @@
 //! - In the text, `{{command ID}}`, `{{shortcut ID}}` and `{{menu ID}}` become a command's title,
 //!   shortcut and menu path.
 
+use crate::site;
 use abyss_hadal_core::schema::{CommandSchema, Schema};
 use abyss_hadal_core::steps::{self, StepFile};
 use abyss_hadal_core::{Invocation, recipe};
@@ -159,13 +160,9 @@ impl Guide {
                 (Part::Step(i), Some(s)) => {
                     let step = &s.steps[*i];
                     if let Some(c) = &step.capture {
-                        // `2x`: a screenshot has two pixels per logical one (ADR-037), so a crop
-                        // shows at the size it has in the window. The link opens it whole.
-                        let image = format!("images/{}/{}.png", self.name, c.name);
-                        out.push_str(&format!(
-                            "<a href=\"{image}\"><img src=\"{image}\" srcset=\"{image} 2x\" alt=\"{}\"></a>\n\n",
-                            attribute(&step.name)
-                        ));
+                        let path = format!("images/{}/{}.png", self.name, c.name);
+                        out.push_str(&site::image(&path, &step.name));
+                        out.push('\n');
                     }
                     if !step.commands.is_empty() {
                         out.push_str(&folded("This step as a command file", "", &recipe::encode_commands(&s.pins, &step.commands)));
@@ -191,10 +188,6 @@ impl Guide {
 
 fn file_names(s: &StepFile) -> Vec<String> {
     s.files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect()
-}
-
-fn attribute(s: &str) -> String {
-    s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;")
 }
 
 fn open_step(name: &str) -> String {
