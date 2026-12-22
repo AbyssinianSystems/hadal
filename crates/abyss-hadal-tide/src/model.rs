@@ -4,11 +4,14 @@
 //! The suite's own workflow model. Nothing in this module knows about HCL.
 
 use crate::expr::Expr;
+use command_registry::Pins;
 use media_policy::Policy;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workflow {
+    /// The command set versions the step commands were written for (`hadal` block, ADR-007).
+    pub pins: Pins,
     pub variables: BTreeMap<String, Variable>,
     pub sources: Vec<Source>,
     pub builds: Vec<Build>,
@@ -70,11 +73,10 @@ pub struct Step {
     pub restart: Option<RestartPolicy>,
 }
 
-/// `command "id" { version = 1, name = value ... }`: the same block as in command files.
+/// `command "id" { name = value ... }`: the same block as in command files.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandBlock {
     pub id: String,
-    pub version: u32,
     pub args: Vec<(String, Expr)>,
 }
 

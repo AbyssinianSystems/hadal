@@ -27,7 +27,7 @@ impl Drop for TempDir {
 }
 
 fn inv(id: &str) -> Invocation {
-    Invocation::new(id, 1)
+    Invocation::new(id)
 }
 fn with(id: &str, k: &str, v: &str) -> Invocation {
     inv(id).arg(k, Value::Text(v.into()))
@@ -43,7 +43,7 @@ fn stub_commands_keep_their_ids_and_edit_with_undo() {
     let src = stub_file(&d.0);
     let mut s = engine_shell();
     for id in ["stub.invert", "stub.set_tint", "stub.clear_tint"] {
-        assert_eq!(s.registry().spec(id).map(|c| c.version), Some(1), "{id}");
+        assert_eq!(s.registry().set_of(id).map(|s| (s.name, s.version)), Some(("stub", 1)), "{id}");
     }
     s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
     assert_eq!(s.active_doc().unwrap().app(), "stub");
@@ -315,17 +315,19 @@ fn a_structured_reply_names_the_document_the_export_and_its_engine() {
     stub_file(&d.0);
     let mut s = engine_shell();
     let text = r#"
+hadal {
+  required_commands {
+    hadal = 1
+    stub  = 1
+  }
+}
 command "file.open" {
-  version = 1
-  path    = "in.hstb"
+  path = "in.hstb"
 }
 command "file.export" {
-  version = 1
-  path    = "out.hstb"
+  path = "out.hstb"
 }
-command "stub.invert" {
-  version = 1
-}
+command "stub.invert" {}
 "#;
     let reply = s.run_reply(text, Some(&d.0));
     assert!(reply.ok, "{reply:?}");

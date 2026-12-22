@@ -8,7 +8,7 @@
 use crate::context::Context;
 use crate::jobs::Job;
 use abyss_hadal_harbor::{Asset, Listing, MAX_RATING, Query};
-use command_registry::{Args, CommandSpec, Effect, Kind::App, ParamKind, ParamSpec, Registry, Value};
+use command_registry::{Args, CommandSet, CommandSpec, Effect, Kind::App, ParamKind, ParamSpec, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -91,12 +91,12 @@ fn absolute(a: &Args) -> Result<PathBuf, String> {
     std::path::absolute(p).map_err(|e| format!("{p}: {e}"))
 }
 
-pub(crate) fn register(r: &mut Registry<Context>) {
+pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
     let file = || ParamSpec::required("path", ParamKind::Path, "File to change");
     let rating = ParamKind::Int { min: Some(0), max: Some(MAX_RATING as i64) };
 
     r.register(
-        CommandSpec::new("harbor.browse", 1, "Browse folder", App)
+        CommandSpec::new("harbor.browse", "Browse folder", App)
             .menu("File")
             .param(ParamSpec::required("path", ParamKind::Path, "Folder to show"))
             .help("Shows a folder's files in the Harbor panel, with their ratings and tags"),
@@ -116,12 +116,12 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             Ok(Effect::Done)
         },
     );
-    r.register(CommandSpec::new("harbor.refresh", 1, "Refresh Harbor", App).help("Reads the open folder again"), |ctx, _| {
+    r.register(CommandSpec::new("harbor.refresh", "Refresh Harbor", App).help("Reads the open folder again"), |ctx, _| {
         read_folder(ctx)?;
         Ok(Effect::Done)
     });
     r.register(
-        CommandSpec::new("harbor.filter", 1, "Filter Harbor", App)
+        CommandSpec::new("harbor.filter", "Filter Harbor", App)
             .param(ParamSpec::optional(
                 "name",
                 ParamKind::Text,
@@ -146,7 +146,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("harbor.rate", 1, "Rate file", App)
+        CommandSpec::new("harbor.rate", "Rate file", App)
             .param(file())
             .param(ParamSpec::required("rating", rating, "0 (unrated) to 5"))
             .help("Writes the rating to the file's XMP sidecar"),
@@ -158,7 +158,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("harbor.tag", 1, "Tag file", App)
+        CommandSpec::new("harbor.tag", "Tag file", App)
             .param(file())
             .param(ParamSpec::required("tag", ParamKind::Text, "Tag to add"))
             .help("Adds a tag to the file's XMP sidecar"),
@@ -170,7 +170,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("harbor.untag", 1, "Remove tag from file", App)
+        CommandSpec::new("harbor.untag", "Remove tag from file", App)
             .param(file())
             .param(ParamSpec::required("tag", ParamKind::Text, "Tag to remove"))
             .help("Removes a tag from the file's XMP sidecar"),

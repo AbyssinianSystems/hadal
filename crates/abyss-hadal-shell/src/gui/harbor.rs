@@ -34,14 +34,14 @@ pub enum Msg {
 }
 
 fn filter(f: Filter) -> Invocation {
-    Invocation::new("harbor.filter", 1)
+    Invocation::new("harbor.filter")
         .arg("name", Value::Text(f.name))
         .arg("min_rating", Value::Int(f.min_rating.into()))
         .arg("tag", Value::Text(f.tag))
 }
 
 fn on_file(id: &str, p: &Path) -> Invocation {
-    Invocation::new(id, 1).arg("path", Value::Text(p.display().to_string()))
+    Invocation::new(id).arg("path", Value::Text(p.display().to_string()))
 }
 
 fn stars(rating: i8) -> String {

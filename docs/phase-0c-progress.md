@@ -69,9 +69,9 @@ A step's `recipe` file is now hashed by its bytes into each input's key (key for
 
 ## Serve handshake and engine versions in the cache key (issue #46, ADR-028, 2026-12-22)
 
-- `hadal serve` and its clients open with `hadal-ipc 1 <build id>`; responses are JSON, one result per command.
+- `hadal serve` and its clients open with `hadal-ipc 1 <build id>` (now 2, ADR-035); responses are JSON, one result per command.
 - `hadal commands --json [--engines]` describes a build for other programs.
-- Tide's key format is `tide-key-4`: another hadal build, or another version of an engine an input uses, reruns it. Existing state reruns every input once and its pauses ask again.
+- Tide's key format is `tide-key-4` (now 5): another hadal build, or another version of an engine an input uses, reruns it. Existing state reruns every input once and its pauses ask again.
 
 Second looks:
 - Any new hadal commit reruns everything, even one that cannot change output.
@@ -161,3 +161,17 @@ Not built: colour space, metadata, font and loudness rules (no export has them y
 Second looks:
 - A step can still call `file.export` itself and skip the policy.
 - One blocked file stops its build, so the files after it wait for the next run.
+
+## Command set versions and upgrades (issues #69 and #44, ADR-007, ADR-035, 2026-12-22)
+
+Built: one version per command set, pinned once in a `hadal` header by command files, recipes and Tide workflows, and an upgrade chain that brings older files to the current version as they are read.
+
+- Code: `crates/command-registry/src/set.rs` (sets, pins, upgrade steps), `abyss-hadal-core/src/recipe.rs` (the header), `App::commands_version` and `AppCommands::upgrade` in `abyss-hadal-core/src/app.rs`. The changelogs are `docs/commands/hadal.md` and `docs/commands/stub.md`.
+- Both sets are at version 1, so no real upgrade step exists yet. Tests use made-up sets: the chain in `command-registry/src/tests.rs`, an old recipe through a whole shell in `abyss-hadal-core/src/shell/tests.rs`.
+- Files from before this do not load. The error says where the version goes.
+- Recipe `format` is 2, the `hadal serve` protocol is 2, and Tide's key format is `tide-key-5`: existing state reruns every input once and its pauses ask again.
+
+Second looks:
+- Nothing detects a changed command that should have bumped its set. That is on review, with the rules in ADR-007.
+- A file pinned at an old version may use a command added later: only the ids and arguments after the upgrade are checked.
+- A step's `recipe` file is still not checked until it is applied, its pins included.

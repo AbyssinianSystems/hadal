@@ -58,8 +58,11 @@ impl Out {
     }
 }
 
+/// The header every command file here opens with (ADR-007).
+const PINS: &str = "hadal {\n  required_commands {\n    hadal = 1\n    stub  = 1\n  }\n}\n";
+
 fn command(id: &str) -> String {
-    format!("command \"{id}\" {{\n  version = 1\n}}\n")
+    format!("command \"{id}\" {{}}\n")
 }
 
 /// A running `hadal serve`, killed on drop.
@@ -140,17 +143,21 @@ fn bad_arguments_print_usage_and_exit_2() {
 }
 
 #[test]
-fn commands_lists_every_command_with_version_kind_and_parameters() {
+fn commands_lists_every_command_with_set_kind_and_parameters() {
     let s = Scratch::new("commands");
     let o = s.run(&["commands"]);
     assert_eq!(o.code, Some(0), "{}", o.stderr);
-    let lines: Vec<&str> = o.stdout.lines().collect();
+    // The list, then a header to paste into a file.
+    let (list, header) = o.stdout.split_once("\n\n").unwrap();
+    let pins = abyss_hadal_core::recipe::parse(header).unwrap().pins;
+    assert_eq!(pins.into_iter().collect::<Vec<_>>(), [("hadal".to_string(), 1), ("stub".to_string(), 1)], "{header}");
+    let lines: Vec<&str> = list.lines().collect();
     assert!(lines.len() > 20, "{}", o.stdout);
     for l in &lines {
         let mut cols = l.split_whitespace();
-        let (id, version, kind) = (cols.next().unwrap(), cols.next().unwrap(), cols.next().unwrap());
+        let (id, set, kind) = (cols.next().unwrap(), cols.next().unwrap(), cols.next().unwrap());
         assert!(id.contains('.'), "{l}");
-        assert!(version.strip_prefix('v').is_some_and(|n| n.parse::<u32>().is_ok()), "{l}");
+        assert_eq!(set, if id.starts_with("stub.") { "stub" } else { "hadal" }, "{l}");
         assert!(["App", "View", "Edit"].contains(&kind), "{l}");
     }
     let row = |id: &str| lines.iter().find(|l| l.split_whitespace().next() == Some(id)).unwrap_or_else(|| panic!("no {id}")).to_string();
@@ -173,9 +180,11 @@ fn commands_json_describes_the_build() {
     assert_eq!(o.code, Some(0), "{}", o.stderr);
     let schema = Schema::parse(&o.stdout).unwrap();
     assert_eq!((schema.ipc, schema.build), (abyss_hadal_core::ipc::PROTOCOL_VERSION, abyss_hadal_log::build_id()));
-    assert_eq!(schema.commands.len(), s.run(&["commands"]).stdout.lines().count());
+    assert_eq!(schema.commands.len(), s.run(&["commands"]).stdout.lines().take_while(|l| !l.is_empty()).count());
+    let sets: Vec<(&str, u32, u32)> = schema.sets.iter().map(|s| (s.name.as_str(), s.version, s.oldest)).collect();
+    assert_eq!(sets, [("hadal", 1, 1), ("stub", 1, 1)]);
     let tint = schema.commands.iter().find(|c| c.id == "stub.set_tint").unwrap();
-    assert!(tint.needs_document && tint.params[0].kind == "color" && tint.params[0].default.is_none(), "{tint:?}");
+    assert!(tint.set == "stub" && tint.needs_document && tint.params[0].kind == "color" && tint.params[0].default.is_none(), "{tint:?}");
     let stub = schema.apps.iter().find(|a| a.id == "stub").unwrap();
     assert_eq!((stub.file_types.join(","), stub.ports.join(",")), ("hstb".into(), "stub".into()));
     assert!(schema.engines.is_empty(), "engines start only when asked: {:?}", schema.engines);
@@ -197,32 +206,47 @@ fn paths_follows_the_environment_and_writes_nothing() {
 fn check_names_every_refused_command_and_runs_none() {
     let s = Scratch::new("check");
     // `doc.new_test` would open a document and `file.export` write a file if they ran.
-    let export = "command \"file.export\" {\n  version = 1\n  path = \"ran.png\"\n}\n";
-    let good = s.file("good.hcl", &format!("{}{}{export}", command("doc.new_test"), command("stub.invert")));
+    let export = "command \"file.export\" {\n  path = \"ran.png\"\n}\n";
+    let good = s.file("good.hcl", &format!("{PINS}{}{}{export}", command("doc.new_test"), command("stub.invert")));
     let o = s.run(&["check", good.to_str().unwrap()]);
     assert_eq!((o.code, o.stdout.as_str()), (Some(0), ""), "{}", o.stderr);
     assert!(!s.0.join("ran.png").exists(), "check ran a command");
 
-    // Every refusal, not only the first: an argument of the wrong form, a version this build
-    // does not have, an unknown id, an unknown argument and a missing one.
+    // Every refusal, not only the first: an argument of the wrong form, an unknown id, an unknown argument and a missing one.
     let bad = [
+        PINS.into(),
         command("stub.invert"),
-        "command \"stub.set_tint\" {\n  version = 1\n  color = \"a=b\"\n}\n".into(),
-        "command \"stub.invert\" {\n  version = 7\n}\n".into(),
+        "command \"stub.set_tint\" {\n  color = \"a=b\"\n}\n".into(),
         command("stub.sharpen"),
-        "command \"stub.invert\" {\n  version = 1\n  amount = 2\n}\n".into(),
+        "command \"stub.invert\" {\n  amount = 2\n}\n".into(),
         command("stub.set_tint"),
     ]
     .concat();
     let o = s.run(&["check", s.file("bad.hcl", &bad).to_str().unwrap()]);
     assert_eq!(o.code, Some(1), "{}", o.stderr);
     let lines: Vec<&str> = o.stdout.lines().collect();
-    assert_eq!(lines.len(), 5, "{}", o.stdout);
+    assert_eq!(lines.len(), 4, "{}", o.stdout);
     assert!(lines[0].starts_with("command 2: `stub.set_tint` parameter `color`: "), "{}", o.stdout);
-    assert_eq!(lines[1], "command 3: `stub.invert` version 7 is not supported (this build has version 1)");
-    assert_eq!(lines[2], "command 4: unknown command `stub.sharpen`");
-    assert_eq!(lines[3], "command 5: `stub.invert` has no parameter `amount`");
-    assert_eq!(lines[4], "command 6: `stub.set_tint` needs parameter `color`");
+    assert_eq!(lines[1], "command 3: unknown command `stub.sharpen`");
+    assert_eq!(lines[2], "command 4: `stub.invert` has no parameter `amount`");
+    assert_eq!(lines[3], "command 5: `stub.set_tint` needs parameter `color`");
+
+    // ADR-007: pins are checked first. A set this build lacks, one it is too old for, and one the
+    // file uses but does not pin, with the line to add.
+    let pins = "hadal {\n  required_commands {\n    cuttle = 1\n    stub = 7\n  }\n}\n";
+    let o = s.run(&["check", s.file("pins.hcl", &format!("{pins}{}{}", command("stub.invert"), command("app.quit"))).to_str().unwrap()]);
+    assert_eq!(o.code, Some(1), "{}", o.stderr);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines[0], "pins: this build has no command set `cuttle`");
+    assert_eq!(lines[1], "pins: command set `stub` is pinned at version 7; this build reads versions 1 to 1");
+    assert!(lines[2].starts_with("pins: command set `hadal` is not pinned (`app.quit` is in it): add `hadal = 1` to "), "{}", o.stdout);
+    assert_eq!(lines.len(), 3, "{}", o.stdout);
+    // `hadal run` refuses the same file whole, and one from before ADR-007 says where versions go.
+    let o = s.run(&["run", "pins.hcl"]);
+    assert!(o.code == Some(1) && o.stderr.contains("no command set `cuttle`") && o.stdout.is_empty(), "{} / {}", o.stdout, o.stderr);
+    let old = s.file("old.hcl", "command \"stub.invert\" {\n  version = 1\n}\n");
+    let o = s.run(&["check", old.to_str().unwrap()]);
+    assert!(o.code == Some(1) && o.stderr.contains("pin the command set once"), "{}", o.stderr);
 
     // Stdin, as Tide sends it.
     let mut child = s.hadal().args(["check", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -242,19 +266,19 @@ fn check_names_every_refused_command_and_runs_none() {
 #[test]
 fn run_prints_a_line_per_command_and_fails_at_the_first_bad_one() {
     let s = Scratch::new("run");
-    let good = s.file("good.hcl", &format!("{}{}", command("doc.new_test"), command("view.zoom_in")));
+    let good = s.file("good.hcl", &format!("{PINS}{}{}", command("doc.new_test"), command("view.zoom_in")));
     let o = s.run(&["run", good.to_str().unwrap()]);
     assert_eq!(o.code, Some(0), "{}", o.stderr);
     let lines: Vec<&str> = o.stdout.lines().collect();
     assert_eq!(lines.len(), 3, "{}", o.stdout);
-    assert!(lines[0].starts_with("ok   doc.new_test v1: Opened ") && lines[1] == "ok   view.zoom_in v1: Zoom in", "{}", o.stdout);
+    assert!(lines[0].starts_with("ok   doc.new_test: Opened ") && lines[1] == "ok   view.zoom_in: Zoom in", "{}", o.stdout);
     assert!(lines[2].starts_with("doc 1 ") && lines[2].contains("(shell)") && lines[2].contains("pixels="), "{}", o.stdout);
 
     // The failure and its place go to stderr, exit 1; what ran before it is not on stdout.
-    let bad = s.file("bad.hcl", &format!("{}{}{}", command("palette.open"), command("history.undo"), command("palette.close")));
+    let bad = s.file("bad.hcl", &format!("{PINS}{}{}{}", command("palette.open"), command("history.undo"), command("palette.close")));
     let o = s.run(&["run", bad.to_str().unwrap()]);
     assert_eq!(o.code, Some(1));
-    assert!(o.stderr.contains("ok   palette.open v1") && o.stderr.contains("FAIL history.undo v1"), "{}", o.stderr);
+    assert!(o.stderr.contains("ok   palette.open") && o.stderr.contains("FAIL history.undo"), "{}", o.stderr);
     assert!(o.stderr.trim_end().ends_with("command 2 of 3 failed"), "{}", o.stderr);
     assert!(o.stdout.is_empty(), "{}", o.stdout);
 
@@ -273,23 +297,23 @@ fn send_runs_a_file_or_stdin_on_the_server_and_reports_failures() {
     let _server = Server::start(&s, &name);
 
     // A file: the server's log comes back on stdout.
-    let good = s.file("good.hcl", &command("doc.new_test"));
+    let good = s.file("good.hcl", &format!("{PINS}{}", command("doc.new_test")));
     let o = s.run(&["send", "--to", &name, good.to_str().unwrap()]);
     assert_eq!(o.code, Some(0), "{}", o.stderr);
-    assert!(o.stdout.starts_with("ok   doc.new_test v1: Opened "), "{}", o.stdout);
+    assert!(o.stdout.starts_with("ok   doc.new_test: Opened "), "{}", o.stdout);
 
     // The server keeps its state between requests: the document is still open.
     let mut child = s.hadal().args(["send", "--to", &name, "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(command("view.zoom_in").as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(format!("{PINS}{}", command("view.zoom_in")).as_bytes()).unwrap();
     let o = Out::of(child.wait_with_output().unwrap());
     assert_eq!(o.code, Some(0), "{}", o.stderr);
-    assert_eq!(o.stdout.trim_end(), "ok   view.zoom_in v1: Zoom in");
+    assert_eq!(o.stdout.trim_end(), "ok   view.zoom_in: Zoom in");
 
     // A failed command: the log goes to stderr and the exit code is 1.
-    let bad = s.file("bad.hcl", &command("history.undo"));
+    let bad = s.file("bad.hcl", &format!("{PINS}{}", command("history.undo")));
     let o = s.run(&["send", "--to", &name, bad.to_str().unwrap()]);
     assert_eq!(o.code, Some(1));
-    assert!(o.stderr.contains("FAIL history.undo v1") && o.stdout.is_empty(), "{} / {}", o.stdout, o.stderr);
+    assert!(o.stderr.contains("FAIL history.undo") && o.stdout.is_empty(), "{} / {}", o.stdout, o.stderr);
 
     // A file that is not there, before anything is sent.
     let o = s.run(&["send", "--to", &name, "missing.hcl"]);
@@ -358,9 +382,10 @@ fn fonts_are_imported_found_checked_and_removed() {
     assert_eq!(s.run(&["fonts", "check", list]).code, Some(1));
 
     // A relative path is relative to the command file.
-    let import = s.file("import.hcl", "command \"font.import\" {\n  version = 1\n  path = \"odd.ttf\"\n}\n");
+    let import =
+        s.file("import.hcl", "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand \"font.import\" {\n  path = \"odd.ttf\"\n}\n");
     let o = s.run(&["run", import.to_str().unwrap()]);
-    assert_eq!(o.stdout.trim_end(), "ok   font.import v1: Imported: odd.ttf (Inter 437)", "{}", o.stderr);
+    assert_eq!(o.stdout.trim_end(), "ok   font.import: Imported: odd.ttf (Inter 437)", "{}", o.stderr);
 
     let copy = s.0.join("fonts").join("odd.ttf");
     let o = s.run(&find);
@@ -373,7 +398,8 @@ fn fonts_are_imported_found_checked_and_removed() {
     let o = s.run(&["fonts", "show", "Inter"]);
     assert!(o.stdout.contains("embedding: installable") && o.stdout.contains("Open Font License"), "{}", o.stdout);
 
-    let remove = s.file("remove.hcl", "command \"font.remove\" {\n  version = 1\n  file = \"odd.ttf\"\n}\n");
+    let remove =
+        s.file("remove.hcl", "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand \"font.remove\" {\n  file = \"odd.ttf\"\n}\n");
     assert_eq!(s.run(&["run", remove.to_str().unwrap()]).code, Some(0));
     assert!(!copy.exists() && s.0.join("odd.ttf").exists());
     assert_eq!(s.run(&find).code, Some(1));

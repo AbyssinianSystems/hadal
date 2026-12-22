@@ -37,8 +37,8 @@ use crate::plan::{Approval, BuildPlan, InputPlan, Plan, PostPlan, StepPlan};
 use crate::state::{OutputState, State, sha256_file};
 use abyss_hadal_core::ipc::Client;
 use abyss_hadal_core::queue::State as Step;
-use abyss_hadal_core::recipe::encode_commands;
-use command_registry::{Invocation, Value as Arg};
+use abyss_hadal_core::recipe::{encode_commands, shell_pins};
+use command_registry::{Invocation, Pins, Value as Arg};
 use media_policy::{Level, Policy};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
@@ -167,8 +167,14 @@ pub enum Outcome {
 
 /// What a build drives: `hadal serve` in real runs, a fake in unit tests.
 trait Shell {
-    /// Runs commands; `Err` carries the shell's log for a failed command.
-    fn run(&mut self, commands: &[Invocation]) -> Result<Vec<String>, String>;
+    /// Runs commands written for the versions in `pins`; `Err` carries the shell's log for a
+    /// failed command.
+    fn run(&mut self, pins: &Pins, commands: &[Invocation]) -> Result<Vec<String>, String>;
+    /// Runs commands Tide writes itself, which are for the shell version it was built with
+    /// whatever the workflow pins.
+    fn run_own(&mut self, commands: &[Invocation]) -> Result<Vec<String>, String> {
+        self.run(&shell_pins(), commands)
+    }
     /// The workflow's folder: relative paths in commands resolve against it.
     fn base(&self) -> &Path;
     /// The build was cancelled ([`Options::cancel`]): nothing more should run.
@@ -305,8 +311,8 @@ fn socket_name() -> String {
 }
 
 impl Shell for Server {
-    fn run(&mut self, commands: &[Invocation]) -> Result<Vec<String>, String> {
-        let text = encode_commands(commands);
+    fn run(&mut self, pins: &Pins, commands: &[Invocation]) -> Result<Vec<String>, String> {
+        let text = encode_commands(pins, commands);
         if self.cancelled() {
             return Err(CANCELLED.into());
         }
@@ -386,7 +392,7 @@ fn stop(child: &mut Child, client: &mut Client) {
     if let Ok(Some(_)) = child.try_wait() {
         return;
     }
-    let _ = client.request(None, &encode_commands(&[Invocation::new("app.quit", 1)]));
+    let _ = client.request(None, &encode_commands(&shell_pins(), &[Invocation::new("app.quit")]));
     let until = Instant::now() + Duration::from_secs(5);
     while Instant::now() < until {
         if let Ok(Some(_)) = child.try_wait() {
@@ -418,7 +424,7 @@ fn text(k: &str, v: impl Into<String>) -> (String, Arg) {
 }
 
 fn inv(id: &str, args: impl IntoIterator<Item = (String, Arg)>) -> Invocation {
-    args.into_iter().fold(Invocation::new(id, 1), |i, (k, v)| i.arg(&k, v))
+    args.into_iter().fold(Invocation::new(id), |i, (k, v)| i.arg(&k, v))
 }
 
 fn run_step(server: &mut impl Shell, input: &InputPlan, step: &StepPlan, out: &mut Out<'_>) -> Result<(), String> {
@@ -427,7 +433,10 @@ fn run_step(server: &mut impl Shell, input: &InputPlan, step: &StepPlan, out: &m
     let name = input.file_name().unwrap_or_default().to_string_lossy();
     out.row(input, row, Step::Running);
     for attempt in 0..=step.attempts {
-        match server.run(&step.commands) {
+        match step.requests().try_fold(vec![], |mut log, (pins, c)| {
+            log.extend(server.run(&pins, c)?);
+            Ok::<_, String>(log)
+        }) {
             Ok(log) => {
                 let _ = writeln!(out, "  + {name:<24} {:<20} ok", step.label);
                 for l in log {
@@ -461,7 +470,7 @@ fn run_step(server: &mut impl Shell, input: &InputPlan, step: &StepPlan, out: &m
 /// was at `path` stays until then. The folder keeps it away from a watch on the export folder,
 /// which looks at no subfolders. Broken `warn` rules are logged.
 fn export(server: &mut impl Shell, input: &Path, path: &Path, policies: &[Arc<Policy>], out: &mut Out<'_>) -> Result<(), String> {
-    let mut write = |to: &Path| server.run(&[inv("file.export", [text("path", to.display().to_string())])]);
+    let mut write = |to: &Path| server.run_own(&[inv("file.export", [text("path", to.display().to_string())])]);
     if policies.is_empty() {
         return write(path).map(drop);
     }
@@ -487,7 +496,7 @@ fn export(server: &mut impl Shell, input: &Path, path: &Path, policies: &[Arc<Po
 
 fn post(server: &mut impl Shell, b: &BuildPlan, index: usize, input: &InputPlan, out: &mut Out<'_>) -> Result<Vec<OutputState>, String> {
     server
-        .run(&[inv("doc.select", [("index".to_string(), Arg::Int(index as i64))])])
+        .run_own(&[inv("doc.select", [("index".to_string(), Arg::Int(index as i64))])])
         .map_err(|e| format!("{}: {e}", input.path.display()))?;
     let mut outputs: Vec<OutputState> = vec![];
     let mut last: Option<PathBuf> = None;
@@ -540,7 +549,7 @@ impl Tabs {
     fn close(&mut self, server: &mut impl Shell, i: usize, input: &Path, out: &mut Out<'_>) -> Result<(), String> {
         let tab = self.tab(i);
         server
-            .run(&[inv("doc.select", [("index".to_string(), Arg::Int(tab as i64))]), Invocation::new("file.close", 1)])
+            .run_own(&[inv("doc.select", [("index".to_string(), Arg::Int(tab as i64))]), Invocation::new("file.close")])
             .map_err(|e| format!("{}: close: {e}", input.display()))?;
         self.0[i] = false;
         let _ = writeln!(out, "  - {:<24} closed", name(input));
@@ -721,7 +730,7 @@ fn run_inputs(
             } else {
                 inv("doc.select", [("index".to_string(), Arg::Int(tabs.tab(i) as i64))])
             };
-            server.run(&[first]).map_err(|e| format!("{}: {e}", input.path.display()))?;
+            server.run_own(&[first]).map_err(|e| format!("{}: {e}", input.path.display()))?;
             for step in input.steps.iter().filter(|s| s.segment == seg) {
                 run_step(server, input, step, out)?;
             }
@@ -757,7 +766,7 @@ fn run_file_by_file(
     for (i, input) in run.iter().enumerate() {
         out.input(&input.path, Step::Running);
         server
-            .run(&[inv("file.open", [text("path", input.path.display().to_string())])])
+            .run_own(&[inv("file.open", [text("path", input.path.display().to_string())])])
             .map_err(|e| format!("{}: {e}", input.path.display()))?;
         tabs.0[i] = true;
         for step in &input.steps {
@@ -865,7 +874,7 @@ mod tests {
     }
 
     impl Shell for FakeShell {
-        fn run(&mut self, commands: &[Invocation]) -> Result<Vec<String>, String> {
+        fn run(&mut self, _: &Pins, commands: &[Invocation]) -> Result<Vec<String>, String> {
             for c in commands {
                 let text = |k: &str| match c.args.get(k) {
                     Some(Arg::Text(t)) => t.clone(),
@@ -926,6 +935,11 @@ mod tests {
         }
         let wf = format!(
             r##"
+hadal {{
+  required_commands {{
+    stub = 1
+  }}
+}}
 source "folder" "in" {{
   path = "in"
   glob = "*.hstb"
@@ -933,15 +947,12 @@ source "folder" "in" {{
 build "unit" {{
   sources = ["source.folder.in"]
   step "stub" "invert" {{
-    command "stub.invert" {{
-      version = 1
-    }}
+    command "stub.invert" {{}}
   }}
 {extra}
   step "stub" "tint" {{
     command "stub.set_tint" {{
-      version = 1
-      color   = "#ff8800"
+      color = "#ff8800"
     }}
   }}
   post-processor "export" {{
@@ -1090,11 +1101,11 @@ build "unit" {{
             flag.store(true, Ordering::SeqCst);
         });
         let started = Instant::now();
-        assert_eq!(s.run(&[Invocation::new("stub.invert", 1)]).unwrap_err(), CANCELLED);
+        assert_eq!(s.run_own(&[Invocation::new("stub.invert")]).unwrap_err(), CANCELLED);
         assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
         assert!(s.child.lock().unwrap().try_wait().unwrap().is_some(), "the shell should be stopped");
         // Nothing more is sent once cancelled.
-        assert_eq!(s.run(&[Invocation::new("stub.invert", 1)]).unwrap_err(), CANCELLED);
+        assert_eq!(s.run_own(&[Invocation::new("stub.invert")]).unwrap_err(), CANCELLED);
     }
 
     #[test]
@@ -1107,7 +1118,7 @@ build "unit" {{
         });
         let mut s = server(child(true), client, Some(Duration::from_millis(300)));
         let started = Instant::now();
-        let e = s.run(&[Invocation::new("stub.invert", 1), Invocation::new("file.export", 1)]).unwrap_err();
+        let e = s.run_own(&[Invocation::new("stub.invert"), Invocation::new("file.export")]).unwrap_err();
         assert!(e.contains("no answer to stub.invert, file.export within 300 ms"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
         assert!(s.child.lock().unwrap().try_wait().unwrap().is_some(), "the shell should be stopped");
@@ -1122,7 +1133,7 @@ build "unit" {{
         let mut c = child(false);
         c.wait().unwrap();
         let mut s = server(c, client, None);
-        let e = s.run(&[Invocation::new("stub.invert", 1)]).unwrap_err();
+        let e = s.run_own(&[Invocation::new("stub.invert")]).unwrap_err();
         assert!(e.contains("lost the shell during stub.invert"), "{e}");
         assert!(e.contains("(shell exit"), "{e}");
     }

@@ -23,7 +23,7 @@ fn shell(host: ImageHost) -> (Shell, Arc<ImageHost>) {
 }
 
 fn open(s: &mut Shell, path: &Path) -> Result<String, String> {
-    s.run(&Invocation::new("file.open", 1).arg("path", Value::Text(path.to_str().unwrap().into()))).map_err(|e| e.to_string())
+    s.run(&Invocation::new("file.open").arg("path", Value::Text(path.to_str().unwrap().into()))).map_err(|e| e.to_string())
 }
 
 /// 300 x 270 RGB at 16 bits, so edge tiles are partial and the depth has to convert.
@@ -51,10 +51,10 @@ fn image_files_open_through_the_adapter_process() {
     let p = d.path().join("deep.png");
     deep_png(&p);
     let (mut s, _) = shell(ImageHost::new(|| process_launch(false)));
-    assert_eq!(s.run(&Invocation::new("app.engine_status", 1)).unwrap(), "image: not started");
+    assert_eq!(s.run(&Invocation::new("app.engine_status")).unwrap(), "image: not started");
     assert_eq!(open(&mut s, &p).unwrap(), "Opened deep.png");
     check_deep(&s);
-    let line = s.run(&Invocation::new("app.engine_status", 1)).unwrap();
+    let line = s.run(&Invocation::new("app.engine_status")).unwrap();
     assert!(line.starts_with("image: up, pid ") && line.contains("hadal-adapter-image"), "{line}");
     assert_ne!(s.engine_pid(ImagePort::NAME), Some(std::process::id()));
 }

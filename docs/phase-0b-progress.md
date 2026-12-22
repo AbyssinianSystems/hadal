@@ -6,9 +6,9 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 
 - `cargo run -p abyss-hadal-shell --bin hadal`: GUI.
 - `cargo run -p abyss-hadal-shell --bin hadal -- run examples/stub/edit.hcl`: headless. Runs a command file with no window and prints one line per command plus each document's state.
-- `cargo run -p abyss-hadal-shell --bin hadal -- commands`: lists every command with its id, version, kind, shortcut and parameters. `--json` prints the same for programs, with the build id and the apps; `--json --engines` also starts each engine and adds its version (ADR-028).
-- `hadal check FILE`: checks a command file (`-` for stdin) against the command registry without running it: each command's id, version, and argument names and types. Prints `command N: reason` per refused command; exit 1 if any is refused or the file does not parse. Not checked, because they depend on what is open at run time: whether a document is open, a command's own precondition, and values a handler looks up.
-- `hadal serve [NAME] [--exit-on-stdin-eof]`: headless shell on a local socket (default name `hadal-shell`). Only the serving user can connect: Unix uses a socket file in a 0700 per-user folder (`$XDG_RUNTIME_DIR/hadal/NAME.sock`, else `<temp>/hadal-<uid>/NAME.sock`), Windows a named pipe with an owner-only DACL, and both sides check the peer runs as the same user. A connection opens with `hadal-ipc 1 <build id>` each way, and each response is one line of JSON with a result per command (ADR-028). Requests over 1 MiB are refused; each connection has its own reader thread, so an idle client blocks nobody. `hadal send [--to NAME] FILE` sends a command file (`-` for stdin) and prints the log; exit 1 if a command failed. With `--exit-on-stdin-eof` the server also stops when its stdin closes (Tide uses this, so a killed Tide takes its shell with it, #116). `app.quit` stops the server, which prints `stopping: app.quit from pid N` on stderr (ADR-013). Each request is logged to the log file with its number, client pid, outcome and duration.
+- `cargo run -p abyss-hadal-shell --bin hadal -- commands`: lists every command with its id, command set, kind, shortcut and parameters, then a `hadal` header that pins every set, to paste into a file. `--json` prints the same for programs, with the build id and the apps; `--json --engines` also starts each engine and adds its version (ADR-028).
+- `hadal check FILE`: checks a command file (`-` for stdin) against the command registry without running it: the command set versions it pins, then each command's id and argument names and types, upgraded first if the pin is older (ADR-007). Prints `pins: reason` per bad pin or `command N: reason` per refused command; exit 1 if any is refused or the file does not parse. Not checked, because they depend on what is open at run time: whether a document is open, a command's own precondition, and values a handler looks up.
+- `hadal serve [NAME] [--exit-on-stdin-eof]`: headless shell on a local socket (default name `hadal-shell`). Only the serving user can connect: Unix uses a socket file in a 0700 per-user folder (`$XDG_RUNTIME_DIR/hadal/NAME.sock`, else `<temp>/hadal-<uid>/NAME.sock`), Windows a named pipe with an owner-only DACL, and both sides check the peer runs as the same user. A connection opens with `hadal-ipc 2 <build id>` each way, and each response is one line of JSON with a result per command (ADR-028). Requests over 1 MiB are refused; each connection has its own reader thread, so an idle client blocks nobody. `hadal send [--to NAME] FILE` sends a command file (`-` for stdin) and prints the log; exit 1 if a command failed. With `--exit-on-stdin-eof` the server also stops when its stdin closes (Tide uses this, so a killed Tide takes its shell with it, #116). `app.quit` stops the server, which prints `stopping: app.quit from pid N` on stderr (ADR-013). Each request is logged to the log file with its number, client pid, outcome and duration.
 - `tide validate|plan|build FILE`: the workflow orchestrator (`crates/abyss-hadal-tide`). Example: `cargo build -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide`, then `./target/debug/tide plan examples/workflows/stub.tide.hcl` and `... build ...`. See `docs/phase-0b-notes.md`, "Workflow orchestrator v0".
 - Stub files (`.hstb`) open through the out-of-process stub engine; `file.export` (File menu, `Mod+E`) writes one. Build `abyss-hadal-adapter-stub` first: `hadal` looks for `hadal-adapter-stub` next to itself (or in `HADAL_ADAPTER_DIR`) and writes its manifest there on start.
 - GUI flags: `--open FILE`, `--run FILE` (the same command file, run inside the GUI), `--palette QUERY`, `--menu NAME`, `--shot PNG` (in-app screenshot, then exit), `--bench` (100 MP pan and zoom path, prints timings, then exits; use a release build).
@@ -32,7 +32,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | --- | --- | --- |
 | `design-tokens` | standalone | Typed token structs loaded from TOML. Missing, unknown or malformed tokens are load errors. Has sRGB and linear helpers. |
 | `design-components` | standalone | Every shared component state (button, workflow step, number field, layer row, colour picker, select, menu, panel, toggle, checkbox, tab, tooltip) resolved from tokens to plain values. Tests: every colour is a token, every required state exists, AA contrast. Generates `docs/component-states.md` (ADR-002). |
-| `command-registry` | standalone | `CommandSpec` (id, version, kind, typed params, shortcut, menu), `Registry` (validation, defaults, dispatch), `History` (undo and redo through commands), palette filter, `Shortcut` (`Mod` = Ctrl or Cmd) |
+| `command-registry` | standalone | `CommandSpec` (id, kind, typed params, shortcut, menu), `CommandSet` (one version per owner, upgrade steps), `Registry` (pins, upgrades, validation, defaults, dispatch), `History` (undo and redo through commands), palette filter, `Shortcut` (`Mod` = Ctrl or Cmd) |
 | `dock-layout` | standalone | Split tree of tabbed panel groups, with move and select operations, saved as TOML |
 | `gpu-canvas` | standalone | Tiled image pyramid with mips averaged in linear light, view maths, tile cache with per-frame upload budget, test patterns, benchmark path. Feature `wgpu` adds the renderer. It is on in the crate's own defaults, but the workspace entry turns defaults off, so the core gets no GPU dependency and headless mode stays GPU-free; the shell turns `wgpu` on. |
 | `abyss-hadal-core` | suite | The app seam (`App`, `DocState`, `PortEngine`, ADR-003), documents, UI state, the shell's command set, HCL command files and recipes, `Shell::run` (the single entry point, one dispatch path through one `Context`). No UI toolkit, no app, no port dependency. |
@@ -64,26 +64,33 @@ Standalone crates import no suite code, and none depends on iced.
 
 ## Formats
 
-Settled by ADR-006 (`adr/ADR-006-command-file-recipe-grammar.md`), except per-command versions (issue #69) and absolute source paths (archive issue #29). Command files and recipes share one HCL grammar (`crates/abyss-hadal-core/src/recipe.rs`):
+Settled by ADR-006 (`adr/ADR-006-command-file-recipe-grammar.md`), ADR-007 (versions) and ADR-008 (paths). Command files and recipes share one HCL grammar (`crates/abyss-hadal-core/src/recipe.rs`):
 
 ```hcl
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
+
 recipe {
-  format = 1
+  format = 2
   source = "../in/photo.hstb"
 }
 
 command "stub.set_tint" {
-  version = 1
-  color   = "#FF8800"
+  color = "#FF8800"
 }
 ```
 
 - A command file is a list of `command` blocks, run in order. Relative paths resolve against the file's folder.
+- The `hadal` header pins the version of each command set the file uses: `hadal` for the shell's own commands, the app id for an app's. A set used without a pin, or pinned at a version the build does not read, refuses the whole file before anything runs. Tide workflows have the same header.
+- A file pinned at an older version is upgraded in memory as it is read (`CommandSet::upgrade`); the file is not changed. What a version bump needs is in ADR-007, "Bumping a version"; the versions so far are in `docs/commands/`.
 - A recipe adds the `recipe` header and may hold edit commands only.
 - History records each command as validated, with values normalised and defaults filled in. A recipe therefore states every parameter, even if a default changes later.
 - `file.open` stores the absolute path in the session. `history.export_recipe` writes `source` and any path parameter relative to the recipe's folder, with `/` separators, and absolute only when no relative form exists, such as across Windows drives (ADR-008, archive issue #29). Moving a recipe without its files breaks it.
-- `version` is reserved in a `command` block, so no command can have a parameter named `version`.
-- `recipe.apply` validates every command before running any, so a bad recipe changes nothing.
+- `version` is reserved in a `command` block: there it is an error that points at the header. No command can have a parameter named `version`; the shell panics at start if one does.
+- `recipe.apply` upgrades and validates every command before running any, so a bad recipe changes nothing.
 - Layout files are TOML (`dock-layout`). Token files are TOML.
 
 ## Where the rest is

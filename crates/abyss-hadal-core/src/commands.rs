@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The shell's own commands: files, documents, history, recipes, view, palette, layout. Apps
-//! register theirs through [`crate::App::commands`]. Ids are the contract with workflow files:
-//! never rename one; add a new version instead.
+//! register theirs through [`crate::App::commands`]. Ids and parameters are the contract with
+//! workflow files and recipes: a change to one bumps [`crate::SHELL_SET_VERSION`] and comes with an
+//! upgrade step (ADR-007).
 
 use crate::context::{Context, no_doc, read_command_file};
 use crate::docs::{DocId, Zoom, name_of};
@@ -12,7 +13,7 @@ use crate::jobs::{Export, Job, snapshot};
 use crate::queue::{self, Queue};
 use crate::recipe;
 use crate::ui::{GROUPS, PANELS, SIDES, default_layout};
-use command_registry::{Args, CommandError, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Registry, Value};
+use command_registry::{Args, CommandError, CommandSet, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Value};
 use dock_layout::Layout;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -88,12 +89,12 @@ fn active_id(ctx: &Context) -> Result<DocId, String> {
     ctx.docs.active_id().ok_or_else(no_doc)
 }
 
-pub(crate) fn register(r: &mut Registry<Context>) {
+pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
     use Kind::*;
     let path = |help| ParamSpec::required("path", ParamKind::Path, help);
 
     // File
-    r.register(CommandSpec::new("file.open", 1, "Open file", App).menu("File").shortcut("Mod+O").param(path("File to open")), |ctx, a| {
+    r.register(CommandSpec::new("file.open", "Open file", App).menu("File").shortcut("Mod+O").param(path("File to open")), |ctx, a| {
         let p = path_arg(a, "path");
         if !p.is_file() {
             return Err(format!("not a file: {}", p.display()));
@@ -118,7 +119,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         Err(format!("{}: no app opens {ext} files", abs.display()))
     });
     r.register(
-        CommandSpec::new("file.export", 1, "Export", App)
+        CommandSpec::new("file.export", "Export", App)
             .needs_document()
             .menu("File")
             .shortcut("Mod+E")
@@ -141,7 +142,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("doc.new_test", 1, "New test image", App)
+        CommandSpec::new("doc.new_test", "New test image", App)
             .menu("File")
             .param(ParamSpec::optional("pattern", ParamKind::Text, Value::Text("chart".into()), "chart or large"))
             .help("chart: the colour test chart, 1024x768. large: the 100-megapixel stress image (slow to build)"),
@@ -154,13 +155,13 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             load(ctx, PathBuf::from(format!("test:{}", a.text("pattern"))), name.into(), move || Ok(build()))
         },
     );
-    r.register(CommandSpec::new("file.close", 1, "Close document", App).needs_document().menu("File").shortcut("Mod+W"), |ctx, _| {
+    r.register(CommandSpec::new("file.close", "Close document", App).needs_document().menu("File").shortcut("Mod+W"), |ctx, _| {
         let id = active_id(ctx)?;
         ctx.docs.remove(id);
         Ok(Effect::Done)
     });
     r.register(
-        CommandSpec::new("doc.select", 1, "Switch to document", App).param(ParamSpec::required(
+        CommandSpec::new("doc.select", "Switch to document", App).param(ParamSpec::required(
             "index",
             ParamKind::Int { min: Some(0), max: None },
             "Tab index, from 0",
@@ -175,7 +176,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
     // Tab order, wrapping at the ends. With no document or one document there is nothing to
     // switch to, and the command succeeds without change.
     r.register(
-        CommandSpec::new("doc.next", 1, "Next document", App)
+        CommandSpec::new("doc.next", "Next document", App)
             .menu("Window")
             .shortcut("Ctrl+Tab")
             .also_on_macos("Mod+Shift+]")
@@ -183,7 +184,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         |ctx, _| cycle_doc(ctx, 1),
     );
     r.register(
-        CommandSpec::new("doc.previous", 1, "Previous document", App)
+        CommandSpec::new("doc.previous", "Previous document", App)
             .menu("Window")
             .shortcut("Ctrl+Shift+Tab")
             .also_on_macos("Mod+Shift+[")
@@ -191,7 +192,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         |ctx, _| cycle_doc(ctx, -1),
     );
     r.register(
-        CommandSpec::new("app.engine_status", 1, "Engine status", App)
+        CommandSpec::new("app.engine_status", "Engine status", App)
             .help("Reports each engine: up or down, adapter process id, restarts, version, and why it last went down"),
         |ctx, _| {
             fn report(ctx: &Context) -> String {
@@ -206,7 +207,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("app.save_frame_times", 1, "Save frame times", App)
+        CommandSpec::new("app.save_frame_times", "Save frame times", App)
             .param(path("CSV file to write"))
             .help("Writes what each of the window's last frames spent its time on, for a report about stutter; needs the GUI"),
         |ctx, a| {
@@ -218,14 +219,14 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             Ok(Effect::Done)
         },
     );
-    r.register(CommandSpec::new("app.quit", 1, "Quit", App).menu("File").shortcut("Mod+Q"), |ctx, _| {
+    r.register(CommandSpec::new("app.quit", "Quit", App).menu("File").shortcut("Mod+Q"), |ctx, _| {
         ctx.ui.quit_requested = true;
         Ok(Effect::Done)
     });
 
     // Edit: history. History is in the context; each handler takes the active document's out
     // while it works on the context, then puts it back.
-    r.register_when(CommandSpec::new("history.undo", 1, "Undo", App).menu("Edit").shortcut("Mod+Z"), can_undo, |ctx, _| {
+    r.register_when(CommandSpec::new("history.undo", "Undo", App).menu("Edit").shortcut("Mod+Z"), can_undo, |ctx, _| {
         let doc = ctx.docs.active_id().ok_or("nothing to undo")?;
         let mut h = ctx.histories.remove(&doc).ok_or("nothing to undo")?;
         let r = h.undo(ctx);
@@ -233,7 +234,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         ctx.say(format!("Undo {}", r.map_err(|e| e.to_string())?.title));
         Ok(Effect::Done)
     });
-    r.register_when(CommandSpec::new("history.redo", 1, "Redo", App).menu("Edit").shortcut("Mod+Shift+Z"), can_redo, |ctx, _| {
+    r.register_when(CommandSpec::new("history.redo", "Redo", App).menu("Edit").shortcut("Mod+Shift+Z"), can_redo, |ctx, _| {
         let doc = ctx.docs.active_id().ok_or("nothing to redo")?;
         let mut h = ctx.histories.remove(&doc).ok_or("nothing to redo")?;
         let reg = Arc::clone(&ctx.registry);
@@ -243,7 +244,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         Ok(Effect::Done)
     });
     r.register(
-        CommandSpec::new("history.export_recipe", 1, "Export history as recipe", App)
+        CommandSpec::new("history.export_recipe", "Export history as recipe", App)
             .needs_document()
             .menu("Edit")
             .param(path("Recipe file to write"))
@@ -257,7 +258,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             let edits: Vec<_> = ctx.histories.get(&doc.id).map(History::applied).unwrap_or_default();
             let edits: Vec<_> = edits.iter().map(|e| ctx.portable_paths(e, dir)).collect();
             let source = crate::paths::portable(dir, &doc.source);
-            let text = recipe::encode_recipe(Some(Path::new(&source)), &edits);
+            let text = recipe::encode_recipe(&ctx.registry.pins_for(&edits), Some(Path::new(&source)), &edits);
             create_parent(&path)?;
             atomic_file::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
             ctx.say(format!("Exported {} edits to {}", edits.len(), path.display()));
@@ -265,7 +266,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("recipe.apply", 1, "Apply recipe", App)
+        CommandSpec::new("recipe.apply", "Apply recipe", App)
             .needs_document()
             .menu("Edit")
             .param(path("Recipe file to read"))
@@ -276,41 +277,42 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             if file.header.is_none() {
                 return Err(format!("{}: not a recipe (no `recipe` block)", path.display()));
             }
-            // Check every command before running any, so a bad recipe never starts.
-            for c in &file.commands {
+            // Upgrade and check every command before running any, so a bad recipe never starts.
+            let commands = file.current(&ctx.registry).map_err(|e| format!("{}: {e}", path.display()))?;
+            for c in &commands {
                 let (spec, _) = ctx.registry.validate(c).map_err(|e| format!("{}: {e}", path.display()))?;
                 if spec.kind != Kind::Edit {
                     return Err(format!("{}: `{}` is not an edit; recipes hold edits only", path.display(), c.id));
                 }
             }
             let dir = path.parent().map(Path::to_path_buf);
-            for (i, c) in file.commands.iter().enumerate() {
+            for (i, c) in commands.iter().enumerate() {
                 if let Err(e) = ctx.run(c, dir.as_deref()) {
                     // All or nothing (ADR-016): the edits before this one come back out.
                     let undone = match ctx.roll_back(true) {
                         Ok(_) => "nothing applied".to_string(),
                         Err(u) => format!("could not take back the edits before it: {u}"),
                     };
-                    return Err(format!("{}: edit {} of {} (`{}`): {e}; {undone}", path.display(), i + 1, file.commands.len(), c.id));
+                    return Err(format!("{}: edit {} of {} (`{}`): {e}; {undone}", path.display(), i + 1, commands.len(), c.id));
                 }
             }
-            ctx.say(format!("Applied {} edits from {}", file.commands.len(), path.display()));
+            ctx.say(format!("Applied {} edits from {}", commands.len(), path.display()));
             Ok(Effect::Done)
         },
     );
 
     // View
-    r.register(CommandSpec::new("view.zoom_in", 1, "Zoom in", View).needs_document().menu("View").shortcut("Mod+="), |ctx, _| {
+    r.register(CommandSpec::new("view.zoom_in", "Zoom in", View).needs_document().menu("View").shortcut("Mod+="), |ctx, _| {
         step_zoom(ctx, 1.25)
     });
-    r.register(CommandSpec::new("view.zoom_out", 1, "Zoom out", View).needs_document().menu("View").shortcut("Mod+-"), |ctx, _| {
+    r.register(CommandSpec::new("view.zoom_out", "Zoom out", View).needs_document().menu("View").shortcut("Mod+-"), |ctx, _| {
         step_zoom(ctx, 0.8)
     });
-    r.register(CommandSpec::new("view.fit", 1, "Fit to window", View).needs_document().menu("View").shortcut("Mod+0"), |ctx, _| {
+    r.register(CommandSpec::new("view.fit", "Fit to window", View).needs_document().menu("View").shortcut("Mod+0"), |ctx, _| {
         zoom(ctx, |_| Zoom::Fit)
     });
     r.register(
-        CommandSpec::new("view.actual_size", 1, "Actual size (100%)", View).needs_document().menu("View").shortcut("Mod+1"),
+        CommandSpec::new("view.actual_size", "Actual size (100%)", View).needs_document().menu("View").shortcut("Mod+1"),
         |ctx, _| {
             let c = [ctx.ui.viewport[0] / 2.0, ctx.ui.viewport[1] / 2.0];
             change_view(ctx, |v| v.zoom_to(1.0, c))
@@ -318,14 +320,14 @@ pub(crate) fn register(r: &mut Registry<Context>) {
     );
     let float = |name, help| ParamSpec::required(name, ParamKind::Float { min: None, max: None }, help);
     r.register(
-        CommandSpec::new("view.pan", 1, "Pan", View)
+        CommandSpec::new("view.pan", "Pan", View)
             .needs_document()
             .param(float("dx", "Horizontal move in screen (logical) pixels; positive moves the image right"))
             .param(float("dy", "Vertical move in screen (logical) pixels; positive moves the image down")),
         |ctx, a| change_view(ctx, |v| v.pan_screen(a.float("dx"), a.float("dy"))),
     );
     r.register(
-        CommandSpec::new("view.set", 1, "Set view", View)
+        CommandSpec::new("view.set", "Set view", View)
             .needs_document()
             .param(float("x", "Image pixel to centre, from the left"))
             .param(float("y", "Image pixel to centre, from the top"))
@@ -344,7 +346,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("view.zoom_at", 1, "Zoom at point", View)
+        CommandSpec::new("view.zoom_at", "Zoom at point", View)
             .needs_document()
             .param(ParamSpec::required("factor", ParamKind::Float { min: Some(1.0 / 64.0), max: Some(64.0) }, "Zoom multiplier"))
             .param(float("x", "Anchor from the canvas left edge, logical pixels"))
@@ -355,18 +357,18 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             change_view(ctx, |v| v.zoom_to((v.zoom * f).clamp(Zoom::MIN, Zoom::MAX), at))
         },
     );
-    r.register(CommandSpec::new("palette.open", 1, "Command palette", App).menu("View").shortcut("Mod+K"), |ctx, _| {
+    r.register(CommandSpec::new("palette.open", "Command palette", App).menu("View").shortcut("Mod+K"), |ctx, _| {
         ctx.ui.palette_open = true;
         Ok(Effect::Done)
     });
-    r.register(CommandSpec::new("palette.close", 1, "Close command palette", App).shortcut("Escape"), |ctx, _| {
+    r.register(CommandSpec::new("palette.close", "Close command palette", App).shortcut("Escape"), |ctx, _| {
         ctx.ui.palette_open = false;
         Ok(Effect::Done)
     });
 
     // Window: layout
     r.register(
-        CommandSpec::new("layout.save", 1, "Save panel layout", App).menu("Window").param(ParamSpec::optional(
+        CommandSpec::new("layout.save", "Save panel layout", App).menu("Window").param(ParamSpec::optional(
             "path",
             ParamKind::Path,
             Value::Text(String::new()),
@@ -382,12 +384,12 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             Ok(Effect::Done)
         },
     );
-    r.register(CommandSpec::new("layout.reset", 1, "Reset panel layout", App).menu("Window"), |ctx, _| {
+    r.register(CommandSpec::new("layout.reset", "Reset panel layout", App).menu("Window"), |ctx, _| {
         ctx.ui.layout = default_layout();
         Ok(Effect::Done)
     });
     r.register(
-        CommandSpec::new("layout.set", 1, "Set panel layout", App)
+        CommandSpec::new("layout.set", "Set panel layout", App)
             .param(ParamSpec::required("layout", ParamKind::Text, "Layout as TOML"))
             .help("Sent by the GUI after a drag or resize; scripts can set a whole layout"),
         |ctx, a| {
@@ -401,12 +403,12 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("layout.select_tab", 1, "Show panel", App)
+        CommandSpec::new("layout.select_tab", "Show panel", App)
             .param(ParamSpec::required("panel", ParamKind::Text, "Panel id").choices(PANELS)),
         |ctx, a| ctx.ui.layout.select(a.text("panel")).map(|_| Effect::Done).map_err(|e| e.to_string()),
     );
     r.register(
-        CommandSpec::new("layout.move_tab", 1, "Move panel to group", App)
+        CommandSpec::new("layout.move_tab", "Move panel to group", App)
             .param(ParamSpec::required("panel", ParamKind::Text, "Panel id").choices(PANELS))
             .param(
                 ParamSpec::required("group", ParamKind::Int { min: Some(0), max: None }, "Target group, depth-first from 0")
@@ -415,13 +417,13 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         |ctx, a| ctx.ui.layout.move_tab(a.text("panel"), a.int("group") as usize).map(|_| Effect::Done).map_err(|e| e.to_string()),
     );
     r.register(
-        CommandSpec::new("layout.reorder_tab", 1, "Move panel within its group", App)
+        CommandSpec::new("layout.reorder_tab", "Move panel within its group", App)
             .param(ParamSpec::required("panel", ParamKind::Text, "Panel id").choices(PANELS))
             .param(ParamSpec::required("index", ParamKind::Int { min: Some(0), max: None }, "New tab position, from 0")),
         |ctx, a| ctx.ui.layout.reorder_tab(a.text("panel"), a.int("index") as usize).map(|_| Effect::Done).map_err(|e| e.to_string()),
     );
     r.register(
-        CommandSpec::new("layout.split_tab", 1, "Split panel beside group", App)
+        CommandSpec::new("layout.split_tab", "Split panel beside group", App)
             .param(ParamSpec::required("panel", ParamKind::Text, "Panel id").choices(PANELS))
             .param(
                 ParamSpec::required("group", ParamKind::Int { min: Some(0), max: None }, "Group to split, depth-first from 0")
@@ -442,7 +444,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
     // (`tide queue run`) is a separate process that picks the change up.
     let entry = |help| ParamSpec::required("id", ParamKind::Int { min: Some(1), max: None }, help);
     r.register(
-        CommandSpec::new("queue.add", 1, "Add workflow to export queue", App)
+        CommandSpec::new("queue.add", "Add workflow to export queue", App)
             .param(path("Workflow file to run"))
             .param(ParamSpec::optional("state", ParamKind::Path, Value::Text(String::new()), "State file; empty: beside the workflow"))
             .param(ParamSpec::optional("vars", ParamKind::Text, Value::Text(String::new()), "Workflow variables, one NAME=VALUE per line"))
@@ -456,7 +458,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("queue.approve", 1, "Approve queued workflow pause", App)
+        CommandSpec::new("queue.approve", "Approve queued workflow pause", App)
             .param(entry("Queue entry"))
             .param(ParamSpec::required("pause", ParamKind::Text, "Pause name, or BUILD.NAME"))
             .param(ParamSpec::optional(
@@ -477,7 +479,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("queue.cancel", 1, "Cancel queued workflow", App)
+        CommandSpec::new("queue.cancel", "Cancel queued workflow", App)
             .param(entry("Queue entry"))
             .help("Stops a queued workflow; it ends failed with the reason \"cancelled\". Inputs already finished stay finished"),
         |ctx, a| {
@@ -486,13 +488,13 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             Ok(Effect::Done)
         },
     );
-    r.register(CommandSpec::new("queue.remove", 1, "Remove from export queue", App).param(entry("Queue entry")), |ctx, a| {
+    r.register(CommandSpec::new("queue.remove", "Remove from export queue", App).param(entry("Queue entry")), |ctx, a| {
         let e = the_queue(ctx)?.remove(a.int("id") as u64)?;
         ctx.say(format!("Removed entry {} ({})", e.id, e.workflow));
         Ok(Effect::Done)
     });
     r.register(
-        CommandSpec::new("queue.watch", 1, "Watch folders for workflow", App)
+        CommandSpec::new("queue.watch", "Watch folders for workflow", App)
             .param(path("Workflow file with a `source \"watch\"`"))
             .param(ParamSpec::optional("state", ParamKind::Path, Value::Text(String::new()), "State file; empty: beside the workflow"))
             .param(ParamSpec::optional("vars", ParamKind::Text, Value::Text(String::new()), "Workflow variables, one NAME=VALUE per line"))
@@ -506,7 +508,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("queue.unwatch", 1, "Stop watching folders for workflow", App)
+        CommandSpec::new("queue.unwatch", "Stop watching folders for workflow", App)
             .param(ParamSpec::required("id", ParamKind::Int { min: Some(1), max: None }, "Watch"))
             .help("Stops a watch; `tide queue watches` lists them. Runs it already queued stay in the queue"),
         |ctx, a| {
@@ -518,7 +520,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
 
     // Fonts: the user's font library (ADR-024). OS and project fonts are never changed.
     r.register(
-        CommandSpec::new("font.import", 1, "Import font", App)
+        CommandSpec::new("font.import", "Import font", App)
             .param(path("Font file to copy into the library (.ttf, .otf, .ttc, .otc)"))
             .help("Copies a font file into the Hadal font library, where every app finds it"),
         |ctx, a| {
@@ -529,7 +531,7 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         },
     );
     r.register(
-        CommandSpec::new("font.remove", 1, "Remove font from library", App)
+        CommandSpec::new("font.remove", "Remove font from library", App)
             .param(ParamSpec::required("file", ParamKind::Text, "File name in the font library"))
             .help("Deletes the library's copy of a font file; `hadal fonts list` shows the names"),
         |ctx, a| {
@@ -571,8 +573,8 @@ mod tests {
 
     #[test]
     fn shell_commands_stay_in_shell_groups() {
-        let mut r = Registry::default();
-        register(&mut r);
+        let mut r = command_registry::Registry::default();
+        register(&mut r.command_set("hadal", 1));
         for s in r.specs() {
             let group = s.id.split_once('.').map(|(g, _)| g).unwrap_or("");
             assert!(SHELL_GROUPS.contains(&group), "{}", s.id);
@@ -595,8 +597,8 @@ mod tests {
         );
         assert!(ui.choices("nope").is_empty());
         // Every source a command names is one the UI state fills.
-        let mut r = Registry::default();
-        register(&mut r);
+        let mut r = command_registry::Registry::default();
+        register(&mut r.command_set("hadal", 1));
         for p in r.specs().flat_map(|s| &s.params) {
             if let Some(src) = p.choices {
                 assert!(!ui.choices(src).is_empty(), "{src}");

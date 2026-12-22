@@ -78,6 +78,12 @@ fn text(o: &Output) -> String {
 fn workflow(extra: &str) -> String {
     format!(
         r##"
+hadal {{
+  required_commands {{
+    hadal = 1
+    stub  = 1
+  }}
+}}
 source "folder" "in" {{
   path = "in"
   glob = "*.hstb"
@@ -85,15 +91,12 @@ source "folder" "in" {{
 build "q" {{
   sources = ["source.folder.in"]
   step "stub" "invert" {{
-    command "stub.invert" {{
-      version = 1
-    }}
+    command "stub.invert" {{}}
   }}
 {extra}
   step "stub" "tint" {{
     command "stub.set_tint" {{
-      version = 1
-      color   = "#ff8800"
+      color = "#ff8800"
     }}
   }}
   post-processor "export" {{
@@ -165,12 +168,9 @@ fn slow_rounds(rounds: usize) -> String {
         .map(|_| {
             r#"
     command "doc.new_test" {
-      version = 1
       pattern = "large"
     }
-    command "file.close" {
-      version = 1
-    }"#
+    command "file.close" {}"#
         })
         .collect()
 }
@@ -181,6 +181,12 @@ fn a_killed_runner_restarts_the_entry_and_reruns_only_what_did_not_finish() {
     // then the runner is killed while `slow` runs.
     let wf = format!(
         r##"
+hadal {{
+  required_commands {{
+    hadal = 1
+    stub  = 1
+  }}
+}}
 source "folder" "in" {{
   path = "in"
   glob = "*.hstb"
@@ -188,9 +194,7 @@ source "folder" "in" {{
 build "fast" {{
   sources = ["source.folder.in"]
   step "stub" "invert" {{
-    command "stub.invert" {{
-      version = 1
-    }}
+    command "stub.invert" {{}}
   }}
   post-processor "export" {{
     path = "out/fast-${{input.stem}}.hstb"
@@ -316,9 +320,7 @@ fn a_waiting_entry_does_not_hold_up_the_queue_and_continues_once_approved() {
 fn a_failed_entry_says_what_tide_build_says_and_the_queue_moves_on() {
     let broken = r##"
   step "stub" "broken" {
-    command "history.redo" {
-      version = 1
-    }
+    command "history.redo" {}
   }
 "##;
     let f = Fixture::new("fail");
@@ -415,18 +417,20 @@ fn the_shell_queue_commands_change_the_same_queue() {
     let wf = f.workflow("one", SHARED);
     let cmds = format!(
         r##"
-command "queue.add" {{
-  version = 1
-  path    = "{}"
+hadal {{
+  required_commands {{
+    hadal = 1
+  }}
 }}
 command "queue.add" {{
-  version = 1
-  path    = "one/w.tide.hcl"
-  vars    = "unused=1"
+  path = "{}"
+}}
+command "queue.add" {{
+  path = "one/w.tide.hcl"
+  vars = "unused=1"
 }}
 command "queue.cancel" {{
-  version = 1
-  id      = 2
+  id = 2
 }}
 "##,
         wf.display().to_string().replace('\\', "\\\\")
@@ -449,7 +453,7 @@ command "queue.cancel" {{
     assert!(f.ok(&["run"]).contains("entry 1: waiting"));
     std::fs::write(
         f.root.0.join("approve.hcl"),
-        "command \"queue.approve\" {\n  version = 1\n  id      = 1\n  pause   = \"review\"\n}\ncommand \"queue.remove\" {\n  version = 1\n  id      = 2\n}\n",
+        "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand \"queue.approve\" {\n  id    = 1\n  pause = \"review\"\n}\ncommand \"queue.remove\" {\n  id = 2\n}\n",
     )
     .unwrap();
     let out = shell("approve.hcl");
@@ -504,10 +508,10 @@ fn ipc_reaches_the_queue_and_the_runner_outlives_the_shell() {
         text(&o)
     };
     let esc = |p: &Path| p.display().to_string().replace('\\', "\\\\");
-    let add = |p: &Path| format!("command \"queue.add\" {{\n  version = 1\n  path    = \"{}\"\n}}\n", esc(p));
-    let out = send(format!("{}{}", add(&long), add(&cut)));
+    let add = |p: &Path| format!("command \"queue.add\" {{\n  path = \"{}\"\n}}\n", esc(p));
+    let out = send(format!("hadal {{\n  required_commands {{\n    hadal = 1\n  }}\n}}\n{}{}", add(&long), add(&cut)));
     assert!(out.contains("as entry 1") && out.contains("as entry 2"), "{out}");
-    send("command \"queue.cancel\" {\n  version = 1\n  id      = 2\n}\n".into());
+    send("hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand \"queue.cancel\" {\n  id = 2\n}\n".into());
     assert_eq!(f.statuses(), ["pending", "failed"]);
 
     let mut runner = f.cmd(&["run"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -545,7 +549,11 @@ fn a_watch_folder_queues_runs_and_approves_nothing() {
     std::fs::write(&wf, folder.replace("source \"folder\"", "source \"watch\"").replace("source.folder.in", "source.watch.in")).unwrap();
     // b lands later.
     std::fs::rename(dir.join("in/b.hstb"), dir.join("b.hstb")).unwrap();
-    std::fs::write(f.root.0.join("w.hcl"), "command \"queue.watch\" {\n  version = 1\n  path    = \"one/w.tide.hcl\"\n}\n").unwrap();
+    std::fs::write(
+        f.root.0.join("w.hcl"),
+        "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand \"queue.watch\" {\n  path = \"one/w.tide.hcl\"\n}\n",
+    )
+    .unwrap();
     let shell = |file: &str| {
         let o = Command::new(hadal())
             .args(["run", file])
@@ -586,7 +594,11 @@ fn a_watch_folder_queues_runs_and_approves_nothing() {
         assert_eq!(std::fs::read(dir.join("out").join(n)).unwrap(), std::fs::read(want.join(n)).unwrap(), "{n}");
     }
 
-    std::fs::write(f.root.0.join("u.hcl"), "command \"queue.unwatch\" {\n  version = 1\n  id      = 1\n}\n").unwrap();
+    std::fs::write(
+        f.root.0.join("u.hcl"),
+        "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand \"queue.unwatch\" {\n  id = 1\n}\n",
+    )
+    .unwrap();
     assert!(f.ok(&["watches"]).contains("w.tide.hcl"));
     assert!(shell("u.hcl").contains("Stopped watch 1"));
     assert_eq!(f.ok(&["watches"]).lines().count(), 1);

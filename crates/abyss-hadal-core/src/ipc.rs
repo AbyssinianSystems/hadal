@@ -33,7 +33,9 @@ pub const DEFAULT_NAME: &str = "hadal-shell";
 
 /// The protocol version. Bumped when a client or server of the version before could misread a
 /// message; a new field in a [`Reply`] is not such a change (readers ignore ones they do not know).
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// 2: command text pins command sets in a `hadal` block, and results carry no version (ADR-007).
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Largest request the server reads, terminator included. Longer ones are an error.
 pub const MAX_MESSAGE_BYTES: usize = 1 << 20;
@@ -479,9 +481,9 @@ mod tests {
 
     #[test]
     fn a_hello_of_the_same_version_is_answered_and_accepted() {
-        let (answer, r) = greeted(&["hadal-ipc 1 0.1.0+client"]);
-        assert_eq!(answer, ["hadal-ipc 1 0.1.0+server"]);
-        assert_eq!(r.unwrap(), Some(Hello { version: 1, build: "0.1.0+client".into() }));
+        let (answer, r) = greeted(&["hadal-ipc 2 0.1.0+client"]);
+        assert_eq!(answer, ["hadal-ipc 2 0.1.0+server"]);
+        assert_eq!(r.unwrap(), Some(Hello { version: 2, build: "0.1.0+client".into() }));
         // Leaving without a word is not an error.
         assert_eq!(greet(&mut io::Cursor::new(vec![]), &mut vec![], "b").unwrap(), None);
     }
@@ -489,20 +491,20 @@ mod tests {
     #[test]
     fn another_version_is_refused_and_still_told_ours() {
         // A later version may say more in its hello.
-        let (answer, r) = greeted(&["hadal-ipc 2 0.9.0+client more", "and more"]);
-        assert_eq!(answer, ["hadal-ipc 1 0.1.0+server"]);
+        let (answer, r) = greeted(&["hadal-ipc 1 0.9.0+client more", "and more"]);
+        assert_eq!(answer, ["hadal-ipc 2 0.1.0+server"]);
         let e = r.unwrap_err().to_string();
-        for want in ["0.9.0+client", "hadal-ipc 2", "0.1.0+server", "hadal-ipc 1"] {
+        for want in ["0.9.0+client", "hadal-ipc 1", "0.1.0+server", "hadal-ipc 2"] {
             assert!(e.contains(want), "{want}: {e}");
         }
     }
 
     #[test]
     fn commands_without_a_hello_are_refused_in_the_old_reply_form() {
-        for first in [&["cwd /w", "command \"app.quit\" {", "}"][..], &["hadal-ipc one x"], &["hadal-ipc 1"], &[]] {
+        for first in [&["cwd /w", "command \"app.quit\" {", "}"][..], &["hadal-ipc one x"], &["hadal-ipc 2"], &[]] {
             let (answer, r) = greeted(first);
             assert_eq!(answer[0], "error", "{first:?}");
-            assert!(answer[1].contains("hadal-ipc 1 <build id>") && r.is_err(), "{first:?}: {answer:?}");
+            assert!(answer[1].contains("hadal-ipc 2 <build id>") && r.is_err(), "{first:?}: {answer:?}");
         }
     }
 

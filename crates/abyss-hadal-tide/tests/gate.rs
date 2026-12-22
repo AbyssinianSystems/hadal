@@ -39,14 +39,11 @@ fn text(o: &Output) -> String {
 
 const STEPS: &str = r##"
   step "stub" "invert" {
-    command "stub.invert" {
-      version = 1
-    }
+    command "stub.invert" {}
   }
   step "stub" "tint" {
     command "stub.set_tint" {
-      version = 1
-      color   = "#ff8800"
+      color = "#ff8800"
     }
   }
 "##;
@@ -54,6 +51,12 @@ const STEPS: &str = r##"
 fn workflow(extra_before_post: &str) -> String {
     format!(
         r##"
+hadal {{
+  required_commands {{
+    hadal = 1
+    stub  = 1
+  }}
+}}
 source "folder" "in" {{
   path = "in"
   glob = "*.hstb"
@@ -91,20 +94,21 @@ fn a_workflow_and_a_command_file_export_the_same_bytes() {
     for name in ["a", "b"] {
         let cmds = format!(
             r##"
+hadal {{
+  required_commands {{
+    hadal = 1
+    stub  = 1
+  }}
+}}
 command "file.open" {{
-  version = 1
-  path    = "in/{name}.hstb"
+  path = "in/{name}.hstb"
 }}
-command "stub.invert" {{
-  version = 1
-}}
+command "stub.invert" {{}}
 command "stub.set_tint" {{
-  version = 1
-  color   = "#ff8800"
+  color = "#ff8800"
 }}
 command "file.export" {{
-  version = 1
-  path    = "direct/{name}.hstb"
+  path = "direct/{name}.hstb"
 }}
 "##
         );
@@ -150,9 +154,7 @@ fn a_pause_waits_until_approved_then_continues() {
     message = "look at the inverted set"
   }
   step "stub" "untint" {
-    command "stub.clear_tint" {
-      version = 1
-    }
+    command "stub.clear_tint" {}
   }
 "##;
     let d = setup("pause", &workflow(pause));
@@ -208,9 +210,7 @@ fn a_failing_step_restarts_then_fails_and_records_nothing() {
     // fails when it runs: nothing has been undone, so there is nothing to redo.
     let bad = r##"
   step "stub" "broken" {
-    command "history.redo" {
-      version = 1
-    }
+    command "history.redo" {}
     on_failure {
       restart {
         attempts = 1

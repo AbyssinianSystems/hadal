@@ -204,7 +204,7 @@ impl App {
         if opts.bench {
             let t = std::time::Instant::now();
             // Synchronous on purpose: the bench times level 0 and needs the image from frame 0.
-            if let Err(e) = app.shell.run(&Invocation::new("doc.new_test", 1).arg("pattern", Value::Text("large".into()))) {
+            if let Err(e) = app.shell.run(&Invocation::new("doc.new_test").arg("pattern", Value::Text("large".into()))) {
                 app.set_status(e.to_string(), true);
             }
             eprintln!("bench: 100 MP level 0 built in {:.0} ms (mips continue in the background)", t.elapsed().as_secs_f64() * 1000.0);
@@ -221,7 +221,7 @@ impl App {
             });
         }
         if let Some(p) = opts.open {
-            tasks.push(app.run(Invocation::new("file.open", 1).arg("path", Value::Text(p.display().to_string()))));
+            tasks.push(app.run(Invocation::new("file.open").arg("path", Value::Text(p.display().to_string()))));
         }
         if let Some(f) = opts.run {
             match app.shell.run_file(&f) {
@@ -235,7 +235,7 @@ impl App {
         }
         app.menu_open = opts.menu.and_then(|m| MENUS.iter().position(|n| n.eq_ignore_ascii_case(&m)));
         if let Some(q) = opts.palette {
-            tasks.push(app.run(Invocation::new("palette.open", 1)));
+            tasks.push(app.run(Invocation::new("palette.open")));
             app.palette.query = q;
         }
         if let Some(line) = crash_report_line(&opts.crash_reports) {
@@ -342,7 +342,7 @@ impl App {
             [p] if p.kind == ParamKind::Path && spec.params.len() == 1 => file_dialog(id, SAVE_DIALOG.contains(&id)),
             _ => {
                 let form = palette::Form::new(spec, &self.shell);
-                let t = self.run(Invocation::new("palette.open", 1));
+                let t = self.run(Invocation::new("palette.open"));
                 self.palette.form = Some(form);
                 t.chain(iced::widget::operation::focus(palette::field_id(0)))
             }
@@ -385,10 +385,7 @@ impl App {
                 self.command(id)
             }
             Message::PathChosen(_, None) => Task::none(),
-            Message::PathChosen(id, Some(p)) => {
-                let version = self.shell.registry().spec(id).map_or(1, |s| s.version);
-                self.run(Invocation::new(id, version).arg("path", Value::Text(p.display().to_string())))
-            }
+            Message::PathChosen(id, Some(p)) => self.run(Invocation::new(id).arg("path", Value::Text(p.display().to_string()))),
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
                 self.panes.drop(pane, target);
                 self.report_layout()
@@ -447,7 +444,7 @@ impl App {
                     "arrowup" => self.update(Message::Palette(palette::Msg::Move(-1))),
                     "tab" => palette::tab(self, false),
                     "shift+tab" => palette::tab(self, true),
-                    _ => self.run(Invocation::new("palette.close", 1)),
+                    _ => self.run(Invocation::new("palette.close")),
                 }
             }
             Message::Key(_) => Task::none(),
@@ -616,7 +613,7 @@ impl App {
         let Some(img) = self.shell.active_doc().and_then(|d| d.image().cloned()) else { return Task::none() };
         let (c, z) = bench::path(b.frame, img.size(), View::fit_zoom(img.size(), vp));
         b.frame += 1;
-        let inv = Invocation::new("view.set", 1).arg("x", Value::Float(c[0])).arg("y", Value::Float(c[1])).arg("zoom", Value::Float(z));
+        let inv = Invocation::new("view.set").arg("x", Value::Float(c[0])).arg("y", Value::Float(c[1])).arg("zoom", Value::Float(z));
         let t = std::time::Instant::now();
         let task = self.run(inv);
         self.bench.as_mut().unwrap().command_ms.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -627,7 +624,7 @@ impl App {
     fn report_layout(&mut self) -> Task<Message> {
         let l = dock::from_panes(&self.panes);
         self.synced = l.clone();
-        self.run(Invocation::new("layout.set", 1).arg("layout", Value::Text(l.to_text())))
+        self.run(Invocation::new("layout.set").arg("layout", Value::Text(l.to_text())))
     }
 
     /// `--shot` and `--bench` runs take focus when the window opens; they ignore the keyboard so
@@ -679,7 +676,7 @@ impl App {
                     .padding(l.t.space.s8 * 2.0)
                     .style(l.fill(l.scrim)),
             )
-            .on_press(Message::Run(Invocation::new("palette.close", 1)));
+            .on_press(Message::Run(Invocation::new("palette.close")));
             stack![base, scrim].into()
         } else {
             base.into()
@@ -873,7 +870,7 @@ impl App {
                 return content;
             }
             let tabs = self.tab_bar(group.tabs.iter().map(|p| {
-                let msg = Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text(p.clone())));
+                let msg = Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text(p.clone())));
                 (panel_title(p).to_string(), p == active, msg, Some(p.clone()))
             }));
             let Some(gi) = gi else { return content };
@@ -959,7 +956,7 @@ impl App {
                 // document's last change (ADR-016).
                 if self.shell.out_of_sync(d.id()) { format!("{} (out of sync)", d.name()) } else { d.name().to_string() },
                 Some(d.id()) == docs.active_id(),
-                Message::Run(Invocation::new("doc.select", 1).arg("index", Value::Int(i as i64))),
+                Message::Run(Invocation::new("doc.select").arg("index", Value::Int(i as i64))),
                 None,
             )
         }));
@@ -1052,7 +1049,7 @@ impl App {
             border: iced::Border { color: l.border_strong, width: 1.0, radius: l.t.radius.sm.into() },
             ..Default::default()
         });
-        let set = Invocation::new("stub.set_tint", 1).arg("color", Value::Text(self.tint_draft.clone()));
+        let set = Invocation::new("stub.set_tint").arg("color", Value::Text(self.tint_draft.clone()));
         let tint_row = row![
             swatch,
             text_input("#RRGGBB", &self.tint_draft)
@@ -1189,7 +1186,7 @@ fn crash_report_line(reports: &[PathBuf]) -> Option<String> {
 
 /// The command a tab drop runs: the same one a command file or the palette would.
 fn tab_drop(panel: String, drop: tabdrag::Drop) -> Invocation {
-    let inv = |id| Invocation::new(id, 1).arg("panel", Value::Text(panel.clone()));
+    let inv = |id| Invocation::new(id).arg("panel", Value::Text(panel.clone()));
     match drop {
         tabdrag::Drop::Reorder(i) => inv("layout.reorder_tab").arg("index", Value::Int(i as i64)),
         tabdrag::Drop::Join(g) => inv("layout.move_tab").arg("group", Value::Int(g as i64)),
@@ -1293,8 +1290,8 @@ mod tests {
 
     #[test]
     fn run_failure_shows_the_fail_line_or_the_first_parse_error() {
-        let failed = "ok   file.open v1: Opened a\nFAIL stub.invert v1: engine refused\n  detail\ncommand 2 of 3 failed";
-        assert_eq!(run_failure_line(failed), "FAIL stub.invert v1: engine refused");
+        let failed = "ok   file.open: Opened a\nFAIL stub.invert: engine refused\n  detail\ncommand 2 of 3 failed";
+        assert_eq!(run_failure_line(failed), "FAIL stub.invert: engine refused");
         let parse = "/tmp/edit.hcl:\n  line 3: expected `}`\n  line 7: unknown block\n";
         assert_eq!(run_failure_line(parse), "/tmp/edit.hcl: line 3: expected `}`");
         assert_eq!(run_failure_line("cannot read x: no such file"), "cannot read x: no such file");
@@ -1317,31 +1314,25 @@ mod tests {
     /// Dotted string literals in the GUI source that are not command ids.
     const NOT_COMMANDS: &[&str] = &["export.hstb"];
 
-    /// Every `"word.word"` string literal in `src`, with the integer that follows it when the
-    /// literal is the first argument of `Invocation::new` (the version the GUI asks for).
-    fn dotted_literals(src: &str) -> Vec<(String, Option<u32>)> {
+    /// Every `"word.word"` string literal in `src`.
+    fn dotted_literals(src: &str) -> Vec<String> {
         let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c == '_');
         let mut found = vec![];
         let mut rest = src;
         while let Some(open) = rest.find('"') {
-            let before = &rest[..open];
             let after = &rest[open + 1..];
             let Some(close) = after.find('"') else { break };
             let lit = &after[..close];
             rest = &after[close + 1..];
             if lit.split_once('.').is_some_and(|(a, b)| word(a) && word(b)) {
-                let version = before
-                    .ends_with("Invocation::new(")
-                    .then(|| rest.trim_start_matches([',', ' ']).split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok()))
-                    .flatten();
-                found.push((lit.to_string(), version));
+                found.push(lit.to_string());
             }
         }
         found
     }
 
-    /// #62: every command id the GUI names in its source is registered, at the version the GUI
-    /// asks for. A renamed or bumped command fails here instead of at a click.
+    /// #62: every command id the GUI names in its source is registered. A renamed
+    /// command fails here instead of at a click.
     #[test]
     fn every_command_the_gui_names_is_registered() {
         let (shell, _) = Shell::new(Config::default(), crate::apps());
@@ -1349,21 +1340,18 @@ mod tests {
         for (file, src) in SOURCES {
             // The GUI code only: each file's own tests name files and made-up ids.
             let code = src.split("#[cfg(test)]").next().unwrap();
-            for (id, version) in dotted_literals(code) {
+            for id in dotted_literals(code) {
                 if NOT_COMMANDS.contains(&id.as_str()) {
                     continue;
                 }
-                let spec = shell.registry().spec(&id).unwrap_or_else(|| panic!("{file} names `{id}`, which is not a registered command"));
-                if let Some(v) = version {
-                    assert_eq!(v, spec.version, "{file} invokes `{id}` at version {v}");
-                }
+                assert!(shell.registry().spec(&id).is_some(), "{file} names `{id}`, which is not a registered command");
                 seen += 1;
             }
         }
         // The scan itself works: these are in the source today.
         assert!(seen > 20, "only {seen} command ids found; did the scan break?");
-        let lits = dotted_literals(r#"x(Invocation::new("view.set", 3).arg("a.b", 1)); "Not.this" "nor this.""#);
-        assert_eq!(lits, [("view.set".to_string(), Some(3)), ("a.b".to_string(), None)]);
+        let lits = dotted_literals(r#"x(Invocation::new("view.set").arg("a.b", 1)); "Not.this" "nor this.""#);
+        assert_eq!(lits, ["view.set", "a.b"]);
     }
 
     /// A booted GUI with no window: the shell, the real apps and the built-in tokens.
@@ -1418,7 +1406,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("in.hstb");
         std::fs::write(&file, b"not read here").unwrap();
-        let _ = app.update(Message::Run(Invocation::new("file.open", 1).arg("path", Value::Text(file.display().to_string()))));
+        let _ = app.update(Message::Run(Invocation::new("file.open").arg("path", Value::Text(file.display().to_string()))));
         assert!(app.shell.active_doc().is_some(), "{}", app.status);
         dir
     }
@@ -1435,7 +1423,7 @@ mod tests {
         let dir = open_stub(&mut app);
         // The History panel has its own Undo and Redo buttons; show Layers instead, so those
         // labels name the menu items only.
-        let _ = app.update(Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text("layers".into()))));
+        let _ = app.update(Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text("layers".into()))));
 
         assert_eq!(click(&mut app, "Edit"), 1);
         assert!(shows(&app, "Undo"), "Edit menu is open");
@@ -1481,12 +1469,12 @@ mod tests {
     fn history_panel_buttons_follow_readiness() {
         let mut app = app();
         // No document: the Layers and History tabs share a group; show History.
-        let _ = app.update(Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text("history".into()))));
+        let _ = app.update(Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text("history".into()))));
         assert!(shows(&app, "No document."));
         assert_eq!(click(&mut app, "Export recipe"), 0, "disabled without a document");
         let dir = open_stub(&mut app);
         assert!(shows(&app, "No edits yet."));
-        let _ = app.update(Message::Run(Invocation::new("stub.invert", 1)));
+        let _ = app.update(Message::Run(Invocation::new("stub.invert")));
         assert!(shows(&app, "stub.invert"), "the edit is listed");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1508,9 +1496,9 @@ mod tests {
         for f in ["one.hstb", "two.hstb"] {
             std::fs::write(dir.join(f), b"not read here").unwrap();
         }
-        let _ = app.update(Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text("harbor".into()))));
+        let _ = app.update(Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text("harbor".into()))));
         assert!(shows(&app, "No folder open."));
-        run_waiting(&mut app, Invocation::new("harbor.browse", 1).arg("path", Value::Text(dir.display().to_string())));
+        run_waiting(&mut app, Invocation::new("harbor.browse").arg("path", Value::Text(dir.display().to_string())));
         assert!(shows(&app, "more/") && shows(&app, "one.hstb"));
 
         assert_eq!(click(&mut app, "one.hstb"), 1);

@@ -8,13 +8,20 @@
 use crate::context::Context;
 use crate::docs::{DocId, DocState};
 use crate::jobs::EngineDoc;
-use command_registry::{Args, CommandError, CommandSpec, Effect, Kind, Registry};
+use command_registry::{Args, CommandError, CommandSet, CommandSpec, Effect, Invocation, Kind};
 use gpu_canvas::Pyramid;
 use std::path::Path;
 use std::sync::Arc;
 
 /// Command id groups the shell owns. No app may use one of these as its id.
 pub const SHELL_GROUPS: &[&str] = &["app", "doc", "file", "font", "harbor", "history", "layout", "palette", "queue", "recipe", "view"];
+
+/// The command set that holds every shell command (ADR-007). Not an app id.
+pub const SHELL_SET: &str = "hadal";
+
+/// The version of [`SHELL_SET`]. A bump is a planned change: ADR-007, "Bumping a version", says what
+/// is one and what its pull request must hold. `docs/commands/hadal.md` lists them.
+pub const SHELL_SET_VERSION: u32 = 1;
 
 /// The owner of documents the shell opens itself (image files, test images). Not an app id.
 pub const SHELL_DOCS: &str = "shell";
@@ -24,6 +31,13 @@ pub trait App: Send {
     /// Stable id: lowercase ASCII letters, digits and `_`. Every command the app registers is
     /// `<id>.<verb>`. Never rename it: workflow files and recipes name its commands.
     fn id(&self) -> &'static str;
+
+    /// The version of the app's command set, whose name is [`App::id`]. Command files, recipes and
+    /// workflows pin it (ADR-007). A bump is a planned change with an upgrade step
+    /// ([`AppCommands::upgrade`]) where old files need one.
+    fn commands_version(&self) -> u32 {
+        1
+    }
 
     /// Registers the app's commands. Called once, when the shell starts.
     fn commands(&self, r: &mut AppCommands<'_>);
@@ -41,10 +55,10 @@ pub trait App: Send {
     }
 }
 
-/// An app's view of the command registry: only its own id prefix.
+/// An app's view of the command registry: its own command set and id prefix.
 pub struct AppCommands<'r> {
     pub(crate) app: &'static str,
-    pub(crate) registry: &'r mut Registry<Context>,
+    pub(crate) set: CommandSet<'r, Context>,
 }
 
 impl AppCommands<'_> {
@@ -57,11 +71,11 @@ impl AppCommands<'_> {
         handler: impl Fn(&mut Context, &Args) -> Result<Effect<Context>, String> + Send + Sync + 'static,
     ) {
         self.allowed(&spec);
-        self.registry.register(spec, handler);
+        self.set.register(spec, handler);
     }
 
     /// As [`AppCommands::register`], for a command that can only run when `check` passes
-    /// ([`Registry::register_when`]). Menus, the palette and buttons grey it out while the check
+    /// ([`CommandSet::register_when`]). Menus, the palette and buttons grey it out while the check
     /// fails.
     pub fn register_when(
         &mut self,
@@ -70,12 +84,34 @@ impl AppCommands<'_> {
         handler: impl Fn(&mut Context, &Args) -> Result<Effect<Context>, String> + Send + Sync + 'static,
     ) {
         self.allowed(&spec);
-        self.registry.register_when(spec, check, handler);
+        self.set.register_when(spec, check, handler);
+    }
+
+    /// Registers the step that takes command `id` from set version `from` to the next one
+    /// ([`CommandSet::upgrade`]). Panics if `id` is outside the app's prefix.
+    pub fn upgrade(
+        &mut self,
+        from: u32,
+        id: &'static str,
+        step: impl Fn(Invocation) -> Result<Invocation, String> + Send + Sync + 'static,
+    ) {
+        self.own(id);
+        self.set.upgrade(from, id, step);
+    }
+
+    /// Refuses files pinned below `version` ([`CommandSet::oldest`]). Dropping versions needs an
+    /// ADR (ADR-007).
+    pub fn oldest(&mut self, version: u32) {
+        self.set.oldest(version);
+    }
+
+    fn own(&self, id: &str) {
+        let ok = id.strip_prefix(self.app).and_then(|r| r.strip_prefix('.')).is_some_and(|verb| !verb.is_empty());
+        assert!(ok, "app `{}` registered `{id}`: app commands must be `{}.<verb>`", self.app, self.app);
     }
 
     fn allowed(&self, spec: &CommandSpec) {
-        let ok = spec.id.strip_prefix(self.app).and_then(|r| r.strip_prefix('.')).is_some_and(|verb| !verb.is_empty());
-        assert!(ok, "app `{}` registered `{}`: app commands must be `{}.<verb>`", self.app, spec.id, self.app);
+        self.own(spec.id);
         assert!(spec.kind != Kind::Edit || spec.needs_document, "`{}` is an edit but not marked needs_document", spec.id);
     }
 }
@@ -219,7 +255,7 @@ pub(crate) fn check_app_id(id: &str) -> Result<(), String> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
         return Err(format!("app id `{id}` must be lowercase ASCII letters, digits and `_`"));
     }
-    if SHELL_GROUPS.contains(&id) || id == SHELL_DOCS {
+    if SHELL_GROUPS.contains(&id) || id == SHELL_DOCS || id == SHELL_SET {
         return Err(format!("app id `{id}` is reserved by the shell"));
     }
     Ok(())

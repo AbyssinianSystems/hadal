@@ -220,7 +220,7 @@ fn detail<'a>(app: &'a App, e: &'a Entry) -> Element<'a, Message> {
             "queue.approve",
         ));
     }
-    let cancel = Invocation::new("queue.cancel", 1).arg("id", Value::Int(e.id as i64));
+    let cancel = Invocation::new("queue.cancel").arg("id", Value::Int(e.id as i64));
     actions = actions.push(
         app.tip(
             button(app.label("Cancel", &ty.ui))
@@ -321,7 +321,7 @@ fn approvable(e: &Entry, p: &RunPause, file: Option<&str>) -> bool {
 }
 
 fn approve(id: u64, p: &RunPause, file: Option<&str>) -> Message {
-    let inv = Invocation::new("queue.approve", 1).arg("id", Value::Int(id as i64)).arg("pause", Value::Text(p.name.clone()));
+    let inv = Invocation::new("queue.approve").arg("id", Value::Int(id as i64)).arg("pause", Value::Text(p.name.clone()));
     Message::Run(match file {
         Some(f) => inv.arg("file", Value::Text(f.to_string())),
         None => inv,
@@ -361,7 +361,7 @@ mod tests {
                 queue.add(&wf, None, BTreeMap::new()).unwrap();
             }
             let mut app = app_with(Config { queue_dir: Some(queue.dir().to_path_buf()), ..Config::default() });
-            let _ = app.update(Message::Run(Invocation::new("layout.select_tab", 1).arg("panel", Value::Text("queue".into()))));
+            let _ = app.update(Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text("queue".into()))));
             Fixture { dir, queue, app }
         }
 
@@ -471,9 +471,9 @@ mod tests {
     fn a_per_file_pause_approves_files_one_after_another() {
         let mut f = Fixture::new("perfile", 1);
         // The test window is small: the canvas's group has room for every row.
-        let _ = f.app.update(Message::Run(
-            Invocation::new("layout.move_tab", 1).arg("panel", Value::Text("queue".into())).arg("group", Value::Int(0)),
-        ));
+        let _ = f
+            .app
+            .update(Message::Run(Invocation::new("layout.move_tab").arg("panel", Value::Text("queue".into())).arg("group", Value::Int(0))));
         f.waiting(1, true);
         f.look();
         assert_eq!(f.click("Approve"), 1);

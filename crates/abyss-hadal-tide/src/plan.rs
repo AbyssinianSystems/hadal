@@ -7,10 +7,10 @@
 use crate::expr::{Expr, Scope, Value, eval};
 use crate::model::*;
 use crate::state::State;
-use abyss_hadal_core::recipe::encode_commands;
+use abyss_hadal_core::recipe::{encode_commands, shell_pins};
 use abyss_hadal_core::schema::Schema;
 use abyss_hadal_harbor::Query;
-use command_registry::{Invocation, Value as Arg};
+use command_registry::{Invocation, Pins, Value as Arg};
 use media_policy::Policy;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,7 +27,8 @@ pub const KNOWN_POST: &[&str] = &["export", "checksum"];
 /// 2: paths in the key are relative to the workflow's folder (issue #12).
 /// 3: a step's recipe is hashed by its contents, not only its path (issue #106).
 /// 4: the shell's build and the engines an input uses are in the key (ADR-028).
-const KEY_FORMAT: &str = "tide-key-4";
+/// 5: the workflow's command set pins are in the key, and commands carry no version (ADR-007).
+const KEY_FORMAT: &str = "tide-key-5";
 
 /// What expressions see: `var.*`, per file `input.*`, and `file()`.
 pub struct LoadScope {
@@ -239,8 +240,21 @@ pub struct StepPlan {
     pub label: String,
     /// Number of pauses before this step: pauses split the build into segments.
     pub segment: usize,
+    /// The workflow's pins: what `commands` were written for. The same for every step.
+    pub pins: Arc<Pins>,
     pub commands: Vec<Invocation>,
+    /// `recipe.apply` for the step's recipe, run after `commands`. Tide writes it, so it goes out
+    /// under Tide's own pins and not the workflow's (ADR-035).
+    pub recipe: Option<Invocation>,
     pub attempts: u32,
+}
+
+impl StepPlan {
+    /// The requests the step sends, in order, each with the pins its commands were written for.
+    pub fn requests(&self) -> impl Iterator<Item = (Pins, &[Invocation])> {
+        let own = (!self.commands.is_empty()).then(|| ((*self.pins).clone(), self.commands.as_slice()));
+        own.into_iter().chain(self.recipe.as_ref().map(|r| (shell_pins(), std::slice::from_ref(r))))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -439,6 +453,7 @@ type RecipeHashes = BTreeMap<PathBuf, Result<String, String>>;
 fn step_plan(
     b: &str,
     st: &Step,
+    pins: &Arc<Pins>,
     segment: usize,
     scope: &LoadScope,
     for_key: Option<&mut RecipeHashes>,
@@ -453,7 +468,7 @@ fn step_plan(
     };
     let mut commands = vec![];
     for c in &st.commands {
-        let mut inv = Invocation::new(&c.id, c.version);
+        let mut inv = Invocation::new(&c.id);
         for (k, e) in &c.args {
             let cctx = format!("{ctx}.command.{}.{k}", c.id);
             match eval(e, scope).map_err(|err| format!("{cctx}: {err}")).and_then(|v| arg(v, &cctx)) {
@@ -463,14 +478,15 @@ fn step_plan(
         }
         commands.push(inv);
     }
+    let mut recipe = None;
     if let Some(r) = &st.recipe {
         match eval_str(r, scope, &format!("{ctx}.recipe")) {
             Ok(p) => {
                 let path = absolute_in(&scope.base_dir, &p);
                 let inv = match for_key {
-                    None => Invocation::new("recipe.apply", 1).arg("path", Arg::Text(path.display().to_string())),
+                    None => Invocation::new("recipe.apply").arg("path", Arg::Text(path.display().to_string())),
                     Some(hashes) => {
-                        let inv = Invocation::new("recipe.apply", 1).arg("path", Arg::Text(portable(&scope.base_dir, &path)));
+                        let inv = Invocation::new("recipe.apply").arg("path", Arg::Text(portable(&scope.base_dir, &path)));
                         let sha = match hashes.get(&path) {
                             Some(known) => known.clone().ok(),
                             None => {
@@ -488,12 +504,13 @@ fn step_plan(
                         }
                     }
                 };
-                commands.push(inv);
+                recipe = Some(inv);
             }
             Err(e) => push(e, errs),
         }
     }
-    StepPlan { label: format!("{}.{}", st.app, st.name), segment, commands, attempts: st.restart.map_or(0, |r| r.attempts) }
+    let attempts = st.restart.map_or(0, |r| r.attempts);
+    StepPlan { label: format!("{}.{}", st.app, st.name), segment, pins: Arc::clone(pins), commands, recipe, attempts }
 }
 
 /// Fills in each input's key and cached flag, across the cores: hashing every input (and every
@@ -570,7 +587,9 @@ fn key(base: &Path, path: &Path, steps: &[StepPlan], post: &[PostPlan], shell: &
     }
     for s in steps {
         h.update(format!("\nstep {} segment {} attempts {}\n", s.label, s.segment, s.attempts).as_bytes());
-        h.update(encode_commands(&s.commands).as_bytes());
+        for (pins, commands) in s.requests() {
+            h.update(encode_commands(&pins, commands).as_bytes());
+        }
     }
     for p in post {
         match p {
@@ -610,6 +629,7 @@ pub fn plan_files(
     let mut scope = LoadScope { vars, base_dir: base_dir.to_path_buf(), input: None };
     let mut builds = vec![];
     let mut recipes = RecipeHashes::new();
+    let pins = Arc::new(wf.pins.clone());
     let declared: Vec<Arc<Policy>> = wf.policies.iter().cloned().map(Arc::new).collect();
     for b in &wf.builds {
         scope.input = None;
@@ -652,7 +672,7 @@ pub fn plan_files(
             let mut for_key = vec![];
             for item in &b.items {
                 match item {
-                    BuildItem::Step(st) => for_key.push(step_plan(&b.name, st, segment, &scope, Some(&mut recipes), &mut errs)),
+                    BuildItem::Step(st) => for_key.push(step_plan(&b.name, st, &pins, segment, &scope, Some(&mut recipes), &mut errs)),
                     BuildItem::Pause { .. } => segment += 1,
                     BuildItem::PostProcessor { .. } => {}
                 }
@@ -662,7 +682,7 @@ pub fn plan_files(
             let (mut steps, mut post, mut segment) = (vec![], vec![], 0);
             for item in &b.items {
                 match item {
-                    BuildItem::Step(st) => steps.push(step_plan(&b.name, st, segment, &scope, None, &mut errs)),
+                    BuildItem::Step(st) => steps.push(step_plan(&b.name, st, &pins, segment, &scope, None, &mut errs)),
                     BuildItem::Pause { .. } => segment += 1,
                     BuildItem::PostProcessor { kind, attrs } => match kind.as_str() {
                         "export" => match eval_str(&attrs["path"], &scope, &format!("build.{}.post-processor.export.path", b.name)) {
@@ -762,7 +782,7 @@ impl Plan {
                     let name = rel(&i.path);
                     for s in i.steps.iter().filter(|s| s.segment == seg) {
                         let mark = if i.cached { "=" } else { "+" };
-                        let cmds: Vec<String> = s.commands.iter().map(|c| c.id.clone()).collect();
+                        let cmds: Vec<String> = s.commands.iter().chain(&s.recipe).map(|c| c.id.clone()).collect();
                         let retry = if s.attempts > 0 { format!(" (restart x{})", s.attempts) } else { String::new() };
                         out += &format!("  {mark} {name:<24} {:<20} {}{retry}\n", s.label, cmds.join(", "));
                     }
@@ -840,8 +860,15 @@ mod tests {
         let p = dir.join("in.bin");
         let bytes: Vec<u8> = (0..200_000u32).map(|i| (i * 7) as u8).collect();
         std::fs::write(&p, &bytes).unwrap();
-        let steps =
-            vec![StepPlan { label: "stub.invert".into(), segment: 0, commands: vec![Invocation::new("stub.invert", 1)], attempts: 1 }];
+        let pins = Pins::from([("stub".to_string(), 1)]);
+        let steps = vec![StepPlan {
+            label: "stub.invert".into(),
+            segment: 0,
+            pins: Arc::new(pins.clone()),
+            commands: vec![Invocation::new("stub.invert")],
+            recipe: None,
+            attempts: 1,
+        }];
         let post = vec![PostPlan::Checksum];
         let mut h = Sha256::new();
         h.update(KEY_FORMAT.as_bytes());
@@ -850,7 +877,7 @@ mod tests {
         h.update(b"\nshell ");
         for s in &steps {
             h.update(format!("\nstep {} segment {} attempts {}\n", s.label, s.segment, s.attempts).as_bytes());
-            h.update(encode_commands(&s.commands).as_bytes());
+            h.update(encode_commands(&pins, &s.commands).as_bytes());
         }
         h.update(b"\npost checksum");
         assert_eq!(key(&dir, &p, &steps, &post, &Schema::default()).unwrap(), hex(&h.finalize()));

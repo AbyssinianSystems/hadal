@@ -25,7 +25,7 @@ impl App for Counter {
     }
     fn commands(&self, r: &mut AppCommands<'_>) {
         r.register(
-            CommandSpec::new("counter.bump", 1, "Bump", Kind::Edit).needs_document().param(ParamSpec::required(
+            CommandSpec::new("counter.bump", "Bump", Kind::Edit).needs_document().param(ParamSpec::required(
                 "by",
                 ParamKind::Int { min: Some(1), max: None },
                 "Step",
@@ -96,7 +96,7 @@ impl App for Notes {
     }
     fn commands(&self, r: &mut AppCommands<'_>) {
         r.register(
-            CommandSpec::new("notes.append", 1, "Append", Kind::Edit).needs_document().param(ParamSpec::required(
+            CommandSpec::new("notes.append", "Append", Kind::Edit).needs_document().param(ParamSpec::required(
                 "text",
                 ParamKind::Text,
                 "Text",
@@ -142,11 +142,11 @@ fn shell() -> (Shell, Arc<Mutex<BTreeMap<DocId, u32>>>) {
 }
 
 fn open(p: &Path) -> Invocation {
-    Invocation::new("file.open", 1).arg("path", Value::Text(p.display().to_string()))
+    Invocation::new("file.open").arg("path", Value::Text(p.display().to_string()))
 }
 
 fn bump(by: i64) -> Invocation {
-    Invocation::new("counter.bump", 1).arg("by", Value::Int(by))
+    Invocation::new("counter.bump").arg("by", Value::Int(by))
 }
 
 fn count(s: &Shell) -> u32 {
@@ -176,15 +176,15 @@ fn two_apps_link_without_editing_core() {
     let id = s.active_doc().unwrap().id();
     assert_eq!(seen.lock().unwrap().get(&id), Some(&43));
     assert_eq!(s.active_doc().unwrap().image().unwrap().pyramid.pixel(0, 0, 0), [43, 43, 43, 255]);
-    s.run(&Invocation::new("history.undo", 1)).unwrap();
+    s.run(&Invocation::new("history.undo")).unwrap();
     assert_eq!(count(&s), 41);
     assert_eq!(seen.lock().unwrap().get(&id), Some(&41), "undo reaches the engine");
-    s.run(&Invocation::new("history.redo", 1)).unwrap();
+    s.run(&Invocation::new("history.redo")).unwrap();
     assert_eq!(count(&s), 43);
 
     // Export goes through the document's app's engine.
     let out = d.0.join("out").join("a.txt");
-    let msg = s.run(&Invocation::new("file.export", 1).arg("path", Value::Text(out.display().to_string()))).unwrap();
+    let msg = s.run(&Invocation::new("file.export").arg("path", Value::Text(out.display().to_string()))).unwrap();
     assert!(msg.starts_with("Exported"), "{msg}");
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "43");
 
@@ -193,14 +193,14 @@ fn two_apps_link_without_editing_core() {
     assert_eq!(s.active_doc().unwrap().app(), "notes");
     let e = s.run(&bump(1)).unwrap_err().to_string();
     assert!(e.contains("is a `notes` document"), "{e}");
-    s.run(&Invocation::new("notes.append", 1).arg("text", Value::Text("hi".into()))).unwrap();
+    s.run(&Invocation::new("notes.append").arg("text", Value::Text("hi".into()))).unwrap();
     assert_eq!(s.active_doc().unwrap().state_as::<String>().unwrap(), "hi");
-    let e = s.run(&Invocation::new("file.export", 1).arg("path", Value::Text(d.0.join("x").display().to_string()))).unwrap_err();
+    let e = s.run(&Invocation::new("file.export").arg("path", Value::Text(d.0.join("x").display().to_string()))).unwrap_err();
     assert!(e.to_string().contains("has no engine to export it"), "{e}");
 
     // Histories stay per document.
     assert_eq!(s.history().0.len(), 1);
-    s.run(&Invocation::new("doc.select", 1).arg("index", Value::Int(0))).unwrap();
+    s.run(&Invocation::new("doc.select").arg("index", Value::Int(0))).unwrap();
     assert_eq!(s.history().0.len(), 2);
 }
 
@@ -214,11 +214,11 @@ fn recipes_replay_app_edits() {
     a.run(&open(&c)).unwrap();
     a.run(&bump(5)).unwrap();
     a.run(&bump(6)).unwrap();
-    a.run(&Invocation::new("history.export_recipe", 1).arg("path", Value::Text(recipe.display().to_string()))).unwrap();
+    a.run(&Invocation::new("history.export_recipe").arg("path", Value::Text(recipe.display().to_string()))).unwrap();
 
     let (mut b, _) = shell();
     b.run(&open(&c)).unwrap();
-    b.run(&Invocation::new("recipe.apply", 1).arg("path", Value::Text(recipe.display().to_string()))).unwrap();
+    b.run(&Invocation::new("recipe.apply").arg("path", Value::Text(recipe.display().to_string()))).unwrap();
     assert_eq!(count(&b), 12, "1 + 5 + 6");
     assert_eq!(b.history().0.len(), 2);
 }
@@ -237,8 +237,8 @@ fn a_document_the_engine_refuses_is_closed_again() {
 #[test]
 fn doc_next_and_previous_cycle_tabs_and_wrap() {
     let d = TempDir::new("cycle");
-    let next = Invocation::new("doc.next", 1);
-    let prev = Invocation::new("doc.previous", 1);
+    let next = Invocation::new("doc.next");
+    let prev = Invocation::new("doc.previous");
     let (mut s, _) = shell();
 
     // Zero documents: nothing to switch, no error.

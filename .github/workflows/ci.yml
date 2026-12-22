@@ -172,7 +172,7 @@ jobs:
           rm -rf out/stub out/workflows
           run=$(env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/hadal run examples/stub/edit.hcl)
           echo "$run"
-          grep -q '^ok   file.export v1: Exported ' <<<"$run"
+          grep -q '^ok   file.export: Exported ' <<<"$run"
           grep -q '^doc 1 photo.hstb (stub): invert=true tint=#FF8800 ' <<<"$run"
           test -s out/stub/photo.out.hstb
           test -s out/stub/photo.recipe.hcl
@@ -180,7 +180,7 @@ jobs:
           cargo build --locked -p abyss-hadal-adapter-image --bin hadal-adapter-image
           mkdir -p out/image
           base64 -d <<<"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" > out/image/dot.png
-          printf 'command "file.open" {\n  version = 1\n  path    = "dot.png"\n}\n' > out/image/open.hcl
+          printf 'hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand "file.open" {\n  path = "dot.png"\n}\n' > out/image/open.hcl
           image=$(./target/debug/hadal run out/image/open.hcl)
           echo "$image"
           grep -q '^doc 1 dot.png (shell): .* pixels=1x1$' <<<"$image"
