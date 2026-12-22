@@ -7,6 +7,7 @@
 
 use crate::context::{Context, no_doc, read_command_file};
 use crate::docs::{DocId, Zoom, name_of};
+use crate::frames;
 use crate::image_io;
 use crate::jobs::{Export, Job, snapshot};
 use crate::queue::{self, Queue};
@@ -201,6 +202,19 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             // Like any command this one retries an engine whose last request failed; a headless
             // run reports the state after that retry.
             ctx.status_after = Some(report);
+            Ok(Effect::Done)
+        },
+    );
+    r.register(
+        CommandSpec::new("app.save_frame_times", 1, "Save frame times", App)
+            .param(path("CSV file to write"))
+            .help("Writes what each of the window's last frames spent its time on, for a report about stutter; needs the GUI"),
+        |ctx, a| {
+            let path = path_arg(a, "path");
+            let kept = ctx.frames.as_ref().ok_or("no frame times: the shell has no window")?.recent();
+            create_parent(&path)?;
+            atomic_file::write(&path, frames::to_csv(&kept).as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+            ctx.say(format!("Saved {} frame times to {}", kept.len(), path.display()));
             Ok(Effect::Done)
         },
     );
