@@ -27,7 +27,7 @@ Split out of `docs/phase-0b-progress.md` on 2026-12-20. Where shell 0.1 departs 
 - On this Windows machine `reuse lint` 6.3 scans git-ignored folders below the root (`spikes/target`, `spikes/toolkit/slice-gpui/target`), though `git` lists them as ignored. The root `target/` is skipped. That is why it counts about 11,600 files. Not root-caused. The example writes its output to the root `out/`, which lint skips. A clean CI checkout has none of these folders.
 - The palette stays open across a command that asks for parameters: it closes, then reopens with the form.
 - Viewport:
-  - Image files open through the image codec port since issue #72 (ADR-009, ADR-031, `design-image-port.md`); the core's PNG decoder is gone. The viewport still ignores the file's colour data and assumes sRGB (linear sRGB for float files), because there is no colour pipeline yet.
+  - Image files open through the image codec port since issue #72 (ADR-009, ADR-031, `design-image-port.md`); the core's PNG decoder is gone. The viewport still ignores the file's colour data and assumes sRGB (linear sRGB for float files), because the colour pipeline is not built yet (scope in ADR-043, issue #172).
   - Background work: superseded by ADR-012 (`docs/phase-0b-notes.md`, "Engine calls off the GUI thread"). Loads and engine calls are both jobs now.
   - The viewport (canvas size) is set by the GUI through `Shell::set_viewport`, not through a command: it follows the window and is not a user action. Headless runs use 1280x800, so `view.zoom_in` from Fit and `view.zoom_at` anchors give the same result in a file as in a window of that size.
   - View commands are kind View, so they stay out of history and recipes. A drag sends one `view.pan` per mouse move.

@@ -108,7 +108,7 @@ Working names for apps and services: see `names.md`.
 
 | # | App | Replaces | Folded in | Candidate engine | 0.1 feasibility goal | Phase |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Raster editor | Photoshop | Paint (Fresco) | GEGL, babl, libmypaint | Layers, blend modes, brush, selection, curves as adjustment layers; PNG/JPEG/TIFF export; pressure brushes | 1 |
+| 1 | Raster editor | Photoshop | Paint (Fresco) | GEGL, babl, libmypaint | Layers, blend modes, brush, selection, curves as adjustment layers; PNG/JPEG/TIFF export; colours follow the file's ICC profile (wide-gamut display is 0.2, ADR-043); pressure brushes | 1 |
 | 2 | Photo library and RAW | Lightroom Classic | | LibRaw, Lensfun, OpenColorIO | Import folder, rate, develop exposure/WB/crop; edits in text sidecars; batch export headless | 1 |
 | 3 | PDF tool | Acrobat Pro | | PDFium, qpdf, Tesseract | View, merge, split, reorder, annotate, fill forms, OCR | 1 |
 | 4 | Vector editor | Illustrator | Quick design (Express) | Skia, lib2geom | Shapes, pen, booleans, text, SVG open/save, PDF export; templates, resize presets | 2 |

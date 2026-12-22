@@ -24,7 +24,7 @@ One port reads and writes flat image files for every app and for the shell's `fi
 ### Colour
 
 - `Colour` carries the file's data unchanged: ICC profile, and PNG's sRGB intent, gAMA, cHRM and cICP.
-- The adapter converts no colour. The colour pipeline will; none exists yet.
+- The adapter converts no colour. The colour pipeline will, in the host (ADR-043, not built yet).
 - Until then `ImageHost` treats integer samples as sRGB and float ones as linear light with sRGB primaries, and reduces both to the viewport's 8 bits.
 
 ### Encoding
