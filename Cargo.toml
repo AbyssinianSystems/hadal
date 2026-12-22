@@ -59,6 +59,8 @@ pollster = "1.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "macros", "io-util"] }
 interprocess = { version = "2", features = ["tokio"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
+# Hash of the message types for the port preamble (port-harness, #65).
+postcard-schema = { version = "0.2.6", default-features = false, features = ["use-std", "derive"] }
 libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_JobObjects"] }
 rfd = "0.15"

@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Image codec port messages (`docs/design-image-port.md`). This file's text is the schema
-//! hash: any edit makes old adapter binaries refuse to connect, which is the point.
+//! Image codec port messages (`docs/design-image-port.md`). The schema hash covers the shape of these types; the
+//! constants are listed in `WIRE_CONSTS` (`lib.rs`). Changing either makes old adapter binaries
+//! refuse to connect, which is the point.
 
 use port_harness::grant::FileRef;
 use port_harness::pool::Lease;
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 /// Tile edge in pixels. A tile is always `TILE` x `TILE` RGBA, straight alpha, rows top to
@@ -27,7 +29,7 @@ pub const MAX_PIXEL_BYTES: u64 = 1 << 30;
 /// The largest ICC profile carried. A bigger one is refused, never dropped.
 pub const MAX_ICC_BYTES: usize = 4 << 20;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Format {
     Png,
     Jpeg,
@@ -36,7 +38,7 @@ pub enum Format {
 }
 
 /// Bits per sample. Palette and 1, 2 and 4 bit files decode to `U8`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Depth {
     U8,
     U16,
@@ -60,7 +62,7 @@ impl Depth {
 
 /// The channels in the file. Tiles are RGBA whatever this says: grey is repeated into R, G and
 /// B, and a missing alpha is opaque.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Channels {
     Gray,
     GrayAlpha,
@@ -84,7 +86,7 @@ impl Channels {
 ///
 /// If several are set, the first in this order describes the image (PNG third edition):
 /// `cicp`, `icc`, `srgb_intent`, then `gama` with `chrm`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Colour {
     pub icc: Option<Vec<u8>>,
     /// PNG `sRGB`: the image is sRGB, with this rendering intent (0 to 3).
@@ -97,7 +99,7 @@ pub struct Colour {
     pub cicp: Option<[u8; 4]>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct ImageInfo {
     pub format: Format,
     /// Size as shown, after `orientation`.
@@ -112,7 +114,7 @@ pub struct ImageInfo {
 }
 
 /// What to write, with the options each format has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum EncodeFormat {
     /// 8 or 16 bit.
     Png,
@@ -128,7 +130,7 @@ pub enum EncodeFormat {
 
 /// The file to write. The adapter never changes depth, drops alpha or loses colour data on its
 /// own: a spec the format cannot hold is refused, and the caller converts first.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct EncodeSpec {
     pub format: EncodeFormat,
     pub width: u32,
@@ -141,7 +143,7 @@ pub struct EncodeSpec {
 }
 
 /// Test-only operations. The adapter answers `Unsupported` unless started with `--debug-ops`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum DebugOp {
     /// Exit the process at once, mid-request.
     CrashNow,
@@ -153,7 +155,7 @@ pub enum DebugOp {
     Sleep { ms: u32 },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Request {
     /// Decodes the granted `file` (opened read-only by the host) and keeps the pixels until
     /// `Close`. The format comes from the file's content, not its name. `name` is for messages
@@ -195,7 +197,7 @@ pub enum Request {
     Debug(DebugOp),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Reply {
     Opened { image: u64, info: ImageInfo },
     TileRead { out: Lease },

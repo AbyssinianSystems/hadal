@@ -3,9 +3,10 @@
 
 //! The error model (3.7). Travels on the wire inside replies.
 
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema, thiserror::Error)]
 pub enum PortError {
     /// The host sent something the port spec forbids. A bug: fail loudly in debug builds.
     #[error("invalid request: {0}")]

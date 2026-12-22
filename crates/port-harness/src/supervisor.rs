@@ -1127,6 +1127,7 @@ mod tests {
     use crate::descriptor::Version;
     use crate::link::AdapterLink;
     use crate::manifest::{Declared, Limits, Manifest};
+    use postcard_schema::Schema;
     use serde::{Deserialize, Serialize};
     use std::sync::atomic::AtomicUsize;
 
@@ -1146,7 +1147,7 @@ mod tests {
     /// Upper bound for a condition that should hold within milliseconds.
     const PATIENCE: Duration = Duration::from_secs(10);
 
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
     enum Req {
         Work { n: u64, idem: bool },
         Batch { n: u64 },
@@ -1157,7 +1158,7 @@ mod tests {
         const NAME: &'static str = "test";
         const RESOURCE_PREFIX: &'static str = "test";
         const VERSION: Version = Version { major: 2, minor: 1, patch: 0 };
-        const SCHEMA_HASH: u64 = 7;
+        const WIRE_CONSTS: &'static [u64] = &[];
         type Request = Req;
         type Reply = u64;
         type Event = String;

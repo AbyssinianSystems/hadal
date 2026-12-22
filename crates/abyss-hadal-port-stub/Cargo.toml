@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 port-harness.workspace = true
 serde.workspace = true
+postcard-schema.workspace = true
 tokio.workspace = true
 atomic-file.workspace = true
 tracing.workspace = true
