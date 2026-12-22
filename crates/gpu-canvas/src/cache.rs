@@ -33,8 +33,14 @@ pub struct FramePlan {
     /// Wanted tiles (visible, or the root) whose mips are not built yet
     /// ([`Pyramid::gutter_ready`] is false). They get no slot and no upload this frame, so no
     /// frame waits on a mip chain: they draw from a coarser resident tile, or not at all, until
-    /// the renderer has built them off the calling thread. Visible ones count in `deferred`.
+    /// the renderer has built them off the calling thread. Visible ones come first and count in
+    /// `deferred`; the root is last when it is not itself visible.
     pub unbuilt: Vec<TileKey>,
+    /// How many of `unbuilt` are visible.
+    pub unbuilt_visible: usize,
+    /// Tiles one step outside the view, at the drawn level, whose mips are not built yet: likely
+    /// next, so worth building when nothing on screen waits. They get no slot and no upload.
+    pub prefetch: Vec<TileKey>,
 }
 
 /// How many tiles a frame may upload, from what uploads cost on this machine.
@@ -213,21 +219,20 @@ impl TileCache {
         // exist. For a fresh image that is the whole pyramid; until then frames draw what is
         // resident, possibly nothing, rather than wait for it.
         let root = TileKey { level: pyr.coarsest(), x: 0, y: 0 };
+        let mut root_unbuilt = false;
         if let Some(&s) = self.map.get(&(image, root)) {
             // Again, for an image that is back on screen after `unpin`.
             self.pinned[s as usize] = true;
-        } else {
-            if pyr.gutter_ready(root) {
-                // It may take a slot another canvas draws: without a root this one shows holes.
-                // `None` only when every slot is another image's root.
-                if let Some(s) = self.alloc((image, root), 1) {
-                    self.pinned[s as usize] = true;
-                    plan.uploads.push((s, root));
-                    plan.in_place.push(false);
-                }
-            } else {
-                plan.unbuilt.push(root);
+        } else if pyr.gutter_ready(root) {
+            // It may take a slot another canvas draws: without a root this one shows holes.
+            // `None` only when every slot is another image's root.
+            if let Some(s) = self.alloc((image, root), 1) {
+                self.pinned[s as usize] = true;
+                plan.uploads.push((s, root));
+                plan.in_place.push(false);
             }
+        } else {
+            root_unbuilt = true;
         }
 
         let level = TileCache::level_for(pyr, view.zoom);
@@ -316,6 +321,21 @@ impl TileCache {
             plan.quads.push(Quad { rect, slot: s, uv });
         }
 
+        plan.unbuilt_visible = plan.unbuilt.len();
+        if root_unbuilt && !plan.unbuilt.contains(&root) {
+            plan.unbuilt.push(root);
+        }
+        if x0 < x1 && y0 < y1 {
+            for y in y0.saturating_sub(1)..(y1 + 1).min(lvl.tiles_y) {
+                for x in x0.saturating_sub(1)..(x1 + 1).min(lvl.tiles_x) {
+                    let k = TileKey { level, x, y };
+                    if !((x0..x1).contains(&x) && (y0..y1).contains(&y)) && !pyr.gutter_ready(k) {
+                        plan.prefetch.push(k);
+                    }
+                }
+            }
+        }
+
         // A dirty root re-uploads only when this frame may draw it as a fallback (it is handled
         // above when it is the drawn level). Rebuilding it after an edit rebuilds every mip
         // between it and level 0, which costs far more than the level-0 tiles themselves, so a
@@ -366,12 +386,33 @@ mod tests {
         // Level 0 needs no mips: at 100% tiles upload at once, root aside.
         let plan = cache.plan(IMG, &p, &View { zoom: 1.0, ..view });
         assert!(!plan.uploads.is_empty());
-        assert_eq!(plan.unbuilt, [root]);
+        assert_eq!((plan.unbuilt.as_slice(), plan.unbuilt_visible), ([root].as_slice(), 0));
+        assert!(plan.prefetch.is_empty(), "level 0 is always built");
         // Once built, the waiting tiles upload as usual.
         p.build_gutters(&cache.plan(IMG, &p, &view).unbuilt, Priority::Normal, &Pool::shared().cancel_token());
         let plan = cache.plan(IMG, &p, &view);
         assert!(plan.unbuilt.is_empty());
         assert!(plan.uploads.iter().any(|&(_, k)| k == root));
+    }
+
+    #[test]
+    fn unbuilt_tiles_are_listed_visible_first_then_the_ring_around_them() {
+        let p = Pyramid::from_rgba8(4096, 4096, &vec![128u8; 4096 * 4096 * 4]); // levels 0..=4
+        let mut cache = TileCache::new(256, 64);
+        let key = |x, y| TileKey { level: 1, x, y };
+        // Level 1 is 8x8 tiles of 512 image pixels. The view is exactly tile (3,3).
+        let view = View { center: [1792.0, 1792.0], zoom: 0.5, size: [256.0, 256.0] };
+        let plan = cache.plan(IMG, &p, &view);
+        assert_eq!(plan.unbuilt, [key(3, 3), TileKey { level: 4, x: 0, y: 0 }]);
+        assert_eq!(plan.unbuilt_visible, 1);
+        let ring: Vec<TileKey> = (2..5).flat_map(|y| (2..5).map(move |x| key(x, y))).filter(|&k| k != key(3, 3)).collect();
+        assert_eq!(plan.prefetch, ring);
+        // In a corner the ring stops at the image edge; off the image there is none.
+        assert_eq!(cache.plan(IMG, &p, &View { center: [256.0, 256.0], ..view }).prefetch, [key(1, 0), key(0, 1), key(1, 1)]);
+        assert!(cache.plan(IMG, &p, &View { center: [-9000.0, 256.0], ..view }).prefetch.is_empty());
+        // Showing the root itself lists it once, as visible.
+        let plan = cache.plan(IMG, &p, &View { center: [2048.0, 2048.0], zoom: 1.0 / 16.0, ..view });
+        assert_eq!((plan.unbuilt.len(), plan.unbuilt_visible), (1, 1));
     }
 
     #[test]
