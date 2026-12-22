@@ -41,7 +41,7 @@ Rihoj chose the third on 2026-12-22, because layers matter most to the product.
 
 - Every operation and brush runs on both. An exception needs Rihoj's word and is listed in `docs/raster-engine.md`.
 - The user picks the device: Automatic, a named GPU, or the CPU. With a CPU, they can pick which one on a machine with several, and how many threads to use.
-- The choice is a typed command, so workflow files can set it too.
+- The choice is one setting in the shell, shared by every app (ADR-049). It is a typed command, so workflow files can set it too.
 - Automatic uses the fastest GPU that passes a start-up check, else the CPU. A GPU that fails while running falls back to the CPU, and the status bar says so.
 - The CPU result is the reference. The GPU must match it within each operation's stated tolerance, not bit for bit.
 
@@ -62,6 +62,6 @@ Rihoj chose the third on 2026-12-22, because layers matter most to the product.
 
 ## Related
 
-- ADR-001 (adapters live in hadal), ADR-011 (crate names), ADR-014 (sandbox), ADR-029 (engine tiles), ADR-042 (engine licences), ADR-043 (colour)
+- ADR-001 (adapters live in hadal), ADR-011 (crate names), ADR-014 (sandbox), ADR-029 (engine tiles), ADR-042 (engine licences), ADR-043 (colour), ADR-049 (device setting)
 - `docs/raster-engine.md`, `docs/design-engine-ports.md` 3.12
 - Cuttle issues #2, #3 and #4
