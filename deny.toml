@@ -21,9 +21,9 @@ ignore = [
     # the upstream bump lands.
     { id = "RUSTSEC-2024-0436", reason = "paste (unmaintained, proc-macro only): via metal -> wgpu-hal 27 and cryoglyph (iced_wgpu 0.14)" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser (unmaintained): via fontdb -> cosmic-text -> cryoglyph (iced_wgpu 0.14)" },
-    { id = "RUSTSEC-2026-0370", reason = "zvariant 5 (unmaintained): via zbus 5 -> ashpd -> rfd 0.15 (Linux file dialogs) and mundy" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 (unmaintained): via zbus 5 -> ashpd -> rfd 0.15 and mundy" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 (unmaintained): via zvariant 5 -> zbus 5 -> ashpd -> rfd 0.15" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5 (unmaintained): via zbus 5 -> mundy (iced_winit 0.14)" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 (unmaintained): via zbus 5 -> mundy (iced_winit 0.14)" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 (unmaintained): via zvariant 5 -> zbus 5 -> mundy (iced_winit 0.14)" },
     # Unsound, upstream pin. lru 0.16.4 via cryoglyph 0.1 (iced_wgpu 0.14) requires ^0.16; the fix
     # is in 0.18.2. Only reachable when a cache key's Drop panics inside catch_unwind; the keys are
     # cryoglyph's own glyph cache keys, not Hadal types. Second look when iced moves off lru 0.16.
