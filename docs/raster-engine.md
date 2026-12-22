@@ -25,6 +25,7 @@ All of it is Cuttle 0.1.
 | 3. Layer engine | Tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | See "Brushes" |
 | 5. Selections and filters | Selections, then batches 2 to 10, in order |
+| 6. Paint simulation | See "Paint simulation" |
 
 Batch 1 also holds what GEGL lacks or gets wrong: multiply, linear burn, hue, saturation, color, luminosity, overlay and soft light. They follow the W3C formulas, and linear burn is base + source - 1. Batch 3 also holds per-channel curves.
 
@@ -66,11 +67,21 @@ What a full brush engine needs. The first group matches what libmypaint gave us 
 - Erase and paint-behind modes, and painting on masks.
 - A stroke is stored as its input points and settings, and replays the same on the same device.
 
+## Paint simulation
+
+On top of the brush engine, once it works:
+
+- Water and paint that flow over the paper, pool, dry and can be wetted again.
+- Pigment that settles into the paper grain as it dries.
+- Bristles that bend, split and carry their own paint.
+
+Paint that keeps moving after the stroke ends is new to the design. The simulation must run in fixed steps, so a recipe replays it without depending on how fast the machine was. Drying is a command, so a workflow file can finish it.
+
 ## From other editors
 
-GEGL's list has gaps that rivals fill. Proposed; Rihoj has not picked.
+GEGL's list has gaps that rivals fill. Rihoj chose the 0.1 rows on 2026-12-22.
 
-| Feature | Seen in | Proposal |
+| Feature | Seen in | When |
 | --- | --- | --- |
 | The rest of Photoshop's blend modes: dissolve, darker and lighter color, vivid, linear and pin light, hard mix | Photoshop, [Krita](https://docs.krita.org/en/reference_manual/blending_modes.html) | 0.1, batch 1 |
 | Groups that pass blending through to the layers below | Photoshop, [GIMP 3.2](https://gimp.org/release-notes/gimp-3.2.html) | 0.1, layer engine |
@@ -80,7 +91,7 @@ GEGL's list has gaps that rivals fill. Proposed; Rihoj has not picked.
 | Liquify as an editable layer | [Affinity](https://petapixel.com/2021/02/04/affinity-photo-launches-version-1-9-bringing-host-of-new-features) | 0.1, batch 7 |
 | Linked layers that follow another file | Photoshop, GIMP 3.2 | After 0.1 |
 | Shape layers | Photoshop, GIMP 3.2 | After 0.1, with the vector editor |
-| Watercolour that flows and dries, bristles that bend | [Rebelle](https://www.escapemotions.com/products/rebelle/manual/8/) | After 0.1: a simulation of its own |
+| Watercolour that flows and dries, bristles that bend | [Rebelle](https://www.escapemotions.com/products/rebelle/manual/8/) | 0.1, step 6 |
 | Hold to straighten a drawn shape | [Clip Studio Paint 5](https://alternativeto.net/news/2026/3/clip-studio-paint-5-0-adds-smart-shape-upgraded-performance-improved-blurring-and-3d-tools/) | After 0.1 |
 
 Brush settings above were checked against [Procreate's handbook](https://help.procreate.com/procreate/handbook/brushes/brush-studio-settings), [Krita's manual](https://docs.krita.org/en/reference_manual/brushes/brush_settings/options.html) and [Clip Studio's manual](https://help.clip-studio.com/en-us/manual_en/240_brushes/Blending_tools.htm). Adobe's and Affinity's own help pages could not be opened, so those entries rest on third-party pages and general knowledge.
