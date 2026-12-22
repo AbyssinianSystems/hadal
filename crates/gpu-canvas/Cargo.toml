@@ -15,6 +15,7 @@ default = ["wgpu"]
 wgpu = ["dep:wgpu", "dep:bytemuck"]
 
 [dependencies]
+cpu-pool.workspace = true
 wgpu = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
 

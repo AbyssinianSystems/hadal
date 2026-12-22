@@ -338,6 +338,7 @@ impl TileCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpu_pool::{Pool, Priority};
 
     /// The image id where a test needs only one.
     const IMG: u64 = 1;
@@ -367,7 +368,7 @@ mod tests {
         assert!(!plan.uploads.is_empty());
         assert_eq!(plan.unbuilt, [root]);
         // Once built, the waiting tiles upload as usual.
-        p.build_gutters(&cache.plan(IMG, &p, &view).unbuilt, 2);
+        p.build_gutters(&cache.plan(IMG, &p, &view).unbuilt, Priority::Normal, &Pool::shared().cancel_token());
         let plan = cache.plan(IMG, &p, &view);
         assert!(plan.unbuilt.is_empty());
         assert!(plan.uploads.iter().any(|&(_, k)| k == root));
