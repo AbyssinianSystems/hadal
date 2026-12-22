@@ -520,3 +520,72 @@ fn ipc_reaches_the_queue_and_the_runner_outlives_the_shell() {
     assert!(o.status.success() && text(&o).contains("entry 1: complete"), "{}", text(&o));
     assert_eq!(f.statuses(), ["complete", "failed"]);
 }
+
+/// A runner in the background: killed on drop.
+struct Runner(Child);
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A watch folder (issue #16, ADR-027): files that land start runs by themselves, a pause still
+/// waits for a person, and an approval covers its own run's files and no later ones.
+#[test]
+fn a_watch_folder_queues_runs_and_approves_nothing() {
+    let f = Fixture::new("watch");
+    let wf = f.workflow("one", SHARED);
+    let dir = wf.parent().unwrap().to_path_buf();
+    let folder = std::fs::read_to_string(&wf).unwrap();
+    assert!(text(&f.tide(&["watch", &arg(&wf)])).contains("no build uses a `source \"watch\"`"));
+    std::fs::write(&wf, folder.replace("source \"folder\"", "source \"watch\"").replace("source.folder.in", "source.watch.in")).unwrap();
+    // b lands later.
+    std::fs::rename(dir.join("in/b.hstb"), dir.join("b.hstb")).unwrap();
+    std::fs::write(f.root.0.join("w.hcl"), "command \"queue.watch\" {\n  version = 1\n  path    = \"one/w.tide.hcl\"\n}\n").unwrap();
+    let shell = |file: &str| {
+        let o = Command::new(hadal())
+            .args(["run", file])
+            .current_dir(&f.root.0)
+            .env("HADAL_STATE_DIR", f.root.0.join("state"))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+        text(&o)
+    };
+    assert!(shell("w.hcl").contains("as watch 1"));
+    assert!(text(&f.tide(&["watch", &arg(&wf)])).contains("watch 1 already"), "the shell and the CLI share the store");
+    // Without -watch the runner does not look.
+    assert_eq!(f.ok(&["run"]), "");
+    assert!(f.statuses().is_empty());
+
+    let _runner = Runner(f.cmd(&["run", "-watch"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let until = |want: &[&str]| {
+        let end = Instant::now() + Duration::from_secs(60);
+        while f.statuses() != want {
+            assert!(Instant::now() < end, "{want:?}, got:\n{}", f.ok(&["list"]));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    until(&["waiting"]);
+    std::fs::rename(dir.join("b.hstb"), dir.join("in/b.hstb")).unwrap();
+    until(&["waiting", "waiting"]);
+    assert!(!dir.join("out").exists());
+    f.ok(&["approve", "1", "review"]);
+    until(&["complete", "waiting"]);
+    assert!(dir.join("out/a.hstb").exists() && !dir.join("out/b.hstb").exists(), "b was not approved");
+    let show = f.ok(&["show", "2"]);
+    assert!(show.contains("watch 1") && show.contains("file in/b.hstb") && !show.contains("in/a.hstb"), "{show}");
+    f.ok(&["approve", "2", "review"]);
+    until(&["complete", "complete"]);
+    let want = built_by_tide_build(&f, SHARED, &["review"]);
+    for n in ["a.hstb", "b.hstb"] {
+        assert_eq!(std::fs::read(dir.join("out").join(n)).unwrap(), std::fs::read(want.join(n)).unwrap(), "{n}");
+    }
+
+    std::fs::write(f.root.0.join("u.hcl"), "command \"queue.unwatch\" {\n  version = 1\n  id      = 1\n}\n").unwrap();
+    assert!(f.ok(&["watches"]).contains("w.tide.hcl"));
+    assert!(shell("u.hcl").contains("Stopped watch 1"));
+    assert_eq!(f.ok(&["watches"]).lines().count(), 1);
+}
