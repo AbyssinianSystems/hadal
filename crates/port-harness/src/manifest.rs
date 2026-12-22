@@ -100,7 +100,7 @@ impl LoadedManifest {
 mod tests {
     use super::*;
 
-    const STUB: &str = include_str!("../../abyss-hadal-adapter-stub/stub.toml");
+    const STUB: &str = include_str!("../tests/fixtures/adapter.toml");
 
     /// A manifest file in its own temp dir, removed on drop.
     struct File(PathBuf);
