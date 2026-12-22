@@ -48,7 +48,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | hcl-rs | 0.20 | MIT OR Apache-2.0 | abyss-hadal-core (recipes, command files), abyss-hadal-tide (workflow files) |
 | roxmltree | 0.21 | MIT OR Apache-2.0 | abyss-hadal-harbor (reads XMP sidecars). Already in the tree. |
 | globset | 0.4 | Unlicense OR MIT | abyss-hadal-tide (source globs), abyss-hadal-harbor (name filters). Use it under MIT. |
-| sha2 | 0.10 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes), font-library (font file hashes) |
+| sha2 | 0.11 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes), font-library (font file hashes) |
 | fontdb | 0.24 | MIT | font-library (OS font folders, names, weight, width, style). A second version next to the 0.23 iced brings. |
 | read-fonts | 0.47 | MIT OR Apache-2.0 | font-library (variable axes, embedding permission, licence text). Already in the tree through iced. |
 | iced | 0.14 | MIT | abyss-hadal-shell |
