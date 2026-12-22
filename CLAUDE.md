@@ -55,6 +55,7 @@ Org repos (Abyssinian Systems, private):
 ## Hard rules
 
 - Rust for everything: apps, shell, orchestrator, shared crates.
+- Lints are set once in the root `Cargo.toml` (`[workspace.lints]`); every crate has `[lints] workspace = true`. `unsafe` is denied: a file that needs it says `#![allow(unsafe_code)]` at its top and gives each block a `// SAFETY:` comment.
 - Shell first. No app work until the shell 0.1 gate passes (`docs/plan.md`, "Shell first").
 - 0.1 is internal feasibility testing. Nothing is signed and there are no installers. A 0.x release is a tag, notes and the unsigned CI builds, labelled pre-alpha (ADR-026, ADR-032).
 - Apps never call engine libraries directly. Every engine sits behind a port with a conformance test suite. Adapters run out of process by default.

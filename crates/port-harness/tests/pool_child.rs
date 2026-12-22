@@ -7,6 +7,8 @@
 //! The test binary spawns itself with `HADAL_POOL_CHILD` set and runs only this test, which
 //! then acts as the child (the pattern from spike 2).
 
+#![allow(unsafe_code)]
+
 use port_harness::pool::{Access, AdapterPool, HostPool, Lease, PoolSpec};
 use std::process::Command;
 use std::time::{Duration, Instant};

@@ -18,6 +18,8 @@
 //! - A unit must not wait for anything outside the pool (a process, a socket, a lock held for
 //!   long). It would hold a worker, and a frame that shares its batch, for that long.
 
+#![allow(unsafe_code)]
+
 use std::any::Any;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
