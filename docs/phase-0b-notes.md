@@ -368,7 +368,7 @@ Confirming test, same day: the accent colour set by hand, the slideshow left run
 
 The wallpaper was seen to change during two of the three; the first run had no such check. So the trigger is Windows changing the accent colour, not the new wallpaper. Automatic accent was not switched back on to see the hitch return.
 
-Still open:
+Still open (#145, not planned soon):
 - About 60% of the long call is inside the window's message handlers. Where the rest goes, and why one change sends so many rounds, is not known.
 - The 2026-12-19 stalls are the same size, but have no clock times to match. The 180 ms frame 3 of 2026-12-20 did not recur and is not explained by this.
 
