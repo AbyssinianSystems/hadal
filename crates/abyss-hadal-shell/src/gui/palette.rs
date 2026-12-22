@@ -283,7 +283,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
     };
     // Clicks inside the panel must not reach the scrim, which closes the palette.
-    iced::widget::mouse_area(container(inner).width(width).padding(l.t.space.s3).style(l.raised())).on_press(Message::Noop).into()
+    iced::widget::mouse_area(container(inner).id(super::steps::region("palette")).width(width).padding(l.t.space.s3).style(l.raised()))
+        .on_press(Message::Noop)
+        .into()
 }
 
 fn form_view<'a>(app: &'a App, f: &'a Form) -> Element<'a, Message> {

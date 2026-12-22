@@ -26,6 +26,7 @@ pub mod recipe;
 pub mod reply;
 pub mod schema;
 mod shell;
+pub mod steps;
 mod ui;
 
 pub use abyss_hadal_harbor::{Asset, Listing, MAX_RATING};

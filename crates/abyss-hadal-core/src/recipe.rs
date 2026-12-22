@@ -172,7 +172,7 @@ fn parse_header(b: &Block) -> Result<Header, String> {
     }
 }
 
-fn parse_command(b: &Block) -> Result<Invocation, String> {
+pub(crate) fn parse_command(b: &Block) -> Result<Invocation, String> {
     let id = match b.labels() {
         [l] => l.as_str().to_string(),
         _ => return Err("needs exactly one label, the command id".into()),

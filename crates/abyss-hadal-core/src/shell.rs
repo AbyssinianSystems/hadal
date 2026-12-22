@@ -231,10 +231,14 @@ impl Shell {
     /// As [`Shell::run_text`], with one structured result per command that ran: what `hadal
     /// serve` answers.
     pub fn run_reply(&mut self, src: &str, base: Option<&Path>) -> Reply {
-        let commands = match recipe::parse(src).and_then(|f| f.current(&self.ctx.registry)) {
-            Ok(c) => c,
-            Err(e) => return Reply::refused(format!("<input>:\n{e}")),
-        };
+        match recipe::parse(src).and_then(|f| f.current(&self.ctx.registry)) {
+            Ok(commands) => self.run_all(&commands, base),
+            Err(e) => Reply::refused(format!("<input>:\n{e}")),
+        }
+    }
+
+    /// Runs commands already at this build's versions, in order, as [`Shell::run_text`] does.
+    pub fn run_all(&mut self, commands: &[Invocation], base: Option<&Path>) -> Reply {
         let mut results = vec![];
         for (i, inv) in commands.iter().enumerate() {
             self.ctx.exported = None;
