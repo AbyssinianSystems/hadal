@@ -4,6 +4,7 @@ Status: Approved
 Date: 2026-12-22
 Owners: Rihoj
 Approvers: Rihoj
+Partly superseded by: ADR-047 (GEGL no longer ships); the licence rules stand.
 
 ## Context
 

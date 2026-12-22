@@ -251,7 +251,7 @@ Traits in the harness: `PortDescriptor` (name, version, message types), `Transpo
 
 Engine-neutral types: `DocumentId`, `Revision`, `LayerId`, `TileRef` (lease), `ColorSpace`, `Rect`, `Scale`.
 
-Graph model: nodes are pixel layers (tiles owned by the app), adjustment layers (operation + parameters), groups, with blend mode and opacity on each. The adapter turns this into its engine graph (GEGL for 0.1).
+Graph model: nodes are pixel layers (tiles owned by the app), adjustment layers (operation + parameters), groups, with blend mode and opacity on each. The adapter keeps it in our own raster engine (ADR-047).
 
 Operations:
 - `create_document(size, depth, color_space) -> DocumentId`
@@ -261,7 +261,7 @@ Operations:
 - `export(doc, rev, format, options, path)` (lane batch)
 - `capabilities()`, `reset()`
 
-The port speaks in the tool's terms (layers, blend modes, dabs), not GEGL's (nodes, pads, buffers). A second adapter (a home-built Rust compositor, say) implements the same list.
+The port speaks in the tool's terms (layers, blend modes, dabs), not an engine's (nodes, pads, buffers). A second adapter implements the same list.
 
 ### 3.13 Stub port for shell 0.1
 

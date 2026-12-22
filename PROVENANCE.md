@@ -47,9 +47,9 @@ Licences of the C and C++ engines in `docs/plan.md`, reviewed 2026-12-22 from up
 
 | Engine | Licence | Fits GPL-3.0-or-later | Note |
 | --- | --- | --- | --- |
-| GEGL | LGPL-3.0-or-later; some filters GPL-3.0-or-later | Yes | Build with Poppler off: it is GPL-2.0-only or GPL-3.0-only |
+| GEGL | LGPL-3.0-or-later; some filters GPL-3.0-or-later | Yes | Not shipped, no code taken (ADR-047): its output is a test reference. Build with Poppler off: it is GPL-2.0-only or GPL-3.0-only |
 | babl | LGPL-3.0-or-later; five extension files GPL-3.0-or-later | Yes | |
-| libmypaint | ISC | Yes | Brush packs are separate works |
+| libmypaint | ISC | Yes | Not shipped, no code taken (ADR-047): its output is a test reference |
 | FFmpeg | LGPL-2.1-or-later; GPL-2.0-or-later with `--enable-gpl` | Yes | Never `--enable-nonfree`. Check each external codec. |
 | MLT | LGPL-2.1-or-later, with GPL modules | Mostly | Leave out the `xine` module: `yadif.c` and `yadif.h` state no GPL version |
 | Lensfun | LGPL; database CC-BY-SA-3.0 | Yes | README says version 3, the public header version 2 or later. The database needs attribution. |

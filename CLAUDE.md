@@ -6,7 +6,7 @@ Context for Claude Code working in this repo. Read this first. Then read only wh
 
 **Hadal**: a suite of 13 native creative apps that replace Adobe Creative Cloud tools. They share one shell, one dark theme, one interaction model and one automation language, so moving between apps feels like moving between rooms in one house. Each app wraps an existing open source engine behind a port, so the engine can be swapped for another library or a home-built one later.
 
-Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a registered business). The repo is public (BDR-010 in AbyssinianSystems); outside contributions stay closed until Rihoj opens them, then need DCO sign-off (`CONTRIBUTING.md`). App repos stay private until `hadal` depends on them.
+Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a registered business). The repo is public (BDR-010 in AbyssinianSystems); outside contributions stay closed until Rihoj opens them, then need DCO sign-off (`CONTRIBUTING.md`). `cuttle` is public too (BDR-011); the other app repos stay private until `hadal` depends on them.
 
 Names (working, pending trademark checks): suite Hadal; apps Cuttle (raster), Lantern (photo/RAW), Seal (PDF), Ammonite (vector), Current (video), Sonar (audio), Strata (layout), Reef (UI design), Drift (motion), Medusa (2D animation), Octo (3D texture), Diatom (material graph), Trench (3D staging); services Harbor (asset browser) and Tide (workflow engine, `tide plan` / `tide build`). Do not use "AbyssForge": it is a separate existing project.
 
@@ -18,7 +18,7 @@ Docs, by question:
 - What are we building, in what order, and what are the gates? `docs/plan.md`
 - What is built and its status? `docs/phase-0b-progress.md` (short status file). Dated notes and measurements: `docs/phase-0b-notes.md` (long: open one section, add new work as a new dated section). Departures from design: `docs/phase-0b-deviations.md`. Phase 0c (shell services, export queue): `docs/phase-0c-progress.md`.
 - Why was it decided? `adr/` (one file per decision, rules in `adr/README.md`; every new decision gets one). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
-- Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`.
+- Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`. Raster engine scope and build order: `docs/raster-engine.md`.
 - Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
 - User guides: `docs/guide/` (Markdown whose steps run in Hadal, ADR-038). `scripts/build-guides` builds the site. `docs-site.yml` publishes it from `main` to `AbyssinianSystems/hadal-docs`, which is generated: never edit it there (ADR-039).
 - Names and trademark checks: `docs/names.md`. Adobe vs open source: `docs/research.md`. Agreed but unscheduled work: `docs/backlog.md`.
