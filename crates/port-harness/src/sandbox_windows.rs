@@ -20,7 +20,8 @@
 //! - modify on its private temp dir, plus a low mandatory label there;
 //! - the link pipe through its DACL and a low mandatory label (`link.rs`).
 //!
-//! UNTESTED in CI-less cloud sessions: needs a run on Windows (ADR-014).
+//! Cloud sessions cannot run this. It has run in CI and on a real Windows 11 machine
+//! (`docs/phase-0b-notes.md`, "Windows sandbox run").
 
 use super::{Policy, Report};
 use std::ffi::OsStr;
