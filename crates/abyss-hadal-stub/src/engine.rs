@@ -7,8 +7,8 @@
 //! cache. After every command the shell calls [`StubEngine::sync`], which brings the adapter to
 //! the documents' desired state:
 //! - stub documents the engine does not hold yet are opened, rendered, and get pixels;
-//! - documents whose state changed (an edit, undo or redo) get the difference as deltas and are
-//!   re-rendered;
+//! - documents whose state changed (an edit, undo or redo) get the difference as deltas, and the
+//!   tiles the adapter reports as dirty are rendered again into the same image (ADR-029);
 //! - documents the shell closed are closed in the engine.
 //!
 //! So undo, redo and recipes need no engine code of their own. The adapter starts on first use,
@@ -25,9 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Tile slots in the shared pool (16 KiB each: 64 MiB). Re-rendering holds old and new tiles at
-/// once, so the largest stub image is about half this many tiles (8 megapixels).
-const POOL_SLOTS: u32 = 4096;
+// Rendered tiles go into the document's pyramid whole.
+const _: () = assert!(abyss_hadal_port_stub::TILE == gpu_canvas::TILE);
 
 /// How the shell starts the stub adapter.
 #[derive(Clone)]
@@ -64,8 +63,11 @@ struct Running {
 
 struct Synced {
     doc: StubDoc,
-    /// The state the engine has, as the app spells it.
-    state: StubState,
+    /// The state the engine has, as the app spells it. `None` after a failed delta: it may have
+    /// either state, so the next sync sends all of it.
+    state: Option<StubState>,
+    /// The document's pixels. The shell gets snapshots, which share the tiles.
+    pixels: Pyramid,
 }
 
 /// The stub port's engine: the stub app's [`PortEngine`].
@@ -116,7 +118,7 @@ impl StubEngine {
             .enable_all()
             .build()
             .map_err(|e| format!("engine runtime: {e}"))?;
-        let client = block(&rt, StubClient::start(launch, POOL_SLOTS)).map_err(|e| format!("stub engine: {e}"))?;
+        let client = block(&rt, StubClient::start(launch)).map_err(|e| format!("stub engine: {e}"))?;
         Ok(Running { rt, client })
     }
 
@@ -145,17 +147,15 @@ impl StubEngine {
         let r = self.running()?;
         let source = source.to_str().ok_or("path is not valid UTF-8")?;
         let mut doc = block(&r.rt, r.client.open(source)).map_err(|e| e.to_string())?;
-        let mut synced = StubState::default();
-        if *state != synced {
-            // Reopened from a recipe or command file with state already set.
-            for delta in deltas(&synced, state) {
-                block(&r.rt, r.client.apply(&mut doc, delta)).map_err(|e| e.to_string())?;
-            }
-            synced = state.clone();
+        // Reopened from a recipe or command file with state already set.
+        for delta in deltas(Some(&StubState::default()), state) {
+            block(&r.rt, r.client.apply(&mut doc, delta)).map_err(|e| e.to_string())?;
         }
-        let img = render(r, &mut doc)?;
-        set_image(docs, id, img, doc.width, doc.height);
-        self.docs.insert(id, Synced { doc, state: synced });
+        let mut tiles = block(&r.rt, r.client.render(&mut doc)).map_err(|e| format!("stub engine: {e}"))?;
+        tiles.sort_unstable_by_key(|&((tx, ty), _)| (ty, tx));
+        let pixels = Pyramid::from_shared_tiles(doc.width, doc.height, tiles.into_iter().map(|(_, px)| px));
+        docs.set_pixels(id, pixels.snapshot());
+        self.docs.insert(id, Synced { doc, state: Some(state.clone()), pixels });
         self.opened.insert(id);
         Ok(())
     }
@@ -164,13 +164,16 @@ impl StubEngine {
         self.running()?;
         let r = self.running.as_ref().expect("running");
         let s = self.docs.get_mut(&id).expect("synced doc");
-        for delta in deltas(&s.state, want) {
+        let have = s.state.take();
+        for delta in deltas(have.as_ref(), want) {
             block(&r.rt, r.client.apply(&mut s.doc, delta)).map_err(|e| format!("stub engine: {e}"))?;
         }
-        s.state = want.clone();
-        let img = render(r, &mut s.doc)?;
-        let (w, h) = (s.doc.width, s.doc.height);
-        set_image(docs, id, img, w, h);
+        s.state = Some(want.clone());
+        let tiles = block(&r.rt, r.client.render(&mut s.doc)).map_err(|e| format!("stub engine: {e}"))?;
+        if !tiles.is_empty() {
+            s.pixels.replace_tiles(tiles);
+            docs.edit_pixels(id, s.pixels.snapshot());
+        }
         Ok(())
     }
 }
@@ -213,12 +216,15 @@ impl PortEngine for StubEngine {
                 return Err(format!("{}: {e}", source.display()));
             }
         }
-        // Changed state.
+        // Changed state, or tiles an earlier sync failed to render.
         let changed: Vec<(DocId, StubState)> = docs
             .iter()
             .filter_map(|d| {
                 let want = d.state_as::<StubState>()?;
-                self.docs.get(&d.id()).filter(|s| s.state != *want).map(|_| (d.id(), want.clone()))
+                self.docs
+                    .get(&d.id())
+                    .filter(|s| s.state.as_ref() != Some(want) || !s.doc.pending.is_empty())
+                    .map(|_| (d.id(), want.clone()))
             })
             .collect();
         for (id, want) in changed {
@@ -274,26 +280,17 @@ impl Drop for StubEngine {
     }
 }
 
-/// Deltas that take the engine from `have` to `want`.
-fn deltas(have: &StubState, want: &StubState) -> Vec<StubDelta> {
-    let (have, want) = (wire_state(have), wire_state(want));
+/// Deltas that take the engine from `have` (`None`: unknown) to `want`.
+fn deltas(have: Option<&StubState>, want: &StubState) -> Vec<StubDelta> {
+    let (have, want) = (have.map(wire_state), wire_state(want));
     let mut out = vec![];
-    if have.invert != want.invert {
+    if have.as_ref().is_none_or(|h| h.invert != want.invert) {
         out.push(StubDelta::Invert(want.invert));
     }
-    if have.tint != want.tint {
+    if have.as_ref().is_none_or(|h| h.tint != want.tint) {
         out.push(StubDelta::Tint(want.tint));
     }
     out
-}
-
-fn render(r: &Running, doc: &mut StubDoc) -> Result<Vec<u8>, String> {
-    block(&r.rt, r.client.render_all(doc)).map_err(|e| format!("stub engine: {e}"))?;
-    r.client.pixels(doc).map_err(|e| format!("stub engine: {e}"))
-}
-
-fn set_image(docs: &mut EngineDocs, id: DocId, rgba: Vec<u8>, width: u32, height: u32) {
-    docs.set_pixels(id, Pyramid::from_rgba8(width, height, &rgba));
 }
 
 /// Runs `fut` to completion on `rt`, also when the caller is itself inside a tokio runtime

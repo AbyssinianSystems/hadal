@@ -50,6 +50,13 @@ pub(crate) fn configure(cmd: &mut tokio::process::Command, spec: &SpawnSpec, gra
     let memory = spec.memory_mb.saturating_mul(1024 * 1024);
     #[cfg(target_os = "macos")]
     let _ = spec;
+    // `RLIMIT_AS` counts reserved address space, and glibc reserves 64 MB for each thread's own
+    // malloc arena: an adapter's eight threads would spend 450 MB of a 512 MB limit on nothing.
+    // Two arenas are enough: engines take their large blocks straight from mmap.
+    #[cfg(target_os = "linux")]
+    if memory > 0 {
+        cmd.env("MALLOC_ARENA_MAX", "2");
+    }
     #[cfg(target_os = "linux")]
     // SAFETY: getpid is async-signal-safe and called before fork.
     let host = unsafe { libc::getpid() };

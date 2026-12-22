@@ -11,7 +11,7 @@
 //! [`Done`] to `Shell::finish`; headless runs wait on each job in turn, so scripts stay
 //! sequential.
 
-use crate::app::{EngineDocs, EngineHealth, PortEngine};
+use crate::app::{EngineDocs, EngineHealth, NewPixels, PortEngine};
 use crate::docs::{DocId, DocState, Documents};
 use abyss_hadal_harbor::Listing;
 use gpu_canvas::Pyramid;
@@ -134,7 +134,7 @@ pub(crate) enum Finished {
 #[derive(Clone)]
 pub(crate) struct EngineDone {
     pub(crate) port: &'static str,
-    pub(crate) pixels: Vec<(DocId, Arc<Pyramid>)>,
+    pub(crate) pixels: Vec<NewPixels>,
     pub(crate) refused: Vec<DocId>,
     /// The sync's result. An export only runs if its sync succeeded.
     pub(crate) synced: Result<(), String>,

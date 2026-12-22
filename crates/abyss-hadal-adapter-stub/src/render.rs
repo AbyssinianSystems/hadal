@@ -70,9 +70,14 @@ pub fn render_tile(src: &[u8], width: u32, height: u32, luts: &Luts, tx: u32, ty
     }
 }
 
-/// The whole image with the state applied (for export).
-pub fn render_image(src: &[u8], luts: &Luts) -> Vec<u8> {
-    let mut out = vec![0u8; src.len()];
-    luts.row(src, &mut out);
-    out
+/// Writes the whole image with the state applied, a block at a time (for export): a second copy
+/// of a large image would not fit the adapter's memory limit.
+pub fn write_image(src: &[u8], luts: &Luts, out: &mut impl std::io::Write) -> std::io::Result<()> {
+    let mut block = vec![0u8; 1 << 20];
+    for part in src.chunks(block.len()) {
+        let mapped = &mut block[..part.len()];
+        luts.row(part, mapped);
+        out.write_all(mapped)?;
+    }
+    Ok(())
 }

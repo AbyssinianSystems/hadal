@@ -57,13 +57,33 @@ pub fn manifest_hash_for(extra: &[String]) -> u64 {
     fnv1a64(bytes)
 }
 
-#[derive(Clone)]
 struct Doc {
     source: String,
     width: u32,
     height: u32,
     rgba: Arc<Vec<u8>>,
     state: StubState,
+    /// For `state`. Building them costs more than rendering a small tile, so once per change.
+    luts: Arc<render::Luts>,
+}
+
+impl Doc {
+    fn set_state(&mut self, state: StubState) {
+        self.luts = Arc::new(render::Luts::new(&state));
+        self.state = state;
+    }
+
+    /// What a render needs, shared, so it runs without the documents' lock.
+    fn pixels(&self) -> Pixels {
+        Pixels { width: self.width, height: self.height, rgba: self.rgba.clone(), luts: self.luts.clone() }
+    }
+}
+
+struct Pixels {
+    width: u32,
+    height: u32,
+    rgba: Arc<Vec<u8>>,
+    luts: Arc<render::Luts>,
 }
 
 pub struct StubEngine {
@@ -113,7 +133,7 @@ impl StubEngine {
         let mut f = ctx.file(r)?;
         let mut bytes = Vec::new();
         f.read_to_end(&mut bytes).map_err(|e| PortError::EngineError(format!("cannot read {path}: {e}")))?;
-        file::parse(&bytes).map_err(|e| match e {
+        file::parse(bytes).map_err(|e| match e {
             file::ParseError::Malformed(m) => PortError::EngineError(format!("{path}: {m}")),
             file::ParseError::TooLarge(m) => PortError::ResourceLimit(format!("{path}: {m}")),
         })
@@ -121,14 +141,13 @@ impl StubEngine {
 
     fn insert(&self, doc: u64, source: String, image: file::Image, state: StubState) {
         let file::Image { width, height, rgba } = image;
-        self.docs().insert(doc, Doc { source, width, height, rgba: Arc::new(rgba), state });
+        self.docs().insert(doc, Doc { source, width, height, rgba: Arc::new(rgba), luts: Arc::new(render::Luts::new(&state)), state });
         // Doc ids restored after a restart must not be handed out again by `Open`.
         self.next_doc.fetch_max(doc + 1, Ordering::Relaxed);
     }
 
-    /// `doc`, cloned out (pixels are shared) so rendering runs without the lock.
-    fn snapshot(&self, doc: u64) -> Result<Doc, PortError> {
-        self.docs().get(&doc).cloned().ok_or_else(|| unknown_doc(doc))
+    fn pixels(&self, doc: u64) -> Result<Pixels, PortError> {
+        self.docs().get(&doc).map(Doc::pixels).ok_or_else(|| unknown_doc(doc))
     }
 
     /// The request logic, against [`Ctx`] so tests can drive it without the harness runtime.
@@ -145,7 +164,7 @@ impl StubEngine {
                 {
                     let mut docs = self.docs();
                     if let Some(d) = docs.get_mut(&doc).filter(|d| d.source == source) {
-                        d.state = state;
+                        d.set_state(state);
                         return Ok(Reply::Done);
                     }
                 }
@@ -157,19 +176,22 @@ impl StubEngine {
             Request::ApplyDelta { doc, delta } => {
                 let mut docs = self.docs();
                 let d = docs.get_mut(&doc).ok_or_else(|| unknown_doc(doc))?;
-                apply_delta(&mut d.state, &delta);
-                Ok(Reply::Done)
+                let mut state = d.state.clone();
+                apply_delta(&mut state, &delta);
+                d.set_state(state);
+                // Both edits are per-pixel maps over the whole image, also when the state already
+                // holds this delta (see `Reply::Applied`).
+                Ok(Reply::Applied { dirty: vec![[0, 0, d.width, d.height]] })
             }
             Request::RenderTile { doc, tx, ty, out } => {
                 if out.access != Access::Write {
                     return Err(PortError::InvalidRequest(format!("render target {out:?} is not a write lease")));
                 }
-                let Doc { width, height, rgba, state, .. } = self.snapshot(doc)?;
+                let Pixels { width, height, rgba, luts } = self.pixels(doc)?;
                 let (cols, rows) = tile_grid(width, height);
                 if tx >= cols || ty >= rows {
                     return Err(PortError::InvalidRequest(format!("tile ({tx}, {ty}) outside the {cols}x{rows} grid of doc {doc}")));
                 }
-                let luts = render::Luts::new(&state);
                 ctx.with_write(out, &mut |buf| {
                     if (buf.len() as u64) < TILE_BYTES {
                         return Err(PortError::InvalidRequest(format!("lease {out:?} is {} bytes, a tile needs {TILE_BYTES}", buf.len())));
@@ -180,9 +202,7 @@ impl StubEngine {
                 Ok(Reply::Rendered { out })
             }
             Request::Export { doc, file, sleep_ms } => {
-                let Doc { width, height, rgba, state, .. } = self.snapshot(doc)?;
-                let pixels = render::render_image(&rgba, &render::Luts::new(&state));
-                let bytes = file::encode(width, height, &pixels);
+                let Pixels { width, height, rgba, luts } = self.pixels(doc)?;
                 sleep_in_chunks(ctx, sleep_ms)?;
                 if ctx.cancelled() {
                     return Err(PortError::Cancelled);
@@ -194,14 +214,15 @@ impl StubEngine {
                     use std::io::Write as _;
                     out.set_len(0)?;
                     std::io::Seek::rewind(out)?;
-                    out.write_all(&bytes)?;
+                    out.write_all(&file::header(width, height))?;
+                    render::write_image(&rgba, &luts, out)?;
                     out.flush()
                 };
                 write(&mut out).map_err(|e| PortError::EngineError(format!("cannot write the export: {e}")))?;
                 if sleep_ms > 0 {
                     ctx.progress(sleep_ms as u64, sleep_ms as u64);
                 }
-                Ok(Reply::Exported { bytes: bytes.len() as u64 })
+                Ok(Reply::Exported { bytes: (file::HEADER_LEN + rgba.len()) as u64 })
             }
             Request::Close { doc } => {
                 self.docs().remove(&doc);

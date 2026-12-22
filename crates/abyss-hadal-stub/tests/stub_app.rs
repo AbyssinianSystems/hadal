@@ -351,3 +351,137 @@ fn asking_for_engine_versions_starts_the_engine_or_says_why_not() {
     let (s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(EngineLaunch::Off("not here".into())))]);
     assert!(s.engine_versions()[0].1.as_ref().unwrap_err().contains("not here"));
 }
+
+/// The in-process stub adapter, watched and bent for the tile path (ADR-029).
+#[derive(Clone, Default)]
+struct Tiles {
+    /// Every tile rendered, in the order the adapter got them.
+    rendered: Arc<std::sync::Mutex<Vec<(u32, u32)>>>,
+    /// Reported as an edit's dirty rects instead of the whole image.
+    dirty: Option<Vec<[u32; 4]>>,
+    /// Fails the next render.
+    fail: Arc<std::sync::atomic::AtomicBool>,
+    /// Makes each render wait (up to a second) until another runs beside it, and counts those
+    /// that saw one.
+    meet: Option<Arc<Meet>>,
+}
+
+#[derive(Default)]
+struct Meet {
+    /// Renders running now, and renders that ran beside another.
+    now: std::sync::Mutex<(u32, u32)>,
+    changed: std::sync::Condvar,
+}
+
+impl Meet {
+    fn wait(&self) {
+        let mut n = self.now.lock().unwrap();
+        n.0 += 1;
+        if n.0 >= 2 {
+            n.1 += 1;
+            self.changed.notify_all();
+        } else {
+            let met = n.1;
+            n = self.changed.wait_timeout_while(n, std::time::Duration::from_secs(1), |n| n.1 == met).unwrap().0;
+        }
+        n.0 -= 1;
+    }
+}
+
+struct Watched {
+    inner: abyss_hadal_adapter_stub::StubEngine,
+    tiles: Tiles,
+}
+
+impl port_harness::adapter::Handler<abyss_hadal_port_stub::Stub> for Watched {
+    fn hello(&self) -> port_harness::Hello {
+        self.inner.hello()
+    }
+    fn handle(
+        &self,
+        req: abyss_hadal_port_stub::Request,
+        ctx: &port_harness::adapter::RequestCtx<'_, abyss_hadal_port_stub::Stub>,
+    ) -> Result<abyss_hadal_port_stub::Reply, port_harness::PortError> {
+        use abyss_hadal_port_stub::{Reply, Request};
+        if let Request::RenderTile { tx, ty, .. } = req {
+            self.tiles.rendered.lock().unwrap().push((tx, ty));
+            if self.tiles.fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(port_harness::PortError::EngineError("render failed on purpose".into()));
+            }
+            if let Some(m) = &self.tiles.meet {
+                m.wait();
+            }
+        }
+        match (self.inner.handle(req, ctx)?, &self.tiles.dirty) {
+            (Reply::Applied { .. }, Some(dirty)) => Ok(Reply::Applied { dirty: dirty.clone() }),
+            (reply, _) => Ok(reply),
+        }
+    }
+}
+
+/// A shell on `tiles`' adapter with a 4x1 tile image open, red 30 throughout.
+fn watched_shell(dir: &Path, tiles: &Tiles) -> Shell {
+    let (w, h) = (4 * abyss_hadal_port_stub::TILE, 5);
+    let src = dir.join("wide.hstb");
+    abyss_hadal_adapter_stub::write_stub_file(&src, w, h, &[30, 40, 200, 255].repeat((w * h) as usize)).unwrap();
+    let tiles = tiles.clone();
+    let launch = EngineLaunch::Custom(Arc::new(move || {
+        let tiles = tiles.clone();
+        port_harness::supervisor::Launch::InProcess(Arc::new(move || {
+            Box::new(Watched { inner: abyss_hadal_adapter_stub::StubEngine::new(false, None), tiles: tiles.clone() })
+                as Box<dyn port_harness::adapter::Handler<abyss_hadal_port_stub::Stub>>
+        }))
+    }));
+    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(launch))]);
+    s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
+    s
+}
+
+#[test]
+fn an_edit_renders_only_the_dirty_tiles_into_the_same_image() {
+    let d = TempDir::new("dirty");
+    let tiles = Tiles { dirty: Some(vec![[260, 0, 270, 5]]), ..Tiles::default() };
+    let mut s = watched_shell(&d.0, &tiles);
+    let image = |s: &Shell| s.active_doc().unwrap().image().unwrap().clone();
+    let before = image(&s);
+    assert_eq!(std::mem::take(&mut *tiles.rendered.lock().unwrap()).len(), 4, "open renders every tile once");
+
+    s.run(&inv("stub.invert")).unwrap();
+    assert_eq!(*tiles.rendered.lock().unwrap(), [(1, 0)]);
+    let after = image(&s);
+    assert_eq!(after.id, before.id, "the canvas keeps its other tiles");
+    assert_ne!(after, before);
+    let red = |i: &abyss_hadal_core::Image| [0, 1, 2, 3].map(|tx| i.pyramid.pixel(0, tx * 256 + 10, 2)[0]);
+    assert_eq!((red(&before), red(&after)), ([30; 4], [30, 225, 30, 30]));
+}
+
+#[test]
+fn renders_run_side_by_side() {
+    let d = TempDir::new("pipelined");
+    let tiles = Tiles { meet: Some(Arc::default()), ..Tiles::default() };
+    watched_shell(&d.0, &tiles);
+    assert!(tiles.meet.unwrap().now.lock().unwrap().1 > 0, "no two renders overlapped");
+}
+
+/// The GUI keeps an edit whose engine work failed (ADR-016). The engine then holds the edit but
+/// the screen does not, and the next command must render it.
+#[test]
+fn a_failed_render_is_made_good_by_the_next_command() {
+    let d = TempDir::new("render-fails");
+    let tiles = Tiles::default();
+    let mut s = watched_shell(&d.0, &tiles);
+    tiles.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (r, mut jobs) = s.submit(&inv("stub.invert"));
+    r.unwrap();
+    let mut failures = vec![];
+    while let Some(job) = jobs.pop() {
+        let (r, more) = s.finish(job.run());
+        failures.extend(r.err().map(|e| e.to_string()));
+        jobs.extend(more);
+    }
+    assert!(failures.len() == 1 && failures[0].contains("render failed on purpose"), "{failures:?}");
+    assert_eq!(pixel(&s, 10, 2)[0], 30, "all or nothing: the old pixels stay");
+    assert!(state(&s).invert);
+    s.run(&inv("app.engine_status")).unwrap();
+    assert_eq!([10, 300, 1000].map(|x| pixel(&s, x, 2)[0]), [225; 3]);
+}

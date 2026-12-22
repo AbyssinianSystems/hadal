@@ -157,8 +157,12 @@ impl Context {
                 result.map(|_| Some(b.summary()))
             }
             Finished::Engine(e) => {
-                for (id, pyramid) in e.pixels {
-                    self.docs.set_image(id, pyramid);
+                for p in e.pixels {
+                    if p.edited {
+                        self.docs.edit_image(p.doc, p.pyramid);
+                    } else {
+                        self.docs.set_image(p.doc, p.pyramid);
+                    }
                 }
                 // A document the engine refused is gone again, with its history.
                 for id in &e.refused {
