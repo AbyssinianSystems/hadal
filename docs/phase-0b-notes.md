@@ -351,6 +351,27 @@ Second looks:
 - Not measured on a real GPU. The pixels now take one more copy on the GPU (staging to buffer to atlas) than `write_texture` needed; that should be small next to the frame, but lavapipe cannot show it. An owner `pan_bench` run at 4K would.
 - Gutter threads are still started per upload frame.
 
+### One CPU pool, visible mips first (ADR-036, issue #50, 2026-12-22)
+
+- `cpu-pool` replaces the threads that tile uploads, pyramid builds and background rebuilds each started for themselves. Strict priorities per unit; the drawing thread helps with its own batch, so it never waits for a free worker.
+- Background mip jobs come in three kinds, one at a time per image: visible tiles and edited slots, then the root, then the ring of tiles around the view. A job is replaced when a tile it lacks comes into view or one it works on leaves. The new job starts from what the old one built. A job that rebuilds edited slots always finishes, or an edit on every frame would cancel it on every frame.
+- The renderer takes finished mips from a running job on every frame, so tiles appear as they are built. That is also why a job for a hidden image can simply be cancelled: at most the last few frames of its mips are lost.
+- Image opens read tiles from the adapter a wave at a time on the load's thread and convert each wave on the pool.
+- One tokio runtime for all ports, two file loads at once.
+
+Cloud box (4 CPUs, lavapipe; smoke numbers only), 100 MP, 1080p canvas at 60 Hz, a fresh image each time, nine runs, two rounds with old and new alternated, median time until every visible tile is at full detail:
+
+| | before | after |
+|---|---|---|
+| Open zoomed in at 50% | 283, 250 ms | 70, 78 ms |
+| Jump to other tiles after 2 frames, 25% | 247, 265 ms | 146, 155 ms |
+| Stop after a pan at 50% | 11, 12 ms | 12, 11 ms |
+
+- Opening a 100 MP PNG (adapter in process, seven opens, two rounds): 809 to 875 ms before, 615 to 714 ms after.
+- `pan_bench` at 1080p did not change beyond noise: its first view shows the whole image, so every mip is needed either way. First pixels after 200 to 234 ms before, 217 ms in the slowest run after.
+
+Second look: not measured on a real GPU, on a machine with many cores, or with the 4K zoom-out from the RTX runs. Tide's input hashing still starts its own threads.
+
 ### Several canvases in one frame (issue #45, 2026-12-22)
 
 iced keeps one pipeline per primitive type and runs every `prepare`, then every `draw`. Two canvases with different images, tried on the old renderer: both showed the second image, and both uploaded their tiles again on every frame. The uniforms and instances were never at risk, because `prepare` submits its own pass; what the second canvas overwrote was the offscreen texture, the origin and the tile cache.
