@@ -8,6 +8,7 @@
 mod dock;
 pub mod frames;
 mod harbor;
+mod loads;
 mod palette;
 mod queue;
 mod sheet;
@@ -140,6 +141,7 @@ struct App {
     /// Jobs still running, oldest first: id and status label.
     jobs: Vec<(u64, String)>,
     next_job: u64,
+    loads: loads::Loads,
     /// `--components`: draw the component sheet instead of the shell.
     components: bool,
     /// Shared with the canvas: renderer work still owed after the last frame.
@@ -188,6 +190,7 @@ impl App {
             bench: None,
             jobs: vec![],
             next_job: 0,
+            loads: loads::Loads::default(),
             components: opts.components,
             canvas_pending: Default::default(),
             tab_drag: Default::default(),
@@ -286,8 +289,10 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Runs each job on its own thread and reports back as [`Message::Done`]. A plain thread,
-    /// not the async executor: a job blocks (decoding, or waiting on an engine's worker).
+    /// Runs each job off this thread and reports back as [`Message::Done`]. Plain threads, not the
+    /// async executor or the CPU pool: a job blocks (reading a file, or waiting on an engine).
+    /// Loads share a few threads ([`loads::Loads`]); a job that only waits for an engine gets its
+    /// own, and there is at most one of those per engine.
     fn spawn_jobs(&mut self, jobs: Vec<Job>) -> Task<Message> {
         Task::batch(jobs.into_iter().map(|job| {
             let id = self.next_job;
@@ -295,14 +300,20 @@ impl App {
             self.jobs.push((id, job.label.clone()));
             let (tx, rx) = iced::futures::channel::oneshot::channel();
             let label = job.label.clone();
-            let spawned = std::thread::Builder::new().name("hadal-job".into()).spawn(move || {
+            let load = job.is_load();
+            let run = move || {
                 // A panicking job reports what it said instead of vanishing with its thread
                 // (issue #51). The panic hook has already logged it and written a crash report.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()));
                 let _ = tx.send(result.map_err(|payload| panic_text(payload.as_ref())));
-            });
+            };
+            let spawned = if load {
+                self.loads.start(Box::new(run))
+            } else {
+                std::thread::Builder::new().name("hadal-job".into()).spawn(run).map(drop)
+            };
             match spawned {
-                Ok(_) => Task::perform(rx, move |r| match r {
+                Ok(()) => Task::perform(rx, move |r| match r {
                     Ok(Ok(done)) => Message::Done(id, done),
                     Ok(Err(why)) => Message::JobLost(id, format!("{label}: failed (panicked: {why}); see the crash report")),
                     // The thread died without unwinding through the catch above.
