@@ -52,7 +52,8 @@ Rules:
 | [ADR-039](ADR-039-docs-site-repo.md) | The docs site is published from its own repo, hadal-docs, by a GitHub App | Approved (private key and environment superseded by ADR-040) |
 | [ADR-040](ADR-040-docs-app-workload-federation.md) | The docs App trusts the workflow's identity instead of a stored key | Approved |
 | [ADR-041](ADR-041-linux-glibc-floor.md) | Linux binaries are built on ubuntu-24.04 and CI enforces glibc 2.39 as the floor | Approved |
-| [ADR-042](ADR-042-engine-licences.md) | Engines ship without GPL-3.0-only parts | Approved |
+| [ADR-042](ADR-042-engine-licences.md) | Engines ship without GPL-3.0-only parts | Approved (shipping GEGL superseded by ADR-047) |
 | [ADR-043](ADR-043-colour-pipeline-scope.md) | Cuttle 0.1 honours a file's colour profile; wide-gamut display is 0.2 | Approved |
 | [ADR-044](ADR-044-colour-widgets.md) | Colour widgets are plain state that returns shapes, and always know their colour space | Approved |
 | [ADR-045](ADR-045-document-history-and-native-formats.md) | History is saved only in Hadal's own file formats | Approved |
+| [ADR-047](ADR-047-own-raster-engine.md) | Cuttle runs on our own raster and brush engine, on CPU and GPU | Approved |
