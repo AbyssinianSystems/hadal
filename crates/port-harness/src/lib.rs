@@ -23,6 +23,7 @@ pub mod grant;
 pub mod link;
 pub mod manifest;
 pub mod pool;
+pub mod runtime;
 pub mod sandbox;
 pub mod supervisor;
 pub mod wire;

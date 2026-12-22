@@ -16,12 +16,16 @@ mod convert;
 
 use abyss_hadal_core::{EngineHealth, EngineState, ImageOpener};
 use abyss_hadal_port_image::{ImageClient, ImageInfo, ImagePort, OpenImage};
+use cpu_pool::{Pool, Priority};
 use gpu_canvas::{Pyramid, TILE_BYTES};
-use port_harness::PortDescriptor;
 use port_harness::manifest::LoadedManifest;
+use port_harness::pool::Lease;
+use port_harness::runtime::SharedRuntime;
 use port_harness::supervisor::{AdapterState, Launch};
+use port_harness::{PortDescriptor, PortError};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
+use std::task::Poll;
 use std::time::Duration;
 
 const _: () = assert!(abyss_hadal_port_image::TILE == gpu_canvas::TILE);
@@ -29,7 +33,7 @@ const _: () = assert!(abyss_hadal_port_image::TILE == gpu_canvas::TILE);
 type MakeLaunch = dyn Fn() -> Result<Launch<ImagePort>, String> + Send + Sync;
 
 struct Running {
-    rt: tokio::runtime::Runtime,
+    rt: SharedRuntime,
     client: ImageClient,
 }
 
@@ -106,21 +110,18 @@ impl ImageOpener for ImageHost {
     }
 }
 
-/// Threads that read and convert tiles, and so the most pool slots in use at once.
-fn threads() -> u32 {
-    std::thread::available_parallelism().map_or(4, |n| n.get() as u32)
+/// Tiles asked for at once: enough to give every worker one or two to convert.
+fn wave() -> usize {
+    Pool::shared().workers() * 2
 }
 
 impl Engine {
     fn start(launch: &MakeLaunch) -> Result<Running, String> {
         let launch = launch().map_err(|e| format!("no image engine: {e}"))?;
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("hadal-image")
-            .enable_all()
-            .build()
-            .map_err(|e| format!("image engine runtime: {e}"))?;
-        let client = rt.block_on(ImageClient::start(launch, threads())).map_err(|e| format!("image engine: {e}"))?;
+        let rt = SharedRuntime::get().map_err(|e| format!("image engine runtime: {e}"))?;
+        // One wave of tiles converting while the next is read.
+        let slots = 2 * wave() as u32;
+        let client = rt.block_on(ImageClient::start(launch, slots)).map_err(|e| format!("image engine: {e}"))?;
         Ok(Running { rt, client })
     }
 
@@ -147,7 +148,6 @@ impl Engine {
         tracing::warn!(port = ImagePort::NAME, "replacing the image adapter: {why}");
         self.restarts_before += r.client.client.restarts();
         self.last_loss = Some(why);
-        r.rt.shutdown_timeout(Duration::from_secs(1));
     }
 
     fn health(&self) -> EngineHealth {
@@ -178,25 +178,67 @@ impl Drop for Engine {
     fn drop(&mut self) {
         if let Some(r) = self.running.take() {
             r.rt.block_on(r.client.client.shutdown(Duration::from_secs(1)));
-            r.rt.shutdown_timeout(Duration::from_secs(1));
         }
     }
 }
 
-/// Reads every tile, several at once. The first failure stops the rest.
-fn read_pyramid(rt: &tokio::runtime::Runtime, client: &ImageClient, image: &OpenImage) -> Result<Pyramid, String> {
+/// Reads every tile, a wave at a time, and converts each wave on the CPU pool while the next one
+/// is read. The reads wait on the adapter, so they stay off the pool: its workers also serve the
+/// frame being drawn, and must never wait for another process. The first failure stops the rest.
+fn read_pyramid(rt: &SharedRuntime, client: &ImageClient, image: &OpenImage) -> Result<Pyramid, String> {
+    let (width, height, depth) = (image.info.width, image.info.height, image.info.depth);
+    let all: Vec<(u32, u32)> = abyss_hadal_port_image::tiles(width, height).collect();
+    let out: Vec<OnceLock<Arc<[u8]>>> = all.iter().map(|_| OnceLock::new()).collect();
     let failed = OnceLock::new();
-    let depth = image.info.depth;
-    let pyramid = Pyramid::from_tiles(image.info.width, image.info.height, |tx, ty| {
-        let mut out = vec![0; TILE_BYTES].into_boxed_slice();
-        if failed.get().is_none() {
-            match rt.block_on(client.read_tile(image, tx, ty)).and_then(|lease| client.take(lease, depth)) {
-                Ok(tile) => convert::to_srgb8(depth, &tile, &mut out),
-                // Only the first reason is kept.
-                Err(e) => drop(failed.set(e.to_string())),
+    std::thread::scope(|s| {
+        // No buffer: the reader holds one wave until this side has finished with the last.
+        let (waves, ready) = mpsc::sync_channel(0);
+        let failed = &failed;
+        s.spawn(move || {
+            for part in all.chunks(wave()) {
+                let read = rt.block_on(join_all(part.iter().map(|&(tx, ty)| client.read_tile(image, tx, ty))));
+                if waves.send(read).is_err() || failed.get().is_some() {
+                    break;
+                }
+            }
+        });
+        let mut next = 0;
+        for read in ready {
+            let tiles = read.into_iter().zip(&out[next..]);
+            next += wave();
+            // Every wave that was read is taken, also after a failure: that frees its slots.
+            Pool::shared().for_each(Priority::Normal, tiles, |(lease, out): (Result<Lease, PortError>, _)| {
+                match lease.and_then(|lease| client.take(lease, depth)) {
+                    Ok(tile) => {
+                        let mut px = vec![0; TILE_BYTES];
+                        convert::to_srgb8(depth, &tile, &mut px);
+                        let _ = out.set(px.into());
+                    }
+                    // Only the first reason is kept.
+                    Err(e) => drop(failed.set(e.to_string())),
+                }
+            });
+        }
+    });
+    match failed.into_inner() {
+        Some(e) => Err(e),
+        None => Ok(Pyramid::from_shared_tiles(width, height, out.into_iter().map(|t| t.into_inner().expect("every tile was read")))),
+    }
+}
+
+/// Runs the futures together and returns their results in order.
+async fn join_all<F: Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
+    let mut running: Vec<_> = futures.map(|f| (Box::pin(f), None)).collect();
+    std::future::poll_fn(|cx| {
+        let mut waiting = false;
+        for (f, result) in running.iter_mut().filter(|(_, result)| result.is_none()) {
+            match f.as_mut().poll(cx) {
+                Poll::Ready(r) => *result = Some(r),
+                Poll::Pending => waiting = true,
             }
         }
-        out
-    });
-    failed.into_inner().map_or(Ok(pyramid), Err)
+        if waiting { Poll::Pending } else { Poll::Ready(()) }
+    })
+    .await;
+    running.into_iter().map(|(_, result)| result.expect("finished above")).collect()
 }
