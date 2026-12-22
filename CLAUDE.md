@@ -27,7 +27,7 @@ Crates (`crates/`, root workspace; suite crates are `abyss-hadal-*`, reusable on
 - Shell: `abyss-hadal-shell` (iced GUI or headless runner), `abyss-hadal-core` (app seam, documents, commands, recipes; no UI toolkit), `abyss-hadal-log` (directories, logging), `abyss-hadal-tide` (workflow orchestrator, gate test), `abyss-hadal-harbor` (asset browser: folder scans, XMP sidecars).
 - Stub app and port: `abyss-hadal-stub` (app 0), `abyss-hadal-port-stub`, `abyss-hadal-port-stub-conformance`, `abyss-hadal-adapter-stub` (out-of-process fake engine).
 - Image codec port (PNG, JPEG, TIFF, WebP): `abyss-hadal-port-image`, `abyss-hadal-adapter-image` (binary `hadal-adapter-image`), `abyss-hadal-port-image-conformance`, `abyss-hadal-port-image-host` (what the shell and apps use).
-- Reusable: `command-registry`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`, `font-library`.
+- Reusable: `command-registry`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`, `font-library`, `media-policy`.
 
 Source artifacts (claude.ai, owner only):
 - Plan doc: https://claude.ai/artifact/5dYBjuGfdAUF5ZHkXfmPBu

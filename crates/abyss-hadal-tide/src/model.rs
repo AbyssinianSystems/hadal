@@ -4,6 +4,7 @@
 //! The suite's own workflow model. Nothing in this module knows about HCL.
 
 use crate::expr::Expr;
+use media_policy::Policy;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -11,6 +12,8 @@ pub struct Workflow {
     pub variables: BTreeMap<String, Variable>,
     pub sources: Vec<Source>,
     pub builds: Vec<Build>,
+    /// What an `export` can be checked against, by name (`policy = ["name"]`).
+    pub policies: Vec<Policy>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

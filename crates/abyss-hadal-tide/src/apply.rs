@@ -39,6 +39,7 @@ use abyss_hadal_core::ipc::Client;
 use abyss_hadal_core::queue::State as Step;
 use abyss_hadal_core::recipe::encode_commands;
 use command_registry::{Invocation, Value as Arg};
+use media_policy::{Level, Policy};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -455,6 +456,35 @@ fn run_step(server: &mut impl Shell, input: &InputPlan, step: &StepPlan, out: &m
     unreachable!("the last attempt returns")
 }
 
+/// `file.export` to `path`. With policies, the file is written to a folder of its own next to
+/// `path` and checked there; it moves to `path` only if it breaks no `error` rule, so whatever
+/// was at `path` stays until then. The folder keeps it away from a watch on the export folder,
+/// which looks at no subfolders. Broken `warn` rules are logged.
+fn export(server: &mut impl Shell, input: &Path, path: &Path, policies: &[Arc<Policy>], out: &mut Out<'_>) -> Result<(), String> {
+    let mut write = |to: &Path| server.run(&[inv("file.export", [text("path", to.display().to_string())])]);
+    if policies.is_empty() {
+        return write(path).map(drop);
+    }
+    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
+    let (Some(parent), Some(file)) = (path.parent(), path.file_name()) else {
+        return Err(format!("{}: not a file path", path.display()));
+    };
+    std::fs::create_dir_all(parent).map_err(shown)?;
+    let held = tempfile::Builder::new().prefix(".tide-policy-").tempdir_in(parent).map_err(shown)?;
+    let draft = held.path().join(file);
+    write(&draft)?;
+    let facts = crate::output::facts(&draft).map_err(|e| format!("policy check: {e}"))?;
+    let (blocked, warned): (Vec<_>, Vec<_>) = policies.iter().flat_map(|p| p.check(&facts)).partition(|v| v.level == Level::Error);
+    for v in &warned {
+        let _ = writeln!(out, "  ~ {:<24} policy warning: {v}", name(input));
+    }
+    if !blocked.is_empty() {
+        let lines: Vec<String> = blocked.iter().map(|v| v.to_string()).collect();
+        return Err(format!("blocked by policy, {} not written: {}", name(path), lines.join("; ")));
+    }
+    std::fs::rename(&draft, path).map_err(shown)
+}
+
 fn post(server: &mut impl Shell, b: &BuildPlan, index: usize, input: &InputPlan, out: &mut Out<'_>) -> Result<Vec<OutputState>, String> {
     server
         .run(&[inv("doc.select", [("index".to_string(), Arg::Int(index as i64))])])
@@ -466,10 +496,8 @@ fn post(server: &mut impl Shell, b: &BuildPlan, index: usize, input: &InputPlan,
         // what was running as failed when the build returns its error.
         out.row(&input.path, post_row(b, input, n), Step::Running);
         match p {
-            PostPlan::Export { path } => {
-                server
-                    .run(&[inv("file.export", [text("path", path.display().to_string())])])
-                    .map_err(|e| format!("{}: export: {e}", input.path.display()))?;
+            PostPlan::Export { path, policies } => {
+                export(server, &input.path, path, policies, out).map_err(|e| format!("{}: export: {e}", input.path.display()))?;
                 let sha = sha256_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
                 let _ = writeln!(
                     out,

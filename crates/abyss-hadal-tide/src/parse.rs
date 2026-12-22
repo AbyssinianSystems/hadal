@@ -9,6 +9,7 @@ use crate::model::*;
 use hcl::expr::{Expression, TraversalOperator};
 use hcl::template::Element;
 use hcl::{BinaryOperator, Block, Body, UnaryOperator};
+use media_policy::{Level, Policy, Rule};
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -17,7 +18,7 @@ pub type Errors = Vec<String>;
 pub fn parse_workflow(src: &str) -> Result<Workflow, Errors> {
     let body = hcl::parse(src).map_err(|e| vec![format!("syntax: {e}")])?;
     let mut errs = Vec::new();
-    let mut wf = Workflow { variables: BTreeMap::new(), sources: vec![], builds: vec![] };
+    let mut wf = Workflow { variables: BTreeMap::new(), sources: vec![], builds: vec![], policies: vec![] };
 
     for attr in body.attributes() {
         errs.push(format!("unexpected top-level attribute `{}`", attr.key()));
@@ -42,7 +43,11 @@ pub fn parse_workflow(src: &str) -> Result<Workflow, Errors> {
                     wf.builds.push(build(name, block.body(), &mut errs));
                 }
             }
-            "policy" => errs.push("`policy` blocks are not in workflow v0 (policy checks come with the Phase 0c export queue)".into()),
+            "policy" => {
+                if let Some([name]) = labels::<1>(block, &mut errs) {
+                    wf.policies.push(policy(name, block.body(), &mut errs));
+                }
+            }
             other => errs.push(format!("unknown block type `{other}`")),
         }
     }
@@ -99,6 +104,42 @@ fn build(name: String, body: &Body, errs: &mut Errors) -> Build {
         }
     }
     Build { name, sources, items }
+}
+
+/// `policy "name" { rule "name" { condition = ... } }`; a rule may also set `level` (`"error"`,
+/// the default, or `"warn"`) and `message`, both plain strings.
+fn policy(name: String, body: &Body, errs: &mut Errors) -> Policy {
+    for a in body.attributes() {
+        errs.push(format!("policy `{name}`: unknown attribute `{}` (conditions go in `rule` blocks)", a.key()));
+    }
+    let mut rules = vec![];
+    for b in body.blocks() {
+        if b.identifier() != "rule" {
+            errs.push(format!("policy `{name}`: unknown block `{}`", b.identifier()));
+            continue;
+        }
+        let Some([rule]) = labels::<1>(b, errs) else { continue };
+        let ctx = format!("policy `{name}` rule `{rule}`");
+        let (mut condition, mut level, mut message) = (None, Level::default(), None);
+        for a in b.body().attributes() {
+            match (a.key(), expr(a.expr(), errs)) {
+                ("condition", e) => condition = Some(e),
+                ("level", Expr::Str(s)) if Level::parse(&s).is_some() => level = Level::parse(&s).unwrap_or_default(),
+                ("level", _) => errs.push(format!("{ctx}: `level` must be \"error\" or \"warn\"")),
+                ("message", Expr::Str(s)) => message = Some(s),
+                ("message", _) => errs.push(format!("{ctx}: `message` must be a plain string")),
+                (k, _) => errs.push(format!("{ctx}: unknown attribute `{k}`")),
+            }
+        }
+        for inner in b.body().blocks() {
+            errs.push(format!("{ctx}: unexpected block `{}`", inner.identifier()));
+        }
+        match condition {
+            Some(condition) => rules.push(Rule { name: rule, condition, level, message }),
+            None => errs.push(format!("{ctx}: missing `condition`")),
+        }
+    }
+    Policy { name, rules }
 }
 
 fn step(app: String, name: String, body: &Body, errs: &mut Errors) -> Step {

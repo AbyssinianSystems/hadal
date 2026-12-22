@@ -107,7 +107,7 @@ hadal fonts check fonts.toml                  # exit 1 if a listed font is missi
 - Required fonts (`fonts.toml`): `format = 1`, then `[[font]]` with `family` and optional `weight`, `style`, `width`. The file's folder is the project.
 - Tests: `crates/font-library/tests/library.rs`, and `fonts_are_imported_found_checked_and_removed` in `crates/abyss-hadal-shell/tests/cli.rs`.
 
-Not built: GUI panel and font picker (needs Claude Design input), online catalogues, an export policy rule on fonts (#17).
+Not built: GUI panel and font picker (needs Claude Design input), online catalogues, an export policy rule on fonts (needs an export that embeds fonts, ADR-033).
 
 Second looks:
 - The lookup API is a guess until Ammonite's text uses it (Phase 2).
@@ -136,3 +136,16 @@ Second looks:
 - A file in a waiting run that is overwritten before the approval is processed is approved as overwritten (ADR-022's open gap).
 - Two workflows that export into each other's watch folders loop.
 - The 2 s settle time and one look a second are Claude's picks, not measured on a slow or network copy.
+
+## Policy checks on export (issues #17 and #26, ADR-033, 2026-12-22)
+
+Built: `policy` blocks in workflow files, checked before an `export` reaches its path (`workflow-language.md`, "Policies"). Rules on size, bytes and format, for stub files.
+
+- Code: `crates/media-policy` (expressions, rules, the check), `crates/abyss-hadal-tide/src/output.rs` (reads the facts), `export` in `apply.rs`.
+- Tests: `crates/media-policy/tests/policy.rs`; Tide's `tests/plan.rs` (mistakes, cache key), `tests/gate.rs` (blocked, warned, passed) and `tests/queue.rs` (a watch folder exporting through a policy, what the 0c gate asks for).
+
+Not built: colour space, metadata, font and loudness rules (no export has them yet), checks on `file.export` outside a workflow, a warning state in the Queue panel (warnings are in the run's log).
+
+Second looks:
+- A step can still call `file.export` itself and skip the policy.
+- One blocked file stops its build, so the files after it wait for the next run.

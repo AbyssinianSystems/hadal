@@ -12,6 +12,7 @@ pub mod apply;
 pub mod check;
 pub mod expr;
 pub mod model;
+pub mod output;
 pub mod parse;
 pub mod plan;
 pub mod queue;

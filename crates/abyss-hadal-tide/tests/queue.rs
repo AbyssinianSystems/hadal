@@ -589,3 +589,39 @@ fn a_watch_folder_queues_runs_and_approves_nothing() {
     assert!(shell("u.hcl").contains("Stopped watch 1"));
     assert_eq!(f.ok(&["watches"]).lines().count(), 1);
 }
+
+/// Issue #17, and what the Phase 0c gate asks for: a watch folder starts a workflow that exports
+/// through a policy. A file that breaks it fails its own run, and the next file still runs.
+#[test]
+fn a_watch_folder_exports_through_a_policy() {
+    let f = Fixture::new("watch-policy");
+    let wf = f.workflow("one", "");
+    let dir = wf.parent().unwrap().to_path_buf();
+    let plain = std::fs::read_to_string(&wf).unwrap();
+    let checked = plain
+        .replace("source \"folder\"", "source \"watch\"")
+        .replace("source.folder.in", "source.watch.in")
+        .replace("stem}.hstb\"", "stem}.hstb\"\n    policy = [\"narrow\"]")
+        + "policy \"narrow\" {\n  rule \"max_width\" {\n    condition = output.width <= 64\n  }\n}\n";
+    std::fs::write(&wf, checked).unwrap();
+    // a is 70 wide; b, 5 wide, lands later.
+    std::fs::rename(dir.join("in/b.hstb"), dir.join("b.hstb")).unwrap();
+    f.ok(&["watch", &arg(&wf)]);
+    let _runner = Runner(f.cmd(&["run", "-watch"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let until = |want: &[&str]| {
+        let end = Instant::now() + Duration::from_secs(60);
+        while f.statuses() != want {
+            assert!(Instant::now() < end, "{want:?}, got:\n{}", f.ok(&["list"]));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    until(&["failed"]);
+    assert!(f.reason(1).contains("narrow.max_width: not met (output.width = 70)"), "{}", f.reason(1));
+    let show = f.ok(&["show", "1"]);
+    assert!(show.contains("failed    export"), "{show}");
+    std::fs::rename(dir.join("b.hstb"), dir.join("in/b.hstb")).unwrap();
+    until(&["failed", "complete"]);
+    assert!(!dir.join("out/a.hstb").exists());
+    let want = built_by_tide_build(&f, "", &[]);
+    assert_eq!(std::fs::read(dir.join("out/b.hstb")).unwrap(), std::fs::read(want.join("b.hstb")).unwrap());
+}

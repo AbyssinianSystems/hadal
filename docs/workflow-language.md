@@ -89,6 +89,28 @@ An approval covers each input as it is when the approval is given: its bytes and
 
 The state file (`<workflow>.tidestate.toml`) is trusted: anyone who can write it can approve a pause or mark work as done. If a pause is a review gate, keep the state file where only the reviewer can write it.
 
+## Policies
+
+An `export` with a `policy` list writes its file only if the file meets every rule (ADR-033):
+
+```hcl
+policy "web_safe" {
+  rule "max_width" {
+    condition = output.width <= 2048
+    message   = "at most 2048 wide"
+  }
+  rule "small" {
+    condition = output.bytes < 2000000
+    level     = "warn"
+  }
+}
+```
+
+- `level` is `"error"` (default: no file is written and the build fails) or `"warn"` (logged, the file is written). `message` is optional.
+- Conditions see `output.*` only: `bytes`, `format` (`"hstb"`), `height`, `width`. Only stub files can be checked so far; colour space, metadata and font facts come with the exports that have them, so the example at the top of this page does not run yet.
+- An unknown fact or policy name fails `tide validate`.
+- Only `export` post-processors are checked, not a `file.export` command.
+
 ## v0 scope (fixed)
 
 Sources, ordered steps, per-file runs, one pause type, post-processors, plan, apply, state with content hashes, restart on failure. Not in v0: conditionals, parallel branches, remote runners, schedules.
