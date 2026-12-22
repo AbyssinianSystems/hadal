@@ -172,6 +172,7 @@ dependencies = [
  "abyss-hadal-log",
  "abyss-hadal-port-image-host",
  "abyss-hadal-stub",
+ "colour-widgets",
  "command-registry",
  "design-components",
  "design-tokens",
@@ -738,6 +739,15 @@ dependencies = [
  "serde",
  "termcolor",
  "unicode-width",
+]
+
+[[package]]
+name = "colour-widgets"
+version = "0.2.0"
+dependencies = [
+ "bytemuck",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]

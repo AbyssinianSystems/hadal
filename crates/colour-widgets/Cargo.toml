@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "colour-widgets"
+description = "Toolkit-neutral, colour-managed widgets: colour picker, colour wheel, curves and levels, drawn with wgpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["wgpu"]
+# The renderer. Without it the crate is plain CPU code: colour maths, widget state and shapes.
+wgpu = ["dep:wgpu", "dep:bytemuck"]
+
+[dependencies]
+wgpu = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
+
+[dev-dependencies]
+pollster.workspace = true
+
+[[test]]
+name = "render"
+required-features = ["wgpu"]

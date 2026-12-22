@@ -28,6 +28,7 @@ design-components = { path = "crates/design-components" }
 command-registry = { path = "crates/command-registry" }
 dock-layout = { path = "crates/dock-layout" }
 cpu-pool = { path = "crates/cpu-pool" }
+colour-widgets = { path = "crates/colour-widgets", default-features = false }
 gpu-canvas = { path = "crates/gpu-canvas", default-features = false }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
 abyss-hadal-stub = { path = "crates/abyss-hadal-stub" }
