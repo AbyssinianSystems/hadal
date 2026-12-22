@@ -10,7 +10,7 @@
 //! (`common/mod.rs`).
 
 use gpu_canvas::render::CanvasRenderer;
-use gpu_canvas::{Pyramid, View};
+use gpu_canvas::{Pyramid, TileKey, View};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -204,6 +204,37 @@ fn fresh_image_draws_without_waiting_for_mips() {
     assert!(first.iter().all(|&v| v == 0), "surround only: {first:?}");
     let settled = row(&device, &queue, &mut r, &pyr, &view, 256);
     assert!(settled.iter().all(|&v| v == 200), "{settled:?}");
+}
+
+/// Panning onto tiles that were never resident, right after an edit dropped their mips, builds
+/// nothing on the calling thread (issue #40). They draw from the nearest resident ancestor until
+/// the background build lands, then show the edit.
+#[test]
+fn new_tiles_after_an_edit_build_in_the_background() {
+    let Some((device, queue)) = gpu("new_tiles_after_an_edit_build_in_the_background") else { return };
+    let (w, h) = (8192u32, 2048u32); // levels 0..=5; at 1/4 zoom level 2 draws, 8x2 tiles
+    let mut pyr = Pyramid::from_rgba8(w, h, &[128u8, 128, 128, 255].repeat((w * h) as usize));
+    pyr.build_all_levels();
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    let left = View { center: [1024.0, 1024.0], zoom: 0.25, size: [512.0, 512.0] };
+    let right = View { center: [7168.0, 1024.0], ..left };
+    let grey = row(&device, &queue, &mut r, &pyr, &left, 256);
+
+    // The right-hand view's tiles have never been on screen. Edit under all of them, then pan.
+    pyr.write_rgba8(6144, 0, 2048, 2048, &[255u8; 4].repeat(2048 * 2048));
+    r.invalidate(&pyr, [6144, 0, 8192, 2048]);
+    let new: Vec<TileKey> = (0..2).flat_map(|y| (6..8).map(move |x| TileKey { level: 2, x, y })).collect();
+    assert!(new.iter().all(|&k| !pyr.gutter_ready(k)), "the edit dropped their mips");
+    r.prepare(&device, &queue, &pyr, 1, &right, [0.0, 0.0, 0.0, 1.0]);
+    // Only the calling thread writes mips into `pyr`, by building them or by taking a finished
+    // background job at the start of a later frame. So a tile ready now was built in this call.
+    assert!(new.iter().all(|&k| !pyr.gutter_ready(k)), "no mip built on the calling thread");
+    assert_eq!((r.last.uploads, r.last.unbuilt, r.last.deferred), (0, 4, 4), "all four wait: {:?}", r.last);
+    assert_eq!(r.last.quads, 4, "and all four draw from an ancestor: {:?}", r.last);
+    assert_eq!(read_row(&device, &queue, &mut r, &right, 256), grey, "the ancestor's old pixels, no holes");
+
+    let after = row(&device, &queue, &mut r, &pyr, &right, 256);
+    assert!(after.iter().all(|&v| v == 255), "the edit shows once the mips land: {after:?}");
 }
 
 /// The renderer lowers the tile count for the frames after uploads ran over its time target, and
