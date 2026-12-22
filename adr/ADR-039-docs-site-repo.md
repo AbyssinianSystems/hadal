@@ -4,6 +4,7 @@ Status: Approved
 Date: 2026-12-22
 Owners: Rihoj
 Approvers: Rihoj
+Partly superseded by: ADR-040 (the private key and the `docs-site` environment); the rest stands.
 
 ## Context
 
