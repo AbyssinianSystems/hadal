@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench]   GUI
+//! hadal --gallery DIR                                               GUI: save an image of each section of the component sheet, then exit
 //! hadal run FILE                                                    headless: run a command file
 //! hadal serve [NAME] [--exit-on-stdin-eof]                                              headless: run commands sent over local IPC
 //! hadal send [--to NAME] FILE                                       send a command file (`-`: stdin) to `hadal serve`
@@ -114,7 +115,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands [--json [--engines]]\n  hadal fonts list [--project DIR]\n  hadal fonts show FAMILY [--project DIR]\n  hadal fonts find FAMILY [--weight N] [--style STYLE] [--width WIDTH] [--project DIR]\n  hadal fonts check FILE\n  hadal paths\n  hadal --version"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components] [--gallery DIR]\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands [--json [--engines]]\n  hadal fonts list [--project DIR]\n  hadal fonts show FAMILY [--project DIR]\n  hadal fonts find FAMILY [--weight N] [--style STYLE] [--width WIDTH] [--project DIR]\n  hadal fonts check FILE\n  hadal paths\n  hadal --version"
     );
     ExitCode::from(2)
 }
@@ -189,6 +190,7 @@ fn main() -> ExitCode {
                     "--open" => val().map(|v| opts.open = Some(v.into())),
                     "--run" => val().map(|v| opts.run = Some(v.into())),
                     "--palette" => val().map(|v| opts.palette = Some(v)),
+                    "--gallery" => val().map(|v| opts.gallery = Some(v.into())),
                     "--shot" => val().map(|v| opts.shot = Some(v.into())),
                     "--menu" => val().map(|v| opts.menu = Some(v)),
                     "--bench" => {

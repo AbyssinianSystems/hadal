@@ -24,7 +24,8 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
   - `HADAL_BIN`: the `hadal` that `tide build` starts (or `-hadal PATH`). The default is the one next to `tide`.
 - Logs: `<state>/logs/hadal.YYYY-MM-DD.log` and `tide.YYYY-MM-DD.log`, daily, 14 kept; each line starts with the pid. Adapter stdout and stderr go there too, tagged with adapter label and pid. `hadal paths` shows the folder.
 - Long frames: a GUI frame of 100 ms or more is one `long frame` line in the log, split by phase. `app.save_frame_times` (palette) writes the last 1,024 frames as CSV (ADR-030).
-- `hadal --components`: the component sheet, every shared component in every state, for token review (ADR-002). Add `--shot PNG` to capture it.
+- `hadal --components`: the component sheet, every shared component in every state, for token review (ADR-002).
+- `hadal --gallery DIR`: an image of each section of that sheet, then exit. The `gallery` workflow runs it on pull requests that touch the shell GUI, `design-components`, `design-tokens` or the token file, and lists the sections whose pixels changed in the job summary (#160). To compare two builds by hand: `scripts/gallery-diff BEFORE AFTER OUT`, with both captured on one machine.
 
 ## Crates
 

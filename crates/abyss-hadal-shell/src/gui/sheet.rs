@@ -6,27 +6,59 @@
 //! the design canvas's "Shared components and states" board. It is for token review: change a
 //! value in a token file, run `HADAL_TOKENS=FILE hadal --components`, and compare. Interactive
 //! widgets on it do nothing.
+//!
+//! [`SHEET`] is the list of sections. `hadal --gallery DIR` (`gallery.rs`) draws them one at a
+//! time and saves an image of each, so a section added here is in the gallery too.
 
 use super::{App, Message};
 use design_components as dc;
-use iced::widget::{Space, button, checkbox, column, container, pick_list, row, scrollable, stack, text, text_input, toggler};
+use iced::widget::{Container, Space, button, checkbox, column, container, pick_list, row, scrollable, stack, text, text_input, toggler};
 use iced::{Alignment, Background, Border, Color, Element, Length, Radians, gradient};
+
+/// One framed block of the sheet.
+pub struct Section {
+    /// Its image in the gallery: `<file>.png`.
+    pub file: &'static str,
+    title: &'static str,
+    /// The components it draws, by their name in `design_components::catalogue` (the part before
+    /// the first dot).
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the test that every component has a section"))]
+    components: &'static [&'static str],
+    body: fn(&App) -> Element<'_, Message>,
+}
+
+/// The sheet's sections, row by row. A test fails when a component in the state table is in none.
+const SHEET: &[&[Section]] = &[
+    &[
+        Section { file: "button", title: "Button · 3 variants × 5 states", components: &["button"], body: buttons },
+        Section { file: "step", title: "Workflow step · 7 states", components: &["step"], body: steps },
+    ],
+    &[
+        Section { file: "number-field", title: "Number field · scrub, focus, invalid", components: &["number-field"], body: fields },
+        Section { file: "layer-row", title: "Layer row · 4 states", components: &["layer-row"], body: rows },
+        Section { file: "colour-picker", title: "Colour picker · compact", components: &["colour-picker"], body: picker },
+    ],
+    &[Section {
+        file: "controls",
+        title: "Controls · select, toggle, checkbox, tabs, tooltip",
+        components: &["select", "toggle", "checkbox", "tab", "tooltip"],
+        body: controls,
+    }],
+    &[
+        Section { file: "panel", title: "Panel · raised surface", components: &["panel"], body: panel },
+        Section { file: "menu-item", title: "Menu item · 4 states", components: &["menu-item"], body: menu_items },
+    ],
+];
+
+/// Every section, in sheet order.
+pub fn sections() -> impl Iterator<Item = &'static Section> {
+    SHEET.iter().copied().flatten()
+}
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let l = &app.look;
     let s = &l.t.space;
-    let grid = column![
-        row![section(app, "Button · 3 variants × 5 states", buttons(app)), section(app, "Workflow step · 7 states", steps(app))]
-            .spacing(s.s6),
-        row![
-            section(app, "Number field · scrub, focus, invalid", fields(app)),
-            section(app, "Layer row · 4 states", rows(app)),
-            section(app, "Colour picker · compact", picker(app)),
-        ]
-        .spacing(s.s6),
-        section(app, "Controls · select, toggle, checkbox, tabs, tooltip", controls(app)),
-    ]
-    .spacing(s.s6);
+    let grid = column(SHEET.iter().map(|r| row(r.iter().map(|sec| section(app, sec).into())).spacing(s.s6).into())).spacing(s.s6);
     let page = column![
         app.label("Shared components and states", &l.t.type_.display).color(l.text),
         app.label(
@@ -41,9 +73,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     container(scrollable(page).width(Length::Fill).height(Length::Fill)).style(l.fill(l.bg_app)).into()
 }
 
-fn section<'a>(app: &'a App, title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
+pub fn section<'a>(app: &'a App, s: &Section) -> Container<'a, Message> {
     let l = &app.look;
-    container(column![app.label(title, &l.t.type_.heading).color(l.text), body].spacing(l.t.space.s4))
+    container(column![app.label(s.title, &l.t.type_.heading).color(l.text), (s.body)(app)].spacing(l.t.space.s4))
         .padding(l.t.space.s6)
         .style(l.boxed(dc::Look {
             fill: Some(l.t.color.surface_1),
@@ -52,7 +84,6 @@ fn section<'a>(app: &'a App, title: &'a str, body: Element<'a, Message>) -> Elem
             radius: l.t.radius.lg,
             ring: None,
         }))
-        .into()
 }
 
 /// Draws a focus ring or glow around `content`: a border `ring.width` wide, `ring.offset` px
@@ -364,4 +395,51 @@ fn controls(app: &App) -> Element<'_, Message> {
     .spacing(s.s4);
 
     row![select, switches, right].spacing(s.s7).into()
+}
+
+/// The raised surface behind menus, open lists, the palette and dialogs.
+fn panel(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let s = &l.t.space;
+    let text = column![
+        app.label("Raised surface", &l.t.type_.ui),
+        app.label("Menus, open lists, the command palette, dialogs", &l.t.type_.label).color(l.text_secondary),
+    ]
+    .spacing(s.s2);
+    // Room around it for the shadow, which is drawn outside the panel's edge.
+    container(container(text).padding(s.s5).style(l.raised())).padding(s.s6).into()
+}
+
+fn menu_items(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let s = &l.t.space;
+    let items = dc::MenuItem::ALL.iter().map(|st| {
+        let look = dc::menu_item(&l.t, *st);
+        let item = container(app.label("Multiply", &l.t.type_.ui).color(super::style::color(look.text)))
+            .width(s.s8 * 4.0)
+            .padding([s.s2, s.s3])
+            .style(l.boxed(look));
+        row![item, mono_note(app, st.name(), l.text_muted)].spacing(s.s4).align_y(Alignment::Center).into()
+    });
+    column(items).spacing(s.s2).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// The gallery (#160): a component in the state table that no section draws would have no image.
+    #[test]
+    fn every_component_in_the_state_table_has_a_section() {
+        let t = crate::tokens().unwrap();
+        let table: BTreeSet<String> = dc::catalogue(&t).iter().map(|e| e.name.split('.').next().unwrap().to_string()).collect();
+        let sheet: BTreeSet<String> = sections().flat_map(|s| s.components).map(|c| c.to_string()).collect();
+        let missing: Vec<_> = table.difference(&sheet).collect();
+        assert!(missing.is_empty(), "in the state table but in no section of the sheet: {missing:?}");
+        let unknown: Vec<_> = sheet.difference(&table).collect();
+        assert!(unknown.is_empty(), "named by a section but not in the state table: {unknown:?}");
+        let files: BTreeSet<_> = sections().map(|s| s.file).collect();
+        assert_eq!(files.len(), sections().count(), "two sections share a file name");
+    }
 }
