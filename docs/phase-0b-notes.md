@@ -424,6 +424,28 @@ The Fit rows are the first Mac numbers for the off-thread mip rebuild: the slowe
 
 Sandbox, with `HADAL_SANDBOX=require`: all three tests in `abyss-hadal-port-stub-conformance/tests/sandbox.rs` pass, and every stub adapter in them logged `sandbox_init` applied. Under the same setting both conformance suites pass on both transports: stub 30 passed, 2 skipped, 2 measured; image 36 passed, 2 skipped, 2 measured. The run's `HOME` was a temporary folder, so an adapter started from a real home folder was not covered.
 
+### Windows sandbox run (issue #173, 2026-12-22)
+
+On the owner's Windows machine (Core Ultra 7 265F, Windows 11 build 26300.10251), as a normal user, debug build, fresh clone at `e0b9372`. The three commands, in this order:
+
+```powershell
+cargo test --locked -p port-harness --lib sandbox -- --nocapture
+$env:HADAL_SANDBOX='require'
+cargo test --locked --no-fail-fast -p abyss-hadal-port-stub-conformance --test sandbox --test conformance -- --nocapture
+cargo test --locked -p abyss-hadal-port-image-conformance --test conformance -- --nocapture
+```
+
+- `port-harness` sandbox unit tests: 5 of 5 pass, among them 12 callers creating one AppContainer profile at once, 5 rounds.
+- `tests/sandbox.rs`: all three tests pass. All 19 confined stub adapters logged `applied [AppContainer hadal.hadal.adapter.stub ...]`, 18 of them started six at a time. The probe could not read a user file, write beside it, connect over TCP or start a process.
+- Conformance with the sandbox required, both transports: stub 30 passed, 2 skipped, 2 measured; image 36 passed, 2 skipped, 2 measured.
+- 1,000 small round trips, p50 / p99: stub 144 / 307 µs out of process and 49 / 108 µs in process; image 133 / 318 µs and 52 / 117 µs.
+
+Second looks:
+- Inside the container, Windows points `TEMP` at the container's own folder (`%LOCALAPPDATA%\Packages\hadal.hadal.adapter.stub\AC\Temp`), not at the private temp dir the host made. The probe's temp write landed there and its file was still there after the run. So on Windows the temp folder is shared by every adapter with the same id, the host's sweep does not clean it, and the log line says `scratch: false`. The access the outer copy grants on the host's temp dir was not exercised.
+- Six adapters started at once became ready one after another, about 0.4 s apart, so the last took about 3 s. The cause was not looked at.
+- The stub's AppContainer profile already existed on this machine (created 2026-12-21). The image adapter's was created by this run.
+- The gate test was not part of this run.
+
 ### Frame watchdog and present timing (issue #54, ADR-030, 2026-12-22)
 
 - Every GUI frame is split into update, view, wait, draw, acquire, render and present (`abyss-hadal-core/src/frames.rs`). Acquire and present are wgpu's own spans around `get_current_texture` and `present`.
@@ -558,7 +580,7 @@ Second looks:
 - Atomic writes (archive issue #84): Tide state and checksums, `layout.save`, `history.export_recipe` and stub exports all go through `atomic-file`.
 - Tests: `abyss-hadal-port-stub-conformance/tests/sandbox.rs` runs the real stub adapter under `require` and probes read of a user file, write beside it, write in its temp dir, TCP and exec (only the temp write may work); the same probe in process shows each step is real. Fails as expected with `HADAL_SANDBOX=off`. Passes on Linux 6.18 (Landlock ABI 7).
 - Second looks:
-  - macOS and Windows layers compile and pass clippy but had not run when this was written. macOS has since passed in CI and on a real Mac ("Mac run", 2026-12-22); Windows has not run outside CI. Run the conformance suite (`cargo test -p abyss-hadal-port-stub-conformance`), the sandbox test and the gate test on both before merge.
+  - macOS and Windows layers compile and pass clippy but had not run when this was written. Both have since passed in CI and on real machines ("Mac run" and "Windows sandbox run", 2026-12-22). The original ask was: run the conformance suite (`cargo test -p abyss-hadal-port-stub-conformance`), the sandbox test and the gate test on both before merge.
   - Default is best effort: on a kernel without Landlock the adapter runs with seccomp only and says so in its log.
   - Windows leaves persistent ACEs on the adapter binary, its folder and declared folders, and an AppContainer profile per adapter id.
   - Stub schema hash and wire version changed; old adapters are refused at handshake.
