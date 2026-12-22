@@ -41,7 +41,7 @@ Rules:
 | [ADR-028](ADR-028-serve-handshake-and-engine-keys.md) | hadal serve opens with a versioned handshake, answers in JSON, and its build is in Tide's cache key | Approved (protocol version, result fields and key format amended by ADR-035) |
 | [ADR-029](ADR-029-engine-tile-path.md) | Engine tiles are canvas-sized, cross in a small pool, and edits report what they changed | Approved |
 | [ADR-030](ADR-030-frame-watchdog.md) | The frame watchdog is always on and times wgpu through its own profiling scopes | Approved |
-| [ADR-031](ADR-031-image-codec-engine.md) | The image codec port uses Rust crates and keeps each file's pixel depth | Approved |
+| [ADR-031](ADR-031-image-codec-engine.md) | The image codec port uses Rust crates and keeps each file's pixel depth | Approved (open question on untagged float files settled by ADR-043) |
 | [ADR-032](ADR-032-unsigned-builds-on-releases.md) | Releases carry the unsigned CI builds | Approved |
 | [ADR-033](ADR-033-export-policies.md) | An export reaches its path only after its policies pass | Approved |
 | [ADR-034](ADR-034-release-branch-and-merge-queue.md) | Work merges through a queue into release/next; macOS gates only the merge into main | Approved |
@@ -51,5 +51,6 @@ Rules:
 | [ADR-038](ADR-038-guides-and-docs-site.md) | User guides are Markdown whose steps run, built into a site with mdBook | Approved |
 | [ADR-039](ADR-039-docs-site-repo.md) | The docs site is published from its own repo, hadal-docs, by a GitHub App | Approved (private key and environment superseded by ADR-040) |
 | [ADR-040](ADR-040-docs-app-workload-federation.md) | The docs App trusts the workflow's identity instead of a stored key | Approved |
+| [ADR-043](ADR-043-colour-pipeline-scope.md) | Cuttle 0.1 honours a file's colour profile; wide-gamut display is 0.2 | Approved |
 | [ADR-044](ADR-044-colour-widgets.md) | Colour widgets are plain state that returns shapes, and always know their colour space | Approved |
 | [ADR-045](ADR-045-document-history-and-native-formats.md) | History is saved only in Hadal's own file formats | Approved |
