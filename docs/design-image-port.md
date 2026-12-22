@@ -87,3 +87,4 @@ Workarounds in the adapter, to drop when upstream changes:
 - EXIF, XMP and resolution are not carried.
 - Files are decoded whole, not row by row: an image is held once in the adapter and once in the host while it opens.
 - Apps and `file.export` do not write image files through the port yet; `ImageClient::encode` is ready for them.
+- `hadal commands --json --engines` and Tide's cache key leave this adapter's version out (ADR-028). No workflow output depends on it yet; the first app that exports pixels it decoded must add it.
