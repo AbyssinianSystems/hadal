@@ -13,7 +13,7 @@ impl PortDescriptor for Fake {
     const NAME: &'static str = "fake";
     const RESOURCE_PREFIX: &'static str = "test";
     const VERSION: Version = Version { major: 1, minor: 0, patch: 0 };
-    const SCHEMA_HASH: u64 = 0;
+    const WIRE_CONSTS: &'static [u64] = &[];
     type Request = ();
     type Reply = ();
     type Event = ();

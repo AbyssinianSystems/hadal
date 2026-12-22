@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Stub port messages. This file's text is the schema hash: any edit makes old adapter
-//! binaries refuse to connect, which is the point.
+//! Stub port messages. The schema hash covers the shape of these types; the
+//! constants are listed in `WIRE_CONSTS` (`lib.rs`). Changing either makes old adapter binaries
+//! refuse to connect, which is the point.
 
 use port_harness::grant::FileRef;
 use port_harness::pool::Lease;
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
 /// Tile edge in pixels; tiles are RGBA8, straight alpha, sRGB. The canvas's own tile size, so a
@@ -17,21 +19,21 @@ pub const TILE_BYTES: u64 = (TILE * TILE * 4) as u64;
 pub const FILE_MAGIC: [u8; 4] = *b"HSTB";
 
 /// The stub engine's whole state for one document (desired-state sync, 2.2).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct StubState {
     pub invert: bool,
     /// sRGB tint multiplied in after invert.
     pub tint: Option<[u8; 3]>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum StubDelta {
     Invert(bool),
     Tint(Option<[u8; 3]>),
 }
 
 /// Test-only operations. The adapter answers `Unsupported` unless started with `--debug-ops`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum DebugOp {
     /// Exit the process at once, mid-request.
     CrashNow,
@@ -50,7 +52,7 @@ pub enum DebugOp {
     Probe { path: String, port: u16 },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Request {
     /// Reads a stub file from the granted `file` (opened read-only by the host); the adapter
     /// keeps decoded pixels as its rebuildable cache. `source` is the path, for identity and
@@ -94,7 +96,7 @@ pub enum Request {
     Debug(DebugOp),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Reply {
     Opened {
         doc: u64,
@@ -122,7 +124,7 @@ pub enum Reply {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum StubEvent {
     Note(String),
 }

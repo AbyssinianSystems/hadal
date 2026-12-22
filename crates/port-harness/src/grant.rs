@@ -25,6 +25,7 @@
 //! read-only stays read-only.
 
 use crate::error::PortError;
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -32,7 +33,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// A file of the current call, by its position in `CallOptions::files`. Goes in request bodies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 pub struct FileRef(pub u32);
 
 /// How long a handler waits for a grant that the host sent before the request frame but that

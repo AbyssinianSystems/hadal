@@ -8,13 +8,14 @@ use port_harness::adapter::{AdapterArgs, Handler, RequestCtx, serve};
 use port_harness::descriptor::Liveness;
 use port_harness::link::{Listener, connect, in_process, socket_name};
 use port_harness::wire::{self, Event};
-use port_harness::{Frame, Hello, HostLink, Lane, LinkError, PortDescriptor, PortError, RequestId, Revision, Version, fnv1a64};
+use port_harness::{Frame, Hello, HostLink, Lane, LinkError, PortDescriptor, PortError, RequestId, Revision, Version};
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
 enum Req {
     Echo(u64),
     /// Blocks the worker until the test opens the gate (a stuck C call).
@@ -34,7 +35,7 @@ impl PortDescriptor for T {
     const NAME: &'static str = "test";
     const RESOURCE_PREFIX: &'static str = "test";
     const VERSION: Version = Version { major: 1, minor: 0, patch: 0 };
-    const SCHEMA_HASH: u64 = fnv1a64(b"test schema v1");
+    const WIRE_CONSTS: &'static [u64] = &[256];
     type Request = Req;
     type Reply = u64;
     type Event = String;
@@ -55,14 +56,14 @@ impl PortDescriptor for T {
     }
 }
 
-/// Same messages, different schema hash: a stale adapter binary.
+/// Same messages, one constant differs: a stale adapter binary.
 #[derive(Debug)]
 struct Stale;
 impl PortDescriptor for Stale {
     const NAME: &'static str = "test";
     const RESOURCE_PREFIX: &'static str = "test";
     const VERSION: Version = T::VERSION;
-    const SCHEMA_HASH: u64 = fnv1a64(b"test schema v0");
+    const WIRE_CONSTS: &'static [u64] = &[128];
     type Request = Req;
     type Reply = u64;
     type Event = String;
