@@ -57,7 +57,7 @@ A step's `recipe` file is now hashed by its bytes into each input's key (key for
 
 ## Harbor (issue #13, ADR-025, 2026-12-21)
 
-Built: library, `harbor` command line, shell commands, Tide source and a list-style GUI panel. Thumbnails wait for the image codec port (#72).
+Built: library, `harbor` command line, shell commands, Tide source and a list-style GUI panel. Thumbnails are not built; the image codec port they waited for is (#72).
 
 ```sh
 harbor find shots -min-rating 4 -tag final     # RATING TAGS PATH; -r, -name, -type, -paths

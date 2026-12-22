@@ -20,8 +20,8 @@
 //! Environment: `HADAL_CONFIG_DIR`, `HADAL_STATE_DIR` and `HADAL_CACHE_DIR` override the folders
 //! (`abyss_hadal_log::Paths`; `hadal paths` prints them); `HADAL_LOG` (else `RUST_LOG`) sets the
 //! log filter; `HADAL_TOKENS` loads a token file from disk instead of the built-in dark set;
-//! `HADAL_ADAPTER_DIR` is where the stub adapter binary (`hadal-adapter-stub`) lives, by default
-//! next to `hadal`.
+//! `HADAL_ADAPTER_DIR` is where the adapter binaries (`hadal-adapter-stub`,
+//! `hadal-adapter-image`) live, by default next to `hadal`.
 //!
 //! Diagnostics go through `tracing` to stderr (warnings and up by default, plus `hadal serve`'s
 //! stop line, ADR-013) and to a daily log
@@ -35,20 +35,29 @@ mod ipc;
 
 use abyss_hadal_core::{App, Config};
 use abyss_hadal_log::Paths;
+use abyss_hadal_port_image_host::ImageHost;
 use abyss_hadal_stub::{EngineLaunch, StubApp};
 use design_tokens::Tokens;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 const BUILTIN_TOKENS: &str = include_str!("../../../assets/tokens/dark.toml");
 
-/// The stub adapter's manifest, copied byte for byte next to the adapter binary: the adapter
-/// reports this file's hash in its handshake and the supervisor checks it.
+/// The adapters' manifests, copied byte for byte next to the adapter binaries: an adapter reports
+/// this file's hash in its handshake and the supervisor checks it.
 const STUB_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-stub/stub.toml");
 const STUB_MANIFEST_NAME: &str = "hadal-adapter-stub.toml";
+const IMAGE_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-image/image.toml");
+const IMAGE_MANIFEST_NAME: &str = "hadal-adapter-image.toml";
 
 fn config(paths: &Paths) -> Config {
-    Config { layout_path: paths.layout_file(), queue_dir: paths.queue_dir(), fonts_dir: paths.fonts_dir() }
+    Config {
+        layout_path: paths.layout_file(),
+        queue_dir: paths.queue_dir(),
+        fonts_dir: paths.fonts_dir(),
+        images: Some(Arc::new(images())),
+    }
 }
 
 /// Every app the suite links, in link order (ADR-003). App 0 is the stub.
@@ -56,25 +65,41 @@ fn apps() -> Vec<Box<dyn App>> {
     vec![Box::new(StubApp::new(engine()))]
 }
 
-/// Out-of-process stub engine from the adapter folder. Problems are reported when a stub file
-/// is opened, not at start, so the shell runs without an adapter for everything else.
 fn engine() -> EngineLaunch {
+    match adapter_manifest(STUB_MANIFEST_NAME, STUB_MANIFEST) {
+        Ok(manifest) => EngineLaunch::Manifest(manifest),
+        Err(why) => EngineLaunch::Off(why),
+    }
+}
+
+/// The image codec port, for `file.open` on image files no app claims.
+fn images() -> ImageHost {
+    match adapter_manifest(IMAGE_MANIFEST_NAME, IMAGE_MANIFEST) {
+        Ok(manifest) => ImageHost::from_manifest(manifest),
+        Err(why) => ImageHost::new(move || Err(why.clone())),
+    }
+}
+
+/// Puts an adapter's manifest in the adapter folder and returns its path. Problems are reported
+/// when a file needs the engine, not at start, so the shell runs without an adapter for
+/// everything else.
+fn adapter_manifest(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let dir = match std::env::var_os("HADAL_ADAPTER_DIR") {
         Some(d) => PathBuf::from(d),
-        None => match std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
-            Some(d) => d,
-            None => return EngineLaunch::Off("cannot find the hadal binary's folder; set HADAL_ADAPTER_DIR".into()),
-        },
+        None => std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(PathBuf::from))
+            .ok_or("cannot find the hadal binary's folder; set HADAL_ADAPTER_DIR")?,
     };
-    let manifest = dir.join(STUB_MANIFEST_NAME);
-    if std::fs::read(&manifest).ok().as_deref() != Some(STUB_MANIFEST)
-        && let Err(e) = std::fs::write(&manifest, STUB_MANIFEST)
+    let manifest = dir.join(name);
+    if std::fs::read(&manifest).ok().as_deref() != Some(bytes)
+        && let Err(e) = std::fs::write(&manifest, bytes)
     {
         let why = format!("cannot write the adapter manifest {}: {e}", manifest.display());
-        tracing::warn!("{why}; stub files will not open");
-        return EngineLaunch::Off(why);
+        tracing::warn!("{why}; files that need this adapter will not open");
+        return Err(why);
     }
-    EngineLaunch::Manifest(manifest)
+    Ok(manifest)
 }
 
 fn tokens() -> Result<Tokens, String> {

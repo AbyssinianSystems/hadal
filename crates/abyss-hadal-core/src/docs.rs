@@ -102,7 +102,7 @@ pub struct Document {
     pub(crate) source: PathBuf,
     pub(crate) name: String,
     /// The owning app's id, or [`crate::SHELL_DOCS`] for documents the shell opens itself
-    /// (PNG files, test images).
+    /// (image files, test images).
     pub(crate) app: &'static str,
     pub(crate) state: Box<dyn DocState>,
     pub(crate) zoom: Zoom,

@@ -8,7 +8,7 @@
 //! with an undo, set the status line. Everything else (UI state, history, engines, other
 //! commands) is `pub(crate)`, so only the shell's commands reach it.
 
-use crate::app::App;
+use crate::app::{App, ImageOpener};
 use crate::docs::{DocId, DocState, Document, Documents};
 use crate::jobs::{Done, EngineSlot, Finished, Job, snapshot};
 use crate::recipe;
@@ -38,6 +38,8 @@ pub struct Context {
     pub(crate) queue_dir: Option<PathBuf>,
     /// The user's font library folder, for the `font.*` commands.
     pub(crate) fonts_dir: Option<PathBuf>,
+    /// Opens image files for `file.open`.
+    pub(crate) images: Option<Arc<dyn ImageOpener>>,
     /// One engine per port name, each on its own worker thread.
     pub(crate) engines: BTreeMap<&'static str, EngineSlot>,
     pub(crate) histories: BTreeMap<DocId, History<Context>>,
@@ -222,7 +224,14 @@ impl Context {
     }
 
     pub(crate) fn engine_statuses(&self) -> Vec<crate::EngineStatus> {
-        self.engines.iter().map(|(port, e)| crate::EngineStatus { port, busy: e.busy, out_of_sync: e.failed, health: e.health() }).collect()
+        // The image opener holds no documents, so it is never out of sync.
+        let images =
+            self.images.iter().map(|i| crate::EngineStatus { port: i.port(), busy: i.busy(), out_of_sync: false, health: i.health() });
+        self.engines
+            .iter()
+            .map(|(port, e)| crate::EngineStatus { port, busy: e.busy, out_of_sync: e.failed, health: e.health() })
+            .chain(images)
+            .collect()
     }
 
     fn prune_histories(&mut self) {

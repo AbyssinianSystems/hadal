@@ -54,7 +54,10 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | iced_test | 0.14 | MIT | abyss-hadal-shell, dev-dependency only (headless GUI interaction tests, #62). Brings `iced_selector` (MIT) and `nom` (MIT). Not in the shipped binary. |
 | dirs | 6 | MIT OR Apache-2.0 | abyss-hadal-log (directory layout); port-harness (Windows: profile folders for the AppContainer relaunch) |
 | rfd | 0.15 | MIT | abyss-hadal-shell (file dialogs) |
-| png | 0.18 | MIT OR Apache-2.0 | abyss-hadal-shell (`--shot` screenshots); abyss-hadal-core (TEMPORARY PNG decoding, see `image_io.rs`) |
+| png | 0.18 | MIT OR Apache-2.0 | abyss-hadal-shell (`--shot` screenshots); abyss-hadal-adapter-image (PNG); image port conformance and host tests |
+| image | 0.25 | MIT OR Apache-2.0 | abyss-hadal-adapter-image (JPEG, TIFF, WebP decoding; ADR-029). Features `jpeg`, `tiff`, `webp` only. |
+| image-webp | 0.2 | MIT OR Apache-2.0 | abyss-hadal-adapter-image (WebP encoding). Already in the tree through image. |
+| tiff | 0.11 | MIT | abyss-hadal-adapter-image (TIFF tags). Already in the tree through image. |
 | wgpu | 27 | MIT OR Apache-2.0 | gpu-canvas (feature `wgpu`), abyss-hadal-shell. Pinned to the major iced 0.14 uses. |
 | bytemuck | 1 | Zlib OR Apache-2.0 OR MIT | gpu-canvas (feature `wgpu`) |
 | pollster | 0.4 | Apache-2.0 OR MIT | gpu-canvas tests only |
@@ -74,6 +77,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 
 About 488 packages (rechecked after tide for GPL-3.0 licences and crates with no declared licence: none). Tide added globset, sha2 and their dependencies: MIT, `MIT OR Apache-2.0`, or `Unlicense OR MIT` (`globset`, `aho-corasick`). By declared licence expression:
 Logging (2026-12-20, archive issue #87) added tracing-subscriber, tracing-appender and their dependencies: MIT (`matchers`, `nu-ansi-term`, `sharded-slab`) or `MIT OR Apache-2.0` (`time`, `time-core`, `time-macros`, `deranged`, `powerfmt`, `num-conv`, `thread_local`, `lazy_static`, `crossbeam-channel`, `symlink`).
+The image codec adapter (2026-12-22, ADR-029) added image, image-webp, tiff and their dependencies: MIT (`fax`), `MIT OR Apache-2.0` (`quick-error`, `weezl`), `MIT OR Apache-2.0 OR Zlib` (`zune-core`, `zune-jpeg`), `BSD-3-Clause OR Apache-2.0` (`moxcms`, `pxfm`), `Unlicense OR MIT` (`byteorder-lite`).
 - Permissive, most of the tree: MIT, Apache-2.0, or a choice between them (with Zlib, 0BSD, BSD-2-Clause, BSD-3-Clause or BSL-1.0 as extra options in some).
 - Single permissive licences: Zlib (`foldhash`, `slotmap`, `zlib-rs`), BSD-3-Clause (`tiny-skia`, `tiny-skia-path`), BSD-2-Clause (`arrayref`), ISC (`libloading`), BSL-1.0 (`clipboard-win`, `error-code`), CC0-1.0 (`hexf-parse`).
 - Unicode-3.0 (ICU data crates), Apache-2.0 alone (14 crates), `Apache-2.0 WITH LLVM-exception` options (`rustix`, `linux-raw-sys`, `wasip2`, `wit-bindgen`).

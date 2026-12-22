@@ -3,7 +3,7 @@
 
 //! The one entry point for commands.
 
-use crate::app::{App, AppCommands, EngineHealth, EngineState, check_app_id};
+use crate::app::{App, AppCommands, EngineHealth, EngineState, ImageOpener, check_app_id};
 use crate::commands;
 use crate::context::{AppEntry, Context};
 use crate::docs::{DocId, Document, Documents};
@@ -24,6 +24,8 @@ pub struct Config {
     pub queue_dir: Option<PathBuf>,
     /// The user's font library (ADR-024); `None` leaves the `font.*` commands refusing.
     pub fonts_dir: Option<PathBuf>,
+    /// Opens image files no app claims; `None` leaves `file.open` refusing them.
+    pub images: Option<Arc<dyn ImageOpener>>,
 }
 
 /// The shell: the command registry, the apps, the documents, the UI state, history and engines.
@@ -88,6 +90,7 @@ impl Shell {
             ui: Ui::new(layout, config.layout_path),
             queue_dir: config.queue_dir,
             fonts_dir: config.fonts_dir,
+            images: config.images,
             engines,
             histories: BTreeMap::new(),
             status: None,
@@ -164,7 +167,7 @@ impl Shell {
 
     /// Runs one command without waiting: the GUI path, so neither a large file nor a slow or
     /// restarting engine freezes the window (ADR-012). The documents change at once; the work
-    /// that follows (decoding a PNG, building a test image, every engine call) comes back as
+    /// that follows (decoding an image, building a test image, every engine call) comes back as
     /// [`Job`]s. Run each off this thread with [`Job::run`], then pass its [`Done`] to
     /// [`Shell::finish`] here. A document that needs a load appears only when its job finishes.
     pub fn submit(&mut self, inv: &Invocation) -> (Result<String, CommandError>, Vec<Job>) {
@@ -299,12 +302,12 @@ impl Shell {
 
     /// Engine restarts so far, over every port.
     pub fn engine_restarts(&self) -> u32 {
-        self.ctx.engines.values().map(|e| e.health().restarts).sum()
+        self.engines().iter().map(|e| e.health.restarts).sum()
     }
 
     /// The adapter process id behind `port`, once started out of process.
     pub fn engine_pid(&self, port: &str) -> Option<u32> {
-        self.ctx.engines.get(port).and_then(|e| e.health().pid)
+        self.engines().iter().find(|e| e.port == port).and_then(|e| e.health.pid)
     }
 
     /// Every engine's condition, by port name. Each is as the engine reported it after its

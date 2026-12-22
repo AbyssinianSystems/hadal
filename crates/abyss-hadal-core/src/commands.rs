@@ -7,7 +7,6 @@
 
 use crate::context::{Context, no_doc, read_command_file};
 use crate::docs::{DocId, Zoom, name_of};
-use crate::image_io;
 use crate::jobs::{Export, Job, snapshot};
 use crate::queue::{self, Queue};
 use crate::recipe;
@@ -108,10 +107,11 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             ctx.open_in(id, abs, name, state);
             return Ok(Effect::Done);
         }
-        // TEMPORARY (ADR-009): PNG pixels decoded in the shell until the image codec port lands.
-        if image_io::is_png(&abs) {
+        // Image files no app claims open as shell documents, through the image port (ADR-009).
+        let ext = abs.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if let Some(images) = ctx.images.clone().filter(|i| i.file_types().contains(&ext.as_str())) {
             let (src, name) = (abs.clone(), name_of(&abs));
-            return load(ctx, src, name, move || image_io::decode_png(&abs));
+            return load(ctx, src, name, move || images.open(&abs));
         }
         let ext = abs.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_else(|| "extensionless".into());
         Err(format!("{}: no app opens {ext} files", abs.display()))

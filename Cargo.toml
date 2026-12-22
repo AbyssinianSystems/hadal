@@ -25,6 +25,10 @@ port-harness = { path = "crates/port-harness" }
 abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
 abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }
 abyss-hadal-port-stub-conformance = { path = "crates/abyss-hadal-port-stub-conformance" }
+abyss-hadal-port-image = { path = "crates/abyss-hadal-port-image" }
+abyss-hadal-port-image-host = { path = "crates/abyss-hadal-port-image-host" }
+abyss-hadal-port-image-conformance = { path = "crates/abyss-hadal-port-image-conformance" }
+abyss-hadal-adapter-image = { path = "crates/abyss-hadal-adapter-image" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
 abyss-hadal-harbor = { path = "crates/abyss-hadal-harbor" }
 atomic-file = { path = "crates/atomic-file" }
@@ -40,6 +44,11 @@ iced = { version = "0.14", features = ["advanced"] }
 iced_test = "0.14"
 dirs = "6"
 png = "0.18"
+# The image codec adapter's engine (ADR-029). Only `abyss-hadal-adapter-image` links these:
+# apps ask the port.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff", "webp"] }
+image-webp = "0.2.5"
+tiff = "0.11.3"
 # Must match the wgpu that iced uses (iced 0.14: wgpu 27).
 wgpu = "27"
 bytemuck = { version = "1", features = ["derive"] }

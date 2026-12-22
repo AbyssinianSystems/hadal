@@ -14,7 +14,6 @@ abyss-hadal-port-stub.workspace = true
 abyss-hadal-adapter-stub.workspace = true
 tokio.workspace = true
 toml.workspace = true
-atomic-file.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

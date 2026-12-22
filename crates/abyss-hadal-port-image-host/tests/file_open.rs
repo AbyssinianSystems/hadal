@@ -1,0 +1,119 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `file.open` on image files: the shell, the image host and the adapter together.
+
+use abyss_hadal_core::{Config, EngineState, ImageOpener, Invocation, Shell, Value};
+use abyss_hadal_port_image::{ImagePort, Request};
+use abyss_hadal_port_image_conformance::launch::{in_process_launch, process_launch};
+use abyss_hadal_port_image_host::ImageHost;
+use port_harness::supervisor::Launch;
+use port_harness::{PortDescriptor, PortError};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+fn in_process() -> ImageHost {
+    ImageHost::new(|| Ok(in_process_launch(false)))
+}
+
+fn shell(host: ImageHost) -> (Shell, Arc<ImageHost>) {
+    let host = Arc::new(host);
+    (Shell::new(Config { images: Some(host.clone()), ..Config::default() }, vec![]).0, host)
+}
+
+fn open(s: &mut Shell, path: &Path) -> Result<String, String> {
+    s.run(&Invocation::new("file.open", 1).arg("path", Value::Text(path.to_str().unwrap().into()))).map_err(|e| e.to_string())
+}
+
+/// 300 x 270 RGB at 16 bits, so edge tiles are partial and the depth has to convert.
+fn deep_png(path: &Path) {
+    let mut e = png::Encoder::new(std::fs::File::create(path).unwrap(), 300, 270);
+    e.set_color(png::ColorType::Rgb);
+    e.set_depth(png::BitDepth::Sixteen);
+    let px: Vec<u8> =
+        (0..270u16).flat_map(|y| (0..300u16).flat_map(move |x| [x * 200, y * 200, 0x1234].map(u16::to_be_bytes))).flatten().collect();
+    e.write_header().unwrap().write_image_data(&px).unwrap();
+}
+
+fn check_deep(s: &Shell) {
+    let img = s.active_doc().unwrap().image().cloned().expect("pixels");
+    assert_eq!(img.size(), [300.0, 270.0]);
+    for (x, y) in [(0, 0), (255, 0), (256, 3), (299, 269), (17, 263)] {
+        let byte = |v: i64| ((v * 200 + 128) / 257) as u8;
+        assert_eq!(img.pyramid.pixel(0, x, y), [byte(x), byte(y), 0x12, 255], "pixel {x},{y}");
+    }
+}
+
+#[test]
+fn image_files_open_through_the_adapter_process() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("deep.png");
+    deep_png(&p);
+    let (mut s, _) = shell(ImageHost::new(|| process_launch(false)));
+    assert_eq!(s.run(&Invocation::new("app.engine_status", 1)).unwrap(), "image: not started");
+    assert_eq!(open(&mut s, &p).unwrap(), "Opened deep.png");
+    check_deep(&s);
+    let line = s.run(&Invocation::new("app.engine_status", 1)).unwrap();
+    assert!(line.starts_with("image: up, pid ") && line.contains("hadal-adapter-image"), "{line}");
+    assert_ne!(s.engine_pid(ImagePort::NAME), Some(std::process::id()));
+}
+
+#[test]
+fn a_bad_file_is_an_error_and_the_next_one_opens() {
+    let d = tempfile::tempdir().unwrap();
+    let (bad, good) = (d.path().join("bad.jpg"), d.path().join("deep.png"));
+    std::fs::write(&bad, b"not an image").unwrap();
+    deep_png(&good);
+    let (mut s, host) = shell(in_process());
+    let e = open(&mut s, &bad).unwrap_err();
+    assert!(e.contains("bad.jpg") && e.contains("not a PNG, JPEG, TIFF or WebP file"), "{e}");
+    assert!(s.docs().is_empty());
+    open(&mut s, &good).unwrap();
+    check_deep(&s);
+    assert_eq!((host.health().state, host.health().restarts), (EngineState::Up, 0));
+}
+
+#[test]
+fn a_missing_engine_says_why_and_is_tried_again() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("deep.png");
+    deep_png(&p);
+    let tries = AtomicU32::new(0);
+    let (mut s, host) = shell(ImageHost::new(move || match tries.fetch_add(1, Ordering::SeqCst) {
+        0 => Err("no adapter folder".into()),
+        _ => Ok(in_process_launch(false)),
+    }));
+    let e = open(&mut s, &p).unwrap_err();
+    assert!(e.contains("no image engine: no adapter folder"), "{e}");
+    assert_eq!(host.health().state, EngineState::Down);
+    open(&mut s, &p).unwrap();
+    assert_eq!(host.health().state, EngineState::Up);
+}
+
+/// Behaves like the real engine but fails one tile, so the file opens and then breaks.
+#[test]
+fn a_tile_that_fails_fails_the_open() {
+    use abyss_hadal_adapter_image::ImageEngine;
+    use port_harness::adapter::{Handler, RequestCtx};
+    struct Flaky(ImageEngine);
+    impl Handler<ImagePort> for Flaky {
+        fn hello(&self) -> port_harness::wire::Hello {
+            self.0.hello()
+        }
+        fn handle(&self, req: Request, ctx: &RequestCtx<'_, ImagePort>) -> Result<abyss_hadal_port_image::Reply, PortError> {
+            match req {
+                Request::ReadTile { tx: 1, ty: 1, .. } => Err(PortError::EngineError("no such tile".into())),
+                req => self.0.handle(req, ctx),
+            }
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("deep.png");
+    deep_png(&p);
+    let make = || Launch::InProcess(Arc::new(|| Box::new(Flaky(ImageEngine::new(false, None))) as Box<dyn Handler<ImagePort>>));
+    let (mut s, _) = shell(ImageHost::new(move || Ok(make())));
+    let e = open(&mut s, &p).unwrap_err();
+    assert!(e.contains("no such tile"), "{e}");
+    assert!(s.docs().is_empty());
+}

@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Test manifest for the image codec adapter: debug ops on (robustness cases). Never ship this one.
+format = 1
+id = "hadal.adapter.image"
+adapter = "hadal-adapter-image"
+port = "image"
+port_version = "1.0.0"
+engine = "image"
+engine_licence = "MIT AND (MIT OR Apache-2.0)"
+program = "hadal-adapter-image"
+args = ["--debug-ops"]
+
+[limits]
+# 1 GiB of decoded pixels (MAX_PIXEL_BYTES), a decoder's own copy of them, and the input file.
+memory_mb = 4096
+processes = 1
+
+[declared]
+network = false
+folders = []

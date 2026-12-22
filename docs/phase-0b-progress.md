@@ -12,14 +12,14 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 - `tide validate|plan|build FILE`: the workflow orchestrator (`crates/abyss-hadal-tide`). Example: `cargo build -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-tide`, then `./target/debug/tide plan examples/workflows/stub.tide.hcl` and `... build ...`. See `docs/phase-0b-notes.md`, "Workflow orchestrator v0".
 - Stub files (`.hstb`) open through the out-of-process stub engine; `file.export` (File menu, `Mod+E`) writes one. Build `abyss-hadal-adapter-stub` first: `hadal` looks for `hadal-adapter-stub` next to itself (or in `HADAL_ADAPTER_DIR`) and writes its manifest there on start.
 - GUI flags: `--open FILE`, `--run FILE` (the same command file, run inside the GUI), `--palette QUERY`, `--menu NAME`, `--shot PNG` (in-app screenshot, then exit), `--bench` (100 MP pan and zoom path, prints timings, then exits; use a release build).
-- Pixels: `doc.new_test` (palette or command file; `pattern = "chart"` or `"large"`) or open a PNG. Drag with the left button to pan, wheel to zoom.
+- Pixels: `doc.new_test` (palette or command file; `pattern = "chart"` or `"large"`) or open a PNG, JPEG, TIFF or WebP file (build `abyss-hadal-adapter-image` first; found like the stub adapter). Drag with the left button to pan, wheel to zoom.
 - Colour gate: `cargo test -p gpu-canvas --test colour -- --nocapture`. Set `HADAL_REQUIRE_GPU=1` to fail instead of skip when no GPU adapter exists. CI sets it on all three OSes and installs lavapipe (`mesa-vulkan-drivers`) on Linux; each GPU test writes the adapter it ran on, or its skip, to the job summary (#56).
 - Environment variables:
   - `HADAL_CONFIG_DIR`: where `layout.toml` lives. The default is the OS config folder plus `Hadal`.
   - `HADAL_STATE_DIR`, `HADAL_CACHE_DIR`: the state folder (logs, crash reports) and cache folder. `hadal paths` prints every folder (ADR-004).
   - `HADAL_LOG` (else `RUST_LOG`): log filter in `EnvFilter` syntax, for example `info` or `warn,port_harness=debug`. Default: warnings on stderr, plus `hadal serve`'s stop line (ADR-013); Hadal's own crates at info in the log file.
   - `HADAL_TOKENS`: loads a token file from disk instead of the built-in dark set.
-  - `HADAL_ADAPTER_DIR`: where `hadal` finds the stub adapter. The default is the folder `hadal` runs from.
+  - `HADAL_ADAPTER_DIR`: where `hadal` finds the adapters. The default is the folder `hadal` runs from.
   - `HADAL_BIN`: the `hadal` that `tide build` starts (or `-hadal PATH`). The default is the one next to `tide`.
 - Logs: `<state>/logs/hadal.YYYY-MM-DD.log` and `tide.YYYY-MM-DD.log`, daily, 14 kept; each line starts with the pid. Adapter stdout and stderr go there too, tagged with adapter label and pid. `hadal paths` shows the folder.
 - `hadal --components`: the component sheet, every shared component in every state, for token review (ADR-002). Add `--shot PNG` to capture it.
@@ -38,6 +38,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | `abyss-hadal-shell` | suite, binary `hadal` | iced GUI and headless front end; links every app (`apps()` in `main.rs`). The GUI turns every action into an `Invocation` for `Shell::submit`, which returns at once; loads and engine calls run off the UI thread as jobs (ADR-012). |
 | `port-harness` | standalone | Engine port harness: wire format, supervisor, adapter runtime, tile pool, conformance runner |
 | `abyss-hadal-port-stub`, `abyss-hadal-adapter-stub`, `abyss-hadal-port-stub-conformance` | suite | The stub port, its adapter (binary `hadal-adapter-stub`) and its conformance suite |
+| `abyss-hadal-port-image`, `abyss-hadal-adapter-image`, `abyss-hadal-port-image-conformance`, `abyss-hadal-port-image-host` | suite | The image codec port (`design-image-port.md`), its adapter (binary `hadal-adapter-image`), its conformance suite, and the host side the shell and apps use |
 | `abyss-hadal-tide` | suite, binary `tide` | Workflow orchestrator v0: parse, plan and build HCL workflows against `hadal serve` |
 | `abyss-hadal-harbor` | suite, binary `harbor` | Asset browser: folder scans, filters, ratings and tags in XMP sidecars (ADR-025) |
 | `atomic-file` | standalone | One atomic replace for every file Hadal writes (Tide state, exports, layouts, recipes): random temp name in the same folder, fsync, rename, folder fsync on Unix (archive issue #84). `Pending` hands out the temp file's handle for writers in another process. |
