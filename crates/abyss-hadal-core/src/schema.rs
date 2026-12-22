@@ -59,6 +59,15 @@ pub struct CommandSchema {
     /// The command set it is in.
     pub set: String,
     pub title: String,
+    /// What it does, where the title does not say enough.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    /// The top-level menu it is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<String>,
+    /// Its shortcut, with `Mod` for Ctrl (Cmd on macOS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
     /// It acts on the active document, so one must be open.
     pub needs_document: bool,
     pub params: Vec<ParamSchema>,
@@ -107,6 +116,9 @@ impl Schema {
                     id: s.id.into(),
                     set: shell.registry().set_of(s.id).map(|s| s.name.to_string()).unwrap_or_default(),
                     title: s.title.into(),
+                    help: (!s.help.is_empty()).then(|| s.help.into()),
+                    menu: s.menu.map(Into::into),
+                    shortcut: s.shortcut.as_ref().map(ToString::to_string),
                     needs_document: s.needs_document,
                     params: s
                         .params

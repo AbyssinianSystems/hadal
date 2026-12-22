@@ -13,11 +13,21 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+# Every crate opts in with `[lints] workspace = true`. A crate, module or test file that needs
+# `unsafe` allows it at its top, so new `unsafe` anywhere else fails to build.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+# Every `unsafe` block carries a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "warn"
+
 [workspace.dependencies]
 design-tokens = { path = "crates/design-tokens" }
 design-components = { path = "crates/design-components" }
 command-registry = { path = "crates/command-registry" }
 dock-layout = { path = "crates/dock-layout" }
+cpu-pool = { path = "crates/cpu-pool" }
 gpu-canvas = { path = "crates/gpu-canvas", default-features = false }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
 abyss-hadal-stub = { path = "crates/abyss-hadal-stub" }
@@ -39,9 +49,12 @@ serde_json = "1"
 toml = "1.2"
 hcl-rs = "0.20"
 globset = "0.4"
+# File content hashes (Tide state, font files).
+sha2 = "0.11"
 roxmltree = "0.21"
 thiserror = "2"
-iced = { version = "0.14", features = ["advanced"] }
+# `selector`: finds widgets' bounds in the running window, for `--gallery` and `--steps`.
+iced = { version = "0.14", features = ["advanced", "selector"] }
 # Dev only: drives the GUI's widget tree headless in tests (click by label, read messages).
 iced_test = "0.14"
 dirs = "7"
@@ -63,7 +76,7 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 postcard-schema = { version = "0.2.6", default-features = false, features = ["use-std", "derive"] }
 libc = "0.2"
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_JobObjects"] }
-rfd = "0.15"
+rfd = "0.18"
 # Random-name temp files and dirs: atomic writes (atomic-file, archive issue #84), private adapter temp dirs (port-harness, archive issue #72).
 tempfile = "3"
 # Random socket names (port-harness, archive issue #72). The version tempfile already uses.

@@ -8,13 +8,16 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 abyss-hadal-core.workspace = true
+cpu-pool.workspace = true
 gpu-canvas.workspace = true
 # The image port: host client and supervisor. Never the adapter (it runs out of process).
 port-harness.workspace = true
 abyss-hadal-port-image.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

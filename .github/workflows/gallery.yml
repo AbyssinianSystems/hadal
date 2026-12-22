@@ -1,0 +1,120 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Component gallery (#160): an image of every section of the component sheet, and on a pull request
+# the sections whose pixels it changed. The same for the user guides' screenshots (ADR-038): a changed
+# one names a guide whose text to read again. It reports and never blocks: not a required check, and a
+# changed image is not a failure. It also builds the docs site, as an artifact (ADR-039). Separate from ci.yml because `paths` applies to a whole workflow.
+
+name: gallery
+
+on:
+  pull_request:
+    paths:
+      - crates/abyss-hadal-shell/src/gui/**
+      - crates/design-components/**
+      - crates/design-tokens/**
+      - assets/tokens/**
+      - crates/abyss-hadal-guide/**
+      - docs/guide/**
+      - scripts/build-guides
+      - scripts/gallery-diff
+      - .github/workflows/gallery.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gallery-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Must match rust-toolchain.toml, as in ci.yml.
+  RUST_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # One target folder for both checkouts, so the base build reuses the dependencies.
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  gallery:
+    name: component gallery
+    runs-on: ubuntu-latest
+    steps:
+      # On a pull request this is the merge commit; its first parent is the base it would merge
+      # into, so the difference between the two is exactly the pull request.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # lavapipe (mesa-vulkan-drivers) draws on the CPU; Xvfb is the display.
+      - name: GUI build dependencies, software Vulkan and Xvfb
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 mesa-vulkan-drivers xvfb xauth
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      # No rust-cache: only main writes caches (ci.yml), and this workflow does not run there.
+      - name: Capture the gallery
+        run: |
+          cat > "$RUNNER_TEMP/capture" <<'EOF'
+          #!/usr/bin/env bash
+          # capture HADAL DIR: a 1600x1000 window at scale 2 needs a 3200x2000 screen.
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          export HADAL_CONFIG_DIR=$tmp/config HADAL_STATE_DIR=$tmp/state HADAL_CACHE_DIR=$tmp/cache
+          export WINIT_X11_SCALE_FACTOR=2
+          timeout 180 xvfb-run -a -s "-screen 0 3400x2200x24" "$1" --gallery "$2"
+          EOF
+          cat > "$RUNNER_TEMP/capture-guides" <<'EOF'
+          #!/usr/bin/env bash
+          # capture-guides WORK DIR: runs the guides of the checkout it is started in, with the binaries
+          # last built, and puts every screenshot in DIR as GUIDE-NAME.png.
+          set -euo pipefail
+          timeout 300 xvfb-run -a -s "-screen 0 3400x2200x24" "$CARGO_TARGET_DIR/debug/hadal-guide" build docs/guide "$1"
+          mkdir -p "$2"
+          for f in "$1"/src/images/*/*.png; do cp "$f" "$2/$(basename "$(dirname "$f")")-$(basename "$f")"; done
+          EOF
+          chmod +x "$RUNNER_TEMP/capture" "$RUNNER_TEMP/capture-guides"
+          cargo build --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-guide --bins
+          "$RUNNER_TEMP/capture-guides" "$RUNNER_TEMP/guides-after" out/gallery/guides
+          cp target/debug/hadal "$RUNNER_TEMP/hadal-after"
+          "$RUNNER_TEMP/capture" "$RUNNER_TEMP/hadal-after" out/gallery/sections
+      # The site as docs-site.yml publishes it, to look at before it is public.
+      - name: Build the docs site
+        run: timeout 600 scripts/build-guides
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: out/guides/book
+          retention-days: 14
+      - name: Compare with the base
+        if: github.event_name == 'pull_request'
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+          echo "## Component gallery" >> "$GITHUB_STEP_SUMMARY"
+          if ! grep -q -- '--gallery' "$RUNNER_TEMP/base/crates/abyss-hadal-shell/src/main.rs"; then
+            echo "The base has no gallery to compare with. Every section is in the \`gallery\` artifact." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          (cd "$RUNNER_TEMP/base" && cargo build --locked -p abyss-hadal-shell --bin hadal)
+          cp target/debug/hadal "$RUNNER_TEMP/hadal-before"
+          "$RUNNER_TEMP/capture" "$RUNNER_TEMP/hadal-before" "$RUNNER_TEMP/before"
+          scripts/gallery-diff "$RUNNER_TEMP/before" out/gallery/sections out/gallery/changed > "$RUNNER_TEMP/report.md"
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          printf '\n## Guide screenshots\n\n' >> "$GITHUB_STEP_SUMMARY"
+          if [ -d "$RUNNER_TEMP/base/docs/guide" ]; then
+            (cd "$RUNNER_TEMP/base" && cargo build --locked -p abyss-hadal-adapter-stub -p abyss-hadal-guide --bins)
+            (cd "$RUNNER_TEMP/base" && "$RUNNER_TEMP/capture-guides" "$RUNNER_TEMP/guides-base" "$RUNNER_TEMP/guides-before")
+            scripts/gallery-diff "$RUNNER_TEMP/guides-before" out/gallery/guides out/gallery/guides-changed > "$RUNNER_TEMP/guides.md"
+            cat "$RUNNER_TEMP/guides.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The base has no guides to compare with." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf '\nImages: the `gallery` artifact of this run (`changed/` and `guides-changed/`; all of them in `sections/` and `guides/`).\n' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gallery
+          path: out/gallery
+          retention-days: 14

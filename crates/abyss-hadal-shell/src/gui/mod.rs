@@ -7,10 +7,13 @@
 
 mod dock;
 pub mod frames;
+mod gallery;
 mod harbor;
+mod loads;
 mod palette;
 mod queue;
 mod sheet;
+pub mod steps;
 mod style;
 mod tabdrag;
 mod viewport;
@@ -49,6 +52,10 @@ pub struct Options {
     /// Show the component sheet (every shared component in every state) instead of the shell,
     /// for token review.
     pub components: bool,
+    /// Save an image of each section of the component sheet to this folder, then exit.
+    pub gallery: Option<PathBuf>,
+    /// Run these steps with a screenshot after each, then exit (`--steps`).
+    pub steps: Option<steps::Plan>,
     /// Crash reports written since the GUI last started, to mention once in the status bar.
     pub crash_reports: Vec<PathBuf>,
 }
@@ -56,7 +63,15 @@ pub struct Options {
 pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> {
     let look = Look::new(tokens);
     let theme = look.theme();
-    let app = iced::application(move || App::boot(config.clone(), look.clone(), opts.clone()), App::timed_update, App::timed_view);
+    let gallery = opts.gallery.is_some();
+    let outcome = gallery::Outcome::default();
+    let reported = outcome.clone();
+    let boot = move || {
+        let (mut app, task) = App::boot(config.clone(), look.clone(), opts.clone());
+        app.gallery = opts.gallery.clone().map(|dir| gallery::Gallery::new(dir, outcome.clone()));
+        (app, task)
+    };
+    let app = iced::application(boot, App::timed_update, App::timed_view);
     style::FONTS
         .iter()
         .fold(app, |app, f| app.font(*f))
@@ -64,10 +79,15 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
         .title("Hadal")
         .subscription(App::subscription)
         .theme(move |_: &App| theme.clone())
-        .window_size((1600.0, 1000.0))
+        .scale_factor(|app: &App| app.steps.as_ref().map_or(1.0, |s| s.scale))
+        .window_size(WINDOW)
         .run()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if gallery { reported.take() } else { Ok(()) }
 }
+
+/// The window's size at start, in logical pixels.
+const WINDOW: (f32, f32) = (1600.0, 1000.0);
 
 /// Commands whose path parameter names a file to write, so the GUI shows a save dialog.
 const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export", "app.save_frame_times"];
@@ -110,6 +130,8 @@ pub enum Message {
     /// The window gained (true) or lost focus; the frame watchdog and `--bench` record it.
     Focus(bool),
     Shot(window::Screenshot),
+    Gallery(gallery::Msg),
+    Steps(steps::Msg),
     /// The canvas widget's size in logical pixels (window state, not a command).
     CanvasSize([f32; 2]),
     /// A job a command started (a load or an engine call) has finished (`Shell::submit`).
@@ -136,12 +158,16 @@ struct App {
     menu_open: Option<usize>,
     shot: Option<PathBuf>,
     frames: u32,
+    steps: Option<steps::Run>,
     bench: Option<Bench>,
     /// Jobs still running, oldest first: id and status label.
     jobs: Vec<(u64, String)>,
     next_job: u64,
+    loads: loads::Loads,
     /// `--components`: draw the component sheet instead of the shell.
     components: bool,
+    /// `--gallery`: draw one section of the sheet at a time and save each.
+    gallery: Option<gallery::Gallery>,
     /// Shared with the canvas: renderer work still owed after the last frame.
     canvas_pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Dragging a panel tab to reorder, join or split (presentational until the drop runs a command).
@@ -185,10 +211,13 @@ impl App {
             menu_open: None,
             shot: opts.shot,
             frames: 0,
+            steps: opts.steps.map(steps::Run::new),
             bench: None,
             jobs: vec![],
             next_job: 0,
+            loads: loads::Loads::default(),
             components: opts.components,
+            gallery: None,
             canvas_pending: Default::default(),
             tab_drag: Default::default(),
             queue: Default::default(),
@@ -286,8 +315,10 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Runs each job on its own thread and reports back as [`Message::Done`]. A plain thread,
-    /// not the async executor: a job blocks (decoding, or waiting on an engine's worker).
+    /// Runs each job off this thread and reports back as [`Message::Done`]. Plain threads, not the
+    /// async executor or the CPU pool: a job blocks (reading a file, or waiting on an engine).
+    /// Loads share a few threads ([`loads::Loads`]); a job that only waits for an engine gets its
+    /// own, and there is at most one of those per engine.
     fn spawn_jobs(&mut self, jobs: Vec<Job>) -> Task<Message> {
         Task::batch(jobs.into_iter().map(|job| {
             let id = self.next_job;
@@ -295,14 +326,20 @@ impl App {
             self.jobs.push((id, job.label.clone()));
             let (tx, rx) = iced::futures::channel::oneshot::channel();
             let label = job.label.clone();
-            let spawned = std::thread::Builder::new().name("hadal-job".into()).spawn(move || {
+            let load = job.is_load();
+            let run = move || {
                 // A panicking job reports what it said instead of vanishing with its thread
                 // (issue #51). The panic hook has already logged it and written a crash report.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()));
                 let _ = tx.send(result.map_err(|payload| panic_text(payload.as_ref())));
-            });
+            };
+            let spawned = if load {
+                self.loads.start(Box::new(run))
+            } else {
+                std::thread::Builder::new().name("hadal-job".into()).spawn(run).map(drop)
+            };
             match spawned {
-                Ok(_) => Task::perform(rx, move |r| match r {
+                Ok(()) => Task::perform(rx, move |r| match r {
                     Ok(Ok(done)) => Message::Done(id, done),
                     Ok(Err(why)) => Message::JobLost(id, format!("{label}: failed (panicked: {why}); see the crash report")),
                     // The thread died without unwinding through the catch above.
@@ -496,9 +533,15 @@ impl App {
                 if self.bench.is_some() {
                     return self.bench_frame(at);
                 }
+                if self.steps.is_some() {
+                    return steps::frame(self);
+                }
                 // `--shot` waits for `--open` to finish loading and rendering.
                 if !self.jobs.is_empty() {
                     return Task::none();
+                }
+                if let Some(g) = &mut self.gallery {
+                    return g.frame();
                 }
                 self.frames += 1;
                 if self.frames == 20 && self.shot.is_some() {
@@ -506,6 +549,11 @@ impl App {
                 }
                 Task::none()
             }
+            Message::Gallery(m) => match &mut self.gallery {
+                Some(g) => g.update(m),
+                None => Task::none(),
+            },
+            Message::Steps(m) => steps::update(self, m),
             Message::Shot(img) => {
                 if let Some(path) = self.shot.take() {
                     match save_png(&path, &img) {
@@ -627,10 +675,10 @@ impl App {
         self.run(Invocation::new("layout.set").arg("layout", Value::Text(l.to_text())))
     }
 
-    /// `--shot` and `--bench` runs take focus when the window opens; they ignore the keyboard so
+    /// `--shot`, `--gallery`, `--steps` and `--bench` runs take focus when the window opens; they ignore the keyboard so
     /// stray typing cannot change what they capture or measure.
     fn capturing(&self) -> bool {
-        self.shot.is_some() || self.bench.is_some()
+        self.shot.is_some() || self.gallery.is_some() || self.steps.is_some() || self.bench.is_some()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -652,6 +700,9 @@ impl App {
     // ---------- view ----------
 
     fn view(&self) -> Element<'_, Message> {
+        if let Some(g) = &self.gallery {
+            return g.view(self);
+        }
         if self.components {
             return sheet::view(self);
         }
@@ -802,7 +853,7 @@ impl App {
             .into()
         });
         // The panel swallows clicks so only clicks outside it close the menu.
-        mouse_area(container(column(items)).width(l.t.space.s8 * 6.0).padding(l.t.space.s2).style(l.raised()))
+        mouse_area(container(column(items)).id(steps::region("menu")).width(l.t.space.s8 * 6.0).padding(l.t.space.s2).style(l.raised()))
             .on_press(Message::Noop)
             .into()
     }
@@ -854,11 +905,11 @@ impl App {
             let active = group.active_tab();
             // Panels are unique, so the active one names the group.
             let gi = self.synced.group_of(active);
-            let body = container(self.panel(active)).width(Length::Fill).height(Length::Fill).style(l.fill(if active == "canvas" {
-                l.canvas_surround
-            } else {
-                l.surface_1
-            }));
+            let body = container(self.panel(active))
+                .id(steps::region(active))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(l.fill(if active == "canvas" { l.canvas_surround } else { l.surface_1 }));
             // Always a stack, so starting a drag does not rebuild the panel's widget state.
             let zones = match gi {
                 Some(gi) if self.tab_drag.dragging() => self.drop_zones(gi, target.as_ref()),
@@ -874,6 +925,7 @@ impl App {
                 (panel_title(p).to_string(), p == active, msg, Some(p.clone()))
             }));
             let Some(gi) = gi else { return content };
+            let tabs = container(tabs).id(steps::region(active));
             let tabs = mouse_area(tabs).on_enter(Message::BarHover(gi, true)).on_exit(Message::BarHover(gi, false));
             // A tab dragged over this bar would land here: the selection colour marks it.
             let fill = if target == Some(tabdrag::Drop::Join(gi)) { l.selection } else { l.bg_app };
@@ -1305,9 +1357,11 @@ mod tests {
         ("viewport.rs", include_str!("viewport.rs")),
         ("dock.rs", include_str!("dock.rs")),
         ("frames.rs", include_str!("frames.rs")),
+        ("gallery.rs", include_str!("gallery.rs")),
         ("tabdrag.rs", include_str!("tabdrag.rs")),
         ("queue.rs", include_str!("queue.rs")),
         ("sheet.rs", include_str!("sheet.rs")),
+        ("steps.rs", include_str!("steps.rs")),
         ("style.rs", include_str!("style.rs")),
     ];
 

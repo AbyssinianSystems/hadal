@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-harbor-cli"
+description = "The `harbor` command line. Apart from the library, so the core does not link log setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "harbor"
+path = "src/main.rs"
+
+[dependencies]
+abyss-hadal-harbor.workspace = true
+# Version line.
+abyss-hadal-log.workspace = true

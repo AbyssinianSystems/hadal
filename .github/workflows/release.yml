@@ -85,6 +85,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$ATTACH_TO" release-assets/*
+      # package.json overrides @semantic-release/npm with a tiny package already in the tree. The
+      # config never loads that plugin, and it bundles a whole npm CLI with its advisories. Adding
+      # it to release.config.mjs means removing the override first.
       - if: inputs.attach_to == ''
         run: npm ci --ignore-scripts --prefix tools/release
       - name: semantic-release

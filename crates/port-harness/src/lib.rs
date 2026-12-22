@@ -15,6 +15,8 @@
 //! SKELETON (2026-12-18): types and signatures are the contract between the five slices. Bodies
 //! marked `todo!("slice N")` belong to that slice. Change a public signature only by agreement.
 
+#![allow(unsafe_code)]
+
 pub mod adapter;
 pub mod conformance;
 pub mod descriptor;
@@ -23,6 +25,7 @@ pub mod grant;
 pub mod link;
 pub mod manifest;
 pub mod pool;
+pub mod runtime;
 pub mod sandbox;
 pub mod supervisor;
 pub mod wire;

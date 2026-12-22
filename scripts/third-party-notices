@@ -10,7 +10,7 @@
 import hashlib, json, pathlib, subprocess, sys
 
 PREFIXES = ("LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE")
-DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-adapter-stub", "abyss-hadal-adapter-image", "abyss-hadal-tide", "abyss-hadal-harbor"]
+DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-adapter-stub", "abyss-hadal-adapter-image", "abyss-hadal-tide", "abyss-hadal-harbor-cli"]
 
 
 def host_triple():

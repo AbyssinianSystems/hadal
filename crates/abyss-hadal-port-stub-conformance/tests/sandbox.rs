@@ -8,6 +8,8 @@
 //! Runs on Linux (needs Landlock), macOS and Windows. In-process, the same probe shows the
 //! steps are real: the test process itself is allowed all of them.
 
+#![allow(unsafe_code)]
+
 use abyss_hadal_port_stub::StubClient;
 use abyss_hadal_port_stub::messages::{DebugOp, Reply, Request};
 use abyss_hadal_port_stub_conformance::launch;

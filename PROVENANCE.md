@@ -19,6 +19,12 @@ Unmodified files from upstream releases, compiled into `hadal` (`abyss-hadal-she
 
 OFL-1.1 lets the fonts be bundled with GPL software; the fonts stay under OFL and are not relicensed. Only the weights the token file uses are included (Inter 400, 500, 600; JetBrains Mono 400).
 
+## Tools that write into what we publish
+
+| Tool | Version | Licence | What of it ends up in the output |
+| --- | --- | --- | --- |
+| mdBook (https://github.com/rust-lang/mdBook) | 0.5.4, pinned by checksum in `scripts/build-guides` | MPL-2.0 | The docs site's page template, CSS and scripts, unmodified, with the fonts and libraries mdBook bundles (Open Sans and Source Code Pro, with their licence files; highlight.js, elasticlunr.js and mark.js). None of it is in this repo. |
+
 ## Internal reuse from the Phase 0a spikes
 
 Spike code is the owner's own GPL-3.0-or-later code; listed so the origin is traceable.
@@ -43,18 +49,18 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | --- | --- | --- | --- |
 | serde | 1 | MIT OR Apache-2.0 | all |
 | serde_json | 1 | MIT OR Apache-2.0 | abyss-hadal-core (IPC replies, `hadal commands --json`) |
-| toml | 0.9 | MIT OR Apache-2.0 | design-tokens, dock-layout, port-harness (manifests), stub conformance, abyss-hadal-tide (state) |
+| toml | 1.2 | MIT OR Apache-2.0 | design-tokens, dock-layout, port-harness (manifests), stub conformance, abyss-hadal-tide (state) |
 | thiserror | 2 | MIT OR Apache-2.0 | all |
 | hcl-rs | 0.20 | MIT OR Apache-2.0 | abyss-hadal-core (recipes, command files), abyss-hadal-tide (workflow files) |
 | roxmltree | 0.21 | MIT OR Apache-2.0 | abyss-hadal-harbor (reads XMP sidecars). Already in the tree. |
 | globset | 0.4 | Unlicense OR MIT | abyss-hadal-tide (source globs), abyss-hadal-harbor (name filters). Use it under MIT. |
-| sha2 | 0.10 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes), font-library (font file hashes) |
+| sha2 | 0.11 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes), font-library (font file hashes) |
 | fontdb | 0.24 | MIT | font-library (OS font folders, names, weight, width, style). A second version next to the 0.23 iced brings. |
 | read-fonts | 0.47 | MIT OR Apache-2.0 | font-library (variable axes, embedding permission, licence text). Already in the tree through iced. |
-| iced | 0.14 | MIT | abyss-hadal-shell |
-| iced_test | 0.14 | MIT | abyss-hadal-shell, dev-dependency only (headless GUI interaction tests, #62). Brings `iced_selector` (MIT) and `nom` (MIT). Not in the shipped binary. |
-| dirs | 6 | MIT OR Apache-2.0 | abyss-hadal-log (directory layout); port-harness (Windows: profile folders for the AppContainer relaunch) |
-| rfd | 0.15 | MIT | abyss-hadal-shell (file dialogs) |
+| iced | 0.14 | MIT | abyss-hadal-shell. Its `selector` feature brings `iced_selector` (MIT). |
+| iced_test | 0.14 | MIT | abyss-hadal-shell, dev-dependency only (headless GUI interaction tests, #62). Brings `nom` (MIT). Not in the shipped binary. |
+| dirs | 7 | MIT OR Apache-2.0 | abyss-hadal-log (directory layout); port-harness (Windows: profile folders for the AppContainer relaunch) |
+| rfd | 0.18 | MIT | abyss-hadal-shell (file dialogs) |
 | png | 0.18 | MIT OR Apache-2.0 | abyss-hadal-shell (`--shot` screenshots); abyss-hadal-adapter-image (PNG); image port conformance and host tests |
 | image | 0.25 | MIT OR Apache-2.0 | abyss-hadal-adapter-image (JPEG, TIFF, WebP decoding; ADR-031). Features `jpeg`, `tiff`, `webp` only. |
 | image-webp | 0.2 | MIT OR Apache-2.0 | abyss-hadal-adapter-image (WebP encoding). Already in the tree through image. |
@@ -67,7 +73,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | postcard | 1 | MIT OR Apache-2.0 | port-harness (wire format) |
 | postcard-schema | 0.2 | MIT OR Apache-2.0 | port-harness, abyss-hadal-port-stub, abyss-hadal-port-image (compile-time hash of the message types, #65). Brings `postcard-derive` (MIT OR Apache-2.0). |
 | libc | 0.2 | MIT OR Apache-2.0 | port-harness (Unix: shared memory, rlimits, parent-death signal, parent watch, `SCM_RIGHTS` file grants, Landlock and seccomp syscalls, macOS `sandbox_init`); abyss-hadal-adapter-stub (Unix: `SIGSTOP` debug op) |
-| windows-sys | 0.61 | MIT OR Apache-2.0 | port-harness (Windows: file mappings, job objects, ToolHelp, parent watch, handle duplication, AppContainer, ACLs). The stub adapter declares `NtSuspendProcess` (ntdll) itself for its hang debug op. |
+| windows-sys | 0.101 | MIT OR Apache-2.0 | port-harness (Windows: file mappings, job objects, ToolHelp, parent watch, handle duplication, AppContainer, ACLs). The stub adapter declares `NtSuspendProcess` (ntdll) itself for its hang debug op. |
 | tracing | 0.1 | MIT | port-harness, abyss-hadal-shell, abyss-hadal-tide, abyss-hadal-log (diagnostic events, ADR-004). Already in the tree through iced and wgpu. |
 | tracing-subscriber | 0.3 | MIT | abyss-hadal-log (stderr and file output, `HADAL_LOG` filter); port-harness tests. Features `std`, `fmt`, `ansi`, `env-filter`, `registry`. |
 | tracing-appender | 0.2 | MIT | abyss-hadal-log (daily rolling log file, background writer) |

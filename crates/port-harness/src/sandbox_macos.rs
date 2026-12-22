@@ -10,7 +10,8 @@
 //! and the network only when declared. Descriptors opened before the call (link socket, pool,
 //! grant channel, stdio) keep working, as do descriptors received over the grant channel.
 //!
-//! UNTESTED in CI-less cloud sessions: needs a run on a Mac (ADR-014).
+//! Cloud sessions cannot run this. macOS CI does, and it passed on a real Mac on 2026-12-22
+//! (`docs/phase-0b-notes.md`, "Mac run").
 
 use super::{Policy, Report};
 use std::ffi::{CStr, CString};

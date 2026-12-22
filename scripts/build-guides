@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds the docs site from docs/guide (ADR-038) into out/guides/book: runs each guide in Hadal for
+# its screenshots, writes the command reference, then runs mdBook, which it downloads once (pinned,
+# checksum verified) into target/tools.
+# On Linux the window opens on a virtual display if xvfb-run is installed. Published screenshots
+# should come from Linux: on Windows the paths in them hold the user name (ADR-037).
+# Usage: scripts/build-guides [--source-only]   --source-only stops before mdBook
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+version=0.5.4
+case "${1:-}" in '' | --source-only) ;; *) sed -n 's/^# Usage: /usage: /p' "$0" >&2; exit 2 ;; esac
+
+cargo build --locked -p abyss-hadal-guide -p abyss-hadal-shell -p abyss-hadal-adapter-stub --bins
+display=()
+if [ "$(uname -s)" = Linux ] && command -v xvfb-run >/dev/null; then
+  # The window is 3200x2000 pixels.
+  display=(xvfb-run -a -s "-screen 0 3400x2200x24")
+fi
+rm -rf out/guides
+# The odd expansion: bash 3.2 (macOS) calls an empty array unset.
+${display[@]+"${display[@]}"} "${CARGO_TARGET_DIR:-target}/debug/hadal-guide" build docs/guide out/guides
+[ "${1:-}" != --source-only ] || exit 0
+
+# mdBook publishes no checksums: these are of the files as downloaded on 2026-12-22.
+case "$(uname -s) $(uname -m)" in
+  "Linux x86_64") file=x86_64-unknown-linux-musl.tar.gz sum=5222beabd3e37dc5be0d18ff99b79058469354db5c220153a1b92db5ba12be89 ;;
+  "Linux aarch64") file=aarch64-unknown-linux-musl.tar.gz sum=753e5c5c363ee8a56972344dcf91466f005a51db84a7aeffe427ae3ef83d6d44 ;;
+  "Darwin arm64") file=aarch64-apple-darwin.tar.gz sum=03e8a6d8b13a2971e0b3280affd03b388373c1485e26f73407c3a76b0b1838df ;;
+  "Darwin x86_64") file=x86_64-apple-darwin.tar.gz sum=a47d7bf0d5d670cff9ee6cce95537cbeb62dc10704d9e7131ffbd13e2b59a5de ;;
+  MINGW*x86_64 | MSYS*x86_64) file=x86_64-pc-windows-msvc.zip sum=8a6b2421aa522de06d746871d2b8fff9c8d71773467e310a4516d2566e7f2de4 ;;
+  *) echo "build-guides: no pinned mdBook for $(uname -s) $(uname -m)" >&2; exit 1 ;;
+esac
+tools=target/tools/mdbook-$version
+archive=$tools/$file
+mkdir -p "$tools"
+if [ ! -e "$archive" ]; then
+  curl -sSfL -o "$archive.part" "https://github.com/rust-lang/mdBook/releases/download/v$version/mdbook-v$version-$file"
+  mv "$archive.part" "$archive"
+fi
+# Checked and unpacked on every build, so a bad or half-unpacked copy never runs.
+if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
+if [ "$("${sha[@]}" < "$archive" | cut -d' ' -f1)" != "$sum" ]; then
+  echo "build-guides: $archive has the wrong checksum; delete it to download it again" >&2
+  exit 1
+fi
+case "$file" in
+  *.zip) unzip -qo "$archive" -d "$tools" ;;
+  *) tar -xzf "$archive" -C "$tools" ;;
+esac
+"$tools/mdbook" build out/guides
+echo "built out/guides/book/index.html"

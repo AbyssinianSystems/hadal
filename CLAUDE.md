@@ -20,14 +20,15 @@ Docs, by question:
 - Why was it decided? `adr/` (one file per decision, rules in `adr/README.md`; every new decision gets one). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
 - Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`.
 - Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
+- User guides: `docs/guide/` (Markdown whose steps run in Hadal, ADR-038). `scripts/build-guides` builds the site. `docs-site.yml` publishes it from `main` to `AbyssinianSystems/hadal-docs`, which is generated: never edit it there (ADR-039).
 - Names and trademark checks: `docs/names.md`. Adobe vs open source: `docs/research.md`. Agreed but unscheduled work: `docs/backlog.md`.
 - Issue and PR numbers: plain `#N` is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive` (everything before the repo went public on 2026-12-20).
 
 Crates (`crates/`, root workspace; suite crates are `abyss-hadal-*`, reusable ones have neutral names, `adr/ADR-011-crate-naming.md`). `spikes/` is throwaway Phase 0a code with its own workspace.
-- Shell: `abyss-hadal-shell` (iced GUI or headless runner), `abyss-hadal-core` (app seam, documents, commands, recipes; no UI toolkit), `abyss-hadal-log` (directories, logging), `abyss-hadal-tide` (workflow orchestrator, gate test), `abyss-hadal-harbor` (asset browser: folder scans, XMP sidecars).
+- Shell: `abyss-hadal-shell` (iced GUI or headless runner), `abyss-hadal-core` (app seam, documents, commands, recipes; no UI toolkit), `abyss-hadal-log` (directories, logging), `abyss-hadal-tide` (workflow orchestrator, gate test), `abyss-hadal-harbor` (asset browser library: folder scans, XMP sidecars), `abyss-hadal-harbor-cli` (its binary, `harbor`), `abyss-hadal-guide` (user guides and command reference into a docs site).
 - Stub app and port: `abyss-hadal-stub` (app 0), `abyss-hadal-port-stub`, `abyss-hadal-port-stub-conformance`, `abyss-hadal-adapter-stub` (out-of-process fake engine).
 - Image codec port (PNG, JPEG, TIFF, WebP): `abyss-hadal-port-image`, `abyss-hadal-adapter-image` (binary `hadal-adapter-image`), `abyss-hadal-port-image-conformance`, `abyss-hadal-port-image-host` (what the shell and apps use).
-- Reusable: `command-registry`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`, `font-library`, `media-policy`.
+- Reusable: `command-registry`, `cpu-pool`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`, `font-library`, `media-policy`.
 
 Source artifacts (claude.ai, owner only):
 - Plan doc: https://claude.ai/artifact/5dYBjuGfdAUF5ZHkXfmPBu
@@ -42,7 +43,7 @@ Org repos (Abyssinian Systems, private):
 
 ## Working on an issue
 
-- Before pushing run `scripts/preflight`: fmt, clippy and tests for only the crates changed since `release/next` (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace, so do not repeat that locally.
+- Before pushing run `scripts/preflight`: fmt, clippy and tests for the crates changed since `release/next` and the crates that depend on them (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace, so do not repeat that locally.
 - Every commit and PR title is a conventional commit; every branch is a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks this in CI (ADR-026).
 - Branch from `release/next` and open PRs against it, never `main` (ADR-034). A merge queue rebase merges them; macOS does not gate it. Turn auto-merge on and the PR queues itself when green.
 - Every commit in a PR lands on `main` as written, sets the next version and appears in the release notes. Before queueing, fold fixups into the commit they fix, give each commit the right type (`!` if breaking) and put `Closes #N` in a commit message, not only in the PR. Update a branch by rebasing it, never by merging into it.
@@ -54,6 +55,7 @@ Org repos (Abyssinian Systems, private):
 ## Hard rules
 
 - Rust for everything: apps, shell, orchestrator, shared crates.
+- Lints are set once in the root `Cargo.toml` (`[workspace.lints]`); every crate has `[lints] workspace = true`. `unsafe` is denied: a file that needs it says `#![allow(unsafe_code)]` at its top and gives each block a `// SAFETY:` comment.
 - Shell first. No app work until the shell 0.1 gate passes (`docs/plan.md`, "Shell first").
 - 0.1 is internal feasibility testing. Nothing is signed and there are no installers. A 0.x release is a tag, notes and the unsigned CI builds, labelled pre-alpha (ADR-026, ADR-032).
 - Apps never call engine libraries directly. Every engine sits behind a port with a conformance test suite. Adapters run out of process by default.

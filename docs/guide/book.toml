@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# mdBook settings for the docs site. `scripts/build-guides` copies this file next to the pages it
+# generates; running `mdbook` in this folder does not work.
+
+[book]
+title = "Hadal guides"
+authors = ["Abyssinian Systems"]
+language = "en"
+
+[build]
+create-missing = false
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+additional-css = ["hadal.css"]
+git-repository-url = "https://github.com/AbyssinianSystems/hadal"
+# Where hadal-docs serves it (ADR-039); only the 404 page needs to know.
+site-url = "/hadal-docs/"

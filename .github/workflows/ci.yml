@@ -119,7 +119,7 @@ jobs:
       # (colour gate, dirty tiles) run there too (#56). Windows and macOS runners have an adapter.
       - name: Linux GUI build dependencies and software Vulkan
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev mesa-vulkan-drivers xvfb
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -205,6 +205,31 @@ jobs:
           plan=$(./target/debug/tide plan "$wf" -state "$state")
           grep -q '1 input(s), 0 to run, 1 cached' <<<"$plan"
 
+      # The one check that opens the real window (ADR-037): one picture per step, and a step that
+      # fails while running fails the run. Uses the binaries the smoke step built.
+      - name: Step screenshots (virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          shots() { timeout 120 xvfb-run -a -s "-screen 0 3400x2200x24" ./target/debug/hadal --steps "$1" --out "$2"; }
+          rm -rf out/guide out/guide-bad
+          shots examples/stub/guide.steps.hcl out/guide
+          for name in open find invert tint zoom export; do test -s "out/guide/$name.png"; done
+          sed 's/"stub.set_tint"/"history.redo"/; /color = /d' examples/stub/guide.steps.hcl > examples/stub/bad.steps.hcl
+          if shots examples/stub/bad.steps.hcl out/guide-bad > out/bad.txt 2>&1; then echo "a failed step passed"; exit 1; fi
+          rm examples/stub/bad.steps.hcl
+          cat out/bad.txt
+          grep -q 'step 4 "Tint it": FAIL history.redo' out/bad.txt
+          test ! -e out/guide-bad/tint.png
+      # The `guides` test already ran every guide's commands. This finds what only the window can: a
+      # label a guide outlines, or a panel it crops to, that is gone (ADR-038).
+      - name: Guide screenshots (virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p abyss-hadal-guide
+          rm -rf out/guides
+          timeout 300 xvfb-run -a -s "-screen 0 3400x2200x24" ./target/debug/hadal-guide build docs/guide out/guides
+          test -s out/guides/src/images/first-edit/open.png
+
   # Runs alongside the checks instead of after them: main only receives release/next, whose pull
   # request already ran them, and a failing check still fails the run.
   build:
@@ -234,7 +259,7 @@ jobs:
       # about 10x larger. Windows writes a .pdb and macOS a .dSYM (`packed`); Linux embeds the
       # DWARF (`off`) and the next step splits it out.
       # HADAL_COMMIT is compiled in: `--version`, the log's start line and crash reports show it.
-      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-tide -p abyss-hadal-harbor
+      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-tide -p abyss-hadal-harbor-cli
         env:
           HADAL_COMMIT: ${{ github.sha }}
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only

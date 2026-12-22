@@ -9,9 +9,11 @@
 //! With no GPU adapter the test records SKIPPED and passes, unless `HADAL_REQUIRE_GPU=1`
 //! (`common/mod.rs`).
 
-use gpu_canvas::render::CanvasRenderer;
+use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer};
 use gpu_canvas::{Pyramid, TileKey, View};
 
+/// The one canvas on screen.
+const CANVAS: CanvasId = CanvasId(0);
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 mod common;
@@ -27,7 +29,7 @@ fn row(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut CanvasRenderer, pyr: 
     // frames, a few seconds at most.
     let start = std::time::Instant::now();
     loop {
-        r.prepare(device, queue, pyr, 1, view, [0.0, 0.0, 0.0, 1.0]);
+        r.prepare(device, queue, &CanvasFrame { canvas: CANVAS, pyramid: pyr, image: 1, view: *view, surround: [0.0, 0.0, 0.0, 1.0] });
         if r.last.uploads == 0 && r.last.deferred == 0 && r.last.stale == 0 && r.last.unbuilt == 0 {
             break;
         }
@@ -57,7 +59,7 @@ fn read_row(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut CanvasRenderer, 
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    r.set_origin(queue, [0.0, 0.0]);
+    r.set_origin(queue, CANVAS, [0.0, 0.0]);
     let tv = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
@@ -73,7 +75,7 @@ fn read_row(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut CanvasRenderer, 
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        r.draw(&mut pass);
+        r.draw(CANVAS, &mut pass);
     }
     enc.copy_texture_to_buffer(
         target.as_image_copy(),
@@ -107,7 +109,7 @@ fn edit_shows_after_invalidate_on_both_sides_of_a_seam() {
     let unseen = row(&device, &queue, &mut r, &pyr, &view, 32);
     assert_eq!(unseen, before, "without invalidate the resident tiles keep their old pixels");
 
-    assert_eq!(r.invalidate(&pyr, [256, 0, 257, h]), 3, "tiles 0 and 1 and the level-1 root");
+    assert_eq!(r.invalidate(1, &pyr, [256, 0, 257, h]), 3, "tiles 0 and 1 and the level-1 root");
     let after = row(&device, &queue, &mut r, &pyr, &view, 32);
     // Screen x 31 is image x 255.875, the last half-texel of tile 0: bilinear takes 0.375 of the
     // gutter texel (image x 256). If tile 0's gutter were stale this would stay 128.
@@ -133,8 +135,8 @@ fn zoomed_out_edit_rebuilds_in_the_background() {
 
     let block = |v: u8| [v, v, v, 255].repeat(2048 * 2048);
     pyr.write_rgba8(1024, 1024, 2048, 2048, &block(255));
-    r.invalidate(&pyr, [1024, 1024, 3072, 3072]);
-    r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+    r.invalidate(1, &pyr, [1024, 1024, 3072, 3072]);
+    r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view, surround: [0.0, 0.0, 0.0, 1.0] });
     assert!(r.last.rebuilding > 0, "mips rebuild in the background: {:?}", r.last);
     assert_eq!(r.last.stale, r.last.rebuilding, "{:?}", r.last);
     let meanwhile = read_row(&device, &queue, &mut r, &view, 256);
@@ -142,11 +144,11 @@ fn zoomed_out_edit_rebuilds_in_the_background() {
 
     // A second edit before the first rebuild lands.
     pyr.write_rgba8(1024, 1024, 2048, 2048, &block(0));
-    r.invalidate(&pyr, [1024, 1024, 3072, 3072]);
+    r.invalidate(1, &pyr, [1024, 1024, 3072, 3072]);
     // Wait for the first rebuild to finish; the next frame then receives its result. It was
     // built before the second edit, so it must not reach the screen even for one frame.
     assert!(r.wait_for_rebuild(std::time::Duration::from_secs(60)), "the first rebuild never finished");
-    r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+    r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view, surround: [0.0, 0.0, 0.0, 1.0] });
     let dropped = read_row(&device, &queue, &mut r, &view, 256);
     assert!(!dropped.contains(&255), "the first edit's rebuild is dropped, not shown: {dropped:?}");
     let after = row(&device, &queue, &mut r, &pyr, &view, 256);
@@ -168,15 +170,15 @@ fn a_failed_rebuild_is_counted_and_retried() {
     let grey = row(&device, &queue, &mut r, &pyr, &view, 256);
 
     pyr.write_rgba8(1024, 1024, 2048, 2048, &[255u8, 255, 255, 255].repeat(2048 * 2048));
-    r.invalidate(&pyr, [1024, 1024, 3072, 3072]);
+    r.invalidate(1, &pyr, [1024, 1024, 3072, 3072]);
     // No wait before the retry, so the test needs no sleep.
     r.fail_next_rebuild(std::time::Duration::ZERO);
-    r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+    r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view, surround: [0.0, 0.0, 0.0, 1.0] });
     assert!(r.last.rebuilding > 0, "{:?}", r.last);
     assert!(r.wait_for_rebuild(std::time::Duration::from_secs(60)), "the failed rebuild never reported");
 
     // The frame that learns of the failure counts it and sends the same tiles again.
-    r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+    r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view, surround: [0.0, 0.0, 0.0, 1.0] });
     assert_eq!(r.last.rebuild_failures, 1, "{:?}", r.last);
     assert!(r.last.stale > 0 && r.last.rebuilding > 0, "still stale, and rebuilding again: {:?}", r.last);
     assert_eq!(read_row(&device, &queue, &mut r, &view, 256), grey, "old pixels after the failure");
@@ -197,7 +199,7 @@ fn fresh_image_draws_without_waiting_for_mips() {
     let pyr = Pyramid::from_rgba8(w, h, &[200u8, 200, 200, 255].repeat((w * h) as usize));
     let mut r = CanvasRenderer::new(&device, FORMAT);
     let view = View { center: [2048.0, 2048.0], zoom: 0.125, size: [512.0, 512.0] };
-    r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+    r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view, surround: [0.0, 0.0, 0.0, 1.0] });
     assert!(r.last.unbuilt > 0, "visible tiles and the root wait on mips: {:?}", r.last);
     assert_eq!((r.last.uploads, r.last.quads), (0, 0), "no mip built here, nothing to draw yet: {:?}", r.last);
     let first = read_row(&device, &queue, &mut r, &view, 256);
@@ -222,10 +224,10 @@ fn new_tiles_after_an_edit_build_in_the_background() {
 
     // The right-hand view's tiles have never been on screen. Edit under all of them, then pan.
     pyr.write_rgba8(6144, 0, 2048, 2048, &[255u8; 4].repeat(2048 * 2048));
-    r.invalidate(&pyr, [6144, 0, 8192, 2048]);
+    r.invalidate(1, &pyr, [6144, 0, 8192, 2048]);
     let new: Vec<TileKey> = (0..2).flat_map(|y| (6..8).map(move |x| TileKey { level: 2, x, y })).collect();
     assert!(new.iter().all(|&k| !pyr.gutter_ready(k)), "the edit dropped their mips");
-    r.prepare(&device, &queue, &pyr, 1, &right, [0.0, 0.0, 0.0, 1.0]);
+    r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view: right, surround: [0.0, 0.0, 0.0, 1.0] });
     // Only the calling thread writes mips into `pyr`, by building them or by taking a finished
     // background job at the start of a later frame. So a tile ready now was built in this call.
     assert!(new.iter().all(|&k| !pyr.gutter_ready(k)), "no mip built on the calling thread");
@@ -252,7 +254,7 @@ fn slow_uploads_lower_the_next_frames_tile_count() {
     pyr.build_all_levels();
     let view = View { center: [1024.0, 1024.0], zoom: 1.0, size: [2048.0, 2048.0] };
     let frame = |r: &mut CanvasRenderer| {
-        r.prepare(&device, &queue, &pyr, 1, &view, [0.0, 0.0, 0.0, 1.0]);
+        r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view, surround: [0.0, 0.0, 0.0, 1.0] });
         device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("poll");
     };
 
@@ -291,16 +293,16 @@ fn edits_under_the_same_id_show_after_invalidate_changed() {
     let mut r = CanvasRenderer::new(&device, FORMAT);
     let view = View { center: [512.0, 128.0], zoom: 1.0, size: [1024.0, 64.0] };
     let first = host.snapshot();
-    assert_eq!(r.invalidate_changed(&first, 1), 0, "nothing resident yet");
+    assert_eq!(r.invalidate_changed(1, &first), 0, "nothing resident yet");
     assert!(row(&device, &queue, &mut r, &first, &view, 32).iter().all(|&v| v == 128));
-    assert_eq!(r.invalidate_changed(&first, 1), 0, "no edit");
+    assert_eq!(r.invalidate_changed(1, &first), 0, "no edit");
 
     host.replace_tiles([((0, 0), grey(10))]);
     host.replace_tiles([((3, 0), grey(200))]);
     let shown = host.snapshot();
     // Tiles 0 and 3, 1 and 2 for their gutters, and the root mip.
-    assert_eq!(r.invalidate_changed(&shown, 1), 5);
-    assert_eq!(r.invalidate_changed(&shown, 1), 0, "marked once");
+    assert_eq!(r.invalidate_changed(1, &shown), 5);
+    assert_eq!(r.invalidate_changed(1, &shown), 0, "marked once");
     let after = row(&device, &queue, &mut r, &shown, &view, 32);
     assert_eq!((after[100], after[300], after[700], after[900]), (10, 128, 128, 200));
 }
@@ -326,7 +328,7 @@ fn staged_uploads_show_the_exact_pixels() {
     for seed in 0..4 {
         let want = image(seed);
         pyr.write_rgba8(0, 0, w, h, &want);
-        r.invalidate(&pyr, [0, 0, w, h]);
+        r.invalidate(1, &pyr, [0, 0, w, h]);
         row(&device, &queue, &mut r, &pyr, &view, 0);
         for y in [0, 1, 255, 256, 500, 767, 768, h - 1] {
             let got = read_row(&device, &queue, &mut r, &view, y);
@@ -347,11 +349,78 @@ fn a_lost_device_does_not_panic_in_uploads() {
     pyr.build_all_levels();
     let mut r = CanvasRenderer::new(&device, FORMAT);
     let view = |x: f64| View { center: [x, 1024.0], zoom: 1.0, size: [1024.0, 2048.0] };
-    r.prepare(&device, &queue, &pyr, 1, &view(512.0), [0.0; 4]);
+    r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view: view(512.0), surround: [0.0; 4] });
     device.destroy();
     for (tiles, x) in [(32, 1536.0), (64, 3000.0)] {
         r.uploads = gpu_canvas::UploadBudget::new(tiles, 1e9);
-        r.prepare(&device, &queue, &pyr, 1, &view(x), [0.0; 4]);
+        r.prepare(&device, &queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view: view(x), surround: [0.0; 4] });
         assert!(r.last.uploads > tiles / 2, "the frame did try to upload: {:?}", r.last);
     }
+}
+
+/// One frame of image 1.
+fn prepare(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut CanvasRenderer, pyr: &Pyramid, view: &View) {
+    r.prepare(device, queue, &CanvasFrame { canvas: CANVAS, pyramid: pyr, image: 1, view: *view, surround: [0.0, 0.0, 0.0, 1.0] });
+}
+
+/// Visible tiles come before the rest of the image: on a fresh one they are complete, and on
+/// screen, before the build of the root (which needs every mip) has even begun (issue #50).
+#[test]
+fn visible_tiles_build_before_the_root() {
+    let Some((device, queue)) = gpu("visible_tiles_build_before_the_root") else { return };
+    let (w, h) = (4096u32, 4096u32);
+    let pyr = Pyramid::from_rgba8(w, h, &[200u8, 200, 200, 255].repeat((w * h) as usize));
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    r.uploads = gpu_canvas::UploadBudget::new(32, f64::INFINITY);
+    let view = View { center: [512.0, 512.0], zoom: 0.5, size: [256.0, 256.0] };
+    prepare(&device, &queue, &mut r, &pyr, &view);
+    assert!(r.last.deferred > 0, "{:?}", r.last);
+    assert!(r.wait_for_rebuild(std::time::Duration::from_secs(60)));
+    prepare(&device, &queue, &mut r, &pyr, &view);
+    assert_eq!((r.last.deferred, r.last.unbuilt), (0, 1), "only the root is missing: {:?}", r.last);
+    assert!(read_row(&device, &queue, &mut r, &view, 128).iter().all(|&v| v == 200));
+    row(&device, &queue, &mut r, &pyr, &view, 128);
+    assert!(pyr.gutter_ready(TileKey { level: pyr.coarsest(), x: 0, y: 0 }), "and the root follows");
+}
+
+/// A view that moves on while its tiles build does not leave the new ones waiting for a second
+/// job: the first is replaced at once.
+#[test]
+fn tiles_that_come_into_view_replace_the_job_in_flight() {
+    let Some((device, queue)) = gpu("tiles_that_come_into_view_replace_the_job_in_flight") else { return };
+    let (w, h) = (4096u32, 4096u32);
+    let pyr = Pyramid::from_rgba8(w, h, &[200u8, 200, 200, 255].repeat((w * h) as usize));
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    r.uploads = gpu_canvas::UploadBudget::new(32, f64::INFINITY);
+    let view = |x: f64| View { center: [x, 2048.0], zoom: 0.25, size: [256.0, 1024.0] };
+    prepare(&device, &queue, &mut r, &pyr, &view(512.0));
+    prepare(&device, &queue, &mut r, &pyr, &view(3584.0));
+    assert!(r.last.deferred > 0, "{:?}", r.last);
+    assert!(r.wait_for_rebuild(std::time::Duration::from_secs(60)));
+    prepare(&device, &queue, &mut r, &pyr, &view(3584.0));
+    assert_eq!(r.last.deferred, 0, "one job later the new view is complete: {:?}", r.last);
+}
+
+/// With nothing on screen missing, the tiles just outside the view get their mips back after an
+/// edit, so a pan finds them ready.
+#[test]
+fn tiles_around_the_view_build_ahead() {
+    let Some((device, queue)) = gpu("tiles_around_the_view_build_ahead") else { return };
+    let (w, h) = (4096u32, 4096u32);
+    let mut pyr = Pyramid::from_rgba8(w, h, &[200u8, 200, 200, 255].repeat((w * h) as usize));
+    pyr.build_all_levels();
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    // Exactly tile (3,3) of level 1.
+    let view = View { center: [1792.0, 1792.0], zoom: 0.5, size: [256.0, 256.0] };
+    row(&device, &queue, &mut r, &pyr, &view, 128);
+    let edit = [2700, 1700, 2800, 1800]; // inside tile (5,3), which borders the ring
+    pyr.write_rgba8(edit[0], edit[1], 100, 100, &[0u8; 40_000]);
+    r.invalidate(1, &pyr, edit);
+    let ring = TileKey { level: 1, x: 4, y: 3 };
+    assert!(!pyr.gutter_ready(ring));
+    prepare(&device, &queue, &mut r, &pyr, &view);
+    assert_eq!((r.last.unbuilt, r.last.stale), (0, 0), "nothing visible waits: {:?}", r.last);
+    assert!(r.wait_for_rebuild(std::time::Duration::from_secs(60)));
+    prepare(&device, &queue, &mut r, &pyr, &view);
+    assert!(pyr.gutter_ready(ring));
 }

@@ -15,6 +15,7 @@
 //! subreaper; there the closed link is the evidence.
 
 #![cfg(unix)]
+#![allow(unsafe_code)]
 
 use abyss_hadal_port_stub::Stub;
 use abyss_hadal_port_stub_conformance::launch::adapter_binary;

@@ -16,6 +16,8 @@
 //! covered by `port-harness/tests/transport_socket.rs` (`unknown_is_invalid_request`); the
 //! case's handshake and keep-going checks are broken below.
 
+#![allow(unsafe_code)]
+
 use abyss_hadal_adapter_stub::StubEngine;
 use abyss_hadal_port_stub::{DebugOp, Reply, Request, Stub};
 use abyss_hadal_port_stub_conformance::StubFixtures;

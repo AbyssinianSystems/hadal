@@ -15,6 +15,8 @@
 //!
 //! The only `unsafe` in this crate: two FFI calls with no pointers passed in.
 
+#![allow(unsafe_code)]
+
 #[cfg(windows)]
 pub fn suspend_process() -> ! {
     #[link(name = "ntdll", kind = "raw-dylib")]

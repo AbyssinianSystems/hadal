@@ -20,6 +20,7 @@ use abyss_hadal_core::{DocId, EngineDocs, EngineHealth, EngineState, PortEngine,
 use abyss_hadal_port_stub::{Stub, StubClient, StubDelta, StubDoc};
 use port_harness::PortDescriptor;
 use port_harness::manifest::LoadedManifest;
+use port_harness::runtime::SharedRuntime;
 use port_harness::supervisor::{AdapterState, Launch};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -57,7 +58,7 @@ impl std::fmt::Debug for EngineLaunch {
 }
 
 struct Running {
-    rt: tokio::runtime::Runtime,
+    rt: SharedRuntime,
     client: StubClient,
 }
 
@@ -112,12 +113,7 @@ impl StubEngine {
             }
             EngineLaunch::Custom(f) => f(),
         };
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("hadal-engine")
-            .enable_all()
-            .build()
-            .map_err(|e| format!("engine runtime: {e}"))?;
+        let rt = SharedRuntime::get().map_err(|e| format!("engine runtime: {e}"))?;
         let client = block(&rt, StubClient::start(launch)).map_err(|e| format!("stub engine: {e}"))?;
         Ok(Running { rt, client })
     }
@@ -140,7 +136,6 @@ impl StubEngine {
         self.restarts_before += r.client.client.restarts();
         self.last_loss = Some(why);
         self.docs.clear();
-        r.rt.shutdown_timeout(std::time::Duration::from_secs(1));
     }
 
     fn open(&mut self, docs: &mut EngineDocs, id: DocId, source: &Path, state: &StubState) -> Result<(), String> {
@@ -275,7 +270,6 @@ impl Drop for StubEngine {
     fn drop(&mut self) {
         if let Some(r) = self.running.take() {
             block(&r.rt, r.client.client.shutdown(std::time::Duration::from_secs(1)));
-            r.rt.shutdown_timeout(std::time::Duration::from_secs(1));
         }
     }
 }
@@ -295,7 +289,7 @@ fn deltas(have: Option<&StubState>, want: &StubState) -> Vec<StubDelta> {
 
 /// Runs `fut` to completion on `rt`, also when the caller is itself inside a tokio runtime
 /// (where `block_on` would panic): then it runs on a scoped helper thread.
-fn block<F: std::future::Future + Send>(rt: &tokio::runtime::Runtime, fut: F) -> F::Output
+fn block<F: std::future::Future + Send>(rt: &SharedRuntime, fut: F) -> F::Output
 where
     F::Output: Send,
 {

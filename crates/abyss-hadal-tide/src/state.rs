@@ -71,8 +71,26 @@ pub struct OutputState {
 /// SHA-256 of a file, streamed: the file is never held in memory whole.
 pub fn sha256_file(p: &Path) -> std::io::Result<String> {
     let mut h = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(p)?, &mut h)?;
+    hash_stream(&mut std::fs::File::open(p)?, &mut h)?;
     Ok(crate::plan::hex(&h.finalize()))
+}
+
+/// Feeds everything left in `r` to `h` and returns the byte count. sha2 0.11 hashers are not
+/// `io::Write`, so `io::copy` can't do this.
+pub(crate) fn hash_stream(r: &mut impl std::io::Read, h: &mut Sha256) -> std::io::Result<u64> {
+    let mut buf = [0; 8192];
+    let mut total = 0;
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => {
+                h.update(&buf[..n]);
+                total += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 impl State {
@@ -205,4 +223,18 @@ impl State {
 
 fn portable_or(base: &Path, p: &Path) -> String {
     if base.as_os_str().is_empty() { p.display().to_string() } else { portable(base, p) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Digest from Python's hashlib: a file longer than two read buffers, not a multiple of one.
+    #[test]
+    fn hash_stream_reads_past_one_buffer() {
+        let bytes: Vec<u8> = (0..20_001u32).map(|i| (i % 251) as u8).collect();
+        let mut h = Sha256::new();
+        assert_eq!(hash_stream(&mut bytes.as_slice(), &mut h).unwrap(), 20_001);
+        assert_eq!(crate::plan::hex(&h.finalize()), "3eee5646666c9906dba5acca426f9924e1b999588be04b96cfe4c1012a507508");
+    }
 }
