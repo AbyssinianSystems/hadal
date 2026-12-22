@@ -118,7 +118,7 @@ Not measured: scale factors other than 1, macOS, Linux GUI. Vsync-off headroom: 
 ### Dirty-tile invalidation (2026-12-19)
 
 - `Pyramid::dirty_tiles(rect)`: every tile, at every level, whose uploaded pixels change when level-0 pixels in `rect` change. Per level the rect is scaled down (rounding out) and grown by one pixel, because each slot carries a one-pixel gutter from its neighbours: an edit in a tile's first or last column or row also dirties the neighbour, and a corner pixel dirties three neighbours.
-- `CanvasRenderer::invalidate(pyr, rect)` marks the resident ones dirty. They keep drawing their old pixels until `prepare` re-uploads them into the same slot. Visible dirty tiles go first, ahead of new tiles, inside the same 32-tile budget; the rest show as `FrameInfo::stale` and wait. Off-screen dirty tiles wait until visible.
+- `CanvasRenderer::invalidate(image, pyr, rect)` marks the resident ones dirty. They keep drawing their old pixels until `prepare` re-uploads them into the same slot. Visible dirty tiles go first, ahead of new tiles, inside the same 32-tile budget; the rest show as `FrameInfo::stale` and wait. Off-screen dirty tiles wait until visible.
 - The dirty root re-uploads only on frames that may fall back to it. Rebuilding it rebuilds every mip between it and level 0 (about 14 ms on the box below), which a brush at 100% should not pay per dab.
 - `Pyramid::write_rgba8` writes level-0 pixels and drops the mip tiles above them, so they rebuild on next use. It takes `&mut self`; the shell holds pyramids in an `Arc`, and nothing in the shell edits pixels yet, so it is not wired there. (Superseded: engine edits use it since issue #43, see "Engine tile path".)
 - Tests: tile marking (inside a tile, both sides of a seam, corners, mips, clipping) and cache behaviour in unit tests; `crates/gpu-canvas/tests/dirty.rs` renders on a GPU and checks that an edit in tile 1's first column shows only after `invalidate`, and shows on tile 0's side of the seam through its gutter. Removing the one-pixel growth fails it.
@@ -350,6 +350,25 @@ Cloud box (4 CPUs, lavapipe; smoke numbers only). One 100 MP tile, gutter plus p
 Second looks:
 - Not measured on a real GPU. The pixels now take one more copy on the GPU (staging to buffer to atlas) than `write_texture` needed; that should be small next to the frame, but lavapipe cannot show it. An owner `pan_bench` run at 4K would.
 - Gutter threads are still started per upload frame.
+
+### Several canvases in one frame (issue #45, 2026-12-22)
+
+iced keeps one pipeline per primitive type and runs every `prepare`, then every `draw`. Two canvases with different images, tried on the old renderer: both showed the second image, and both uploaded their tiles again on every frame. The uniforms and instances were never at risk, because `prepare` submits its own pass; what the second canvas overwrote was the offscreen texture, the origin and the tile cache.
+
+- Per canvas (`CanvasId`): the offscreen texture and the origin, which `draw` reads. The shell's id comes from the widget's own state, so nothing hands out ids by hand.
+- Shared: pipelines, staging, the tile atlas (256 MB, so not one per canvas) and the upload budget. Tiles are keyed by image id and tile. Two canvases on one image upload it once.
+- Upload budget: canvases still waiting for tiles split it evenly.
+- Background rebuilds: one job in flight per image, on the same single worker. A result waits for its own image; before, one that landed while another image was prepared was dropped.
+- A canvas not prepared for two frames is dropped. Its image's tiles stay until other images need the slots, so switching document tabs back does not upload again. A new frame starts when a canvas is prepared a second time, so hosts have no end-of-frame call to make.
+- When the canvases on screen want more tiles than the atlas has slots (961), the later one stays coarser in places. They do not evict each other every frame.
+
+Tests: `crates/gpu-canvas/tests/canvases.rs` on a GPU, and the cache's unit tests. Also run once by hand: the shell patched to show two canvases on one document at two zooms, under Xvfb.
+
+`pan_bench --mips prebuilt` with one canvas, cloud box (4 CPUs, lavapipe; smoke numbers), three rounds of 4,500 frames, old and new alternated: `prepare` p50 0.16 to 0.17 ms before, 0.16 to 0.18 ms after; p99 1.98 to 2.13 and 1.99 to 2.08 ms. No measurable change.
+
+Second looks:
+- Not measured with two canvases on a real GPU, or on Windows and macOS outside CI.
+- iced shares one renderer between windows that redraw on their own clocks. A second window that sits still while the first animates would lose its texture and may lose tiles, and make them again on its next redraw. Hadal has one window today.
 
 ### Frame watchdog and present timing (issue #54, ADR-030, 2026-12-22)
 

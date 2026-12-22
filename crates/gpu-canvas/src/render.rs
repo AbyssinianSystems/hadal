@@ -18,6 +18,12 @@
 //! Each atlas slot holds a tile plus a one-pixel border from its neighbours, so filtering across
 //! tile seams matches filtering inside one texture.
 //!
+//! Several canvases draw in one screen frame through one renderer: `prepare` each, then `draw`
+//! each, told apart by [`CanvasId`]. They share the pipelines, the atlas and the upload budget.
+//! Tiles belong to an image, so two canvases on one image upload them once. Only what `draw`
+//! reads (the offscreen texture and the origin) exists per canvas; the rest is written, used and
+//! submitted inside one `prepare`.
+//!
 //! Sampling: bilinear below 100% zoom, nearest at 100% and above ([`sharp_pixels`]), so each
 //! image pixel shows as a sharp square when magnified, as in other raster editors.
 
@@ -25,6 +31,7 @@ use crate::cache::{FramePlan, TileCache, UploadBudget};
 use crate::pyramid::{GUTTER_BYTES, Pyramid, TILE, TileKey};
 use crate::view::View;
 use bytemuck::{Pod, Zeroable};
+use std::collections::HashMap;
 use std::sync::{Mutex, mpsc};
 
 const SLOT: u32 = TILE + 2;
@@ -148,7 +155,27 @@ struct Instance {
     uv: [f32; 4],
 }
 
-/// Per-frame numbers for benchmarks.
+/// Tells the canvases of one renderer apart: one id per viewport on screen, the same from frame
+/// to frame, and used once per screen frame. The caller picks the numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CanvasId(pub u64);
+
+/// What one canvas shows this frame, for [`CanvasRenderer::prepare`].
+#[derive(Clone, Copy)]
+pub struct CanvasFrame<'a> {
+    pub canvas: CanvasId,
+    pub pyramid: &'a Pyramid,
+    /// Identifies the pyramid. Canvases that show the same id share its tiles, and an id that
+    /// left the screen finds those still cached when it returns, so never reuse one for another
+    /// pyramid. Edits are announced with [`CanvasRenderer::invalidate_changed`].
+    pub image: u64,
+    /// In physical pixels; its size is the canvas size.
+    pub view: View,
+    /// The colour outside the image, as linear RGBA.
+    pub surround: [f64; 4],
+}
+
+/// Per-canvas numbers for benchmarks, from one `prepare`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameInfo {
     pub quads: usize,
@@ -171,7 +198,8 @@ pub struct FrameInfo {
     /// background; meanwhile coarser resident tiles stand in, or nothing for a fresh image.
     pub unbuilt: usize,
     /// Tiles this frame was allowed to upload ([`UploadBudget::tiles`]). Below the renderer's
-    /// `max_tiles` when earlier upload frames ran over its time target.
+    /// `max_tiles` when earlier upload frames ran over its time target, or when other canvases
+    /// were waiting for tiles too and got their share.
     pub upload_budget: usize,
     /// Background rebuilds that failed (the worker panicked) since this renderer was made.
     /// Their tiles stay stale and are tried again after [`REBUILD_RETRY`].
@@ -182,10 +210,10 @@ pub struct FrameInfo {
 /// rebuild that fails every time then costs one attempt per interval, not one per frame.
 pub const REBUILD_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// A background rebuild, for the image `image`, from `snap`: `warm` are tiles to build mips for
-/// (no slot yet), `tiles` are resident tiles to rebuild and premultiply for their slots.
+/// A background rebuild from `snap`, known to its image's state by `serial`: `warm` are tiles to
+/// build mips for (no slot yet), `tiles` are resident tiles to rebuild and premultiply for their slots.
 struct Job {
-    image: u64,
+    serial: u64,
     snap: Pyramid,
     warm: Vec<TileKey>,
     tiles: Vec<(u32, TileKey)>,
@@ -195,7 +223,6 @@ struct Job {
 
 /// A finished rebuild: premultiplied gutter tiles ready for [`CanvasRenderer::stage`].
 struct Done {
-    image: u64,
     snap: Pyramid,
     tiles: Vec<(u32, TileKey, Vec<u8>)>,
     ms: f64,
@@ -208,22 +235,15 @@ enum Outcome {
     Failed,
 }
 
-/// One worker thread that rebuilds mips and gutters off the thread calling `prepare`. It splits
-/// each job across the other cores. It stops when the renderer drops its sender. A job that
-/// panics is caught and answered with [`Outcome::Failed`], so the worker outlives it.
+/// One worker thread that rebuilds mips and gutters off the thread calling `prepare`. It takes
+/// jobs in the order they were sent and splits each across the other cores. It stops when the
+/// renderer drops its sender. A job that panics is caught and answered with [`Outcome::Failed`],
+/// so the worker outlives it.
 struct Rebuilder {
     jobs: mpsc::Sender<Job>,
-    /// In a mutex only so the renderer is `Sync` (iced requires it); always reached through
-    /// `&mut`, so never contended.
-    done: Mutex<mpsc::Receiver<Outcome>>,
-    /// The slot tiles of the job in flight, if any.
-    busy: Vec<(u32, TileKey)>,
-    /// A job is in flight (it may have only `warm` tiles).
-    in_flight: bool,
-    /// A finished job taken off the channel by `wait_for_rebuild`, for the next frame.
-    ready: Option<Outcome>,
-    /// Set by a failed job: no new job starts before this time.
-    retry_at: Option<std::time::Instant>,
+    /// Outcomes with their job's serial. In a mutex only so the renderer is `Sync` (iced requires
+    /// it); always reached through `&mut`, so never contended.
+    done: Mutex<mpsc::Receiver<(u64, Outcome)>>,
 }
 
 impl Rebuilder {
@@ -234,24 +254,75 @@ impl Rebuilder {
             .name("gpu-canvas mip rebuild".into())
             .spawn(move || {
                 for job in rx {
+                    let serial = job.serial;
                     // The job owns everything it touches, so nothing half-built outlives a panic.
                     let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(job))) {
                         Ok(done) => Outcome::Built(done),
                         Err(_) => Outcome::Failed,
                     };
-                    if tx.send(outcome).is_err() {
+                    if tx.send((serial, outcome)).is_err() {
                         break;
                     }
                 }
             })
             .expect("spawn rebuild thread");
-        Rebuilder { jobs, done: Mutex::new(done), busy: vec![], in_flight: false, ready: None, retry_at: None }
+        Rebuilder { jobs, done: Mutex::new(done) }
+    }
+}
+
+/// What the renderer keeps per image, for as long as a canvas shows it or it has cached tiles.
+struct ImageState {
+    /// The generation whose edits [`CanvasRenderer::invalidate_changed`] has marked.
+    marked: u64,
+    /// The serial of the background job in flight, if any: one at a time per image, so a long
+    /// build of one image does not keep another's from being queued.
+    job: Option<u64>,
+    /// The slot tiles of that job (it may have only `warm` tiles).
+    busy: Vec<(u32, TileKey)>,
+    /// The job's outcome, once taken off the worker's channel. It waits here for the next frame
+    /// that shows this image, whichever canvas prepares first.
+    ready: Option<Outcome>,
+    /// Set by a failed job: no new job starts before this time.
+    retry_at: Option<std::time::Instant>,
+}
+
+impl ImageState {
+    fn new(generation: u64) -> ImageState {
+        ImageState { marked: generation, job: None, busy: vec![], ready: None, retry_at: None }
     }
 
     /// No job may start now: one is in flight, or the last one failed too recently.
     fn held(&self) -> bool {
-        self.in_flight || self.retry_at.is_some_and(|t| std::time::Instant::now() < t)
+        self.job.is_some() || self.retry_at.is_some_and(|t| std::time::Instant::now() < t)
     }
+}
+
+/// Hands an outcome to the image that waits for it. One no image waits for (its image left the
+/// screen) is dropped.
+fn deliver(images: &mut HashMap<u64, ImageState>, serial: u64, outcome: Outcome) {
+    if let Some(i) = images.values_mut().find(|i| i.job == Some(serial)) {
+        i.ready = Some(outcome);
+    }
+}
+
+/// The worker is gone: every job it had not answered is lost, which is a failure.
+fn fail_unanswered(images: &mut HashMap<u64, ImageState>) {
+    for i in images.values_mut().filter(|i| i.job.is_some() && i.ready.is_none()) {
+        i.ready = Some(Outcome::Failed);
+    }
+}
+
+/// What the renderer keeps per canvas: what `draw` reads, as it runs after every `prepare`.
+struct CanvasState {
+    /// Linear-light canvas, rebuilt when the canvas size changes.
+    target: wgpu::Texture,
+    blit_uniform: wgpu::Buffer,
+    blit_bind: wgpu::BindGroup,
+    image: u64,
+    /// The screen frame it was last prepared in ([`CanvasRenderer::frame`]).
+    seen: u64,
+    /// It still wanted tiles after its last `prepare`.
+    waiting: bool,
 }
 
 /// Runs one job on the worker thread, split across the other cores.
@@ -281,7 +352,7 @@ fn build(job: Job) -> Done {
         parts.into_iter().flat_map(|p| p.join().expect("rebuild thread")).collect()
     });
     let ms = t.elapsed().as_secs_f64() * 1000.0;
-    Done { image: job.image, snap: job.snap, tiles, ms }
+    Done { snap: job.snap, tiles, ms }
 }
 
 // Hosts such as iced keep the renderer in shared state.
@@ -311,15 +382,14 @@ pub struct CanvasRenderer {
     capacity: usize,
     blit_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
-    blit_uniform: wgpu::Buffer,
-    /// Linear-light canvas and its bind group, rebuilt when the canvas size changes.
-    target: Option<(wgpu::Texture, wgpu::BindGroup)>,
-    /// Identity of the image the cache holds tiles for.
-    image: Option<u64>,
-    /// The generation of that image whose edits [`CanvasRenderer::invalidate_changed`] has marked.
-    marked: u64,
+    canvases: HashMap<CanvasId, CanvasState>,
+    /// The images those canvases show and those that still have cached tiles, by the caller's id.
+    images: HashMap<u64, ImageState>,
+    /// Counts screen frames: a new one starts when a canvas is prepared a second time.
+    frame: u64,
     /// 1.0 when `draw` must encode to sRGB in the shader (non-sRGB target).
     encode: f32,
+    /// Numbers of the last `prepare`, for whichever canvas that was.
     pub last: FrameInfo,
     /// Nearest sampling at 100% zoom and above ([`sharp_pixels`]). On by default; off forces
     /// bilinear at every zoom (the colour gate uses this to test GPU filtering).
@@ -331,6 +401,8 @@ pub struct CanvasRenderer {
     checker_bind: wgpu::BindGroup,
     /// Started on the first rebuild that needs it.
     rebuilder: Option<Rebuilder>,
+    /// Serial of the last job sent to it.
+    last_job: u64,
     /// Failed background rebuilds so far ([`FrameInfo::rebuild_failures`]).
     rebuild_failures: usize,
     /// The wait after a failed rebuild: [`REBUILD_RETRY`] unless a test shortened it.
@@ -380,7 +452,6 @@ impl CanvasRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let blit_uniform = uniform("canvas blit uniform");
 
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let uniform_ty =
@@ -490,10 +561,9 @@ impl CanvasRenderer {
             capacity,
             blit_pipeline,
             blit_layout,
-            blit_uniform,
-            target: None,
-            image: None,
-            marked: 0,
+            canvases: HashMap::new(),
+            images: HashMap::new(),
+            frame: 0,
             encode,
             last: FrameInfo::default(),
             sharp: true,
@@ -502,34 +572,39 @@ impl CanvasRenderer {
             checker_uniform,
             checker_bind,
             rebuilder: None,
+            last_job: 0,
             rebuild_failures: 0,
             rebuild_retry: REBUILD_RETRY,
             fail_next_rebuild: false,
         }
     }
 
-    /// Uploads tiles for `view` and renders the canvas into the linear intermediate. Submits its
-    /// own command buffer, so it runs before the caller's pass that later calls `draw`.
+    /// Uploads tiles for one canvas and renders it into its linear intermediate. Submits its own
+    /// command buffer, so it runs before the caller's pass that later calls `draw`.
     ///
-    /// - `image_id` identifies the pyramid; a new id drops every cached tile.
-    /// - `view` is in physical pixels; its size is the canvas size.
-    /// - `surround` is the colour outside the image, as linear RGBA.
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pyr: &Pyramid, image_id: u64, view: &View, surround: [f64; 4]) {
+    /// Prepare every canvas on screen once per screen frame, in any order. One left out for two
+    /// frames in a row counts as gone: its texture is dropped, and its image's tiles, unless
+    /// another canvas shows them, stay only until other images need the slots.
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, show: &CanvasFrame) {
+        let &CanvasFrame { canvas, pyramid: pyr, image, ref view, surround } = show;
         let w = (view.size[0].round() as u32).max(1);
         let h = (view.size[1].round() as u32).max(1);
-        if self.image != Some(image_id) {
-            self.cache.clear();
-            self.image = Some(image_id);
-            self.marked = pyr.generation;
+        if self.canvases.get(&canvas).is_some_and(|c| c.seen == self.frame) {
+            self.next_frame();
         }
-        self.ensure_target(device, w, h);
+        self.images.entry(image).or_insert_with(|| ImageState::new(pyr.generation));
+        self.ensure_canvas(device, canvas, image, [w, h]);
         let t = std::time::Instant::now();
         // The copies into the atlas go first in the same command buffer as the pass that samples it.
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas linear pass") });
-        let finished = self.finish_rebuild(device, queue, &mut encoder, pyr, image_id);
-        self.cache.upload_budget = self.uploads.tiles();
-        let plan = self.cache.plan(pyr, view);
-        self.upload(device, queue, &mut encoder, pyr, image_id, &plan);
+        let finished = self.finish_rebuild(device, queue, &mut encoder, pyr, image);
+        // Canvases waiting for tiles share the budget evenly, so one that pans all the time does
+        // not keep the others coarse. One that has all its tiles takes no share.
+        let sharing = 1 + self.canvases.iter().filter(|(id, c)| **id != canvas && c.waiting).count();
+        self.cache.upload_budget = self.uploads.tiles().div_ceil(sharing);
+        self.cache.canvases = self.canvases.len();
+        let plan = self.cache.plan(image, pyr, view);
+        self.upload(device, queue, &mut encoder, pyr, image, &plan, sharing);
         self.last.upload_budget = self.cache.upload_budget;
         self.last.uploads += finished.0;
         self.last.reuploads += finished.0;
@@ -565,8 +640,9 @@ impl CanvasRenderer {
             queue.write_buffer(&self.checker_uniform, 0, bytemuck::bytes_of(c));
         }
 
-        let (target, _) = self.target.as_ref().expect("target built above");
-        let view_tex = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let shown = self.canvases.get_mut(&canvas).expect("canvas state made above");
+        shown.waiting = self.last.stale + plan.deferred > 0;
+        let view_tex = shown.target.create_view(&wgpu::TextureViewDescriptor::default());
         {
             let [r, g, b, a] = surround;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -603,50 +679,77 @@ impl CanvasRenderer {
     /// (`[x0, y0, x1, y1]`, end exclusive): the tiles under it at every level, plus neighbours
     /// whose one-pixel gutter it reaches. The next `prepare` calls re-upload the visible ones
     /// into their own slots, within the same per-frame upload budget as new tiles and ahead of
-    /// them; until then they draw with their old pixels. `pyr` must be the pyramid of the image
-    /// last passed to `prepare`, already holding the new pixels. Returns how many slots were
+    /// them; until then they draw with their old pixels. `pyr` must be the pyramid of `image`,
+    /// already holding the new pixels. Returns how many slots were
     /// marked.
-    pub fn invalidate(&mut self, pyr: &Pyramid, rect: [u32; 4]) -> usize {
-        self.cache.invalidate(&pyr.dirty_tiles(rect))
+    pub fn invalidate(&mut self, image: u64, pyr: &Pyramid, rect: [u32; 4]) -> usize {
+        self.cache.invalidate(image, &pyr.dirty_tiles(rect))
     }
 
     /// [`CanvasRenderer::invalidate`] for a caller that has the edited pyramid but not the rects:
     /// marks every resident tile written since the last call, by the generation each tile
     /// records. So edits that landed between two frames are all covered. Call it before `prepare`
-    /// with the same arguments; for an image other than the last prepared it does nothing, as
-    /// `prepare` starts that one afresh. Returns how many slots were marked.
-    pub fn invalidate_changed(&mut self, pyr: &Pyramid, image_id: u64) -> usize {
-        if self.image != Some(image_id) || self.marked == pyr.generation {
-            return 0;
-        }
-        let since = std::mem::replace(&mut self.marked, pyr.generation);
-        self.cache.invalidate_since(pyr, since)
+    /// with the same image; for one that no canvas shows yet it does nothing, as `prepare` starts
+    /// that one afresh. Returns how many slots were marked.
+    pub fn invalidate_changed(&mut self, image: u64, pyr: &Pyramid) -> usize {
+        let Some(state) = self.images.get_mut(&image).filter(|i| i.marked != pyr.generation) else { return 0 };
+        let since = std::mem::replace(&mut state.marked, pyr.generation);
+        self.cache.invalidate_since(image, pyr, since)
     }
 
-    /// Where `draw` places the canvas inside the caller's target, in physical pixels.
-    pub fn set_origin(&self, queue: &wgpu::Queue, origin: [f32; 2]) {
-        queue.write_buffer(&self.blit_uniform, 0, bytemuck::cast_slice(&[origin[0], origin[1], self.encode, 0.0]));
+    /// Where `draw` places `canvas` inside the caller's target, in physical pixels. Call it after
+    /// the canvas's `prepare`.
+    pub fn set_origin(&self, queue: &wgpu::Queue, canvas: CanvasId, origin: [f32; 2]) {
+        let Some(c) = self.canvases.get(&canvas) else { return };
+        queue.write_buffer(&c.blit_uniform, 0, bytemuck::cast_slice(&[origin[0], origin[1], self.encode, 0.0]));
     }
 
-    /// Copies the canvas into the caller's pass, 1:1, encoding to the target format. The pass's
+    /// Copies `canvas` into the caller's pass, 1:1, encoding to the target format. The pass's
     /// viewport and scissor should cover the canvas; `set_origin` gives its top-left corner.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let Some((_, bind)) = &self.target else { return };
+    pub fn draw(&self, canvas: CanvasId, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(c) = self.canvases.get(&canvas) else { return };
         pass.set_pipeline(&self.blit_pipeline);
-        pass.set_bind_group(0, bind, &[]);
+        pass.set_bind_group(0, &c.blit_bind, &[]);
         pass.draw(0..3, 0..1);
     }
 
-    fn ensure_target(&mut self, device: &wgpu::Device, w: u32, h: u32) {
-        if let Some((t, _)) = &self.target
-            && t.width() == w
-            && t.height() == h
+    /// Starts a new screen frame and drops what is no longer shown. A canvas goes after missing
+    /// two frames, not one: when canvases come and go or change order, a frame counted here can
+    /// start partway through a real one and look one canvas short.
+    fn next_frame(&mut self) {
+        self.frame += 1;
+        let frame = self.frame;
+        self.canvases.retain(|_, c| c.seen + 2 >= frame);
+        let canvases = &self.canvases;
+        let cache = &mut self.cache;
+        self.images.retain(|&id, state| {
+            if canvases.values().any(|c| c.image == id) {
+                return true;
+            }
+            cache.unpin(id);
+            // A finished job holds a copy of the pyramid: do not keep that for an image that may
+            // never return. Its tiles are still old, so they are marked again.
+            if state.job.take().is_some() {
+                let keys: Vec<TileKey> = std::mem::take(&mut state.busy).into_iter().map(|(_, k)| k).collect();
+                cache.invalidate(id, &keys);
+                state.ready = None;
+            }
+            cache.has_image(id)
+        });
+    }
+
+    /// The state of `canvas`, with a target of `size`, showing `image` in this frame.
+    fn ensure_canvas(&mut self, device: &wgpu::Device, canvas: CanvasId, image: u64, size: [u32; 2]) {
+        if let Some(c) = self.canvases.get_mut(&canvas)
+            && [c.target.width(), c.target.height()] == size
         {
+            c.image = image;
+            c.seen = self.frame;
             return;
         }
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
+        let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("canvas linear target"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -654,34 +757,49 @@ impl CanvasRenderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let old = self.canvases.remove(&canvas);
+        let waiting = old.as_ref().is_some_and(|c| c.waiting);
+        // The uniform outlives a resize, and with it the origin.
+        let blit_uniform = old.map(|c| c.blit_uniform).unwrap_or_else(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("canvas blit uniform"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let blit_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("canvas blit bind"),
             layout: &self.blit_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.blit_uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 0, resource: blit_uniform.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&target.create_view(&wgpu::TextureViewDescriptor::default())),
+                },
             ],
         });
-        self.target = Some((tex, bind));
+        let state = CanvasState { target, blit_uniform, blit_bind, image, seen: self.frame, waiting };
+        self.canvases.insert(canvas, state);
     }
 
-    /// Blocks until the background rebuild in flight (if any) has finished, or `timeout` passes.
-    /// The result is still uploaded by the next [`CanvasRenderer::prepare`]. Returns false on a
-    /// timeout. For tests and headless captures that need a settled frame without sleeping.
+    /// Blocks until every background rebuild in flight has finished, or `timeout` passes. Each
+    /// result is still uploaded by the next [`CanvasRenderer::prepare`] that shows its image.
+    /// Returns false on a timeout. For tests and headless captures that need a settled frame
+    /// without sleeping.
     #[doc(hidden)]
     pub fn wait_for_rebuild(&mut self, timeout: std::time::Duration) -> bool {
         let Some(rb) = &mut self.rebuilder else { return true };
-        if !rb.in_flight || rb.ready.is_some() {
-            return true;
+        let done = rb.done.get_mut().expect("not poisoned");
+        let start = std::time::Instant::now();
+        while self.images.values().any(|i| i.job.is_some() && i.ready.is_none()) {
+            match done.recv_timeout(timeout.saturating_sub(start.elapsed())) {
+                Ok((serial, outcome)) => deliver(&mut self.images, serial, outcome),
+                Err(mpsc::RecvTimeoutError::Timeout) => return false,
+                Err(mpsc::RecvTimeoutError::Disconnected) => fail_unanswered(&mut self.images),
+            }
         }
-        rb.ready = match rb.done.get_mut().expect("not poisoned").recv_timeout(timeout) {
-            Ok(outcome) => Some(outcome),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            // The worker is gone without answering: the job is lost, which is a failure.
-            Err(mpsc::RecvTimeoutError::Disconnected) => Some(Outcome::Failed),
-        };
-        rb.ready.is_some()
+        true
     }
 
     /// Makes the next background rebuild panic in the worker, and failed rebuilds retry after
@@ -692,8 +810,8 @@ impl CanvasRenderer {
         self.rebuild_retry = retry;
     }
 
-    /// Uploads a finished background rebuild, if one is ready. A tile whose slot changed hands or
-    /// whose pixels were written again since the snapshot is marked dirty again instead. Returns
+    /// Uploads the finished background rebuild of `image`, if one is ready. A tile whose slot
+    /// changed hands or whose pixels were written again since the snapshot is marked dirty again instead. Returns
     /// the tiles uploaded and the rebuild's wall time.
     fn finish_rebuild(
         &mut self,
@@ -701,46 +819,47 @@ impl CanvasRenderer {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         pyr: &Pyramid,
-        image_id: u64,
+        image: u64,
     ) -> (usize, f64) {
         let Some(rb) = &mut self.rebuilder else { return (0, 0.0) };
-        let outcome = match rb.ready.take() {
-            Some(o) => o,
-            None => match rb.done.get_mut().expect("not poisoned").try_recv() {
-                Ok(o) => o,
-                Err(mpsc::TryRecvError::Empty) => return (0, 0.0),
-                Err(mpsc::TryRecvError::Disconnected) if rb.in_flight => Outcome::Failed,
-                Err(mpsc::TryRecvError::Disconnected) => return (0, 0.0),
-            },
-        };
-        let busy = std::mem::take(&mut rb.busy);
-        rb.in_flight = false;
+        // Take everything the worker has finished: another image's outcome waits in its state.
+        loop {
+            match rb.done.get_mut().expect("not poisoned").try_recv() {
+                Ok((serial, outcome)) => deliver(&mut self.images, serial, outcome),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    fail_unanswered(&mut self.images);
+                    break;
+                }
+            }
+        }
+        let state = self.images.get_mut(&image).expect("prepare made the image's state");
+        let Some(outcome) = state.ready.take() else { return (0, 0.0) };
+        state.job = None;
+        let busy = std::mem::take(&mut state.busy);
         let done = match outcome {
             Outcome::Built(d) => d,
             Outcome::Failed => {
                 // The tiles keep their old pixels and count as stale again, so a later frame
                 // retries them, but not before the wait is over: a job that always fails must
                 // not run, and report a panic, every frame.
-                rb.retry_at = Some(std::time::Instant::now() + self.rebuild_retry);
+                state.retry_at = Some(std::time::Instant::now() + self.rebuild_retry);
                 self.rebuild_failures += 1;
                 let keys: Vec<TileKey> = busy.iter().map(|&(_, k)| k).collect();
-                self.cache.invalidate(&keys);
+                self.cache.invalidate(image, &keys);
                 return (0, 0.0);
             }
         };
-        if done.image != image_id {
-            return (0, 0.0);
-        }
         pyr.adopt(&done.snap);
         let mut current = vec![];
         for (slot, k, px) in done.tiles {
-            if !self.cache.holds(slot, k) {
+            if !self.cache.holds(slot, image, k) {
                 continue;
             }
             if pyr.unchanged_since(k, done.snap.generation) {
                 current.push((slot, px));
             } else {
-                self.cache.invalidate(&[k]);
+                self.cache.invalidate(image, &[k]);
             }
         }
         let slots: Vec<u32> = current.iter().map(|&(slot, _)| slot).collect();
@@ -755,27 +874,30 @@ impl CanvasRenderer {
     /// Copies a planned frame's tiles into their slots. An in-place refresh whose mips are not
     /// built goes to the background rebuild instead, and its slot keeps drawing the old pixels.
     /// New tiles are planned only once their mips exist; the plan's `unbuilt` tiles join the
-    /// background job, so nothing here builds a mip.
+    /// background job, so nothing here builds a mip. `sharing` is how many canvases split the
+    /// upload budget this frame.
+    #[allow(clippy::too_many_arguments)]
     fn upload(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         pyr: &Pyramid,
-        image_id: u64,
+        image: u64,
         plan: &FramePlan,
+        sharing: usize,
     ) {
+        let state = self.images.get_mut(&image).expect("prepare made the image's state");
         let mut background = vec![];
         let mut waiting = 0;
         let mut ready = vec![];
         for (&(slot, key), &in_place) in plan.uploads.iter().zip(&plan.in_place) {
             if in_place && !pyr.gutter_ready(key) {
-                let rb = self.rebuilder.get_or_insert_with(Rebuilder::spawn);
-                if !rb.held() {
+                if !state.held() {
                     background.push((slot, key));
                 } else {
                     // One rebuild at a time: try again next frame.
-                    self.cache.invalidate(&[key]);
+                    self.cache.invalidate(image, &[key]);
                     waiting += 1;
                 }
                 continue;
@@ -788,25 +910,32 @@ impl CanvasRenderer {
         if let Some(mut view) = self.stage(device, queue, encoder, &slots) {
             build_staged(pyr, ready.iter().map(|&(_, k)| k).zip(view.as_chunks_mut::<STAGED_SLOT>().0).collect());
         }
-        // Only this part scales with the tile count, so only it sizes the next frames' budget.
-        self.uploads.record(uploaded, t.elapsed().as_secs_f64() * 1000.0);
+        // Only this part scales with the tile count, so only it sizes the next frames' budget. The
+        // time target is for the whole screen frame: a share of the tiles gets a share of the time.
+        self.uploads.record(uploaded * sharing, t.elapsed().as_secs_f64() * 1000.0 * sharing as f64);
         // Wanted tiles with no mips yet build in the same job, so no frame waits on a mip chain.
-        let warm = if self.rebuilder.as_ref().is_some_and(Rebuilder::held) { vec![] } else { plan.unbuilt.clone() };
+        let state = self.images.get_mut(&image).expect("prepare made the image's state");
+        let warm = if state.held() { vec![] } else { plan.unbuilt.clone() };
         if !background.is_empty() || !warm.is_empty() {
             let fail = std::mem::take(&mut self.fail_next_rebuild);
-            let job = Job { image: image_id, snap: pyr.snapshot(), warm, tiles: background.clone(), fail };
+            self.last_job += 1;
+            let serial = self.last_job;
+            let job = Job { serial, snap: pyr.snapshot(), warm, tiles: background.clone(), fail };
             let rb = self.rebuilder.get_or_insert_with(Rebuilder::spawn);
             // A send fails only when the worker thread is gone: start another and hand it the job.
+            // Other images' jobs went with the old one.
             if let Err(mpsc::SendError(job)) = rb.jobs.send(job) {
                 *rb = Rebuilder::spawn();
                 rb.jobs.send(job).expect("a rebuild worker that has just started");
+                fail_unanswered(&mut self.images);
             }
-            rb.busy = background;
-            rb.in_flight = true;
-            rb.retry_at = None;
+            let state = self.images.get_mut(&image).expect("prepare made the image's state");
+            state.busy = background;
+            state.job = Some(serial);
+            state.retry_at = None;
         }
         self.last.unbuilt = plan.unbuilt.len();
-        let rebuilding = self.rebuilder.as_ref().map_or(0, |rb| rb.busy.len());
+        let rebuilding = self.images.get(&image).map_or(0, |i| i.busy.len());
         self.last.uploads = uploaded;
         self.last.reuploads = plan.reuploads.saturating_sub(plan.uploads.len() - uploaded);
         self.last.rebuilding = rebuilding;

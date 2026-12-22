@@ -11,9 +11,11 @@
 //! (`common/mod.rs`).
 
 use gpu_canvas::patterns::{chart, chart_pixel, colour_chart};
-use gpu_canvas::render::{CanvasRenderer, Checker};
+use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer, Checker};
 use gpu_canvas::{View, linear_to_srgb, srgb_to_linear};
 
+/// The one canvas on screen.
+const CANVAS: CanvasId = CanvasId(0);
 const SURROUND: u8 = 0x2C;
 const FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb];
 
@@ -39,7 +41,7 @@ fn render_with(gpu: &Gpu, format: wgpu::TextureFormat, view: View, sharp: bool, 
     let s = srgb_to_linear(SURROUND as f32 / 255.0) as f64;
     // Repeat until every wanted tile is resident, as frames would.
     for _ in 0..16 {
-        r.prepare(&gpu.device, &gpu.queue, &pyr, 1, &view, [s, s, s, 1.0]);
+        r.prepare(&gpu.device, &gpu.queue, &CanvasFrame { canvas: CANVAS, pyramid: &pyr, image: 1, view, surround: [s, s, s, 1.0] });
         if r.last.deferred == 0 && r.last.uploads == 0 && r.last.unbuilt == 0 {
             break;
         }
@@ -63,7 +65,7 @@ fn render_with(gpu: &Gpu, format: wgpu::TextureFormat, view: View, sharp: bool, 
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    r.set_origin(&gpu.queue, [0.0, 0.0]);
+    r.set_origin(&gpu.queue, CANVAS, [0.0, 0.0]);
     let tv = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
@@ -79,7 +81,7 @@ fn render_with(gpu: &Gpu, format: wgpu::TextureFormat, view: View, sharp: bool, 
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        r.draw(&mut pass);
+        r.draw(CANVAS, &mut pass);
     }
     enc.copy_texture_to_buffer(
         target.as_image_copy(),
