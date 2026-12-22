@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Conventional commits and branch names on every pull request (ADR-026). The PR title matters most:
+# squash merging makes it the commit on main, which semantic-release reads (release.yml).
+# Separate from ci.yml so that editing a title reruns this check and not the test matrix.
+
+name: conventions
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conventions-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  conventions:
+    name: conventional commits and branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: scripts/check-conventions --self-test
+      # Titles and branch names are untrusted text: pass them through the environment only.
+      - name: Check the PR title, branch name and commits
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+        run: scripts/check-conventions --title "$TITLE" --branch "$BRANCH" --commits "$RANGE"

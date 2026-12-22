@@ -2,13 +2,19 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Opt-in: run scripts/preflight before every git push. Remove with: rm .git/hooks/pre-push
+# Opt-in: check every commit message (ADR-026) and run scripts/preflight before every git push.
+# Remove with: rm .git/hooks/commit-msg .git/hooks/pre-push
 set -euo pipefail
-hook="$(git rev-parse --git-path hooks/pre-push)"
-if [ -e "$hook" ] && ! grep -q 'scripts/preflight' "$hook"; then
-  echo "refusing to overwrite existing $hook" >&2
-  exit 1
-fi
-printf '#!/usr/bin/env bash\nexec "$(git rev-parse --show-toplevel)/scripts/preflight"\n' > "$hook"
-chmod +x "$hook"
-echo "installed $hook"
+install() { # hook name, script it runs, arguments
+  local hook
+  hook="$(git rev-parse --git-path "hooks/$1")"
+  if [ -e "$hook" ] && ! grep -q "$2" "$hook"; then
+    echo "refusing to overwrite existing $hook" >&2
+    exit 1
+  fi
+  printf '#!/usr/bin/env bash\nexec "$(git rev-parse --show-toplevel)/%s"%s\n' "$2" "$3" > "$hook"
+  chmod +x "$hook"
+  echo "installed $hook"
+}
+install commit-msg scripts/check-conventions ' --message-file "$1"'
+install pre-push scripts/preflight ''

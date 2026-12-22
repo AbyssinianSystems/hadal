@@ -21,7 +21,7 @@ Status: **unconfirmed**. [CONTRIBUTING.md](CONTRIBUTING.md) says outside pull re
 
 ## Releases
 
-Nothing is released yet. See [SECURITY.md](SECURITY.md) for supported versions.
+The maintainer starts each release by hand ([ADR-026](adr/ADR-026-releases-and-conventions.md)). A 0.x release is a tag and notes, with no binaries. See [SECURITY.md](SECURITY.md) for supported versions.
 
 ## Conduct
 
