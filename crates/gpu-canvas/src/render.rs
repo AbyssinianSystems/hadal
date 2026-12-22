@@ -31,8 +31,9 @@ use crate::cache::{FramePlan, TileCache, UploadBudget};
 use crate::pyramid::{GUTTER_BYTES, Pyramid, TILE, TileKey};
 use crate::view::View;
 use bytemuck::{Pod, Zeroable};
+use cpu_pool::{Pool, Priority};
 use std::collections::HashMap;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Mutex, OnceLock, mpsc};
 
 const SLOT: u32 = TILE + 2;
 /// Bytes per row of a slot's pixels as built.
@@ -236,9 +237,9 @@ enum Outcome {
 }
 
 /// One worker thread that rebuilds mips and gutters off the thread calling `prepare`. It takes
-/// jobs in the order they were sent and splits each across the other cores. It stops when the
-/// renderer drops its sender. A job that panics is caught and answered with [`Outcome::Failed`],
-/// so the worker outlives it.
+/// jobs in the order they were sent, hands each to the process's CPU pool and waits. It stops
+/// when the renderer drops its sender. A job that panics is caught and answered with
+/// [`Outcome::Failed`], so the worker outlives it.
 struct Rebuilder {
     jobs: mpsc::Sender<Job>,
     /// Outcomes with their job's serial. In a mutex only so the renderer is `Sync` (iced requires
@@ -325,32 +326,21 @@ struct CanvasState {
     waiting: bool,
 }
 
-/// Runs one job on the worker thread, split across the other cores.
+/// Runs one job for the worker thread, on the process's CPU pool.
 fn build(job: Job) -> Done {
     assert!(!job.fail, "rebuild failure requested (CanvasRenderer::fail_next_rebuild)");
     let t = std::time::Instant::now();
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1);
-    let snap = &job.snap;
-    snap.build_gutters(&job.warm, threads);
-    let chunk = job.tiles.len().div_ceil(threads).max(1);
-    let tiles: Vec<_> = std::thread::scope(|s| {
-        let parts: Vec<_> = job
-            .tiles
-            .chunks(chunk)
-            .map(|part| {
-                s.spawn(move || {
-                    part.iter()
-                        .map(|&(slot, k)| {
-                            let mut px = snap.tile_with_gutter(k);
-                            crate::pyramid::premultiply_srgb(&mut px);
-                            (slot, k, px)
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        parts.into_iter().flat_map(|p| p.join().expect("rebuild thread")).collect()
+    let (pool, snap) = (Pool::shared(), &job.snap);
+    let mut keys: Vec<TileKey> = job.tiles.iter().map(|&(_, k)| k).collect();
+    keys.extend(&job.warm);
+    snap.build_gutters(&keys, Priority::High, &pool.cancel_token());
+    let built: Vec<OnceLock<Vec<u8>>> = job.tiles.iter().map(|_| OnceLock::new()).collect();
+    pool.run(Priority::High, built.len(), |i| {
+        let mut px = snap.tile_with_gutter(job.tiles[i].1);
+        crate::pyramid::premultiply_srgb(&mut px);
+        let _ = built[i].set(px);
     });
+    let tiles = job.tiles.iter().zip(built).map(|(&(slot, k), px)| (slot, k, px.into_inner().expect("every tile was built"))).collect();
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     Done { snap: job.snap, tiles, ms }
 }
@@ -1008,10 +998,11 @@ fn copy_rows(px: &[u8], staged: &mut [u8; STAGED_SLOT]) {
 }
 
 /// Writes gutter pixels, premultiplied, into staging memory for tiles whose mips are built,
-/// split across the cores when there are enough tiles to pay for the threads. Full 32-tile
-/// upload frames were the slowest frames of a cold pan once mips stopped blocking (`pan_bench`).
+/// shared with the CPU pool when there are enough tiles to pay for waking it. The calling thread
+/// works too, so a frame never waits for a worker that is busy elsewhere. Full 32-tile upload
+/// frames were the slowest frames of a cold pan once mips stopped blocking (`pan_bench`).
 ///
-/// Each thread builds in one ordinary buffer of its own and copies the result over: staging
+/// Each part builds in one ordinary buffer of its own and copies the result over: staging
 /// memory can be uncached, where the reads that premultiplying and edge rows need are very slow.
 fn build_staged(pyr: &Pyramid, mut tiles: Vec<(TileKey, &mut [u8; STAGED_SLOT])>) {
     let build = |part: &mut [(TileKey, &mut [u8; STAGED_SLOT])]| {
@@ -1025,17 +1016,12 @@ fn build_staged(pyr: &Pyramid, mut tiles: Vec<(TileKey, &mut [u8; STAGED_SLOT])>
     if tiles.is_empty() {
         return;
     }
-    // Under 0.1 ms a tile: below 4 tiles a thread costs more than it saves.
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(tiles.len() / 4).max(1);
-    if threads == 1 {
+    // Under 0.1 ms a tile: below 8 tiles waking a worker costs more than it saves.
+    const PART: usize = 4;
+    if tiles.len() < 2 * PART {
         return build(&mut tiles);
     }
-    let chunk = tiles.len().div_ceil(threads);
-    std::thread::scope(|s| {
-        for part in tiles.chunks_mut(chunk) {
-            s.spawn(move || build(part));
-        }
-    });
+    Pool::shared().for_each(Priority::Frame, tiles.chunks_mut(PART), build);
 }
 
 #[cfg(test)]

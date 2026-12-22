@@ -8,6 +8,7 @@
 //! encoded bytes instead (what most viewers do) darkens fine detail: a black and white checker
 //! would average to sRGB 128 instead of the correct 188.
 
+use cpu_pool::{Cancel, Pool, Priority};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock};
 
@@ -131,24 +132,17 @@ impl Pyramid {
         Pyramid { width, height, levels, generation: 0 }
     }
 
-    /// Level 0 from a tile generator, run in parallel. `f(tx, ty)` returns `TILE_BYTES` of
-    /// RGBA8; pixels outside the image must be transparent.
+    /// Level 0 from a tile generator, run in parallel on the process's [`Pool`], so `f` must not
+    /// wait for anything outside it. `f(tx, ty)` returns `TILE_BYTES` of RGBA8; pixels outside
+    /// the image must be transparent.
     pub fn from_tiles(width: u32, height: u32, f: impl Fn(u32, u32) -> Box<[u8]> + Sync) -> Pyramid {
         let p = Pyramid::shape(width, height);
         let l0 = &p.levels[0];
         let count = (l0.tiles_x * l0.tiles_y) as usize;
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(count);
-        std::thread::scope(|s| {
-            for t in 0..threads {
-                let f = &f;
-                s.spawn(move || {
-                    for i in (t..count).step_by(threads) {
-                        let tile = f(i as u32 % l0.tiles_x, i as u32 / l0.tiles_x);
-                        assert_eq!(tile.len(), TILE_BYTES, "tile size");
-                        let _ = l0.tiles[i].set(tile.into());
-                    }
-                });
-            }
+        Pool::shared().run(Priority::Normal, count, |i| {
+            let tile = f(i as u32 % l0.tiles_x, i as u32 / l0.tiles_x);
+            assert_eq!(tile.len(), TILE_BYTES, "tile size");
+            let _ = l0.tiles[i].set(tile.into());
         });
         p
     }
@@ -194,15 +188,8 @@ impl Pyramid {
         for level in 1..self.levels.len() {
             let l = &self.levels[level];
             let count = (l.tiles_x * l.tiles_y) as usize;
-            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(count);
-            std::thread::scope(|s| {
-                for t in 0..threads {
-                    s.spawn(move || {
-                        for i in (t..count).step_by(threads) {
-                            self.tile(TileKey { level: level as u8, x: i as u32 % l.tiles_x, y: i as u32 / l.tiles_x });
-                        }
-                    });
-                }
+            Pool::shared().run(Priority::Normal, count, |i| {
+                self.tile(TileKey { level: level as u8, x: i as u32 % l.tiles_x, y: i as u32 / l.tiles_x });
             });
         }
     }
@@ -411,11 +398,14 @@ impl Pyramid {
 
     /// Builds every mip tile that [`Pyramid::tile_with_gutter`] needs for each of `keys`, so
     /// that [`Pyramid::gutter_ready`] holds for them afterwards. Works level by level from the
-    /// finest, building only the missing tiles under `keys`, each level split across `threads`
-    /// threads (one call on the calling thread when `threads` is 1). For a fresh image and the
-    /// root tile this is the whole pyramid.
-    pub fn build_gutters(&self, keys: &[TileKey], threads: usize) {
-        let Some(top) = keys.iter().map(|k| k.level as usize).max() else { return };
+    /// finest, building only the missing tiles under `keys`, each level split across the
+    /// process's [`Pool`]. For a fresh image and the root tile this is the whole pyramid.
+    ///
+    /// False if `cancel` stopped it early. Every tile built by then stays built, so a later call
+    /// goes on from there, and another thread sharing this pyramid can [`Pyramid::adopt`] what
+    /// is done so far at any time.
+    pub fn build_gutters(&self, keys: &[TileKey], priority: Priority, cancel: &Cancel) -> bool {
+        let Some(top) = keys.iter().map(|k| k.level as usize).max() else { return true };
         let mut need: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); top + 1];
         for &k in keys {
             let l = &self.levels[k.level as usize];
@@ -437,25 +427,15 @@ impl Pyramid {
         for (level, set) in need.iter().enumerate().skip(1) {
             let tiles_x = self.levels[level].tiles_x;
             let todo: Vec<usize> = set.iter().copied().collect();
-            if todo.is_empty() {
-                continue;
-            }
-            let build = |part: &[usize]| {
-                for &i in part {
-                    self.tile(TileKey { level: level as u8, x: i as u32 % tiles_x, y: i as u32 / tiles_x });
-                }
-            };
-            let chunk = todo.len().div_ceil(threads.max(1));
-            if chunk >= todo.len() {
-                build(&todo);
-            } else {
-                std::thread::scope(|s| {
-                    for part in todo.chunks(chunk) {
-                        s.spawn(move || build(part));
-                    }
-                });
+            let all = Pool::shared().run_until(priority, todo.len(), cancel, |n| {
+                let i = todo[n];
+                self.tile(TileKey { level: level as u8, x: i as u32 % tiles_x, y: i as u32 / tiles_x });
+            });
+            if !all {
+                return false;
             }
         }
+        true
     }
 
     /// True when no write since generation `generation` changed the pixels that
@@ -474,13 +454,14 @@ impl Pyramid {
     }
 
     /// Takes the mip tiles `snap` built that this pyramid lacks and no later write changed, so
-    /// they are not built twice.
+    /// they are not built twice. `snap` may still be building.
     pub fn adopt(&self, snap: &Pyramid) {
         assert_eq!((self.width, self.height), (snap.width, snap.height), "same image");
         for (l, s) in self.levels.iter().zip(&snap.levels).skip(1) {
             for (i, t) in s.tiles.iter().enumerate() {
-                if let Some(t) = t.get()
+                if l.tiles[i].get().is_none()
                     && l.edited[i] <= snap.generation
+                    && let Some(t) = t.get()
                 {
                     let _ = l.tiles[i].set(t.clone());
                 }
@@ -861,8 +842,9 @@ mod tests {
     fn build_gutters_builds_only_what_the_keys_need() {
         let p = noise(2560, 2560, 10, |_| 255); // 10x10 tiles; levels 0..=4
         let k2 = TileKey { level: 2, x: 0, y: 0 };
+        let never = Pool::shared().cancel_token();
         assert!(!p.gutter_ready(k2));
-        p.build_gutters(&[k2], 3);
+        assert!(p.build_gutters(&[k2], Priority::High, &never));
         assert!(p.gutter_ready(k2));
         // k2 and its neighbours (2,0),(0,1)... at level 2 cover level-1 tiles 0..4 in x and y.
         let built = |level: usize| p.levels[level].tiles.iter().filter(|t| t.get().is_some()).count();
@@ -870,9 +852,23 @@ mod tests {
         assert_eq!(built(1), 16, "the children of those four");
         assert_eq!(built(3), 0, "nothing above the keys");
         let root = TileKey { level: p.coarsest(), x: 0, y: 0 };
-        p.build_gutters(&[root], 1);
+        assert!(p.build_gutters(&[root], Priority::Low, &never));
         assert!(p.gutter_ready(root));
         assert!(p.levels.iter().skip(1).all(|l| l.tiles.iter().all(|t| t.get().is_some())), "the root needs every mip");
+    }
+
+    #[test]
+    fn a_cancelled_build_keeps_what_it_built() {
+        let p = noise(2560, 2560, 10, |_| 255);
+        let snap = p.snapshot();
+        let k = |level| TileKey { level, x: 0, y: 0 };
+        assert!(snap.build_gutters(&[k(1)], Priority::High, &Pool::shared().cancel_token()));
+        let cancel = Pool::shared().cancel_token();
+        cancel.cancel();
+        assert!(!snap.build_gutters(&[k(4)], Priority::High, &cancel), "says it stopped");
+        assert!(!snap.gutter_ready(k(4)));
+        p.adopt(&snap);
+        assert!(p.gutter_ready(k(1)) && !p.gutter_ready(k(2)));
     }
 
     #[test]

@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "cpu-pool"
+description = "One capped pool of CPU threads for a whole process: borrowed work, strict priorities, cancellation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
