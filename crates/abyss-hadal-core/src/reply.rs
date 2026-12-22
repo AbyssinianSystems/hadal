@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a request to a headless shell did, one result per command, as `hadal serve` sends it: one
-//! JSON object (ADR-027). Readers ignore fields they do not know, so a field can be added without
+//! JSON object (ADR-028). Readers ignore fields they do not know, so a field can be added without
 //! a new protocol version ([`crate::ipc::PROTOCOL_VERSION`]).
 
 use serde::{Deserialize, Serialize};

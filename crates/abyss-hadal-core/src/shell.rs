@@ -7,6 +7,7 @@ use crate::app::{App, AppCommands, EngineHealth, EngineState, check_app_id};
 use crate::commands;
 use crate::context::{AppEntry, Context};
 use crate::docs::{DocId, Document, Documents};
+use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Job};
 use crate::recipe;
 use crate::reply::{CommandResult, Reply};
@@ -25,6 +26,8 @@ pub struct Config {
     pub queue_dir: Option<PathBuf>,
     /// The user's font library (ADR-024); `None` leaves the `font.*` commands refusing.
     pub fonts_dir: Option<PathBuf>,
+    /// The GUI's frame watchdog (ADR-030); `None` (no window) leaves `app.save_frame_times` refusing.
+    pub frames: Option<Arc<Frames>>,
 }
 
 /// The shell: the command registry, the apps, the documents, the UI state, history and engines.
@@ -89,6 +92,7 @@ impl Shell {
             ui: Ui::new(layout, config.layout_path),
             queue_dir: config.queue_dir,
             fonts_dir: config.fonts_dir,
+            frames: config.frames,
             engines,
             histories: BTreeMap::new(),
             status: None,

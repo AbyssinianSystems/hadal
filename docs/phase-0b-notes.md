@@ -284,6 +284,16 @@ Second looks:
 - Two hitches outside `prepare` in those five runs: 62 ms (run 1, frame 698) and 417 ms (run 5, frame 280, `prepare` 0.7 ms, 6 uploads). Same size as the unexplained mid-path stalls in the first RTX runs (250 to 417 ms). In the backlog.
 - The 32-upload frames are still the slowest renderer frames (up to 5 ms of `prepare` at 4K). Fine at 60 Hz; a 120 Hz panel (8.3 ms) needs the time-based upload budget, built since (issue #10, "Upload time budget" below); not yet measured on this box.
 
+### Stale-tile redraw and post-edit tiles pinned by tests (issues #39, #40, 2026-12-21)
+
+Both issues describe the renderer before "Pan and zoom without mip stalls", which fixed them: the canvas asks for frames while tiles are owed, and a tile whose mips an edit dropped waits for the background worker, drawn from its nearest resident ancestor. Neither case had its own test.
+
+- `crates/gpu-canvas/tests/dirty.rs`: edit under tiles never on screen, pan to them, and check that the next `prepare` builds none of their mips, draws the ancestor with no holes, and later shows the edit.
+- `viewport.rs` unit tests: the canvas asks for frames while `pending` is above zero and stops at zero.
+- One gap closed: the canvas asks for a second frame after a change of image id or view, but not after an edit that keeps the id. Nothing edits that way yet (every edit makes a new image), but issue #43 will. The check now includes `Pyramid::generation`.
+
+The ancestor can itself show pixels from before the edit until its own rebuild lands.
+
 ### Upload time budget (issue #10, 2026-12-20)
 
 Tile uploads were capped by count only: 32 a frame, whatever they cost. The worst upload frame seen was 10.9 ms of CPU inside `prepare`, and a 120 Hz frame is 8.3 ms.
@@ -310,6 +320,25 @@ Second looks:
 - Not measured on real hardware. On the RTX box upload frames were at most about 5 ms at 4K, so the limit should rarely act there at 60 Hz; an owner `pan_bench` run (default, then `--frame-ms 8.33`) would show what it does at 120 Hz.
 - The 4 ms target is a fixed number, not taken from the display's refresh rate. The renderer does not know the rate; a host can set `uploads.target_ms`.
 - The maximum is not bounded: the slowest frame in the table (6.13 ms) is a first slow frame. Bounding it needs gutters built ahead on a worker (`docs/backlog.md`).
+
+### Frame watchdog and present timing (issue #54, ADR-030, 2026-12-22)
+
+- Every GUI frame is split into update, view, wait, draw, acquire, render and present (`abyss-hadal-core/src/frames.rs`). Acquire and present are wgpu's own spans around `get_current_texture` and `present`.
+- `hadal --bench` prints stats per phase, and each frame over 25 ms by phase, after its older numbers. Those run from present to present, so they differ a little from the `frames()` intervals above them.
+- In normal use, a frame of 100 ms or more is one `long frame` line in the log. `app.save_frame_times` saves the last 1,024 frames.
+
+Cloud box (4 CPUs, lavapipe under Xvfb, release; smoke numbers, the software rasteriser runs inside render and present):
+- 902 frames: total p50 19.0, p99 26.7, max 198 ms. Update, view, draw and acquire together stay under 1 ms at p99.
+- The two frames over 100 ms were frame 1 (first use) and the first frame with uploads: 26 tiles, 198 ms, `prepare` 7.9 ms, nearly all of it in render. The RTX box's frame 3 has the same shape (26 uploads, 180 ms, `prepare` 6.4 ms).
+- Lead for that frame: in two `HADAL_TRACE` runs, a single `Queue::submit` spent 161 and 197 ms in wgpu's `drop command buffer trackers`, right after the first uploads. That is wgpu freeing resources of finished work, not drawing or uploading. Which resource, and whether the RTX frame is the same, is not known. The span lands in `prepare` or in iced's own submit, whichever submits first once the work is done.
+- 12 s idle after opening the 100 MP image: no line for the idle time.
+
+RTX run, still to do (owner; quiet machine, PresentMon recording `hadal.exe` alongside):
+```text
+cargo build --release -p abyss-hadal-shell --bin hadal
+$env:HADAL_TRACE = "trace.json"; .\target\release\hadal.exe --bench
+```
+Open `trace.json` in https://ui.perfetto.dev. The trace itself costs some time per frame, so take frame statistics from a run without it.
 
 ## Stub documents through the engine (2026-12-18)
 
@@ -414,9 +443,9 @@ build "invert_and_tint" {
 
 - Steps hold the same `command` blocks as command files and recipes, or `recipe = "file.hcl"`. `on_failure { restart { attempts = N } }` retries a step.
 - Expressions: `var.*`, `input.{path,dir,name,stem,ext}`, `file()`. `-var name=value` overrides defaults.
-- `tide validate`, `plan` and `build` check every step command with the shell before anything runs (issue #101): Tide sends the plan's distinct commands to `hadal check -` and reports each refusal with its build, step and first input. So all three need `hadal` (`-hadal PATH`, then `HADAL_BIN`, then next to `tide`); a shell that cannot be run is an error, not a skipped check. The registry stays in `hadal`, which links every app (ADR-003); Tide links none. Second look: the commands inside a step's `recipe` file are not checked until `recipe.apply` runs (it validates them all before running any), and the check starts one extra `hadal` process per Tide run (`plan` and `build` start another to ask for the build and engine versions, ADR-027).
+- `tide validate`, `plan` and `build` check every step command with the shell before anything runs (issue #101): Tide sends the plan's distinct commands to `hadal check -` and reports each refusal with its build, step and first input. So all three need `hadal` (`-hadal PATH`, then `HADAL_BIN`, then next to `tide`); a shell that cannot be run is an error, not a skipped check. The registry stays in `hadal`, which links every app (ADR-003); Tide links none. Second look: the commands inside a step's `recipe` file are not checked until `recipe.apply` runs (it validates them all before running any), and the check starts one extra `hadal` process per Tide run (`plan` and `build` start another to ask for the build and engine versions, ADR-028).
 - `tide plan` prints `+` to run, `=` cached, `||` pause, `>` post-processor. `tide build` starts one `hadal serve` per build, sends each step over local IPC, exports, and records the result. Diagnosability (archive issue #81): the state file is test-written before any step (a read-only or missing folder fails at once, with nothing run); each request has a timeout (`-timeout SECONDS`, default 600, 0 for none) after which Tide stops the shell and names the commands in flight; a lost connection names the commands and the shell's exit status; the shell's stdout is drained and its stderr goes to Tide's log (target `tide::shell`), warnings and errors also to Tide's stderr.
-- State: `<workflow>.tidestate.toml` next to the workflow (git-ignored), or `-state PATH`. Per input: a key (SHA-256 of the input bytes, the step commands, the post-processors, the hadal build id and the versions of the engines the input uses, ADR-027) and each output with its SHA-256. An input is cached when its key matches and every output is unchanged on disk. Approvals are kept there too, each with the key of the input it was given for (ADR-022). Every path in the state (inputs, outputs, per-file approvals) is relative to the workflow's folder with `/` separators, the ADR-008 rule, and the key hashes paths the same way (`input.path`, `input.dir`, recipe and export paths), so a project that moves or is checked out elsewhere stays cached (issue #12). State format 3; a format 1 file (absolute paths) is read and rewritten, and its inputs rerun once because the key changed. Approvals in format 1 and 2 files are dropped, so their pauses ask again. An export path outside the workflow's folder is stored as `../..` steps, so moving the project away from it reruns those inputs. A failed input is not recorded, so it reruns. During a build the state is written at most every 2 s after finished inputs, and always at a pause, a failure and the end, so a crash loses at most 2 s of finished inputs (they rerun). `tide plan` streams and hashes inputs and recorded outputs in parallel (issue #47: 400 inputs of 4 MB plan in 0.40 s instead of 1.47 s on 4 cores). A file two sources match is one input.
+- State: `<workflow>.tidestate.toml` next to the workflow (git-ignored), or `-state PATH`. Per input: a key (SHA-256 of the input bytes, the step commands, the post-processors, the hadal build id and the versions of the engines the input uses, ADR-028) and each output with its SHA-256. An input is cached when its key matches and every output is unchanged on disk. Approvals are kept there too, each with the key of the input it was given for (ADR-022). Every path in the state (inputs, outputs, per-file approvals) is relative to the workflow's folder with `/` separators, the ADR-008 rule, and the key hashes paths the same way (`input.path`, `input.dir`, recipe and export paths), so a project that moves or is checked out elsewhere stays cached (issue #12). State format 3; a format 1 file (absolute paths) is read and rewritten, and its inputs rerun once because the key changed. Approvals in format 1 and 2 files are dropped, so their pauses ask again. An export path outside the workflow's folder is stored as `../..` steps, so moving the project away from it reruns those inputs. A failed input is not recorded, so it reruns. During a build the state is written at most every 2 s after finished inputs, and always at a pause, a failure and the end, so a crash loses at most 2 s of finished inputs (they rerun). `tide plan` streams and hashes inputs and recorded outputs in parallel (issue #47: 400 inputs of 4 MB plan in 0.40 s instead of 1.47 s on 4 cores). A file two sources match is one input.
 - Pauses: every file runs the steps before the pause, then (owner decision, `decisions.md`):
   - `approval = "shared"` (default): the build stops (exit 3) until `-approve NAME`; one approval continues every file as it is then.
   - `approval = "per_file"`: each file waits on its own. `-approve NAME=FILE` (file name, or path from the workflow's folder) lets that file continue and export; the build exits 3 while any file waits. `-approve NAME` approves every file.

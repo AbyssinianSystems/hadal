@@ -21,6 +21,7 @@
 //! Environment: `HADAL_CONFIG_DIR`, `HADAL_STATE_DIR` and `HADAL_CACHE_DIR` override the folders
 //! (`abyss_hadal_log::Paths`; `hadal paths` prints them); `HADAL_LOG` (else `RUST_LOG`) sets the
 //! log filter; `HADAL_TOKENS` loads a token file from disk instead of the built-in dark set;
+//! `HADAL_TRACE` names a file for a timeline of a GUI run (Chrome trace JSON, ADR-030);
 //! `HADAL_ADAPTER_DIR` is where the stub adapter binary (`hadal-adapter-stub`) lives, by default
 //! next to `hadal`.
 //!
@@ -49,7 +50,7 @@ const STUB_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-stub/stub
 const STUB_MANIFEST_NAME: &str = "hadal-adapter-stub.toml";
 
 fn config(paths: &Paths) -> Config {
-    Config { layout_path: paths.layout_file(), queue_dir: paths.queue_dir(), fonts_dir: paths.fonts_dir() }
+    Config { layout_path: paths.layout_file(), queue_dir: paths.queue_dir(), fonts_dir: paths.fonts_dir(), frames: None }
 }
 
 /// Every app the suite links, in link order (ADR-003). App 0 is the stub.
@@ -92,6 +93,11 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
+/// Whether these arguments open the window (or fail as bad GUI flags): no subcommand.
+fn starts_gui(args: &[String]) -> bool {
+    args.first().is_none_or(|a| a.starts_with("--") && a != "--help")
+}
+
 fn main() -> ExitCode {
     let paths = Paths::from_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -105,7 +111,12 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     // Held until main returns: dropping it flushes the log file.
-    let _log = abyss_hadal_log::init("hadal", &paths);
+    let (_log, frames) = if starts_gui(&args) {
+        let (extras, frames) = gui::frames::watch();
+        (abyss_hadal_log::init_with("hadal", &paths, extras), Some(frames))
+    } else {
+        (abyss_hadal_log::init("hadal", &paths), None)
+    };
     let config = || config(&paths);
     match args.first().map(String::as_str) {
         Some("run") => match args.get(1) {
@@ -177,7 +188,7 @@ fn main() -> ExitCode {
             };
             // Reports from earlier runs: say once where they are (issue #51).
             opts.crash_reports = abyss_hadal_log::take_unseen_crash_reports(&paths);
-            match gui::run(config(), tokens, opts) {
+            match gui::run(Config { frames, ..config() }, tokens, opts) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     tracing::error!("{e}");

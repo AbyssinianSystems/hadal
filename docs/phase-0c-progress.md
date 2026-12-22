@@ -55,7 +55,7 @@ Second looks:
 
 A step's `recipe` file is now hashed by its bytes into each input's key (key format `tide-key-3`), so editing a recipe reruns its inputs. A recipe that cannot be read fails `tide plan` and `tide build`, once per recipe. Existing state reruns every input once because the key format changed.
 
-## Serve handshake and engine versions in the cache key (issue #46, ADR-027, 2026-12-22)
+## Serve handshake and engine versions in the cache key (issue #46, ADR-028, 2026-12-22)
 
 - `hadal serve` and its clients open with `hadal-ipc 1 <build id>`; responses are JSON, one result per command.
 - `hadal commands --json [--engines]` describes a build for other programs.
@@ -113,3 +113,26 @@ Second looks:
 - The lookup API is a guess until Ammonite's text uses it (Phase 2).
 - Embedding permission is the flag in the font file, not its licence. "Preview and print" counts as embeddable.
 - An `oblique` request never uses a variable font's `slnt` axis.
+
+## Watch folders (issue #16, ADR-027, 2026-12-22)
+
+Built, headless: a `source "watch"` in a workflow, registered with the queue, starts runs for the files that land.
+
+```sh
+tide queue watch w.tide.hcl -var tint=#ff8800  # watch 1
+tide queue run -watch                          # looks at the folders and runs the queue
+tide queue watches                             # ID WORKFLOW, and what is wrong with a watch
+tide queue unwatch 1                           # runs already queued stay
+```
+
+- Shell commands: `queue.watch` (`path`, `state`, `vars`), `queue.unwatch` (`id`).
+- A file counts after 2 s without a change. Each batch is its own entry and lists its files (`tide queue show`), so an approval covers those files only. A watch approves nothing.
+- Code: `crates/abyss-hadal-tide/src/watch.rs` (the look), `crates/abyss-hadal-core/src/queue/watch.rs` (the store).
+- Tests: `watch.rs` (settling, once per change, batches during a review, cached files, broken workflows), `tests/plan.rs` (source, export loop, partial plans), `tests/queue.rs` (real `tide` and `hadal`: two batches, each approved on its own).
+
+Not built: a GUI list of watches (their entries show in the Queue panel), subfolders, asset-tag triggers.
+
+Second looks:
+- A file in a waiting run that is overwritten before the approval is processed is approved as overwritten (ADR-022's open gap).
+- Two workflows that export into each other's watch folders loop.
+- The 2 s settle time and one look a second are Claude's picks, not measured on a slow or network copy.

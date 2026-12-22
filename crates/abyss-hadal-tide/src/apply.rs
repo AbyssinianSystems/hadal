@@ -525,8 +525,8 @@ fn name(p: &Path) -> String {
 }
 
 /// Drops this build's approvals of content that is no longer there, then applies `-approve` flags.
-fn record_approvals(b: &BuildPlan, base: &Path, state: &mut State, approve: &BTreeSet<String>) -> Result<(), String> {
-    state.retain_approvals(&b.name, b.inputs.iter().map(|i| (i.path.as_path(), i.key.as_str())));
+fn record_approvals(b: &BuildPlan, base: &Path, partial: bool, state: &mut State, approve: &BTreeSet<String>) -> Result<(), String> {
+    state.retain_approvals(&b.name, b.inputs.iter().map(|i| (i.path.as_path(), i.key.as_str())), partial);
     for a in approve {
         let (target, file) = match a.split_once('=') {
             Some((t, f)) => (t, Some(f)),
@@ -761,7 +761,7 @@ pub fn build(
     // For every build before the first runs, so one that stops at a pause does not lose the
     // approvals given for a later one.
     for b in &plan.builds {
-        record_approvals(b, &plan.base_dir, state, &opts.approve)?;
+        record_approvals(b, &plan.base_dir, plan.partial, state, &opts.approve)?;
     }
     // Fail before any work if the state file cannot be written (a read-only folder, say):
     // otherwise the first input's work is done and then lost. This writes the state as loaded
@@ -930,7 +930,7 @@ build "unit" {{
         let b = &plan.builds[0];
         let state_path = dir.join("w.tidestate.toml");
         let approve: BTreeSet<String> = approve.iter().map(|s| s.to_string()).collect();
-        record_approvals(b, &plan.base_dir, &mut state, &approve).unwrap();
+        record_approvals(b, &plan.base_dir, plan.partial, &mut state, &approve).unwrap();
         let run: Vec<&InputPlan> = b.inputs.iter().collect();
         let mut shell = FakeShell { base: plan.base_dir.clone(), docs: vec![], active: None, most_open: 0 };
         let (mut log, mut events) = (vec![], Events::default());

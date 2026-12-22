@@ -16,15 +16,39 @@ pub mod parse;
 pub mod plan;
 pub mod queue;
 pub mod state;
+pub mod watch;
 
 use abyss_hadal_core::schema::Schema;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Loads, validates and plans a workflow file. Every error, not just the first. The step
 /// commands themselves are the shell's to judge: [`check::commands`]. `shell` is the one that will
 /// run the plan ([`check::shell`]): its build and engines are part of every cache key.
 pub fn load(file: &Path, vars: &BTreeMap<String, String>, state: &state::State, shell: &Schema) -> Result<plan::Plan, Vec<String>> {
+    load_files(file, vars, state, shell, None)
+}
+
+/// [`load`] for the inputs in `only` (absolute paths) and no others; `None` plans them all.
+pub fn load_files(
+    file: &Path,
+    vars: &BTreeMap<String, String>,
+    state: &state::State,
+    shell: &Schema,
+    only: Option<&BTreeSet<PathBuf>>,
+) -> Result<plan::Plan, Vec<String>> {
+    let (wf, vars) = read(file, vars)?;
+    plan::plan_files(&wf, vars, &workflow_dir(file), state, shell, only)
+}
+
+/// The files now in the folders a workflow watches (`source "watch"`).
+pub fn watched(file: &Path, vars: &BTreeMap<String, String>) -> Result<Vec<PathBuf>, Vec<String>> {
+    let (wf, vars) = read(file, vars)?;
+    plan::watched(&wf, vars, &workflow_dir(file))
+}
+
+/// Parses and validates a workflow file and settles its variables.
+fn read(file: &Path, vars: &BTreeMap<String, String>) -> Result<(model::Workflow, BTreeMap<String, expr::Value>), Vec<String>> {
     let src = std::fs::read_to_string(file).map_err(|e| vec![format!("{}: {e}", file.display())])?;
     let wf = parse::parse_workflow(&src)?;
     let errs = plan::validate(&wf);
@@ -32,7 +56,7 @@ pub fn load(file: &Path, vars: &BTreeMap<String, String>, state: &state::State, 
         return Err(errs);
     }
     let vars = plan::resolve_vars(&wf, vars)?;
-    plan::plan(&wf, vars, &workflow_dir(file), state, shell)
+    Ok((wf, vars))
 }
 
 /// The workflow's folder: relative paths in the workflow and in its state resolve against it.

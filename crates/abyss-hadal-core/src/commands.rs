@@ -7,6 +7,7 @@
 
 use crate::context::{Context, no_doc, read_command_file};
 use crate::docs::{DocId, Zoom, name_of};
+use crate::frames;
 use crate::image_io;
 use crate::jobs::{Export, Job, snapshot};
 use crate::queue::{self, Queue};
@@ -201,6 +202,19 @@ pub(crate) fn register(r: &mut Registry<Context>) {
             // Like any command this one retries an engine whose last request failed; a headless
             // run reports the state after that retry.
             ctx.status_after = Some(report);
+            Ok(Effect::Done)
+        },
+    );
+    r.register(
+        CommandSpec::new("app.save_frame_times", 1, "Save frame times", App)
+            .param(path("CSV file to write"))
+            .help("Writes what each of the window's last frames spent its time on, for a report about stutter; needs the GUI"),
+        |ctx, a| {
+            let path = path_arg(a, "path");
+            let kept = ctx.frames.as_ref().ok_or("no frame times: the shell has no window")?.recent();
+            create_parent(&path)?;
+            atomic_file::write(&path, frames::to_csv(&kept).as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+            ctx.say(format!("Saved {} frame times to {}", kept.len(), path.display()));
             Ok(Effect::Done)
         },
     );
@@ -477,6 +491,30 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         ctx.say(format!("Removed entry {} ({})", e.id, e.workflow));
         Ok(Effect::Done)
     });
+    r.register(
+        CommandSpec::new("queue.watch", 1, "Watch folders for workflow", App)
+            .param(path("Workflow file with a `source \"watch\"`"))
+            .param(ParamSpec::optional("state", ParamKind::Path, Value::Text(String::new()), "State file; empty: beside the workflow"))
+            .param(ParamSpec::optional("vars", ParamKind::Text, Value::Text(String::new()), "Workflow variables, one NAME=VALUE per line"))
+            .help("Queues a run of a Tide workflow for each batch of files that lands in its watch folders, while `tide queue run -watch` runs. Approves nothing"),
+        |ctx, a| {
+            let vars = queue::parse_vars(a.text("vars"))?;
+            let state = Some(path_arg(a, "state")).filter(|p| !p.as_os_str().is_empty());
+            let w = the_queue(ctx)?.watch(&path_arg(a, "path"), state.as_deref(), vars)?;
+            ctx.say(format!("Watching for {} as watch {}", w.workflow, w.id));
+            Ok(Effect::Done)
+        },
+    );
+    r.register(
+        CommandSpec::new("queue.unwatch", 1, "Stop watching folders for workflow", App)
+            .param(ParamSpec::required("id", ParamKind::Int { min: Some(1), max: None }, "Watch"))
+            .help("Stops a watch; `tide queue watches` lists them. Runs it already queued stay in the queue"),
+        |ctx, a| {
+            let w = the_queue(ctx)?.unwatch(a.int("id") as u64)?;
+            ctx.say(format!("Stopped watch {} ({})", w.id, w.workflow));
+            Ok(Effect::Done)
+        },
+    );
 
     // Fonts: the user's font library (ADR-024). OS and project fonts are never changed.
     r.register(

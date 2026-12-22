@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a `hadal` build is and can do, as `hadal commands --json` prints it (ADR-027): its build
+//! What a `hadal` build is and can do, as `hadal commands --json` prints it (ADR-028): its build
 //! id, its apps and their ports, the engines behind them and every command with its parameters.
 //! Tide reads it for its cache keys; other programs can check or generate command files from it.
 //! Readers ignore fields they do not know.

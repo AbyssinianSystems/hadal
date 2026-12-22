@@ -10,6 +10,7 @@
 
 use crate::app::App;
 use crate::docs::{DocId, DocState, Document, Documents};
+use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Finished, Job, snapshot};
 use crate::recipe;
 use crate::reply::Exported;
@@ -39,6 +40,8 @@ pub struct Context {
     pub(crate) queue_dir: Option<PathBuf>,
     /// The user's font library folder, for the `font.*` commands.
     pub(crate) fonts_dir: Option<PathBuf>,
+    /// The GUI's frame watchdog, for `app.save_frame_times`.
+    pub(crate) frames: Option<Arc<Frames>>,
     /// One engine per port name, each on its own worker thread.
     pub(crate) engines: BTreeMap<&'static str, EngineSlot>,
     pub(crate) histories: BTreeMap<DocId, History<Context>>,

@@ -19,7 +19,7 @@ pub const COMMIT: &str = match option_env!("HADAL_COMMIT") {
 
 /// The build in one word, for programs to compare: `0.1.0+794d155`, or `0.1.0+dev` for every
 /// local build. No platform: the same commit on another OS is the same build. `hadal serve`'s
-/// handshake and Tide's cache keys carry it (ADR-027).
+/// handshake and Tide's cache keys carry it (ADR-028).
 pub fn build_id() -> String {
     format!("{VERSION}+{COMMIT}")
 }

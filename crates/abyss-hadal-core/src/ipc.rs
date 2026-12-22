@@ -6,7 +6,7 @@
 //!
 //! Line based, so any language can speak it. A message is some lines, then a line holding only
 //! `.`; a content line starting with `.` is sent with one extra `.` (dot-stuffing, as in SMTP).
-//! - Handshake (ADR-027), once per connection, client first: `hadal-ipc <version> <build id>`.
+//! - Handshake (ADR-028), once per connection, client first: `hadal-ipc <version> <build id>`.
 //!   The server answers with its own line in the same form. If the versions differ, both sides
 //!   name both builds and the connection ends ([`Hello`]).
 //! - Request: `cwd <client folder>` (optional), then command-file text.

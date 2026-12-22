@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What Tide asks the shell before anything runs. [`shell`]: its build and engine versions, for the
-//! cache keys (ADR-027). [`commands`]: checks a plan's step commands against the shell's command registry before anything runs
+//! cache keys (ADR-028). [`commands`]: checks a plan's step commands against the shell's command registry before anything runs
 //! (issue #101). The registry is the shell's: `hadal` links every app, Tide links none
 //! (ADR-003), so Tide asks `hadal check` instead of keeping its own list.
 

@@ -7,7 +7,9 @@
 //! itself lives in the document (core); this module only reads it.
 
 use super::Message;
+use abyss_hadal_core::frames::Frames;
 use abyss_hadal_core::{Image, Invocation, Value, View};
+use abyss_hadal_log::TIMING_TARGET;
 use gpu_canvas::render::{CanvasRenderer, Checker, FrameInfo};
 use iced::widget::shader;
 use iced::{Rectangle, mouse};
@@ -40,15 +42,18 @@ pub struct Canvas {
     /// to keep frames coming until it reaches zero, so a still window still receives tiles that
     /// finish building in the background.
     pub pending: Arc<AtomicUsize>,
+    /// The frame watchdog: told when a redraw starts, when another is wanted, and each `prepare`.
+    pub frames: Arc<Frames>,
 }
 
 #[derive(Default)]
 pub struct State {
     drag: Option<iced::Point>,
     size: Option<[f32; 2]>,
-    /// Image and view of the last frame seen, to ask for one more frame after a change (the
-    /// frame that shows the change sets `pending`).
-    seen: Option<(u64, View)>,
+    /// Image, its pyramid's generation (it counts edits that keep the image id) and view of the
+    /// last frame seen, to ask for one more frame after a change (the frame that shows the
+    /// change sets `pending`).
+    seen: Option<(u64, u64, View)>,
 }
 
 fn run(id: &str, args: &[(&str, f64)]) -> Message {
@@ -60,16 +65,23 @@ impl shader::Program<Message> for Canvas {
     type Primitive = Primitive;
 
     fn update(&self, state: &mut State, event: &iced::Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<shader::Action<Message>> {
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(at)) = event {
+            self.frames.redraw(*at);
+        }
         let size = [bounds.width, bounds.height];
         if state.size != Some(size) {
             state.size = Some(size);
             return Some(shader::Action::publish(Message::CanvasSize(size)));
         }
         if let iced::Event::Window(iced::window::Event::RedrawRequested(_)) = event {
-            let now = (self.image.id, self.view);
+            let now = (self.image.id, self.image.pyramid.generation, self.view);
             let changed = state.seen != Some(now);
             state.seen = Some(now);
-            return (changed || self.pending.load(Ordering::Relaxed) > 0).then(shader::Action::request_redraw);
+            let again = changed || self.pending.load(Ordering::Relaxed) > 0;
+            if again {
+                self.frames.again();
+            }
+            return again.then(shader::Action::request_redraw);
         }
         let iced::Event::Mouse(ev) = event else { return None };
         match ev {
@@ -117,6 +129,7 @@ impl shader::Program<Message> for Canvas {
             checker: self.checker,
             log: self.log.clone(),
             pending: self.pending.clone(),
+            frames: self.frames.clone(),
         }
     }
 }
@@ -128,6 +141,7 @@ pub struct Primitive {
     checker: Checker,
     log: Option<FrameLog>,
     pending: Arc<AtomicUsize>,
+    frames: Arc<Frames>,
 }
 
 impl std::fmt::Debug for Primitive {
@@ -151,19 +165,80 @@ impl shader::Primitive for Primitive {
         // The renderer works in physical pixels; iced sets the pass viewport to these bounds.
         let scale = viewport.scale_factor() as f64;
         let view = self.view.scaled(scale);
+        let _span = tracing::info_span!(target: TIMING_TARGET, "canvas prepare").entered();
         let at = std::time::Instant::now();
         p.0.checker = Some(Checker { size: self.checker.size * scale as f32, ..self.checker });
         p.0.prepare(device, queue, &self.image.pyramid, self.image.id, &view, self.surround);
         p.0.set_origin(queue, [(bounds.x as f64 * scale) as f32, (bounds.y as f64 * scale) as f32]);
         let last = p.0.last;
         self.pending.store(last.unbuilt + last.stale + last.deferred, Ordering::Relaxed);
+        let took = at.elapsed();
+        self.frames.prepare(took, last.uploads);
         if let Some(log) = &self.log {
-            log.lock().unwrap().push(Prepared { at, ms: at.elapsed().as_secs_f64() * 1000.0, info: p.0.last });
+            log.lock().unwrap().push(Prepared { at, ms: took.as_secs_f64() * 1000.0, info: last });
         }
     }
 
     fn draw(&self, p: &Pipeline, pass: &mut wgpu::RenderPass<'_>) -> bool {
         p.0.draw(pass);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use abyss_hadal_core::Pyramid;
+    use iced::widget::shader::Program;
+    use iced::window::RedrawRequest;
+
+    const BOUNDS: Rectangle = Rectangle { x: 0.0, y: 0.0, width: 64.0, height: 64.0 };
+
+    fn canvas(image: Image) -> Canvas {
+        Canvas {
+            image,
+            view: View { center: [2.0, 2.0], zoom: 1.0, size: [64.0, 64.0] },
+            surround: [0.0; 4],
+            checker: Checker { light: [0.0; 3], dark: [0.0; 3], size: 8.0 },
+            log: None,
+            pending: Arc::default(),
+            frames: Arc::default(),
+        }
+    }
+
+    /// Whether the canvas asks for another frame when iced draws one, with no input.
+    fn wants_frame(c: &Canvas, state: &mut State) -> bool {
+        let redraw = iced::Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
+        c.update(state, &redraw, BOUNDS, mouse::Cursor::Unavailable).is_some_and(|a| a.into_inner().1 == RedrawRequest::NextFrame)
+    }
+
+    /// A still window keeps drawing while the renderer owes tiles, and stops once it owes none
+    /// (issue #39).
+    #[test]
+    fn frames_keep_coming_while_tiles_are_owed() {
+        let c = canvas(Image::new(1, Pyramid::from_rgba8(4, 4, &[0; 64])));
+        let mut state = State { size: Some([64.0, 64.0]), ..State::default() };
+        assert!(wants_frame(&c, &mut state), "a new image gets a second frame, to read what the first one left owing");
+        assert!(!wants_frame(&c, &mut state), "nothing owed: the window rests");
+        c.pending.store(3, Ordering::Relaxed);
+        assert!(wants_frame(&c, &mut state));
+        assert!(wants_frame(&c, &mut state), "until the renderer catches up");
+        c.pending.store(0, Ordering::Relaxed);
+        assert!(!wants_frame(&c, &mut state));
+    }
+
+    /// An edit that keeps the image id and the view still gets the second frame: the first is the
+    /// one that finds the stale tiles, after this check has already run.
+    #[test]
+    fn an_edit_under_the_same_image_id_gets_a_second_frame() {
+        let mut pyr = Pyramid::from_rgba8(4, 4, &[0; 64]);
+        let before = canvas(Image::new(1, pyr.snapshot()));
+        let mut state = State { size: Some([64.0, 64.0]), ..State::default() };
+        wants_frame(&before, &mut state);
+        assert!(!wants_frame(&before, &mut state));
+        pyr.write_rgba8(0, 0, 1, 1, &[255; 4]);
+        let after = canvas(Image::new(1, pyr));
+        assert!(wants_frame(&after, &mut state));
+        assert!(!wants_frame(&after, &mut state));
     }
 }

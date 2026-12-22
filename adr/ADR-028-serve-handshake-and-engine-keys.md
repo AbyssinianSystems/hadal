@@ -1,4 +1,4 @@
-# ADR-027: hadal serve Opens With a Versioned Handshake, Answers in JSON, and Its Build Is in Tide's Cache Key
+# ADR-028: hadal serve Opens With a Versioned Handshake, Answers in JSON, and Its Build Is in Tide's Cache Key
 
 Status: Approved
 Date: 2026-12-22
@@ -41,6 +41,7 @@ Where the engine version comes from:
 - Existing state reruns once, because the key format changed.
 - Every local build is `0.1.0+dev`, so rebuilding hadal or an adapter locally does not rerun anything. Delete the state file to force it.
 - `tide plan` and `tide build` start one more short `hadal` process, and it starts the adapters.
+- The queue runner asks the same once files land in a watch folder (ADR-027), never on an idle look. If the shell cannot be asked, the files are queued anyway and their run fails with the reason.
 - An engine that cannot start does not fail the plan: its version reads as unknown and the build reports the engine's own error.
 - `hadal send` prints what it did before.
 - `serde_json` (MIT OR Apache-2.0) is a new direct dependency of the core.
