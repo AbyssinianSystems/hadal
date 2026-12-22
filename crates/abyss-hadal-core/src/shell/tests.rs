@@ -399,9 +399,9 @@ command "layout.move_tab" {
         assert_eq!(dock_layout::Layout::parse(&l.to_text()).unwrap(), l, "step {step} round-trips");
         seen.push(l);
     }
-    assert_eq!(seen[0].groups()[2].tabs, ["layers", "history", "harbor"]);
+    assert_eq!(seen[0].groups()[2].tabs, ["layers", "history", "queue", "harbor"]);
     // Properties joined the new group under the canvas; its old group closed.
-    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "layers", "harbor"]);
+    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "layers", "queue", "harbor"]);
     assert_eq!(s.layout().groups().len(), 3);
 
     // The whole file replays to the same layout, and it survives a save and reload.
@@ -706,5 +706,5 @@ fn an_older_saved_layout_gains_new_panels() {
     let (s2, warn) = new_shell(Config { layout_path: Some(path), ..Config::default() });
     assert!(warn.is_none(), "{warn:?}");
     assert_eq!(s2.layout().groups()[1].tabs, ["properties", "layers"]);
-    assert_eq!(s2.layout().groups()[2].tabs, ["history", "harbor"]);
+    assert_eq!(s2.layout().groups()[2].tabs, ["history", "queue", "harbor"]);
 }

@@ -166,19 +166,6 @@ impl Look {
         move |_, status| button_style(&dc::button(&t, dc::Variant::Ghost, if open { dc::State::Pressed } else { state(status) }))
     }
 
-    /// A selectable list row (`layer-row`).
-    pub fn list_row(&self, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
-        let t = self.t.clone();
-        move |_, status| {
-            let s = match (selected, status) {
-                (true, _) => dc::Row::Selected,
-                (false, button::Status::Hovered | button::Status::Pressed) => dc::Row::Hover,
-                _ => dc::Row::Default,
-            };
-            button_style(&dc::row(&t, s).look)
-        }
-    }
-
     /// One option in a dropdown menu: highlighted on hover.
     pub fn menu_item(&self) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
         let t = self.t.clone();
@@ -194,6 +181,19 @@ impl Look {
                 s.text_color = color(t.color.text_primary);
             }
             s
+        }
+    }
+
+    /// A selectable list row (`row` in `design-components`).
+    pub fn list_row(&self, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style + use<> {
+        let t = self.t.clone();
+        move |_, status| {
+            let r = match (selected, status) {
+                (true, _) => dc::Row::Selected,
+                (false, button::Status::Hovered | button::Status::Pressed) => dc::Row::Hover,
+                _ => dc::Row::Default,
+            };
+            button_style(&dc::row(&t, r).look)
         }
     }
 

@@ -112,15 +112,8 @@ fn steps(app: &App) -> Element<'_, Message> {
     ];
     let items = dc::Step::ALL.iter().zip(notes).map(|(st, note)| {
         let g = dc::step(&l.t, *st);
-        let dot = container(Space::new()).width(g.dot_size).height(g.dot_size).style(l.boxed(dc::Look {
-            fill: Some(g.dot),
-            text: g.name,
-            border: None,
-            radius: g.dot_size / 2.0,
-            ring: None,
-        }));
         row![
-            dot,
+            app.step_dot(*st),
             container(app.label(st.name(), &l.t.type_.ui).color(super::style::color(g.name))).width(l.t.space.s8 * 1.5),
             app.label(note, &l.t.type_.ui).color(super::style::color(g.note)),
         ]

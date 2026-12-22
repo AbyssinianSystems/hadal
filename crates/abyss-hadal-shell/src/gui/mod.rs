@@ -8,6 +8,7 @@
 mod dock;
 mod harbor;
 mod palette;
+mod queue;
 mod sheet;
 mod style;
 mod tabdrag;
@@ -110,6 +111,10 @@ pub enum Message {
     Done(u64, Done),
     /// A job's thread could not start or died; the message says which.
     JobLost(u64, String),
+    /// The export queue's store, as last read off this thread.
+    Queue(queue::Snapshot),
+    /// Show this queue entry's inputs (presentational; `tide queue show` is the command line's).
+    QueuePick(u64),
 }
 
 struct App {
@@ -136,6 +141,7 @@ struct App {
     canvas_pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Dragging a panel tab to reorder, join or split (presentational until the drop runs a command).
     tab_drag: tabdrag::TabDrag,
+    queue: queue::View,
 }
 
 /// `--bench` state: frame intervals, the cost of each `view.set` through the shell, and the
@@ -177,7 +183,11 @@ impl App {
             components: opts.components,
             canvas_pending: Default::default(),
             tab_drag: Default::default(),
+            queue: Default::default(),
         };
+        // Once at start, so the first frame (and `--shot`) shows the queue; the subscription
+        // keeps it current from there.
+        app.queue.snap = queue::load(app.shell.queue().as_ref(), None);
         if let Some(w) = warning {
             app.set_status(w, true);
         }
@@ -251,6 +261,9 @@ impl App {
             Err(e) => self.set_status(e.to_string(), true),
         }
         self.sync_layout();
+        if inv.id.starts_with("queue.") {
+            self.queue.nudge += 1;
+        }
         if self.shell.quit_requested() {
             return iced::exit();
         }
@@ -434,6 +447,14 @@ impl App {
                 self.set_status(msg, true);
                 Task::none()
             }
+            Message::Queue(snap) => {
+                self.queue.snap = snap;
+                Task::none()
+            }
+            Message::QueuePick(id) => {
+                self.queue.pick = Some(id);
+                Task::none()
+            }
             Message::Focus(gained) => {
                 // The window taking focus as it opens (before the first frame) is startup, not
                 // interference.
@@ -595,6 +616,7 @@ impl App {
             keyboard::listen().map(Message::Key),
             iced::event::listen_with(nav_key),
             iced::event::listen_with(left_button),
+            self.queue.subscription(&self.shell),
         ])
     }
 
@@ -762,7 +784,7 @@ impl App {
         let doc = self.shell.active_doc();
         let zoom = doc.map(|d| d.zoom_label(self.shell.viewport())).unwrap_or_else(|| "-".into());
         let cell = |s: String| self.label(s, &ty.mono).color(l.text_secondary);
-        let mut bar = row![cell(zoom), cell("sRGB".into()), self.label("No workflow running", &ty.ui).color(l.text_muted)];
+        let mut bar = row![cell(zoom), cell("sRGB".into()), queue::status_cell(self)];
         // Stays up while jobs run, even after another command replaces the status text, so a
         // slow or restarting engine reads as busy, not hung.
         if let Some((_, first)) = self.jobs.first() {
@@ -869,8 +891,25 @@ impl App {
             "history" => self.history_panel(),
             "harbor" => harbor::view(self),
             "layers" => self.note("Layers arrive with the raster app."),
+            "queue" => queue::panel(self),
             other => self.note(format!("Unknown panel `{other}`")),
         }
+    }
+
+    /// A workflow state's dot (`step` in `design-components`).
+    fn step_dot<'a>(&self, s: design_components::Step) -> Element<'a, Message> {
+        let g = design_components::step(&self.look.t, s);
+        container(Space::new())
+            .width(g.dot_size)
+            .height(g.dot_size)
+            .style(self.look.boxed(design_components::Look {
+                fill: Some(g.dot),
+                text: g.name,
+                border: None,
+                radius: g.dot_size / 2.0,
+                ring: None,
+            }))
+            .into()
     }
 
     fn note<'a>(&self, s: impl text::IntoFragment<'a>) -> Element<'a, Message> {
@@ -1235,6 +1274,7 @@ mod tests {
         ("viewport.rs", include_str!("viewport.rs")),
         ("dock.rs", include_str!("dock.rs")),
         ("tabdrag.rs", include_str!("tabdrag.rs")),
+        ("queue.rs", include_str!("queue.rs")),
         ("sheet.rs", include_str!("sheet.rs")),
         ("style.rs", include_str!("style.rs")),
     ];
@@ -1293,15 +1333,19 @@ mod tests {
 
     /// A booted GUI with no window: the shell, the real apps and the built-in tokens.
     fn app() -> App {
+        app_with(Config::default())
+    }
+
+    pub(super) fn app_with(config: Config) -> App {
         let look = Look::new(crate::tokens().unwrap());
-        App::boot(Config::default(), look, Options::default()).0
+        App::boot(config, look, Options::default()).0
     }
 
     /// Clicks the widget showing `label` in the current view and feeds the messages it produces
     /// back through `update`, as the runtime would. Returns how many of them did something
     /// (a click that lands on the open menu's panel sends `Noop`). Tasks are dropped: nothing
     /// here needs a job to finish.
-    fn click(app: &mut App, label: &str) -> usize {
+    pub(super) fn click(app: &mut App, label: &str) -> usize {
         let mut ui = iced_test::simulator(app.view());
         ui.click(label).unwrap_or_else(|e| panic!("cannot click {label:?}: {e}"));
         let messages: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::Noop)).collect();
@@ -1312,7 +1356,7 @@ mod tests {
         n
     }
 
-    fn shows(app: &App, label: &str) -> bool {
+    pub(super) fn shows(app: &App, label: &str) -> bool {
         iced_test::simulator(app.view()).find(label).is_ok()
     }
 

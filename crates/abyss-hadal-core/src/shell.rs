@@ -263,6 +263,12 @@ impl Shell {
         self.ctx.apps.iter().map(|a| (a.id, a.file_types)).collect()
     }
 
+    /// The export queue's store, for a view of it. `None` without a state folder. Read only by
+    /// convention: changes go through the `queue.*` commands.
+    pub fn queue(&self) -> Option<crate::queue::Queue> {
+        self.ctx.queue_dir.as_ref().map(crate::queue::Queue::at)
+    }
+
     pub fn layout(&self) -> &Layout {
         &self.ctx.ui.layout
     }

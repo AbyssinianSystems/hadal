@@ -89,6 +89,7 @@ pub fn panel_title(id: &str) -> String {
         "properties" => "Properties".into(),
         "history" => "History".into(),
         "layers" => "Layers".into(),
+        "queue" => "Queue".into(),
         "harbor" => "Harbor".into(),
         other => other.into(),
     }
@@ -138,7 +139,7 @@ pub(crate) fn with_new_panels(mut saved: Layout) -> Option<Layout> {
     Some(saved)
 }
 
-/// Canvas left; properties above history, layers and Harbor on the right.
+/// Canvas left; properties above history, layers, the export queue and Harbor on the right.
 pub fn default_layout() -> Layout {
     Layout::new(Node::Split {
         axis: Axis::Row,
@@ -148,7 +149,7 @@ pub fn default_layout() -> Layout {
             axis: Axis::Column,
             ratio: 0.45,
             a: Box::new(Node::Group(Group::new(&["properties"]))),
-            b: Box::new(Node::Group(Group::new(&["history", "layers", "harbor"]))),
+            b: Box::new(Node::Group(Group::new(&["history", "layers", "queue", "harbor"]))),
         }),
     })
 }

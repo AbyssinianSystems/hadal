@@ -4,7 +4,7 @@ Shell services (`docs/plan.md`, "Phase 0c"): asset browser, export queue as work
 
 ## Export queue (issue #14, ADR-020, 2026-12-20)
 
-Headless half built. The GUI panel and status bar line are a separate issue (Claude Design input needed).
+Headless half built; the GUI view of it is below ("Queue panel").
 
 ```sh
 tide queue add w.tide.hcl -var tint=#ff8800   # queued entry 1
@@ -28,6 +28,28 @@ Second looks:
 - Cancel is polled (200 ms), and the GUI palette path is covered only through the shared registry and command files, not a GUI test.
 - Inputs finished in the 2 s before a runner dies rerun (state save interval, #47).
 
+## Queue panel (issue #115, ADR-023, 2026-12-21)
+
+Built. The Queue tab (beside History and Layers) lists the entries; the picked one shows its inputs and steps with the workflow step indicator. The status bar shows the running entry.
+
+- Code: `crates/abyss-hadal-shell/src/gui/queue.rs`. It reads the same store as `tide queue list`, every 500 ms on its own thread.
+- Approve sends `queue.approve` (one button per waiting pause, plus one per file at a per-file pause); Cancel sends `queue.cancel`. The GUI does not start a runner: `tide queue run` does.
+- With nothing picked, the panel follows the running entry, else the first waiting one, else the last.
+- Past 200 inputs in a build it draws the failed, waiting and running ones first and says how many are left out.
+- Tests: `gui/queue.rs` drives the real view headless (states, cancel, shared and per-file approval, errors, the reader thread).
+
+Not on the design board, for Claude Design to confirm or replace:
+- Entry row: `row` states (default, hover, selected) with a status dot, id, file name, the state word and the reason's first line. No thumbnail, and taller than `control.row-height` when it has a reason.
+- `running (cancelling)`: a cancel the runner has not acted on yet. No dot of its own.
+- Step rows: the step indicator indented under its input, state word on the right, a small secondary Approve button at a per-file pause.
+- Status bar cell: status dot, then `ID FILE: STATE`.
+- Empty queue and "Pending entries start when..." notes in `text.muted`; an unreadable store in `status.error`.
+
+Second looks:
+- Approve and cancel do not appear in the History panel, although #115 asked for it: history holds a document's edits (ADR-023).
+- The entry list does not scroll to the shown entry; in a long queue the running one can be below the fold (its detail and the status bar still show it).
+- A saved `layout.toml` from before this falls back to the default layout, with a warning.
+
 ## Cache key reads recipe contents (issue #106, 2026-12-20)
 
 A step's `recipe` file is now hashed by its bytes into each input's key (key format `tide-key-3`), so editing a recipe reruns its inputs. A recipe that cannot be read fails `tide plan` and `tide build`, once per recipe. Existing state reruns every input once because the key format changed.
@@ -45,7 +67,7 @@ harbor tag final shots/a.jpg                   # harbor untag final shots/a.jpg
 
 - Ratings and tags are in an XMP sidecar, `a.jpg.xmp` (or an existing, unambiguous `a.xmp`). Other tools' fields stay as they are.
 - Shell commands: `harbor.browse`, `harbor.refresh`, `harbor.filter`, `harbor.rate`, `harbor.tag`, `harbor.untag`. Tide: `source "harbor"` (`workflow-language.md`).
-- Panel: a Harbor tab beside History and Layers. Lists the folder, filters it, rates, tags and opens files. A layout saved before the panel existed keeps its arrangement and gains the tab.
+- Panel: a Harbor tab beside History, Layers and Queue. Lists the folder, filters it, rates, tags and opens files. A layout saved before the panel existed keeps its arrangement and gains the tab.
 - Tests: `crates/abyss-hadal-harbor` (XMP edits, folders, command line), `shell/tests.rs` (commands, stale reads, old layouts), Tide's `plan.rs` (source), the GUI's `harbor_panel_drives_the_commands`.
 
 For Claude Design (nothing on the board covers these; the panel uses existing tokens and the layer-row states):

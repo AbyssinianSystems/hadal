@@ -71,7 +71,7 @@ Every app fills the same seven regions. Region names are the contract.
 - region.tool-rail: 48 px, left. Fixed.
 - region.canvas: centre, color.canvas.surround; a checkerboard (color.canvas.checker.light and .dark) behind the image's transparent pixels.
 - region.properties: right dock, top.
-- region.structure: right dock, bottom (layers, pages, outline). Timeline apps (video, audio, motion, animation) put it at the bottom.
+- region.structure: right dock, bottom (layers, pages, outline, export queue). Timeline apps (video, audio, motion, animation) put it at the bottom.
 - region.status-bar: zoom, size, colour space, running workflow status. Fixed.
 
 Docking: properties and structure dock right by default; any panel can float, collapse to a tab, or dock bottom.
