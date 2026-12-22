@@ -577,7 +577,7 @@ fn key(base: &Path, path: &Path, steps: &[StepPlan], post: &[PostPlan], shell: &
     let mut h = Sha256::new();
     h.update(KEY_FORMAT.as_bytes());
     h.update(len.to_le_bytes());
-    let copied = std::io::copy(&mut f, &mut h).map_err(err)?;
+    let copied = crate::state::hash_stream(&mut f, &mut h).map_err(err)?;
     if copied != len {
         return Err(format!("{}: changed while being read ({len} bytes, then {copied})", path.display()));
     }

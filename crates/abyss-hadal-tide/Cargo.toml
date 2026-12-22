@@ -27,7 +27,7 @@ toml.workspace = true
 globset.workspace = true
 # The folder an export waits in while its policies are checked.
 tempfile.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 
 [dev-dependencies]
 # Unit tests stand up a fake shell socket.
