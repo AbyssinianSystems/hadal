@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Compares two component galleries (folders written by `hadal --gallery DIR`) and prints a Markdown
+# report of the sections whose images differ. Each one's images go to OUT as NAME.before.png and
+# NAME.after.png. The comparison is byte for byte, which is exact only when both galleries were
+# captured on the same machine: do not compare across machines or graphics drivers.
+# Changes are reported, not failed: the exit code is 0 unless something could not be read.
+# Usage: scripts/gallery-diff BEFORE AFTER OUT
+set -euo pipefail
+shopt -s nullglob
+
+[ $# -eq 3 ] || { sed -n 's/^# Usage: /usage: /p' "$0" >&2; exit 2; }
+before=$1 after=$2 out=$3
+for d in "$before" "$after"; do
+  images=("$d"/*.png)
+  [ ${#images[@]} -gt 0 ] || { echo "gallery-diff: no images in $d" >&2; exit 1; }
+done
+mkdir -p "$out"
+
+rows=() same=0
+for name in $(for f in "$before"/*.png "$after"/*.png; do basename "$f" .png; done | sort -u); do
+  b=$before/$name.png a=$after/$name.png
+  if [ ! -e "$b" ]; then
+    rows+=("| $name | new | \`$name.after.png\` |")
+    cp "$a" "$out/$name.after.png"
+  elif [ ! -e "$a" ]; then
+    rows+=("| $name | removed | \`$name.before.png\` |")
+    cp "$b" "$out/$name.before.png"
+  elif ! cmp -s "$b" "$a"; then
+    rows+=("| $name | changed | \`$name.before.png\`, \`$name.after.png\` |")
+    cp "$b" "$out/$name.before.png"
+    cp "$a" "$out/$name.after.png"
+  else
+    same=$((same + 1))
+  fi
+done
+
+if [ ${#rows[@]} -eq 0 ]; then
+  echo "No section changed ($same compared)."
+else
+  printf '| Section | Change | Images |\n| --- | --- | --- |\n'
+  printf '%s\n' "${rows[@]}"
+  printf '\n%s sections unchanged.\n' "$same"
+fi
