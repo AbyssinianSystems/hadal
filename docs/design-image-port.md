@@ -1,6 +1,6 @@
 # Design: image codec port
 
-Status: built, 2026-12-22 (#72). Decisions: ADR-009 (one shared port), ADR-029 (engine library, pixel depth, CMYK). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
+Status: built, 2026-12-22 (#72). Decisions: ADR-009 (one shared port), ADR-031 (engine library, pixel depth, CMYK). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
 
 One port reads and writes flat image files for every app and for the shell's `file.open`. Out of scope: camera RAW, images inside PDFs, layered project formats, colour conversion.
 
@@ -55,7 +55,7 @@ A broken file is `EngineError`; a valid file the engine cannot handle is `Unsupp
 
 ## Engine
 
-Rust crates, no C code (ADR-029):
+Rust crates, no C code (ADR-031):
 
 | Crate | Licence | Used for |
 | --- | --- | --- |

@@ -1,4 +1,4 @@
-# ADR-029: The Image Codec Port Uses Rust Crates and Keeps Each File's Pixel Depth
+# ADR-031: The Image Codec Port Uses Rust Crates and Keeps Each File's Pixel Depth
 
 Status: Approved
 Date: 2026-12-22

@@ -19,7 +19,7 @@ Rules:
 | [ADR-006](ADR-006-command-file-recipe-grammar.md) | Command files and recipes share one HCL grammar | Approved |
 | [ADR-007](ADR-007-provider-style-command-versions.md) | Command versions are pinned once per command set, provider style | Approved |
 | [ADR-008](ADR-008-recipe-paths-relative.md) | Recipes name files relative to the recipe | Approved |
-| [ADR-009](ADR-009-image-codec-port.md) | Image file decoding moves to a shared image codec port; PNG stays in the core until it lands | Approved (landed 2026-12-22, engine choice in ADR-029) |
+| [ADR-009](ADR-009-image-codec-port.md) | Image file decoding moves to a shared image codec port; PNG stays in the core until it lands | Approved (landed 2026-12-22, engine choice in ADR-031) |
 | [ADR-010](ADR-010-fit-caps-at-actual-size.md) | Fit never enlarges past 100% | Approved |
 | [ADR-011](ADR-011-crate-naming.md) | Crate and binary naming | Approved |
 | [ADR-012](ADR-012-async-command-completion.md) | Engine work runs off the caller's thread and completes as jobs | Approved |
@@ -37,4 +37,4 @@ Rules:
 | [ADR-024](ADR-024-font-library.md) | Fonts come from one exact-match index, read in process | Approved |
 | [ADR-025](ADR-025-harbor-sidecars-no-index.md) | Harbor reads folders live and keeps ratings and tags in XMP sidecars | Approved |
 | [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved |
-| [ADR-029](ADR-029-image-codec-engine.md) | The image codec port uses Rust crates and keeps each file's pixel depth | Approved |
+| [ADR-031](ADR-031-image-codec-engine.md) | The image codec port uses Rust crates and keeps each file's pixel depth | Approved |

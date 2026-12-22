@@ -44,7 +44,7 @@ iced = { version = "0.14", features = ["advanced"] }
 iced_test = "0.14"
 dirs = "6"
 png = "0.18"
-# The image codec adapter's engine (ADR-029). Only `abyss-hadal-adapter-image` links these:
+# The image codec adapter's engine (ADR-031). Only `abyss-hadal-adapter-image` links these:
 # apps ask the port.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff", "webp"] }
 image-webp = "0.2.5"
