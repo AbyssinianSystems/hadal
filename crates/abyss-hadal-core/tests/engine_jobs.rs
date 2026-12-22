@@ -50,7 +50,7 @@ impl App for Counter {
     }
     fn commands(&self, r: &mut AppCommands<'_>) {
         r.register(
-            CommandSpec::new("counter.bump", 1, "Bump", Kind::Edit).needs_document().param(ParamSpec::required(
+            CommandSpec::new("counter.bump", "Bump", Kind::Edit).needs_document().param(ParamSpec::required(
                 "by",
                 ParamKind::Int { min: Some(1), max: None },
                 "Step",
@@ -146,11 +146,11 @@ fn shell(gate: Gate) -> (Shell, Probe) {
 }
 
 fn open(p: &Path) -> Invocation {
-    Invocation::new("file.open", 1).arg("path", Value::Text(p.display().to_string()))
+    Invocation::new("file.open").arg("path", Value::Text(p.display().to_string()))
 }
 
 fn bump(by: i64) -> Invocation {
-    Invocation::new("counter.bump", 1).arg("by", Value::Int(by))
+    Invocation::new("counter.bump").arg("by", Value::Int(by))
 }
 
 fn count(s: &Shell) -> u32 {
@@ -215,7 +215,7 @@ fn a_submitted_command_returns_while_its_engine_works() {
     assert_eq!(seen, [1, 7]);
 
     // Nothing changed for the engine: a view or palette command sends it nothing.
-    let (_, jobs) = s.submit(&Invocation::new("palette.open", 1));
+    let (_, jobs) = s.submit(&Invocation::new("palette.open"));
     assert!(jobs.is_empty());
 }
 
@@ -229,7 +229,7 @@ fn an_export_holds_the_edits_before_it_and_none_after() {
 
     let (_, mut jobs) = s.submit(&open(&c));
     s.submit(&bump(5)).0.unwrap();
-    let (r, more) = s.submit(&Invocation::new("file.export", 1).arg("path", Value::Text(out.display().to_string())));
+    let (r, more) = s.submit(&Invocation::new("file.export").arg("path", Value::Text(out.display().to_string())));
     assert_eq!(r.unwrap(), format!("Exporting {}", out.display()));
     assert!(more.is_empty(), "queued behind the open");
     s.submit(&bump(100)).0.unwrap();
@@ -253,14 +253,14 @@ fn headless_runs_wait_for_each_job() {
     let log = s
         .run_text(
             &format!(
-                "command \"file.open\" {{\n  version = 1\n  path = \"{}\"\n}}\ncommand \"counter.bump\" {{\n  version = 1\n  by = 3\n}}\ncommand \"file.export\" {{\n  version = 1\n  path = \"{}\"\n}}\n",
+                "hadal {{\n  required_commands {{\n    counter = 1\n    hadal   = 1\n  }}\n}}\ncommand \"file.open\" {{\n  path = \"{}\"\n}}\ncommand \"counter.bump\" {{\n  by = 3\n}}\ncommand \"file.export\" {{\n  path = \"{}\"\n}}\n",
                 c.display().to_string().replace('\\', "\\\\"),
                 out.display().to_string().replace('\\', "\\\\"),
             ),
             None,
         )
         .unwrap();
-    assert_eq!(log.last().unwrap(), &format!("ok   file.export v1: Exported {} (1 bytes)", out.display()));
+    assert_eq!(log.last().unwrap(), &format!("ok   file.export: Exported {} (1 bytes)", out.display()));
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "5");
     assert_eq!(pixel(&s), Some(5));
 }
@@ -299,12 +299,12 @@ fn recipe(d: &TempDir, name: &str, bumps: &[i64]) -> PathBuf {
         s.run(&bump(*by)).unwrap();
     }
     let p = d.0.join(name);
-    s.run(&Invocation::new("history.export_recipe", 1).arg("path", Value::Text(p.display().to_string()))).unwrap();
+    s.run(&Invocation::new("history.export_recipe").arg("path", Value::Text(p.display().to_string()))).unwrap();
     p
 }
 
 fn apply(p: &Path) -> Invocation {
-    Invocation::new("recipe.apply", 1).arg("path", Value::Text(p.display().to_string()))
+    Invocation::new("recipe.apply").arg("path", Value::Text(p.display().to_string()))
 }
 
 fn titles(s: &Shell) -> (usize, usize) {
@@ -323,7 +323,7 @@ fn a_headless_edit_the_engine_refuses_is_rolled_back() {
     s.run(&open(&c)).unwrap();
     s.run(&bump(1)).unwrap();
     s.run(&bump(1)).unwrap();
-    s.run(&Invocation::new("history.undo", 1)).unwrap();
+    s.run(&Invocation::new("history.undo")).unwrap();
     assert_eq!((count(&s), titles(&s)), (48, (1, 1)));
 
     let e = s.run(&bump(2)).unwrap_err().to_string();
@@ -334,14 +334,14 @@ fn a_headless_edit_the_engine_refuses_is_rolled_back() {
     assert!(!s.out_of_sync(s.active_doc().unwrap().id()));
     assert_eq!(probe.syncs.lock().unwrap().last().unwrap().values().copied().collect::<Vec<_>>(), vec![48]);
     // Nothing is left to retry: the next command is clean, and Redo still works.
-    s.run(&Invocation::new("palette.open", 1)).unwrap();
-    s.run(&Invocation::new("history.redo", 1)).unwrap();
+    s.run(&Invocation::new("palette.open")).unwrap();
+    s.run(&Invocation::new("history.redo")).unwrap();
     assert_eq!((count(&s), pixel(&s)), (49, Some(49)));
 
     // A command file stops at the refused edit; the commands before it stand.
-    let e = s.run_text("command \"counter.bump\" {\n  version = 1\n  by = 2\n}\ncommand \"history.undo\" {\n  version = 1\n}\ncommand \"counter.bump\" {\n  version = 1\n  by = 1\n}\n", None);
+    let e = s.run_text("hadal {\n  required_commands {\n    counter = 1\n    hadal   = 1\n  }\n}\ncommand \"counter.bump\" {\n  by = 2\n}\ncommand \"history.undo\" {}\ncommand \"counter.bump\" {\n  by = 1\n}\n", None);
     let e = e.unwrap_err();
-    assert!(e.contains("FAIL counter.bump v1") && e.contains("rolled back") && e.ends_with("command 3 of 3 failed"), "{e}");
+    assert!(e.contains("FAIL counter.bump") && e.contains("rolled back") && e.ends_with("command 3 of 3 failed"), "{e}");
     assert_eq!((count(&s), pixel(&s), titles(&s)), (49, Some(49), (2, 1)));
 }
 
@@ -353,7 +353,7 @@ fn a_recipe_is_all_or_nothing() {
     let (mut s, _) = shell(gate);
     s.run(&open(&d.file("a.cnt", "47"))).unwrap();
     s.run(&bump(1)).unwrap();
-    s.run(&Invocation::new("history.undo", 1)).unwrap();
+    s.run(&Invocation::new("history.undo")).unwrap();
 
     // The engine refuses the state the recipe ends in: every edit comes back out.
     let e = s.run(&apply(&recipe(&d, "to50.recipe.hcl", &[1, 2]))).unwrap_err().to_string();
@@ -371,7 +371,7 @@ fn a_recipe_is_all_or_nothing() {
     let (r, jobs) = s.submit(&apply(&big));
     assert!(r.is_err() && jobs.is_empty(), "{jobs:?}");
     assert_eq!((count(&s), titles(&s)), (205, (1, 0)));
-    s.run(&Invocation::new("file.close", 1)).unwrap();
+    s.run(&Invocation::new("file.close")).unwrap();
 
     // A recipe the engine accepts lands whole.
     s.run(&apply(&recipe(&d, "ok.recipe.hcl", &[1, 1]))).unwrap();
@@ -400,14 +400,14 @@ fn a_submitted_edit_the_engine_refuses_stays_and_flags_the_document() {
 
     // Any command retries the engine, even one that changes nothing it sees.
     let before = probe.syncs.lock().unwrap().len();
-    let (r, jobs) = s.submit(&Invocation::new("palette.open", 1));
+    let (r, jobs) = s.submit(&Invocation::new("palette.open"));
     r.unwrap();
     assert!(drain(&mut s, jobs)[0].is_err());
     assert!(s.out_of_sync(id));
     assert_eq!(probe.syncs.lock().unwrap().len(), before, "a refused sync is not counted");
 
     // Undo takes the edit back; the engine accepts that and the flag clears.
-    let (r, jobs) = s.submit(&Invocation::new("history.undo", 1));
+    let (r, jobs) = s.submit(&Invocation::new("history.undo"));
     r.unwrap();
     assert_eq!(drain(&mut s, jobs), vec![Ok(None)]);
     assert!(!s.out_of_sync(id));

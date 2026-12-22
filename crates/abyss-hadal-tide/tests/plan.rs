@@ -14,6 +14,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const WF: &str = r##"
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
 variable "tint" { default = "#ff8800" }
 
 source "folder" "in" {
@@ -25,9 +30,7 @@ build "b" {
   sources = ["source.folder.in"]
 
   step "stub" "invert" {
-    command "stub.invert" {
-      version = 1
-    }
+    command "stub.invert" {}
   }
 
   pause "review" {
@@ -36,8 +39,7 @@ build "b" {
 
   step "stub" "tint" {
     command "stub.set_tint" {
-      version = 1
-      color   = var.tint
+      color = var.tint
     }
     on_failure {
       restart {
@@ -141,6 +143,11 @@ fn state_round_trips_and_refuses_garbage() {
 #[test]
 fn a_moved_project_keeps_its_cache_and_approvals() {
     const PER_FILE: &str = r##"
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
 source "folder" "in" {
   path = "in"
 }
@@ -150,8 +157,7 @@ build "b" {
 
   step "stub" "open" {
     command "stub.set_tint" {
-      version = 1
-      color   = "${input.path} in ${input.dir}"
+      color = "${input.path} in ${input.dir}"
     }
     recipe = "look.hcl"
   }
@@ -183,7 +189,10 @@ build "b" {
     let p = load(&f, &BTreeMap::new(), &st, &Schema::default()).unwrap();
     let a = p.builds[0].inputs[0].clone();
     // The step that runs still gets absolute paths; only the key and the state are relative.
-    assert_eq!(a.steps[0].commands[1].args["path"], command_registry::Value::Text(here.join("look.hcl").display().to_string()));
+    assert_eq!(
+        a.steps[0].recipe.as_ref().unwrap().args["path"],
+        command_registry::Value::Text(here.join("look.hcl").display().to_string())
+    );
     let out = here.join("out/a.hstb");
     let sha = abyss_hadal_tide::state::sha256_file(&out).unwrap();
     st.record("b", &a.path, &a.key, vec![OutputState { path: out.display().to_string(), sha256: sha }]);
@@ -269,9 +278,7 @@ build "b" {
   sources = ["source.folder.nope"]
   post-processor "checksum" {}
   step "raster" "x" {
-    command "a" {
-      version = 1
-    }
+    command "a" {}
   }
   post-processor "upload" {}
 }
@@ -285,9 +292,7 @@ build "b" {
   sources = ["source.folder.nope"]
   post-processor "checksum" {}
   step "raster" "x" {
-    command "a" {
-      version = 1
-    }
+    command "a" {}
   }
   post-processor "upload" {}
 }
@@ -313,15 +318,19 @@ build "b" {
   sources = ["source.folder.in"]
   step "stub" "empty" {}
   step "stub" "bad" {
-    command "stub.invert" {}
+    command "stub.invert" {
+      version = 1
+    }
     colour = "#fff"
   }
 }
 "##,
     );
-    for want in
-        ["step `empty`: needs `command` blocks or a `recipe`", "command `stub.invert`: missing `version`", "unknown attribute `colour`"]
-    {
+    for want in [
+        "step `empty`: needs `command` blocks or a `recipe`",
+        "command `stub.invert`: `version` does not go in a `command` block",
+        "unknown attribute `colour`",
+    ] {
         assert!(errs.iter().any(|e| e.contains(want)), "missing {want:?} in {errs:?}");
     }
 }

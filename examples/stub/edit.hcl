@@ -7,30 +7,30 @@
 #   hadal run examples/stub/edit.hcl          (headless, no window)
 #   hadal --run examples/stub/edit.hcl        (GUI, then keep working)
 
-command "file.open" {
-  version = 1
-  path    = "photo.hstb"
+# The version of each command set these commands were written for. `hadal commands` prints them.
+hadal {
+  required_commands {
+    hadal = 1
+    stub  = 1
+  }
 }
 
-command "stub.invert" {
-  version = 1
+command "file.open" {
+  path = "photo.hstb"
 }
+
+command "stub.invert" {}
 
 command "stub.set_tint" {
-  version = 1
-  color   = "#ff8800"
+  color = "#ff8800"
 }
 
-command "view.zoom_in" {
-  version = 1
-}
+command "view.zoom_in" {}
 
 command "file.export" {
-  version = 1
-  path    = "../../out/stub/photo.out.hstb"
+  path = "../../out/stub/photo.out.hstb"
 }
 
 command "history.export_recipe" {
-  version = 1
-  path    = "../../out/stub/photo.recipe.hcl"
+  path = "../../out/stub/photo.recipe.hcl"
 }

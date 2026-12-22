@@ -4,7 +4,7 @@
 //! Headless front end. No window, no GPU.
 
 use abyss_hadal_core::schema::Schema;
-use abyss_hadal_core::{Config, Shell};
+use abyss_hadal_core::{Config, Shell, recipe};
 use abyss_hadal_stub::StubState;
 use std::path::Path;
 use std::process::ExitCode;
@@ -39,9 +39,10 @@ pub fn run(config: Config, file: &Path) -> ExitCode {
 }
 
 /// `hadal check FILE`: checks every command in a command file (`-`: stdin) against the registry
-/// without running any: the id, the version, and each argument's name and type. Prints one
-/// line per refused command, `command N: reason` (N from 1, in file order). Exits 0 when every
-/// command passes and 1 when any is refused or the file does not parse (that error goes to
+/// without running any: the command set versions it pins, then each command as this build has it
+/// (upgraded if the pin is older): the id, and each argument's name and type. Prints one line per
+/// problem: `pins: reason`, or `command N: reason` (N from 1, in file order). Bad pins hide the
+/// commands' own problems. Exits 0 when every command passes and 1 when any is refused or the file does not parse (that error goes to
 /// stderr). Tide's `validate`, `plan` and `build` call this (issue #101), so the line format is
 /// read by a program.
 ///
@@ -55,19 +56,21 @@ pub fn check(config: Config, file: &str) -> ExitCode {
     } else {
         std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))
     };
-    let commands = match src.and_then(|s| abyss_hadal_core::recipe::parse(&s).map_err(|e| format!("{file}:\n{e}"))) {
-        Ok(f) => f.commands,
+    let file = match src.and_then(|s| recipe::parse(&s).map_err(|e| format!("{file}:\n{e}"))) {
+        Ok(f) => f,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::FAILURE;
         }
     };
     let (shell, _) = Shell::new(config, crate::apps());
-    let refused: Vec<String> = commands
-        .iter()
-        .enumerate()
-        .filter_map(|(i, inv)| shell.registry().validate(inv).err().map(|e| format!("command {}: {e}", i + 1)))
-        .collect();
+    let reg = shell.registry();
+    let mut refused: Vec<String> =
+        reg.check_pins(&file.pins, &file.commands).iter().map(|e| format!("pins: {}", recipe::pin_error(e))).collect();
+    if refused.is_empty() {
+        let check = |inv| reg.upgrade(&file.pins, inv).and_then(|c| reg.validate(&c).map(|_| ()));
+        refused = file.commands.iter().enumerate().filter_map(|(i, c)| Some(format!("command {}: {}", i + 1, check(c).err()?))).collect();
+    }
     if refused.is_empty() {
         return ExitCode::SUCCESS;
     }
@@ -83,14 +86,18 @@ pub fn list_json(config: Config, engines: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Prints every command: id, version, kind, shortcut, parameters.
+/// Prints every command: id, set, kind, shortcut, parameters. Then the header that pins every set at
+/// its current version, to paste into a file.
 pub fn list(config: Config) -> ExitCode {
     let (shell, _) = Shell::new(config, crate::apps());
     for s in shell.registry().specs() {
         let params: Vec<String> =
             s.params.iter().map(|p| format!("{}: {}{}", p.name, p.kind.name(), if p.default.is_some() { "?" } else { "" })).collect();
         let sc = s.shortcut.as_ref().map(|s| s.to_string()).unwrap_or_default();
-        println!("{:<24} v{}  {:<5} {:<14} {}", s.id, s.version, format!("{:?}", s.kind), sc, params.join(", "));
+        let set = shell.registry().set_of(s.id).map_or("", |s| s.name);
+        println!("{:<24} {:<8} {:<5} {:<14} {}", s.id, set, format!("{:?}", s.kind), sc, params.join(", "));
     }
+    let pins = shell.registry().sets().map(|s| (s.name.to_string(), s.version)).collect();
+    println!("\n# Command sets. A file pins the ones it uses:\n{}", recipe::encode_pins(&pins).trim_end());
     ExitCode::SUCCESS
 }

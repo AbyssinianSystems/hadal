@@ -8,6 +8,12 @@
 # Step commands are the same `command` blocks as command files and recipes: the same commands
 # the GUI runs.
 
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
+
 variable "input" { default = "../stub" }
 variable "out" { default = "../../out/workflows" }
 
@@ -20,15 +26,12 @@ build "invert_and_tint" {
   sources = ["source.folder.stubs"]
 
   step "stub" "invert" {
-    command "stub.invert" {
-      version = 1
-    }
+    command "stub.invert" {}
   }
 
   step "stub" "warm" {
     command "stub.set_tint" {
-      version = 1
-      color   = "#ff8800"
+      color = "#ff8800"
     }
     on_failure {
       restart {

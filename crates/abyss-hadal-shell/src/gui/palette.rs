@@ -33,7 +33,6 @@ pub struct Palette {
 #[derive(Debug)]
 pub struct Form {
     id: &'static str,
-    version: u32,
     title: &'static str,
     params: Vec<ParamSpec>,
     drafts: Vec<String>,
@@ -47,7 +46,6 @@ impl Form {
     pub fn new(spec: &CommandSpec, shell: &Shell) -> Form {
         Form {
             id: spec.id,
-            version: spec.version,
             title: spec.title,
             drafts: spec.params.iter().map(|p| p.default.as_ref().map(draft).unwrap_or_default()).collect(),
             // An empty list would leave nothing to pick, so it falls back to a text field.
@@ -64,7 +62,7 @@ impl Form {
 
     /// Drafts to typed values. Empty drafts of optional parameters fall back to the default.
     fn invocation(&self) -> Result<Invocation, String> {
-        let mut inv = Invocation::new(self.id, self.version);
+        let mut inv = Invocation::new(self.id);
         for ((p, d), choices) in self.params.iter().zip(&self.drafts).zip(&self.choices) {
             let d = d.trim();
             if d.is_empty() {
@@ -137,7 +135,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
         }
         Msg::Pick(id) => {
-            let close = app.run(Invocation::new("palette.close", 1));
+            let close = app.run(Invocation::new("palette.close"));
             return close.chain(app.command(id));
         }
         Msg::Field(i, s) => {
@@ -225,7 +223,7 @@ fn submit_form(app: &mut App) -> Task<Message> {
     let checked = form.invocation().and_then(|inv| app.shell.registry().validate(&inv).map(|_| inv).map_err(|e| e.to_string()));
     match checked {
         Ok(inv) => {
-            let close = app.run(Invocation::new("palette.close", 1));
+            let close = app.run(Invocation::new("palette.close"));
             close.chain(app.run(inv))
         }
         Err(e) => {
@@ -353,7 +351,6 @@ mod tests {
     fn form(kind: ParamKind, draft: &str) -> Form {
         Form {
             id: "t.cmd",
-            version: 1,
             title: "T",
             params: vec![ParamSpec::required("color", kind, "")],
             drafts: vec![draft.into()],

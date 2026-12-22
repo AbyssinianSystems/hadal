@@ -6,6 +6,8 @@
 
 use crate::expr::{BinOp, Expr, PathSeg, TemplatePart, UnOp};
 use crate::model::*;
+use abyss_hadal_core::recipe::{NO_VERSION, parse_pins};
+use command_registry::Pins;
 use hcl::expr::{Expression, TraversalOperator};
 use hcl::template::Element;
 use hcl::{BinaryOperator, Block, Body, UnaryOperator};
@@ -18,13 +20,22 @@ pub type Errors = Vec<String>;
 pub fn parse_workflow(src: &str) -> Result<Workflow, Errors> {
     let body = hcl::parse(src).map_err(|e| vec![format!("syntax: {e}")])?;
     let mut errs = Vec::new();
-    let mut wf = Workflow { variables: BTreeMap::new(), sources: vec![], builds: vec![], policies: vec![] };
+    let mut pins = None;
+    let mut wf = Workflow { pins: Pins::new(), variables: BTreeMap::new(), sources: vec![], builds: vec![], policies: vec![] };
 
     for attr in body.attributes() {
         errs.push(format!("unexpected top-level attribute `{}`", attr.key()));
     }
     for block in body.blocks() {
         match block.identifier() {
+            // The same block as in command files, so the same reader.
+            "hadal" if pins.is_none() => {
+                pins = Some(parse_pins(block).unwrap_or_else(|e| {
+                    errs.push(format!("hadal block: {e}"));
+                    Pins::new()
+                }))
+            }
+            "hadal" => errs.push("more than one hadal block".into()),
             "variable" => {
                 if let Some([name]) = labels::<1>(block, &mut errs) {
                     let default = block.body().attributes().find(|a| a.key() == "default").map(|a| expr(a.expr(), &mut errs));
@@ -51,6 +62,7 @@ pub fn parse_workflow(src: &str) -> Result<Workflow, Errors> {
             other => errs.push(format!("unknown block type `{other}`")),
         }
     }
+    wf.pins = pins.unwrap_or_default();
     if errs.is_empty() { Ok(wf) } else { Err(errs) }
 }
 
@@ -169,28 +181,19 @@ fn step(app: String, name: String, body: &Body, errs: &mut Errors) -> Step {
     Step { app, name, commands, recipe, restart }
 }
 
-/// `command "id" { version = N ... }`. `version` is required, as in command files.
+/// `command "id" { name = value ... }`, as in command files.
 fn command(step: &str, id: String, body: &Body, errs: &mut Errors) -> CommandBlock {
-    let mut version = None;
     let mut args = vec![];
     for a in body.attributes() {
         match (a.key(), a.expr()) {
-            ("version", Expression::Number(n)) => match n.as_u64().filter(|v| *v > 0 && *v <= u32::MAX as u64) {
-                Some(v) => version = Some(v as u32),
-                None => errs.push(format!("step `{step}` command `{id}`: version must be a whole number from 1")),
-            },
-            ("version", _) => errs.push(format!("step `{step}` command `{id}`: version must be a number")),
+            ("version", _) => errs.push(format!("step `{step}` command `{id}`: {NO_VERSION}")),
             (k, e) => args.push((k.to_string(), expr(e, errs))),
         }
     }
     for b in body.blocks() {
         errs.push(format!("step `{step}` command `{id}`: unexpected block `{}`", b.identifier()));
     }
-    let version = version.unwrap_or_else(|| {
-        errs.push(format!("step `{step}` command `{id}`: missing `version`"));
-        1
-    });
-    CommandBlock { id, version, args }
+    CommandBlock { id, args }
 }
 
 fn on_failure(block: &Block, errs: &mut Errors) -> Option<RestartPolicy> {

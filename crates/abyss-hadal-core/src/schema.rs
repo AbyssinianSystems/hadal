@@ -20,6 +20,8 @@ pub struct Schema {
     /// What serves each port. Empty unless asked for: only a started engine can say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub engines: Vec<EngineSchema>,
+    /// The command sets, with the versions a file may pin (ADR-007).
+    pub sets: Vec<SetSchema>,
     pub commands: Vec<CommandSchema>,
 }
 
@@ -42,10 +44,20 @@ pub struct EngineSchema {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetSchema {
+    pub name: String,
+    /// The current version, which `commands` describes.
+    pub version: u32,
+    /// The oldest version a file may still pin.
+    pub oldest: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CommandSchema {
     pub id: String,
-    pub version: u32,
+    /// The command set it is in.
+    pub set: String,
     pub title: String,
     /// It acts on the active document, so one must be open.
     pub needs_document: bool,
@@ -87,12 +99,13 @@ impl Schema {
                     EngineSchema { port: port.into(), version, error }
                 })
                 .collect(),
+            sets: shell.registry().sets().map(|s| SetSchema { name: s.name.into(), version: s.version, oldest: s.oldest }).collect(),
             commands: shell
                 .registry()
                 .specs()
                 .map(|s| CommandSchema {
                     id: s.id.into(),
-                    version: s.version,
+                    set: shell.registry().set_of(s.id).map(|s| s.name.to_string()).unwrap_or_default(),
                     title: s.title.into(),
                     needs_document: s.needs_document,
                     params: s

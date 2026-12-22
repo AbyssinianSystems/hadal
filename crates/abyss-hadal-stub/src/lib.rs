@@ -45,14 +45,14 @@ impl App for StubApp {
     }
 
     fn commands(&self, r: &mut AppCommands<'_>) {
-        r.register(CommandSpec::new("stub.invert", 1, "Invert", Kind::Edit).needs_document().menu("Image").shortcut("Mod+I"), |ctx, _| {
+        r.register(CommandSpec::new("stub.invert", "Invert", Kind::Edit).needs_document().menu("Image").shortcut("Mod+I"), |ctx, _| {
             ctx.edit_active(|s: &mut StubState| {
                 s.invert = !s.invert;
                 Box::new(|s: &mut StubState| s.invert = !s.invert)
             })
         });
         r.register(
-            CommandSpec::new("stub.set_tint", 1, "Set tint", Kind::Edit).needs_document().menu("Image").param(ParamSpec::required(
+            CommandSpec::new("stub.set_tint", "Set tint", Kind::Edit).needs_document().menu("Image").param(ParamSpec::required(
                 "color",
                 ParamKind::Color,
                 "Tint colour, sRGB #RRGGBB",
@@ -65,7 +65,7 @@ impl App for StubApp {
                 })
             },
         );
-        r.register(CommandSpec::new("stub.clear_tint", 1, "Clear tint", Kind::Edit).needs_document().menu("Image"), |ctx, _| {
+        r.register(CommandSpec::new("stub.clear_tint", "Clear tint", Kind::Edit).needs_document().menu("Image"), |ctx, _| {
             ctx.edit_active(|s: &mut StubState| {
                 let before = s.tint.take();
                 Box::new(move |s: &mut StubState| s.tint = before)

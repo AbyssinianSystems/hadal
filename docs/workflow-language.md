@@ -4,7 +4,7 @@ Anything you can click, you can write. The GUI is one client of a typed command 
 
 ## Six layers of as-code
 
-1. Commands: every action in every app is a named, typed, versioned command. The history panel records commands, so any session can be saved as a recipe or workflow.
+1. Commands: every action in every app is a named, typed command, in a command set with a version. The history panel records commands, so any session can be saved as a recipe or workflow.
 2. Recipes: each app's edit stack is plain text (RAW develop settings, adjustment layer stacks, audio effect chains, material graphs). Diffable, lives in git.
 3. Workflows: one language chains steps inside one app (multistep RAW processing) or across apps (RAW to raster edit to generative fill to export).
 4. Policy as code: rules checked before an export is written, in the spirit of Sentinel or OPA: colour space, resolution, embedded fonts, stripped location data, loudness targets.
@@ -82,6 +82,22 @@ policy "web_safe" {
 | Temporal | Durable execution; resume after crash; signals for human steps | A pause step waits for a GUI signal ("approved"). A crashed run resumes from the last finished task |
 
 Step states: pending, planned, running, waiting (paused for a person), complete, cached (inputs unchanged, skipped), failed. Each has a status colour token (`design-system.md`).
+
+## Command versions
+
+A workflow pins the version of each command set its `command` blocks use, once, at the top (ADR-007), as command files and recipes do:
+
+```hcl
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
+```
+
+- `hadal commands` prints this header with every set at its current version. The shell's own commands (`file.open`, `view.fit`) are in the set `hadal`.
+- An older pin keeps working: the shell upgrades the commands as it reads them. A missing pin, or one this build does not read, fails `tide validate`.
+- Pin only what the `command` blocks use. The commands Tide sends itself (opening, exporting, applying a step's `recipe`) need no pin (ADR-035), and a recipe file has its own header.
 
 ## Pause approvals
 

@@ -17,6 +17,11 @@ fn plan_into_a_closed_pipe_exits_quietly() {
     std::fs::create_dir_all(dir.0.join("in")).unwrap();
     stub_file(&dir.0.join("in/a.hstb"), 4, 4, 1);
     let workflow = r#"
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
 source "folder" "in" {
   path = "in"
   glob = "*.hstb"
@@ -24,9 +29,7 @@ source "folder" "in" {
 build "b" {
   sources = ["source.folder.in"]
   step "stub" "invert" {
-    command "stub.invert" {
-      version = 1
-    }
+    command "stub.invert" {}
   }
   post-processor "export" {
     path = "out/${input.stem}.hstb"
@@ -53,6 +56,11 @@ build "b" {
 }
 
 const WORKFLOW: &str = r#"
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
 variable "input" { default = "in" }
 variable "tint" {}
 
@@ -64,8 +72,7 @@ build "b" {
   sources = ["source.folder.in"]
   step "stub" "tint" {
     command "stub.set_tint" {
-      version = 1
-      color   = var.tint
+      color = var.tint
     }
   }
   post-processor "export" {
@@ -168,24 +175,15 @@ fn every_verb_refuses_commands_the_shell_would_refuse_before_anything_runs() {
     let dir = project("cli-commands");
     let steps = r#"
   step "stub" "first" {
-    command "stub.invert" {
-      version = 1
-    }
+    command "stub.invert" {}
   }
   step "stub" "second" {
     command "stub.set_tint" {
-      version = 1
-      color   = var.tint
+      color = var.tint
     }
-    command "stub.sharpen" {
-      version = 1
-    }
-    command "stub.invert" {
-      version = 2
-    }
+    command "stub.sharpen" {}
     command "stub.clear_tint" {
-      version = 1
-      amount  = 3
+      amount = 3
     }
   }
 "#;
@@ -197,14 +195,22 @@ fn every_verb_refuses_commands_the_shell_would_refuse_before_anything_runs() {
         let (code, out, err) = tide(&dir, &[verb, "w.tide.hcl", "-var", "tint=a=b", "-var", "input=more"]);
         assert_eq!(code, Some(1), "{verb}: {out}");
         let lines: Vec<&str> = err.lines().collect();
-        assert_eq!(lines.len(), 4, "{verb}: {err}");
+        assert_eq!(lines.len(), 3, "{verb}: {err}");
         let at = "error: build `b` step `stub.second` (";
         assert!(lines.iter().all(|l| l.starts_with(at) && l.contains("b.hstb): ")), "{verb}: {err}");
         assert!(lines[0].contains("`stub.set_tint` parameter `color`: "), "{verb}: {err}");
         assert!(lines[1].ends_with("unknown command `stub.sharpen`"), "{verb}: {err}");
-        assert!(lines[2].ends_with("`stub.invert` version 2 is not supported (this build has version 1)"), "{verb}: {err}");
-        assert!(lines[3].ends_with("`stub.clear_tint` has no parameter `amount`"), "{verb}: {err}");
+        assert!(lines[2].ends_with("`stub.clear_tint` has no parameter `amount`"), "{verb}: {err}");
         assert!(out.is_empty(), "{verb}: {out}");
+    }
+    // The workflow's pins too (ADR-007), once however many commands use the set.
+    for (pin, why) in [("stub = 2", "`stub` is pinned at version 2"), ("hadal = 1", "`stub` is not pinned")] {
+        std::fs::write(dir.0.join("w.tide.hcl"), WORKFLOW.replace("stub = 1", pin)).unwrap();
+        for verb in ["validate", "plan", "build"] {
+            let (code, out, err) = tide(&dir, &[verb, "w.tide.hcl", "-var", "tint=#ff8800", "-var", "input=more"]);
+            assert!(code == Some(1) && out.is_empty(), "{verb}: {out}");
+            assert!(err.starts_with("error: pins: command set ") && err.contains(why) && err.lines().count() == 1, "{verb}: {err}");
+        }
     }
     assert!(!dir.0.join("out").exists() && !dir.0.join("w.tidestate.toml").exists(), "a refused workflow ran or wrote state");
 

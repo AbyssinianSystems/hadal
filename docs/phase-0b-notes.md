@@ -481,6 +481,11 @@ Second looks:
 `crates/abyss-hadal-tide`, binary `tide`. Parser, expression evaluator and planner started from spike 3 (`spikes/hcl-workflow`).
 
 ```hcl
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
 source "folder" "stubs" {
   path = "../stub"
   glob = "*.hstb"
@@ -488,9 +493,7 @@ source "folder" "stubs" {
 build "invert_and_tint" {
   sources = ["source.folder.stubs"]
   step "stub" "invert" {
-    command "stub.invert" {
-      version = 1
-    }
+    command "stub.invert" {}
   }
   post-processor "export" {
     path = "out/${input.stem}.hstb"

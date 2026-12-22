@@ -8,6 +8,12 @@
 #   tide queue run -watch
 # then copy `examples/stub/photo.hstb` into `out/drop`, and see `tide queue list`.
 
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
+
 variable "drop" { default = "../../out/drop" }
 variable "out" { default = "../../out/watched" }
 
@@ -20,15 +26,12 @@ build "watched" {
   sources = ["source.watch.drop"]
 
   step "stub" "invert" {
-    command "stub.invert" {
-      version = 1
-    }
+    command "stub.invert" {}
   }
 
   step "stub" "warm" {
     command "stub.set_tint" {
-      version = 1
-      color   = "#ff8800"
+      color = "#ff8800"
     }
   }
 

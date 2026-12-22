@@ -25,7 +25,6 @@ pub struct Reply {
 pub struct CommandResult {
     /// The command's id, `domain.verb`.
     pub command: String,
-    pub version: u32,
     pub ok: bool,
     /// The status line, or the error.
     pub message: String,
@@ -57,7 +56,7 @@ impl Reply {
 
     /// The reply for people, as `hadal run` prints it: one line per command, then the error.
     pub fn lines(&self) -> Vec<String> {
-        let line = |r: &CommandResult| format!("{} {} v{}: {}", if r.ok { "ok  " } else { "FAIL" }, r.command, r.version, r.message);
+        let line = |r: &CommandResult| format!("{} {}: {}", if r.ok { "ok  " } else { "FAIL" }, r.command, r.message);
         self.results.iter().map(line).chain(self.error.clone()).collect()
     }
 
@@ -80,7 +79,6 @@ mod tests {
         let exported = Exported { path: "out/a.hstb".into(), bytes: 12, port: "stub".into(), engine: Some("stub 1".into()) };
         let result = |ok, message: &str| CommandResult {
             command: "file.export".into(),
-            version: 1,
             ok,
             message: message.into(),
             doc: Some(3),
@@ -94,13 +92,12 @@ mod tests {
         let json = r.to_json();
         assert!(!json.contains('\n'), "{json}");
         assert_eq!(Reply::parse(&json).unwrap(), r);
-        assert_eq!(r.lines(), ["ok   file.export v1: Exported", "FAIL file.export v1: no\nroom", "command 2 of 2 failed"]);
+        assert_eq!(r.lines(), ["ok   file.export: Exported", "FAIL file.export: no\nroom", "command 2 of 2 failed"]);
     }
 
     #[test]
     fn unknown_fields_are_ignored_and_missing_ones_are_not() {
-        let r =
-            Reply::parse(r#"{"ok":true,"later":1,"results":[{"command":"a.b","version":1,"ok":true,"message":"","later":[]}]}"#).unwrap();
+        let r = Reply::parse(r#"{"ok":true,"later":1,"results":[{"command":"a.b","ok":true,"message":"","later":[]}]}"#).unwrap();
         assert_eq!((r.ok, r.results[0].doc), (true, None));
         assert!(Reply::parse(r#"{"results":[]}"#).is_err());
         assert!(Reply::parse("ok").is_err());
