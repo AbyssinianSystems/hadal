@@ -238,8 +238,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Linux builds on a pinned image, not `ubuntu-latest`: the binaries need the glibc of the
+        # machine that links them, so the label's moves must not raise the floor (ADR-041).
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # The oldest glibc a Linux binary may need (ADR-041). Raise it only with a new ADR.
+      GLIBC_FLOOR: "2.39"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Linux GUI build dependencies
@@ -284,6 +289,15 @@ jobs:
             esac
             cp "target/release/$b$ext" dist/
           done
+          # No Linux binary may need a newer glibc than the floor (ADR-041, issue #165).
+          if [ "$RUNNER_OS" = Linux ]; then
+            for b in hadal hadal-adapter-stub hadal-adapter-image tide harbor; do
+              need=$(objdump -T "dist/$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
+              echo "$b needs glibc ${need:-none}"
+              [ -z "$need" ] || [ "$(printf '%s\n%s\n' "$need" "$GLIBC_FLOOR" | sort -V | tail -n 1)" = "$GLIBC_FLOOR" ] \
+                || { echo "$b needs glibc $need, floor is $GLIBC_FLOOR"; exit 1; }
+            done
+          fi
           # The build must name its own commit.
           for b in hadal hadal-adapter-stub hadal-adapter-image tide harbor; do
             line=$("dist/$b$ext" --version)
