@@ -195,7 +195,14 @@ struct Server {
 }
 
 impl Server {
-    fn start(hadal: &Path, base: &Path, timeout: Option<Duration>, cancel: Option<Arc<AtomicBool>>) -> Result<Server, String> {
+    /// `planned`: the build id the plan's keys were computed for ([`Plan::shell`]).
+    fn start(
+        hadal: &Path,
+        base: &Path,
+        planned: &str,
+        timeout: Option<Duration>,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Server, String> {
         let name = socket_name();
         let mut child = Command::new(hadal)
             .args(["serve", &name, "--exit-on-stdin-eof"])
@@ -222,7 +229,14 @@ impl Server {
             return Err(format!("{} serve did not start (got {line:?}{status})", hadal.display()));
         }
         readers.push(drain_stdout(out, pid));
-        let client = match Client::connect(&name) {
+        let client = match Client::connect(&name, &abyss_hadal_log::build_id()) {
+            // Outputs recorded under the planned build's keys must come from that build.
+            Ok(c) if c.server().build != planned => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let now = &c.server().build;
+                return Err(format!("{} changed since the plan (build {planned}, now {now}); run tide again", hadal.display()));
+            }
             Ok(c) => c,
             Err(e) => {
                 let _ = child.kill();
@@ -330,8 +344,8 @@ impl Shell for Server {
         let result = self.client.request(Some(&self.base), &text);
         drop(done);
         match result {
-            Ok((true, log)) => Ok(log),
-            Ok((false, log)) => Err(log.join("\n")),
+            Ok(reply) if reply.ok => Ok(reply.lines()),
+            Ok(reply) => Err(reply.lines().join("\n")),
             Err(_) if self.cancelled() => Err(CANCELLED.into()),
             Err(_) if fired.load(Ordering::SeqCst) => Err(format!(
                 "no answer to {} within {}; stopped the shell",
@@ -569,7 +583,7 @@ impl<'a> Saver<'a> {
 
 fn build_one(
     b: &BuildPlan,
-    base: &Path,
+    plan: &Plan,
     state: &mut State,
     state_path: &Path,
     opts: &Options,
@@ -583,7 +597,7 @@ fn build_one(
     if run.is_empty() {
         return Ok(Outcome::Done);
     }
-    let mut server = Server::start(&opts.hadal, base, opts.request_timeout, opts.cancel.clone())?;
+    let mut server = Server::start(&opts.hadal, &plan.base_dir, &plan.shell, opts.request_timeout, opts.cancel.clone())?;
     run_inputs(b, &run, &mut server, state, state_path, out)
 }
 
@@ -757,7 +771,7 @@ pub fn build(
         .map_err(|e| format!("cannot write the state file, nothing was run: {e} (use -state PATH to put it elsewhere)"))?;
     for b in &plan.builds {
         let mut out = Out { text: &mut *out, sink: &mut *sink, build: &b.name };
-        match build_one(b, &plan.base_dir, state, state_path, opts, &mut out) {
+        match build_one(b, plan, state, state_path, opts, &mut out) {
             Ok(Outcome::Done) => {}
             Ok(w) => return Ok(w),
             Err(e) => {
@@ -912,7 +926,7 @@ build "unit" {{
         std::fs::write(&file, wf).unwrap();
         std::fs::create_dir_all(dir.join("out")).unwrap();
         let mut state = State::new(&dir);
-        let plan = crate::load(&file, &Default::default(), &state).unwrap();
+        let plan = crate::load(&file, &Default::default(), &state, &Default::default()).unwrap();
         let b = &plan.builds[0];
         let state_path = dir.join("w.tidestate.toml");
         let approve: BTreeSet<String> = approve.iter().map(|s| s.to_string()).collect();
@@ -1022,10 +1036,11 @@ build "unit" {{
         std::thread::spawn(move || {
             use interprocess::local_socket::traits::ListenerExt;
             if let Some(Ok(conn)) = listener.incoming().next() {
+                abyss_hadal_core::ipc::greet(&mut BufReader::new(&conn), &mut &conn, "fake").unwrap();
                 serve(conn);
             }
         });
-        Client::connect(&name).unwrap()
+        Client::connect(&name, "test").unwrap()
     }
 
     fn server(child: Child, client: Client, timeout: Option<Duration>) -> Server {

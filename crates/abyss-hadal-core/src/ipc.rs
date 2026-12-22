@@ -4,11 +4,15 @@
 //! Local IPC to a headless shell (`hadal serve`): the wire format and the client. The server
 //! loop lives in the `hadal` binary; the workflow orchestrator and scripts are clients.
 //!
-//! Line based, so any language can speak it:
-//! - request: `cwd <client folder>` (optional), then command-file text, then a line holding
-//!   only `.`;
-//! - response: `ok` or `error`, then one line per command (as `hadal run` prints), then `.`;
-//! - a content line starting with `.` is sent with one extra `.` (dot-stuffing, as in SMTP).
+//! Line based, so any language can speak it. A message is some lines, then a line holding only
+//! `.`; a content line starting with `.` is sent with one extra `.` (dot-stuffing, as in SMTP).
+//! - Handshake (ADR-027), once per connection, client first: `hadal-ipc <version> <build id>`.
+//!   The server answers with its own line in the same form. If the versions differ, both sides
+//!   name both builds and the connection ends ([`Hello`]).
+//! - Request: `cwd <client folder>` (optional), then command-file text.
+//! - Response: one line of JSON, a [`Reply`] with one result per command that ran.
+//! - A client that does not open with a handshake is answered `error` and a line saying why, the
+//!   form replies had before there was a handshake, then dropped.
 //!
 //! Only the user who runs `hadal serve` can drive it:
 //! - Unix (Linux, macOS): a socket file in a per-user folder (`$XDG_RUNTIME_DIR/hadal/`, or
@@ -17,8 +21,9 @@
 //! - both: each side checks that the peer runs as the same user ([`check_peer`]), so a client
 //!   cannot reach a squatter's server either.
 //!
-//! Messages are capped at [`MAX_MESSAGE_BYTES`].
+//! Requests are capped at [`MAX_MESSAGE_BYTES`], responses at [`MAX_REPLY_BYTES`].
 
+use crate::reply::Reply;
 use interprocess::local_socket::{Listener, Stream};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -26,8 +31,16 @@ use std::path::Path;
 /// Socket name `hadal serve` uses when given none.
 pub const DEFAULT_NAME: &str = "hadal-shell";
 
-/// Largest message either side reads, terminator included. Longer ones are an error.
+/// The protocol version. Bumped when a client or server of the version before could misread a
+/// message; a new field in a [`Reply`] is not such a change (readers ignore ones they do not know).
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Largest request the server reads, terminator included. Longer ones are an error.
 pub const MAX_MESSAGE_BYTES: usize = 1 << 20;
+
+/// Largest response a client reads. A result is longer than the shortest command that causes it,
+/// so this is well above [`MAX_MESSAGE_BYTES`].
+pub const MAX_REPLY_BYTES: usize = 16 << 20;
 
 /// Checks a socket name: 1 to 64 of `A-Z a-z 0-9 - _ .`, not starting with `.`. Names are
 /// not paths; where the socket lives is decided here.
@@ -279,18 +292,22 @@ pub fn write_message(w: &mut impl Write, lines: &[String]) -> std::io::Result<()
 /// Reads one message. `Ok(None)` at a clean end of stream before any line. A message over
 /// [`MAX_MESSAGE_BYTES`] is an `InvalidData` error, and the stream is then out of step.
 pub fn read_message(r: &mut impl BufRead) -> std::io::Result<Option<Vec<String>>> {
+    read_capped(r, MAX_MESSAGE_BYTES)
+}
+
+fn read_capped(r: &mut impl BufRead, max: usize) -> std::io::Result<Option<Vec<String>>> {
     let mut lines = vec![];
     let mut used = 0;
     loop {
         let mut l = String::new();
         // One byte past the budget, so an over-long message is seen without reading it all.
-        let n = r.by_ref().take((MAX_MESSAGE_BYTES - used + 1) as u64).read_line(&mut l)?;
+        let n = r.by_ref().take((max - used + 1) as u64).read_line(&mut l)?;
         if n == 0 {
             return if lines.is_empty() { Ok(None) } else { Err(std::io::ErrorKind::UnexpectedEof.into()) };
         }
         used += n;
-        if used > MAX_MESSAGE_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("message over {MAX_MESSAGE_BYTES} bytes")));
+        if used > max {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("message over {max} bytes")));
         }
         let l = l.trim_end_matches(['\n', '\r']);
         if l == "." {
@@ -317,26 +334,110 @@ pub fn split_request(lines: Vec<String>) -> (Option<std::path::PathBuf>, String)
     (base, it.collect::<Vec<_>>().join("\n"))
 }
 
+/// The line each side opens a connection with: `hadal-ipc <version> <build id>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hello {
+    pub version: u32,
+    /// Which build is speaking, such as `0.1.0+794d155`. Free text without spaces: compared and
+    /// shown, never parsed.
+    pub build: String,
+}
+
+impl std::fmt::Display for Hello {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "hadal-ipc {} {}", self.version, self.build)
+    }
+}
+
+impl Hello {
+    /// This side's hello.
+    pub fn new(build: &str) -> Hello {
+        Hello { version: PROTOCOL_VERSION, build: build.to_string() }
+    }
+
+    /// Reads a handshake message. Fields after the build id are ignored, so a later version can
+    /// add some and still be told apart by its number.
+    fn parse(message: &[String]) -> Option<Hello> {
+        let mut words = message.first()?.strip_prefix("hadal-ipc ")?.split_whitespace();
+        Some(Hello { version: words.next()?.parse().ok()?, build: words.next()?.to_string() })
+    }
+}
+
+/// The server's half of the handshake: reads the client's hello from `r` and answers on `w`.
+/// `Ok(None)`: the client left without a word. An error means the client was refused and told
+/// why; the caller drops the connection.
+pub fn greet(r: &mut impl BufRead, w: &mut impl Write, build: &str) -> io::Result<Option<Hello>> {
+    let refuse = |w: &mut dyn Write, why: String| {
+        let _ = write_message(&mut &mut *w, &["error".into(), why.clone()]);
+        io::Error::new(io::ErrorKind::InvalidData, why)
+    };
+    let message = match read_message(r) {
+        Ok(Some(m)) => m,
+        Ok(None) => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(refuse(w, format!("request rejected: {e}"))),
+        Err(e) => return Err(e),
+    };
+    let ours = Hello::new(build);
+    let Some(theirs) = Hello::parse(&message) else {
+        return Err(refuse(
+            w,
+            format!("request rejected: open the connection with `hadal-ipc {PROTOCOL_VERSION} <build id>` (this is hadal {build})"),
+        ));
+    };
+    write_message(w, &[ours.to_string()])?;
+    if theirs.version != ours.version {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, mismatch("client", &theirs, &ours)));
+    }
+    Ok(Some(theirs))
+}
+
+/// `peer`: what the other side is, for the message.
+fn mismatch(peer: &str, theirs: &Hello, ours: &Hello) -> String {
+    format!(
+        "the {peer} (build {}) speaks hadal-ipc {}, this build ({}) speaks hadal-ipc {}; use builds of the same version",
+        theirs.build, theirs.version, ours.build, ours.version
+    )
+}
+
 /// One connection to a serving shell. Requests on it run in order.
 pub struct Client {
     conn: Stream,
+    server: Hello,
 }
 
 impl Client {
-    pub fn connect(socket: &str) -> std::io::Result<Client> {
-        Ok(Client { conn: connect(socket)? })
+    /// Connects and shakes hands. `build` is the caller's build id. Fails if the server speaks
+    /// another version of the protocol, naming both builds.
+    pub fn connect(socket: &str, build: &str) -> std::io::Result<Client> {
+        let conn = connect(socket)?;
+        let ours = Hello::new(build);
+        write_message(&mut &conn, &[ours.to_string()])?;
+        let answer = read_message(&mut BufReader::new(&conn))?.ok_or(io::ErrorKind::UnexpectedEof)?;
+        let Some(server) = Hello::parse(&answer) else {
+            // A shell from before the handshake ran our hello as command text and says so.
+            let why = format!(
+                "the shell does not speak hadal-ipc {PROTOCOL_VERSION}; use one from the same build as this program ({build}). It answered: {}",
+                answer.join(" ")
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        };
+        if server.version != ours.version {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, mismatch("shell", &server, &ours)));
+        }
+        Ok(Client { conn, server })
     }
 
-    /// Sends command text; returns whether every command succeeded, and the log lines.
-    pub fn request(&mut self, base: Option<&Path>, text: &str) -> std::io::Result<(bool, Vec<String>)> {
+    /// What the server said in the handshake.
+    pub fn server(&self) -> &Hello {
+        &self.server
+    }
+
+    /// Sends command text; returns the shell's answer.
+    pub fn request(&mut self, base: Option<&Path>, text: &str) -> std::io::Result<Reply> {
         write_message(&mut &self.conn, &request_lines(base, text))?;
         let mut r = BufReader::new(&self.conn);
-        let mut resp = read_message(&mut r)?.ok_or(std::io::ErrorKind::UnexpectedEof)?;
-        if resp.is_empty() {
-            return Err(std::io::Error::other("empty response"));
-        }
-        let status = resp.remove(0);
-        Ok((status == "ok", resp))
+        let answer = read_capped(&mut r, MAX_REPLY_BYTES)?.ok_or(std::io::ErrorKind::UnexpectedEof)?;
+        Reply::parse(&answer.join("\n")).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
 
@@ -366,6 +467,43 @@ mod tests {
         // Many short lines count too.
         let mut r = std::io::Cursor::new("a\n".repeat(MAX_MESSAGE_BYTES).into_bytes());
         assert_eq!(read_message(&mut r).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    /// The server's answer to `client`'s first message, and what the server made of it.
+    fn greeted(client: &[&str]) -> (Vec<String>, io::Result<Option<Hello>>) {
+        let (mut sent, mut answer) = (vec![], vec![]);
+        write_message(&mut sent, &client.iter().map(|l| l.to_string()).collect::<Vec<_>>()).unwrap();
+        let r = greet(&mut io::Cursor::new(sent), &mut answer, "0.1.0+server");
+        (read_message(&mut io::Cursor::new(answer)).unwrap().unwrap(), r)
+    }
+
+    #[test]
+    fn a_hello_of_the_same_version_is_answered_and_accepted() {
+        let (answer, r) = greeted(&["hadal-ipc 1 0.1.0+client"]);
+        assert_eq!(answer, ["hadal-ipc 1 0.1.0+server"]);
+        assert_eq!(r.unwrap(), Some(Hello { version: 1, build: "0.1.0+client".into() }));
+        // Leaving without a word is not an error.
+        assert_eq!(greet(&mut io::Cursor::new(vec![]), &mut vec![], "b").unwrap(), None);
+    }
+
+    #[test]
+    fn another_version_is_refused_and_still_told_ours() {
+        // A later version may say more in its hello.
+        let (answer, r) = greeted(&["hadal-ipc 2 0.9.0+client more", "and more"]);
+        assert_eq!(answer, ["hadal-ipc 1 0.1.0+server"]);
+        let e = r.unwrap_err().to_string();
+        for want in ["0.9.0+client", "hadal-ipc 2", "0.1.0+server", "hadal-ipc 1"] {
+            assert!(e.contains(want), "{want}: {e}");
+        }
+    }
+
+    #[test]
+    fn commands_without_a_hello_are_refused_in_the_old_reply_form() {
+        for first in [&["cwd /w", "command \"app.quit\" {", "}"][..], &["hadal-ipc one x"], &["hadal-ipc 1"], &[]] {
+            let (answer, r) = greeted(first);
+            assert_eq!(answer[0], "error", "{first:?}");
+            assert!(answer[1].contains("hadal-ipc 1 <build id>") && r.is_err(), "{first:?}: {answer:?}");
+        }
     }
 
     #[test]

@@ -23,6 +23,8 @@ mod jobs;
 pub mod paths;
 pub mod queue;
 pub mod recipe;
+pub mod reply;
+pub mod schema;
 mod shell;
 mod ui;
 

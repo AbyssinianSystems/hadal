@@ -17,12 +17,14 @@ pub mod plan;
 pub mod queue;
 pub mod state;
 
+use abyss_hadal_core::schema::Schema;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Loads, validates and plans a workflow file. Every error, not just the first. The step
-/// commands themselves are the shell's to judge: [`check::commands`].
-pub fn load(file: &Path, vars: &BTreeMap<String, String>, state: &state::State) -> Result<plan::Plan, Vec<String>> {
+/// commands themselves are the shell's to judge: [`check::commands`]. `shell` is the one that will
+/// run the plan ([`check::shell`]): its build and engines are part of every cache key.
+pub fn load(file: &Path, vars: &BTreeMap<String, String>, state: &state::State, shell: &Schema) -> Result<plan::Plan, Vec<String>> {
     let src = std::fs::read_to_string(file).map_err(|e| vec![format!("{}: {e}", file.display())])?;
     let wf = parse::parse_workflow(&src)?;
     let errs = plan::validate(&wf);
@@ -30,7 +32,7 @@ pub fn load(file: &Path, vars: &BTreeMap<String, String>, state: &state::State) 
         return Err(errs);
     }
     let vars = plan::resolve_vars(&wf, vars)?;
-    plan::plan(&wf, vars, &workflow_dir(file), state)
+    plan::plan(&wf, vars, &workflow_dir(file), state, shell)
 }
 
 /// The workflow's folder: relative paths in the workflow and in its state resolve against it.

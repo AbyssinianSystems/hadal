@@ -3,6 +3,7 @@
 
 //! Headless front end. No window, no GPU.
 
+use abyss_hadal_core::schema::Schema;
 use abyss_hadal_core::{Config, Shell};
 use abyss_hadal_stub::StubState;
 use std::path::Path;
@@ -72,6 +73,14 @@ pub fn check(config: Config, file: &str) -> ExitCode {
     }
     println!("{}", refused.join("\n"));
     ExitCode::FAILURE
+}
+
+/// `hadal commands --json [--engines]`: the shell's schema for other programs
+/// ([`abyss_hadal_core::schema`]). `--engines` starts every engine to report its version.
+pub fn list_json(config: Config, engines: bool) -> ExitCode {
+    let (shell, _) = Shell::new(config, crate::apps());
+    println!("{}", Schema::of(&shell, &abyss_hadal_log::build_id(), engines).to_json());
+    ExitCode::SUCCESS
 }
 
 /// Prints every command: id, version, kind, shortcut, parameters.

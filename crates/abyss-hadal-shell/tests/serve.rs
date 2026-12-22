@@ -42,8 +42,8 @@ impl Server {
     }
 
     fn quit(mut self, name: &str) {
-        let (ok, log) = Client::connect(name).unwrap().request(None, QUIT).unwrap();
-        assert!(ok, "{log:?}");
+        let reply = Client::connect(name, "test").unwrap().request(None, QUIT).unwrap();
+        assert!(reply.ok, "{reply:?}");
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until {
             if let Some(status) = self.0.try_wait().unwrap() {
@@ -72,9 +72,9 @@ fn an_idle_client_does_not_block_others() {
     let _idle = ipc::connect(&n).unwrap();
     let half = ipc::connect(&n).unwrap();
     (&half).write_all(b"command \"app.quit\" {\n").unwrap();
-    let (ok, log) = Client::connect(&n).unwrap().request(None, "command \"no.such\" {\n  version = 1\n}\n").unwrap();
-    assert!(!ok);
-    assert!(!log.is_empty());
+    let reply = Client::connect(&n, "test").unwrap().request(None, "command \"no.such\" {\n  version = 1\n}\n").unwrap();
+    assert!(!reply.ok);
+    assert_eq!(reply.results.len(), 1, "{reply:?}");
     server.quit(&n);
 }
 
@@ -136,8 +136,8 @@ fn requests_are_logged_to_the_log_file() {
     let n = name("log");
     let _ = std::fs::remove_dir_all(scratch(&n).join("logs"));
     let server = Server::start(&n);
-    let (ok, _) = Client::connect(&n).unwrap().request(None, "command \"no.such\" {\n  version = 1\n}\n").unwrap();
-    assert!(!ok);
+    let reply = Client::connect(&n, "test").unwrap().request(None, "command \"no.such\" {\n  version = 1\n}\n").unwrap();
+    assert!(!reply.ok);
     server.quit(&n);
     let logs: Vec<_> = std::fs::read_dir(scratch(&n).join("logs")).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(logs.len(), 1, "{logs:?}");
@@ -159,8 +159,8 @@ fn quitting_says_why_and_who_on_stderr() {
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
     assert!(line.starts_with("listening on"), "got {line:?}");
-    let (ok, log) = Client::connect(&n).unwrap().request(None, QUIT).unwrap();
-    assert!(ok, "{log:?}");
+    let reply = Client::connect(&n, "test").unwrap().request(None, QUIT).unwrap();
+    assert!(reply.ok, "{reply:?}");
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
@@ -175,4 +175,47 @@ fn quitting_says_why_and_who_on_stderr() {
 fn server_pid(text: &str) -> u32 {
     let first = text.lines().next().expect("a line");
     first.strip_prefix("pid=").and_then(|r| r.split(' ').next()).and_then(|p| p.parse().ok()).expect("pid prefix")
+}
+
+/// Issue #46: a client of another protocol version, or none, is told so instead of being misread.
+#[test]
+fn connections_open_with_a_versioned_hello() {
+    let n = name("hello");
+    let server = Server::start(&n);
+    let client = Client::connect(&n, "test").unwrap();
+    assert_eq!(client.server(), &ipc::Hello::new(&abyss_hadal_log::build_id()));
+
+    let first = |lines: &[&str]| {
+        let s = ipc::connect(&n).unwrap();
+        ipc::write_message(&mut &s, &lines.iter().map(|l| l.to_string()).collect::<Vec<_>>()).unwrap();
+        let mut r = BufReader::new(&s);
+        let answer = ipc::read_message(&mut r).unwrap().unwrap();
+        assert!(!matches!(ipc::read_message(&mut r), Ok(Some(_))), "refused connections end");
+        answer
+    };
+    assert_eq!(first(&["hadal-ipc 999 later"]), [ipc::Hello::new(&abyss_hadal_log::build_id()).to_string()]);
+    // The way clients spoke before the handshake. The command must not run.
+    let old = first(&["command \"app.quit\" {", "  version = 1", "}"]);
+    assert_eq!(old[0], "error");
+    assert!(old[1].contains("open the connection with `hadal-ipc 1 <build id>`"), "{old:?}");
+    server.quit(&n);
+}
+
+#[test]
+fn replies_carry_one_result_per_command() {
+    let n = name("reply");
+    let server = Server::start(&n);
+    let mut c = Client::connect(&n, "test").unwrap();
+    let new = "command \"doc.new_test\" {\n  version = 1\n}\n";
+    let reply = c.request(None, &format!("{new}{new}command \"no.such\" {{\n  version = 1\n}}\n{new}")).unwrap();
+    assert!(!reply.ok);
+    let ran: Vec<(&str, bool)> = reply.results.iter().map(|r| (r.command.as_str(), r.ok)).collect();
+    assert_eq!(ran, [("doc.new_test", true), ("doc.new_test", true), ("no.such", false)]);
+    assert!(reply.results[0].doc.is_some() && reply.results[0].doc != reply.results[1].doc, "{reply:?}");
+    assert_eq!(reply.error.as_deref(), Some("command 3 of 4 failed"));
+    // Text that does not parse runs nothing, and the connection stays usable.
+    let reply = c.request(None, "command {").unwrap();
+    assert!(!reply.ok && reply.results.is_empty() && reply.error.is_some(), "{reply:?}");
+    assert!(c.request(None, new).unwrap().ok);
+    server.quit(&n);
 }

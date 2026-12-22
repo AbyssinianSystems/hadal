@@ -17,6 +17,13 @@ pub const COMMIT: &str = match option_env!("HADAL_COMMIT") {
     _ => "dev",
 };
 
+/// The build in one word, for programs to compare: `0.1.0+794d155`, or `0.1.0+dev` for every
+/// local build. No platform: the same commit on another OS is the same build. `hadal serve`'s
+/// handshake and Tide's cache keys carry it (ADR-027).
+pub fn build_id() -> String {
+    format!("{VERSION}+{COMMIT}")
+}
+
 /// One line naming the build: `hadal 0.1.0 (commit 794d155, linux x86_64)`. `--version` prints
 /// it, and it heads every crash report.
 pub fn build_line(app: &str) -> String {

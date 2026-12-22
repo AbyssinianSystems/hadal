@@ -55,6 +55,16 @@ Second looks:
 
 A step's `recipe` file is now hashed by its bytes into each input's key (key format `tide-key-3`), so editing a recipe reruns its inputs. A recipe that cannot be read fails `tide plan` and `tide build`, once per recipe. Existing state reruns every input once because the key format changed.
 
+## Serve handshake and engine versions in the cache key (issue #46, ADR-027, 2026-12-22)
+
+- `hadal serve` and its clients open with `hadal-ipc 1 <build id>`; responses are JSON, one result per command.
+- `hadal commands --json [--engines]` describes a build for other programs.
+- Tide's key format is `tide-key-4`: another hadal build, or another version of an engine an input uses, reruns it. Existing state reruns every input once and its pauses ask again.
+
+Second looks:
+- Any new hadal commit reruns everything, even one that cannot change output.
+- Local builds are all `0.1.0+dev`, so a local rebuild reruns nothing. Delete the state file to force it.
+
 ## Harbor (issue #13, ADR-025, 2026-12-21)
 
 Built: library, `harbor` command line, shell commands, Tide source and a list-style GUI panel. Thumbnails wait for the image codec port (#72).

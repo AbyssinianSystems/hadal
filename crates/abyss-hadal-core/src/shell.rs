@@ -9,6 +9,7 @@ use crate::context::{AppEntry, Context};
 use crate::docs::{DocId, Document, Documents};
 use crate::jobs::{Done, EngineSlot, Job};
 use crate::recipe;
+use crate::reply::{CommandResult, Reply};
 use crate::ui::{Ui, default_layout, with_new_panels};
 use command_registry::{CommandError, HistoryEntry, Invocation, Registry};
 use dock_layout::Layout;
@@ -93,6 +94,7 @@ impl Shell {
             status: None,
             jobs: vec![],
             status_after: None,
+            exported: None,
         };
         (Shell { ctx }, warning)
     }
@@ -209,18 +211,36 @@ impl Shell {
     /// Each command's work finishes before the next starts. Relative paths resolve against
     /// `base`. Returns one log line per command.
     pub fn run_text(&mut self, src: &str, base: Option<&Path>) -> Result<Vec<String>, String> {
-        let file = recipe::parse(src).map_err(|e| format!("<input>:\n{e}"))?;
-        let mut log = vec![];
+        let reply = self.run_reply(src, base);
+        if reply.ok { Ok(reply.lines()) } else { Err(reply.lines().join("\n")) }
+    }
+
+    /// As [`Shell::run_text`], with one structured result per command that ran: what `hadal
+    /// serve` answers.
+    pub fn run_reply(&mut self, src: &str, base: Option<&Path>) -> Reply {
+        let file = match recipe::parse(src) {
+            Ok(f) => f,
+            Err(e) => return Reply::refused(format!("<input>:\n{e}")),
+        };
+        let mut results = vec![];
         for (i, inv) in file.commands.iter().enumerate() {
-            match self.run_at(inv, base) {
-                Ok(msg) => log.push(format!("ok   {} v{}: {msg}", inv.id, inv.version)),
-                Err(e) => {
-                    log.push(format!("FAIL {} v{}: {e}", inv.id, inv.version));
-                    return Err(format!("{}\ncommand {} of {} failed", log.join("\n"), i + 1, file.commands.len()));
-                }
+            self.ctx.exported = None;
+            let r = self.run_at(inv, base);
+            let ok = r.is_ok();
+            results.push(CommandResult {
+                command: inv.id.clone(),
+                version: inv.version,
+                ok,
+                message: r.unwrap_or_else(|e| e.to_string()),
+                doc: self.ctx.docs.active_id().map(|d| d.0),
+                exported: self.ctx.exported.take(),
+            });
+            if !ok {
+                let error = format!("command {} of {} failed", i + 1, file.commands.len());
+                return Reply { ok: false, results, error: Some(error) };
             }
         }
-        Ok(log)
+        Reply { ok: true, results, error: None }
     }
 
     /// Whether `id` can run now, by its preconditions alone (parameters are not checked): an
@@ -311,6 +331,17 @@ impl Shell {
     /// last request, so an adapter that dies while idle shows on the next request.
     pub fn engines(&self) -> Vec<EngineStatus> {
         self.ctx.engine_statuses()
+    }
+
+    /// What serves each port, by port name: adapter and engine with versions. Starts every engine
+    /// that is not running, and blocks until each has answered.
+    pub fn engine_versions(&self) -> Vec<(&'static str, Result<String, String>)> {
+        self.ctx.engines.iter().map(|(port, e)| (*port, e.version())).collect()
+    }
+
+    /// The linked apps' ids and the ports each uses, in link order.
+    pub fn app_ports(&self) -> Vec<(&'static str, &[&'static str])> {
+        self.ctx.apps.iter().map(|a| (a.id, a.ports.as_slice())).collect()
     }
 
     /// The active document's history: applied edits oldest first, then undone ones in redo order.

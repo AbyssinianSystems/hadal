@@ -42,6 +42,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | Crate | Version | Licence | Used by |
 | --- | --- | --- | --- |
 | serde | 1 | MIT OR Apache-2.0 | all |
+| serde_json | 1 | MIT OR Apache-2.0 | abyss-hadal-core (IPC replies, `hadal commands --json`) |
 | toml | 0.9 | MIT OR Apache-2.0 | design-tokens, dock-layout, port-harness (manifests), stub conformance, abyss-hadal-tide (state) |
 | thiserror | 2 | MIT OR Apache-2.0 | all |
 | hcl-rs | 0.20 | MIT OR Apache-2.0 | abyss-hadal-core (recipes, command files), abyss-hadal-tide (workflow files) |

@@ -240,6 +240,12 @@ impl PortEngine for StubEngine {
         block(&r.rt, r.client.export(&s.doc, p, 0)).map_err(|e| format!("stub engine: {e}"))
     }
 
+    fn version(&mut self) -> Result<String, String> {
+        self.drop_if_ended();
+        self.running()?;
+        self.health().version.ok_or_else(|| "the stub adapter gave no version".into())
+    }
+
     fn health(&self) -> EngineHealth {
         let Some(r) = &self.running else {
             // Never started, or it could not start (the reason is the last loss).

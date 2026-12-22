@@ -104,6 +104,7 @@ fn bad_arguments_print_usage_and_exit_2() {
         &["run"],
         &["run", "a.hcl", "b.hcl"],
         &["commands", "extra"],
+        &["commands", "--engines"],
         &["check"],
         &["check", "a.hcl", "b.hcl"],
         &["serve", "a", "b"],
@@ -161,6 +162,23 @@ fn commands_lists_every_command_with_version_kind_and_parameters() {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), lines.len());
+}
+
+/// Issue #46: the same commands for programs, with the build and the apps.
+#[test]
+fn commands_json_describes_the_build() {
+    use abyss_hadal_core::schema::Schema;
+    let s = Scratch::new("commands-json");
+    let o = s.run(&["commands", "--json"]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    let schema = Schema::parse(&o.stdout).unwrap();
+    assert_eq!((schema.ipc, schema.build), (abyss_hadal_core::ipc::PROTOCOL_VERSION, abyss_hadal_log::build_id()));
+    assert_eq!(schema.commands.len(), s.run(&["commands"]).stdout.lines().count());
+    let tint = schema.commands.iter().find(|c| c.id == "stub.set_tint").unwrap();
+    assert!(tint.needs_document && tint.params[0].kind == "color" && tint.params[0].default.is_none(), "{tint:?}");
+    let stub = schema.apps.iter().find(|a| a.id == "stub").unwrap();
+    assert_eq!((stub.file_types.join(","), stub.ports.join(",")), ("hstb".into(), "stub".into()));
+    assert!(schema.engines.is_empty(), "engines start only when asked: {:?}", schema.engines);
 }
 
 #[test]

@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What a `hadal` build is and can do, as `hadal commands --json` prints it (ADR-027): its build
+//! id, its apps and their ports, the engines behind them and every command with its parameters.
+//! Tide reads it for its cache keys; other programs can check or generate command files from it.
+//! Readers ignore fields they do not know.
+
+use crate::{ParamKind, Shell};
+use command_registry::Value;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Schema {
+    /// The IPC protocol version the build speaks ([`crate::ipc::PROTOCOL_VERSION`]).
+    pub ipc: u32,
+    /// The build id, as in the IPC handshake.
+    pub build: String,
+    pub apps: Vec<AppSchema>,
+    /// What serves each port. Empty unless asked for: only a started engine can say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub engines: Vec<EngineSchema>,
+    pub commands: Vec<CommandSchema>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSchema {
+    pub id: String,
+    /// The file extensions it opens, lowercase, without the dot.
+    pub file_types: Vec<String>,
+    /// The ports it uses, by name.
+    pub ports: Vec<String>,
+}
+
+/// One port's engine: its version, or why it could not say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineSchema {
+    pub port: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommandSchema {
+    pub id: String,
+    pub version: u32,
+    pub title: String,
+    /// It acts on the active document, so one must be open.
+    pub needs_document: bool,
+    pub params: Vec<ParamSchema>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParamSchema {
+    pub name: String,
+    /// `bool`, `int`, `float`, `text`, `color` or `path`.
+    pub kind: String,
+    /// Absent: the parameter is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<Value>,
+    pub help: String,
+}
+
+impl Schema {
+    /// Describes `shell`, a build called `build`. `engines` starts every engine to ask its version.
+    pub fn of(shell: &Shell, build: &str, engines: bool) -> Schema {
+        let strings = |l: &[&'static str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let apps = shell.file_types().into_iter().zip(shell.app_ports());
+        let versions = if engines { shell.engine_versions() } else { vec![] };
+        Schema {
+            ipc: crate::ipc::PROTOCOL_VERSION,
+            build: build.to_string(),
+            apps: apps.map(|((id, t), (_, p))| AppSchema { id: id.into(), file_types: strings(t), ports: strings(p) }).collect(),
+            engines: versions
+                .into_iter()
+                .map(|(port, v)| {
+                    let (version, error) = match v {
+                        Ok(v) => (Some(v), None),
+                        Err(e) => (None, Some(e)),
+                    };
+                    EngineSchema { port: port.into(), version, error }
+                })
+                .collect(),
+            commands: shell
+                .registry()
+                .specs()
+                .map(|s| CommandSchema {
+                    id: s.id.into(),
+                    version: s.version,
+                    title: s.title.into(),
+                    needs_document: s.needs_document,
+                    params: s
+                        .params
+                        .iter()
+                        .map(|p| {
+                            let (min, max) = match p.kind {
+                                ParamKind::Int { min, max } => (min.map(Value::Int), max.map(Value::Int)),
+                                ParamKind::Float { min, max } => (min.map(Value::Float), max.map(Value::Float)),
+                                _ => (None, None),
+                            };
+                            ParamSchema {
+                                name: p.name.into(),
+                                kind: p.kind.name().into(),
+                                default: p.default.clone(),
+                                min,
+                                max,
+                                help: p.help.into(),
+                            }
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("a schema has only string keys")
+    }
+
+    pub fn parse(json: &str) -> Result<Schema, String> {
+        serde_json::from_str(json).map_err(|e| e.to_string())
+    }
+}

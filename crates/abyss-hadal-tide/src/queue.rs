@@ -131,7 +131,11 @@ fn run_entry(queue: &Queue, entry: &Entry, opts: &RunnerOptions) -> (State, Stri
         Ok(s) => s,
         Err(e) => return fail(&mut log, e),
     };
-    let plan = match crate::load(&file, &entry.vars, &state) {
+    let shell = match crate::check::shell(&opts.hadal) {
+        Ok(s) => s,
+        Err(errs) => return fail(&mut log, errs.join("\n")),
+    };
+    let plan = match crate::load(&file, &entry.vars, &state, &shell) {
         Ok(p) => p,
         Err(errs) => return fail(&mut log, errs.join("\n")),
     };
