@@ -601,7 +601,7 @@ impl App {
                 log.iter().map(|f| f.info.uploads).max().unwrap_or(0),
                 log.iter().map(|f| f.info.deferred).max().unwrap_or(0)
             );
-            p("upload CPU ms (gutter + write_texture) per uploading frame", with_uploads);
+            p("upload CPU ms (gutter + staging) per uploading frame", with_uploads);
             println!(
                 "upload budget: lowest {} tiles a frame (below {} means upload frames ran over the time target)",
                 log.iter().map(|f| f.info.upload_budget).min().unwrap_or(0),
