@@ -220,6 +220,15 @@ jobs:
           cat out/bad.txt
           grep -q 'step 4 "Tint it": FAIL history.redo' out/bad.txt
           test ! -e out/guide-bad/tint.png
+      # The `guides` test already ran every guide's commands. This finds what only the window can: a
+      # label a guide outlines, or a panel it crops to, that is gone (ADR-038).
+      - name: Guide screenshots (virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p abyss-hadal-guide
+          rm -rf out/guides
+          timeout 300 xvfb-run -a -s "-screen 0 3400x2200x24" ./target/debug/hadal-guide build docs/guide out/guides
+          test -s out/guides/src/images/first-edit/open.png
 
   # Runs alongside the checks instead of after them: main only receives release/next, whose pull
   # request already ran them, and a failing check still fails the run.

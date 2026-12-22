@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-guide"
+description = "Turns the user guides in docs/guide into the source of a docs site, with a screenshot after each step"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hadal-guide"
+path = "src/main.rs"
+
+[dependencies]
+# Step files, command files and the command schema. Commands run in the `hadal` binary.
+abyss-hadal-core.workspace = true
+design-tokens.workspace = true
+tempfile.workspace = true
