@@ -7,6 +7,7 @@ use crate::app::{App, AppCommands, EngineHealth, EngineState, ImageOpener, check
 use crate::commands;
 use crate::context::{AppEntry, Context};
 use crate::docs::{DocId, Document, Documents};
+use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Job};
 use crate::recipe;
 use crate::ui::{Ui, default_layout, with_new_panels};
@@ -26,6 +27,8 @@ pub struct Config {
     pub fonts_dir: Option<PathBuf>,
     /// Opens image files no app claims; `None` leaves `file.open` refusing them.
     pub images: Option<Arc<dyn ImageOpener>>,
+    /// The GUI's frame watchdog (ADR-030); `None` (no window) leaves `app.save_frame_times` refusing.
+    pub frames: Option<Arc<Frames>>,
 }
 
 /// The shell: the command registry, the apps, the documents, the UI state, history and engines.
@@ -91,6 +94,7 @@ impl Shell {
             queue_dir: config.queue_dir,
             fonts_dir: config.fonts_dir,
             images: config.images,
+            frames: config.frames,
             engines,
             histories: BTreeMap::new(),
             status: None,

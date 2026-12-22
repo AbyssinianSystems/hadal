@@ -18,10 +18,12 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
   - `HADAL_CONFIG_DIR`: where `layout.toml` lives. The default is the OS config folder plus `Hadal`.
   - `HADAL_STATE_DIR`, `HADAL_CACHE_DIR`: the state folder (logs, crash reports) and cache folder. `hadal paths` prints every folder (ADR-004).
   - `HADAL_LOG` (else `RUST_LOG`): log filter in `EnvFilter` syntax, for example `info` or `warn,port_harness=debug`. Default: warnings on stderr, plus `hadal serve`'s stop line (ADR-013); Hadal's own crates at info in the log file.
+  - `HADAL_TRACE`: a file for a timeline of a GUI run, to open in Perfetto (ADR-030). About 35 MB for a bench run.
   - `HADAL_TOKENS`: loads a token file from disk instead of the built-in dark set.
   - `HADAL_ADAPTER_DIR`: where `hadal` finds the adapters. The default is the folder `hadal` runs from.
   - `HADAL_BIN`: the `hadal` that `tide build` starts (or `-hadal PATH`). The default is the one next to `tide`.
 - Logs: `<state>/logs/hadal.YYYY-MM-DD.log` and `tide.YYYY-MM-DD.log`, daily, 14 kept; each line starts with the pid. Adapter stdout and stderr go there too, tagged with adapter label and pid. `hadal paths` shows the folder.
+- Long frames: a GUI frame of 100 ms or more is one `long frame` line in the log, split by phase. `app.save_frame_times` (palette) writes the last 1,024 frames as CSV (ADR-030).
 - `hadal --components`: the component sheet, every shared component in every state, for token review (ADR-002). Add `--shot PNG` to capture it.
 
 ## Crates

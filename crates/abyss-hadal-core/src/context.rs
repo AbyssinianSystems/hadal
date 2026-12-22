@@ -10,6 +10,7 @@
 
 use crate::app::{App, ImageOpener};
 use crate::docs::{DocId, DocState, Document, Documents};
+use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Finished, Job, snapshot};
 use crate::recipe;
 use crate::ui::Ui;
@@ -40,6 +41,8 @@ pub struct Context {
     pub(crate) fonts_dir: Option<PathBuf>,
     /// Opens image files for `file.open`.
     pub(crate) images: Option<Arc<dyn ImageOpener>>,
+    /// The GUI's frame watchdog, for `app.save_frame_times`.
+    pub(crate) frames: Option<Arc<Frames>>,
     /// One engine per port name, each on its own worker thread.
     pub(crate) engines: BTreeMap<&'static str, EngineSlot>,
     pub(crate) histories: BTreeMap<DocId, History<Context>>,

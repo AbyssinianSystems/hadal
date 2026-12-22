@@ -739,3 +739,20 @@ fn an_older_saved_layout_gains_new_panels() {
     assert_eq!(s2.layout().groups()[1].tabs, ["properties", "layers"]);
     assert_eq!(s2.layout().groups()[2].tabs, ["history", "queue", "harbor"]);
 }
+
+#[test]
+fn frame_times_save_as_csv_and_need_a_window() {
+    let d = TempDir::new("frames");
+    let path = d.0.join("out").join("frames.csv");
+    let save = with("app.save_frame_times", "path", path.to_str().unwrap());
+    let (mut headless, _) = new_shell(Config::default());
+    assert!(headless.run(&save).unwrap_err().to_string().contains("no window"));
+    assert!(!path.exists());
+
+    let frames = Arc::new(crate::frames::Frames::default());
+    let now = std::time::Instant::now();
+    frames.present(now, now);
+    let (mut s, _) = new_shell(Config { frames: Some(frames), ..Config::default() });
+    assert!(s.run(&save).unwrap().starts_with("Saved 1 frame times"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+}
