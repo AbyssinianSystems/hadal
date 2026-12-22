@@ -189,6 +189,9 @@ fn commands_json_describes_the_build() {
     assert_eq!(sets, [("hadal", 1, 1), ("stub", 1, 1)]);
     let tint = schema.commands.iter().find(|c| c.id == "stub.set_tint").unwrap();
     assert!(tint.set == "stub" && tint.needs_document && tint.params[0].kind == "color" && tint.params[0].default.is_none(), "{tint:?}");
+    let invert = schema.commands.iter().find(|c| c.id == "stub.invert").unwrap();
+    assert_eq!((invert.menu.as_deref(), invert.shortcut.as_deref()), (Some("Image"), Some("Mod+I")));
+    assert_eq!((&tint.shortcut, &tint.help), (&None, &None), "left out, not empty");
     let stub = schema.apps.iter().find(|a| a.id == "stub").unwrap();
     assert_eq!((stub.file_types.join(","), stub.ports.join(",")), ("hstb".into(), "stub".into()));
     assert!(schema.engines.is_empty(), "engines start only when asked: {:?}", schema.engines);
