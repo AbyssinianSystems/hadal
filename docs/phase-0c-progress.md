@@ -75,7 +75,7 @@ A step's `recipe` file is now hashed by its bytes into each input's key (key for
 
 Second looks:
 - Any new hadal commit reruns everything, even one that cannot change output.
-- Local builds are all `0.1.0+dev`, so a local rebuild reruns nothing. Delete the state file to force it.
+- Local builds are all `<version>+dev`, so a local rebuild reruns nothing. Delete the state file to force it.
 
 ## Harbor (issue #13, ADR-025, 2026-12-21)
 

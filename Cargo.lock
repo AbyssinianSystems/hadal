@@ -20,7 +20,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "abyss-hadal-adapter-image"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abyss-hadal-log",
  "abyss-hadal-port-image",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-adapter-stub"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abyss-hadal-log",
  "abyss-hadal-port-stub",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abyss-hadal-harbor",
  "atomic-file",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-harbor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abyss-hadal-log",
  "atomic-file",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-log"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "tracing",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-port-image"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-file",
  "port-harness",
@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-port-image-conformance"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abyss-hadal-adapter-image",
  "abyss-hadal-port-image",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-port-image-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abyss-hadal-adapter-image",
  "abyss-hadal-core",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-port-stub"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-file",
  "port-harness",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-port-stub-conformance"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abyss-hadal-adapter-stub",
  "abyss-hadal-port-stub",
@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-shell"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abyss-hadal-core",
  "abyss-hadal-log",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-stub"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abyss-hadal-adapter-stub",
  "abyss-hadal-core",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "abyss-hadal-tide"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "abyss-hadal-core",
  "abyss-hadal-harbor",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-file"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
 ]
@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "command-registry"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -970,14 +970,14 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "design-components"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "design-tokens",
 ]
 
 [[package]]
 name = "design-tokens"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "dock-layout"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1253,7 +1253,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "font-library"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-file",
  "fontdb 0.24.0",
@@ -1585,7 +1585,7 @@ dependencies = [
 
 [[package]]
 name = "gpu-canvas"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "pollster 1.0.3",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "media-policy"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "memchr"
@@ -3087,7 +3087,7 @@ checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
 
 [[package]]
 name = "port-harness"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-file",
  "dirs",
