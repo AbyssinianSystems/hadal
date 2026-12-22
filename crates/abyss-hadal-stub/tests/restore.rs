@@ -18,9 +18,9 @@ async fn a_failed_restore_is_repaired_on_next_use() {
     let src = dir.join("in.hstb");
     abyss_hadal_adapter_stub::write_stub_file(&src, 4, 4, &[9u8; 4 * 4 * 4]).unwrap();
     let launch = Launch::InProcess(Arc::new(|| Box::new(abyss_hadal_adapter_stub::StubEngine::new(true, None)) as Box<dyn Handler<Stub>>));
-    let c = StubClient::start(launch, 64).await.unwrap();
+    let c = StubClient::start(launch).await.unwrap();
     let mut doc = c.open(src.to_str().unwrap()).await.unwrap();
-    c.render_all(&mut doc).await.unwrap();
+    c.render(&mut doc).await.unwrap();
 
     // Hide the source, then hang a worker past its deadline: the adapter restarts and its
     // `SetState` replay cannot read the file.
@@ -41,8 +41,7 @@ async fn a_failed_restore_is_repaired_on_next_use() {
     // Back again: the next call restores the document and the edit lands.
     std::fs::rename(&hidden, &src).unwrap();
     c.apply(&mut doc, StubDelta::Invert(true)).await.unwrap();
-    c.render_all(&mut doc).await.unwrap();
-    let px = c.pixels(&doc).unwrap();
-    assert_eq!(&px[..4], &[246, 246, 246, 9], "inverted after the repair");
+    let tiles = c.render(&mut doc).await.unwrap();
+    assert_eq!(&tiles[0].1[..4], &[246, 246, 246, 9], "inverted after the repair");
     let _ = std::fs::remove_dir_all(&dir);
 }

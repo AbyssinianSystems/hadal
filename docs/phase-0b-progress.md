@@ -88,7 +88,7 @@ command "stub.set_tint" {
 Read this file for status. Open the other two only for the section an issue touches.
 
 - `docs/phase-0b-deviations.md`: "Deviations and second looks": where the build departs from the design docs, values Claude Design still has to confirm, and viewport notes. New deviations go there.
-- `docs/phase-0b-notes.md`: the dated build notes and measurements, one section per piece of work: "Verified on Windows", "Port harness", "GPU viewport" (with "Dirty-tile invalidation", "Pan and zoom without mip stalls", "Upload time budget"), "Stub documents through the engine", "App seam", "Engine calls off the GUI thread", "Adapter sandbox and port link hardening", "Crash records and build identity", "Workflow orchestrator v0" and "0.1 gate notes" (hand runs, CI fixes, hands-on findings, "Second looks"). New notes go there, as a new dated section.
+- `docs/phase-0b-notes.md`: the dated build notes and measurements, one section per piece of work: "Verified on Windows", "Port harness", "GPU viewport" (with "Dirty-tile invalidation", "Pan and zoom without mip stalls", "Upload time budget"), "Stub documents through the engine", "Engine tile path", "App seam", "Engine calls off the GUI thread", "Adapter sandbox and port link hardening", "Crash records and build identity", "Workflow orchestrator v0" and "0.1 gate notes" (hand runs, CI fixes, hands-on findings, "Second looks"). New notes go there, as a new dated section.
 
 Older records cite these sections as `docs/phase-0b-progress.md`, "Section name"; the names did not change, only the file.
 

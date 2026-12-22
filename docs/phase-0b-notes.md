@@ -120,7 +120,7 @@ Not measured: scale factors other than 1, macOS, Linux GUI. Vsync-off headroom: 
 - `Pyramid::dirty_tiles(rect)`: every tile, at every level, whose uploaded pixels change when level-0 pixels in `rect` change. Per level the rect is scaled down (rounding out) and grown by one pixel, because each slot carries a one-pixel gutter from its neighbours: an edit in a tile's first or last column or row also dirties the neighbour, and a corner pixel dirties three neighbours.
 - `CanvasRenderer::invalidate(pyr, rect)` marks the resident ones dirty. They keep drawing their old pixels until `prepare` re-uploads them into the same slot. Visible dirty tiles go first, ahead of new tiles, inside the same 32-tile budget; the rest show as `FrameInfo::stale` and wait. Off-screen dirty tiles wait until visible.
 - The dirty root re-uploads only on frames that may fall back to it. Rebuilding it rebuilds every mip between it and level 0 (about 14 ms on the box below), which a brush at 100% should not pay per dab.
-- `Pyramid::write_rgba8` writes level-0 pixels and drops the mip tiles above them, so they rebuild on next use. It takes `&mut self`; the shell holds pyramids in an `Arc`, and nothing in the shell edits pixels yet, so it is not wired there.
+- `Pyramid::write_rgba8` writes level-0 pixels and drops the mip tiles above them, so they rebuild on next use. It takes `&mut self`; the shell holds pyramids in an `Arc`, and nothing in the shell edits pixels yet, so it is not wired there. (Superseded: engine edits use it since issue #43, see "Engine tile path".)
 - Tests: tile marking (inside a tile, both sides of a seam, corners, mips, clipping) and cache behaviour in unit tests; `crates/gpu-canvas/tests/dirty.rs` renders on a GPU and checks that an edit in tile 1's first column shows only after `invalidate`, and shows on tile 0's side of the seam through its gutter. Removing the one-pixel growth fails it.
 
 Bench, headless, no window: `cargo run --release -p gpu-canvas --example dirty_bench -- --reps 30`. 100 MP image, 1920x1080 offscreen; per scenario it repeats an edit and prepares frames until nothing visible is stale. It reports slots marked, frames to clean, upload CPU per frame (gutter, premultiply, mip rebuild, `write_texture`), and `prepare` plus a wait for the GPU, which includes the transfer.
@@ -328,6 +328,30 @@ Second looks:
 - `file.export` (v1, App kind, File menu, `Mod+E`, `path`) syncs, then asks the engine to write the file. It fails clearly for a document with no engine (test images, PNGs).
 - The engine starts on the first stub file, out of process, through the port harness. `hadal` writes the adapter's manifest next to the adapter on start.
 - `examples/stub/photo.hstb` (192x128) replaces `photo.raw`; `edit.hcl` now exports.
+
+## Engine tile path (ADR-029, issue #43, 2026-12-22)
+
+What changed, from the adapter to the screen:
+- Tiles are 256 px, two renders in flight per adapter worker, and the adapter builds its lookup tables once per state change instead of once per tile.
+- The pool holds only tiles in flight (16 slots, 4 MiB). `StubClient::render` hands the pixels back in host memory.
+- `Reply::Applied` carries an edit's dirty rects; only the tiles under them render again.
+- The engine keeps a pyramid per document and swaps the new tiles in (`Pyramid::replace_tiles`). The shell gets a snapshot under the same image id, and takes over the mips the canvas had built for untouched tiles.
+- The canvas marks changed tiles from the generations in the pyramid (`CanvasRenderer::invalidate_changed`).
+- The stub reads a file into one buffer and exports in 1 MB blocks, and `MALLOC_ARENA_MAX=2` keeps glibc's arenas from using up `RLIMIT_AS`.
+
+Release build, adapter out of process with its shipped manifest, headless shell, cloud box with 4 cores. Edit is `stub.invert`, p50 / max of 15:
+
+| Image | Open before | Open after | Edit before | Edit after | Export before | Export after |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1920x1080 | 102 ms | 21 ms | 88 / 96 ms | 4.9 / 7.7 ms | 21 ms | 13 ms |
+| 4000x2000 | 402 ms | 54 ms | 324 / 351 ms | 15.8 / 23.0 ms | adapter out of memory | 49 ms |
+| 7000x4700 | 6000x5000: adapter out of memory | 186 ms | none | 60.5 / 117 ms | none | 130 ms |
+
+Tests: `abyss-hadal-stub/tests/stub_app.rs` (only dirty tiles render, same image id, renders overlap, a failed render is made good by the next command), `abyss-hadal-port-stub-conformance/tests/large.rs` (33 MP through the real adapter process), `gpu-canvas/tests/dirty.rs` (edits under one id on a GPU).
+
+Second looks:
+- The table stops at the shell. Mips and uploads after an edit are the canvas's, unchanged, and not measured here. Nothing was measured on Windows or macOS, or on a real GPU.
+- A 33 MP edit is over the 50 ms preview budget.
 
 ## App seam (ADR-003, archive issue #123, 2026-12-20)
 

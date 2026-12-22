@@ -52,7 +52,7 @@ async fn sandboxed_adapter_cannot_reach_user_files_network_or_exec() {
     // test binary runs nothing else that reads HADAL_SANDBOX.
     unsafe { std::env::set_var("HADAL_SANDBOX", mode) };
     let (_dir, path) = user_file();
-    let client = StubClient::start(launch::process_launch(None).unwrap(), 4).await.expect("sandboxed adapter starts");
+    let client = StubClient::start(launch::process_launch(None).unwrap()).await.expect("sandboxed adapter starts");
     let got = probe(&client, &path).await;
     let want: BTreeMap<String, bool> = [("read", false), ("write beside", false), ("write temp", true), ("tcp", false), ("exec", false)]
         .into_iter()
@@ -76,7 +76,7 @@ async fn sandboxed_adapters_started_at_once_are_all_confined() {
     unsafe { std::env::set_var("HADAL_SANDBOX", mode) };
     let (_dir, path) = user_file();
     for round in 0..3 {
-        let starts = (0..6).map(|_| tokio::spawn(async { StubClient::start(launch::process_launch(None).unwrap(), 4).await }));
+        let starts = (0..6).map(|_| tokio::spawn(async { StubClient::start(launch::process_launch(None).unwrap()).await }));
         let mut clients = Vec::new();
         for (i, s) in starts.collect::<Vec<_>>().into_iter().enumerate() {
             clients.push(s.await.unwrap().unwrap_or_else(|e| panic!("round {round}, adapter {i} did not start confined: {e:?}")));
@@ -94,7 +94,7 @@ async fn sandboxed_adapters_started_at_once_are_all_confined() {
 #[tokio::test(flavor = "multi_thread")]
 async fn in_process_probe_is_unconfined() {
     let (_dir, path) = user_file();
-    let client = StubClient::start(launch::in_process_launch(None), 4).await.unwrap();
+    let client = StubClient::start(launch::in_process_launch(None)).await.unwrap();
     let got = probe(&client, &path).await;
     for step in ["read", "write beside", "write temp", "tcp", "exec"] {
         assert_eq!(got.get(step), Some(&true), "{step}: {got:?}");

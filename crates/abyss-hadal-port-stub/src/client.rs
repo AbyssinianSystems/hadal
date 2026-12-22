@@ -1,26 +1,38 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Host side of the stub port: typed calls, the per-document committed tile table with
-//! copy-on-write commit, and the `Restore` hook that replays `SetState` after a restart.
-//! Slice 4.
+//! Host side of the stub port: typed calls, which tiles of each document need rendering, and the
+//! `Restore` hook that replays `SetState` after a restart. Slice 4.
 //!
 //! - The host owns the truth (design 2.1): each open document's source path, state and
 //!   revision live in a shared table that the `Restore` hook replays as `SetState` after a
-//!   restart. Committed tiles live in the host pool and survive the restart untouched.
+//!   restart.
+//! - The shared pool only carries tiles across (ADR-029): each rendered tile is copied into the
+//!   host's own memory and its slot goes back at once. So the pool's size does not depend on the
+//!   documents, and pixels the host has survive a restart out of the adapter's reach.
+//! - An edit marks only the tiles under the rects the adapter reports; [`StubClient::render`]
+//!   renders the marked ones, several in flight at a time.
 //! - The adapter never opens a path (archive issue #71): this side opens source files read-only and
 //!   creates export temp files, and grants the handles with each call (`CallOptions::files`).
 //!   Exports are committed (synced and renamed over the target) here once the adapter replies.
 
-use crate::{Reply, Request, Stub, StubDelta, StubState, TILE, TILE_BYTES, apply_delta, tile_grid};
+use crate::{Reply, Request, Stub, StubDelta, StubState, TILE_BYTES, apply_delta, tiles_under};
 use port_harness::grant::FileRef;
 use port_harness::pool::{HostPool, Lease};
 use port_harness::supervisor::{CallOptions, Client, HealthConfig, Launch, Replay, RestartPolicy, Restore, Supervisor};
 use port_harness::{BoxFuture, PortError, Revision};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// One open document as the host sees it: source, desired state, and committed tiles.
+/// Tile slots in the shared pool: 4 MiB. Enough for the renders in flight ([`StubClient::render`]
+/// keeps two per adapter worker), whatever the size of the documents.
+const POOL_SLOTS: u32 = 16;
+
+/// A tile's pixels in host memory (`TILE_BYTES` of RGBA8) and its `(tx, ty)`. Adapter output:
+/// anything past the image edge may be garbage.
+pub type RenderedTile = ((u32, u32), Arc<[u8]>);
+
+/// One open document as the host sees it: source, desired state, and tiles to render.
 #[derive(Clone, Debug)]
 pub struct StubDoc {
     pub doc: u64,
@@ -29,13 +41,17 @@ pub struct StubDoc {
     pub height: u32,
     pub state: StubState,
     pub rev: u64,
-    /// `(tx, ty)` to a committed `Read` lease. Replaced atomically on commit.
-    pub tiles: BTreeMap<(u32, u32), Lease>,
+    /// `(tx, ty)` of tiles whose last rendered pixels, if any, no longer match `state`.
+    pub pending: BTreeSet<(u32, u32)>,
 }
 
 impl StubDoc {
     fn revision(&self) -> Option<Revision> {
         Some(Revision { doc: self.doc, rev: self.rev })
+    }
+
+    fn mark_all(&mut self) {
+        self.pending = tiles_under(self.width, self.height, &[[0, 0, self.width, self.height]]);
     }
 }
 
@@ -59,8 +75,8 @@ fn lock(t: &Tracker) -> MutexGuard<'_, BTreeMap<u64, Tracked>> {
 
 /// `SetState` for every open document, at its current revision, with its source granted
 /// again. A source that can no longer be opened goes without a grant: the adapter answers an
-/// error, the replay logs it and reports it to [`StubRestore::failed`], and the document's
-/// committed tiles stay usable.
+/// error, the replay logs it and reports it to [`StubRestore::failed`], and the pixels the host
+/// already has stay usable.
 fn restore_requests(docs: &BTreeMap<u64, Tracked>) -> Vec<Replay<Stub>> {
     docs.iter()
         .map(|(&doc, t)| Replay {
@@ -96,6 +112,13 @@ impl Restore<Stub> for StubRestore {
     }
 }
 
+/// A tile request on its way: the lease it writes into and its reply.
+struct InFlight {
+    tile: (u32, u32),
+    out: Lease,
+    reply: BoxFuture<'static, Result<Reply, PortError>>,
+}
+
 pub struct StubClient {
     pub client: Client<Stub>,
     pub pool: Arc<HostPool>,
@@ -103,11 +126,9 @@ pub struct StubClient {
 }
 
 impl StubClient {
-    /// Starts the supervised adapter with a pool sized for `slots` tiles and wires `Restore`.
-    /// `slots` must cover every committed tile of every open document plus the in-flight
-    /// renders (the adapter's `max_concurrency`); 0.1 has no eviction (3.14).
-    pub async fn start(launch: Launch<Stub>, slots: u32) -> Result<StubClient, PortError> {
-        let pool = Arc::new(HostPool::create(<Stub as port_harness::PortDescriptor>::RESOURCE_PREFIX, slots, TILE_BYTES)?);
+    /// Starts the supervised adapter with its tile pool and wires `Restore`.
+    pub async fn start(launch: Launch<Stub>) -> Result<StubClient, PortError> {
+        let pool = Arc::new(HostPool::create(<Stub as port_harness::PortDescriptor>::RESOURCE_PREFIX, POOL_SLOTS, TILE_BYTES)?);
         let docs = Tracker::default();
         let restore: Arc<dyn Restore<Stub>> = Arc::new(StubRestore(docs.clone()));
         let client =
@@ -129,13 +150,16 @@ impl StubClient {
             Reply::Opened { doc, width, height } => {
                 let state = StubState::default();
                 lock(&self.docs).insert(doc, Tracked { source: source.clone(), state: state.clone(), rev: 0, lost: None });
-                Ok(StubDoc { doc, source, width, height, state, rev: 0, tiles: BTreeMap::new() })
+                let mut doc = StubDoc { doc, source, width, height, state, rev: 0, pending: BTreeSet::new() };
+                doc.mark_all();
+                Ok(doc)
             }
             other => Err(unexpected("Open", &other)),
         }
     }
 
-    /// Sends a delta, bumps the revision, and drops committed tiles (they are stale).
+    /// Sends a delta, bumps the revision, and marks the tiles it can change for rendering: those
+    /// the adapter reports, or all of them if the call fails or had to restore the document.
     ///
     /// The host's state changes first (it is the truth): if the call fails, the next restart's
     /// `SetState` or a later delta brings the adapter back in line.
@@ -146,14 +170,25 @@ impl StubClient {
             t.state = doc.state.clone();
             t.rev = doc.rev;
         }
-        let released = self.release_tiles(doc);
-        // A document the last restart could not restore gets the whole state instead.
+        let applied = self.send_delta(doc, delta).await;
+        match &applied {
+            Ok(Some(dirty)) => doc.pending.extend(tiles_under(doc.width, doc.height, dirty)),
+            Ok(None) | Err(_) => doc.mark_all(),
+        }
+        applied.map(|_| ())
+    }
+
+    /// The rects `delta` dirtied. `None` if the adapter had lost the document: it then got the
+    /// whole state instead.
+    async fn send_delta(&self, doc: &StubDoc, delta: StubDelta) -> Result<Option<Vec<[u32; 4]>>, PortError> {
         if self.restore_if_lost(doc).await? {
-            return released;
+            return Ok(None);
         }
         let opts = CallOptions { rev: doc.revision(), ..CallOptions::default() };
-        expect_done("ApplyDelta", self.client.call(Request::ApplyDelta { doc: doc.doc, delta }, opts).await?)?;
-        released
+        match self.client.call(Request::ApplyDelta { doc: doc.doc, delta }, opts).await? {
+            Reply::Applied { dirty } => Ok(Some(dirty)),
+            other => Err(unexpected("ApplyDelta", &other)),
+        }
     }
 
     /// If the last restart could not restore `doc` (its `SetState` replay failed), sends
@@ -177,45 +212,84 @@ impl StubClient {
         Ok(true)
     }
 
-    /// Renders every tile not yet committed: lease, render, seal, swap in, release the old one.
-    pub async fn render_all(&self, doc: &mut StubDoc) -> Result<(), PortError> {
+    /// Renders the pending tiles and hands back their pixels. All or nothing: on an error every
+    /// tile stays pending, so the next call renders them again.
+    ///
+    /// Two requests per adapter worker are in flight, so a worker that finishes a tile finds the
+    /// next one queued instead of waiting for a round trip. Not more: each request's deadline
+    /// also covers its time in the adapter's queue.
+    pub async fn render(&self, doc: &mut StubDoc) -> Result<Vec<RenderedTile>, PortError> {
         self.restore_if_lost(doc).await?;
-        for (tx, ty) in missing_tiles(doc.width, doc.height, &doc.tiles) {
-            let out = self.pool.alloc_write()?;
-            let committed = match self.render_tile(doc, tx, ty, out).await {
-                Ok(read) => read,
-                Err(e) => {
-                    // Abandoned write: free it. Its generation bumps, so a late adapter write
-                    // through this lease is detectable. If even that fails the slot leaks
-                    // until the pool goes; say so, since the render error alone hides it.
-                    if let Err(leak) = self.pool.release(out) {
-                        tracing::warn!(doc = doc.doc, slot = out.slot, "pool slot leaked after a failed render: {leak}");
-                    }
-                    return Err(e);
+        let workers = self.client.hello().map_or(1, |h| h.max_concurrency.max(1));
+        let window = workers.saturating_mul(2).min(POOL_SLOTS) as usize;
+        let mut todo = doc.pending.iter().copied();
+        let mut in_flight = VecDeque::with_capacity(window);
+        let mut done = Vec::with_capacity(doc.pending.len());
+        let mut failed = None;
+        loop {
+            while failed.is_none() && in_flight.len() < window {
+                let Some(tile) = todo.next() else { break };
+                match self.request_tile(doc, tile) {
+                    Ok(t) => in_flight.push_back(t),
+                    Err(e) => failed = Some(e),
                 }
-            };
-            if let Some(old) = doc.tiles.insert((tx, ty), committed) {
-                self.pool.release(old)?;
+            }
+            // After a failure too: a slot goes back only once no request names it (design 3.4).
+            let Some(next) = in_flight.pop_front() else { break };
+            let tile = next.tile;
+            match self.finish_tile(next).await.and_then(|lease| self.take_pixels(lease)) {
+                Ok(px) => done.push((tile, px)),
+                // The first failure is the cause; later ones usually follow from it.
+                Err(e) => failed = failed.or(Some(e)),
             }
         }
-        Ok(())
-    }
-
-    async fn render_tile(&self, doc: &StubDoc, tx: u32, ty: u32, out: Lease) -> Result<Lease, PortError> {
-        let opts = CallOptions { rev: doc.revision(), ..CallOptions::default() };
-        match self.client.call(Request::RenderTile { doc: doc.doc, tx, ty, out }, opts).await? {
-            Reply::Rendered { out: got } if got == out => self.pool.seal(out),
-            other => Err(unexpected("RenderTile", &other)),
+        if let Some(e) = failed {
+            return Err(e);
         }
+        doc.pending.clear();
+        Ok(done)
     }
 
-    /// The committed image as RGBA8 rows (for the viewport and tests). `InvalidRequest` if a
-    /// tile is not rendered (call `render_all` first).
-    pub fn pixels(&self, doc: &StubDoc) -> Result<Vec<u8>, PortError> {
-        assemble(doc.width, doc.height, |tx, ty| match doc.tiles.get(&(tx, ty)) {
-            Some(&lease) => self.pool.read(lease),
-            None => Err(PortError::InvalidRequest(format!("tile ({tx}, {ty}) of doc {} is not rendered", doc.doc))),
-        })
+    /// Renders one tile and leaves it in the pool as a sealed `Read` lease, which the caller
+    /// releases. For tests that need committed slots; [`StubClient::render`] is the usual way.
+    pub async fn render_to_slot(&self, doc: &StubDoc, tile: (u32, u32)) -> Result<Lease, PortError> {
+        self.finish_tile(self.request_tile(doc, tile)?).await
+    }
+
+    fn request_tile(&self, doc: &StubDoc, tile: (u32, u32)) -> Result<InFlight, PortError> {
+        let out = self.pool.alloc_write()?;
+        let opts = CallOptions { rev: doc.revision(), ..CallOptions::default() };
+        let (_, reply) = self.client.start_call(Request::RenderTile { doc: doc.doc, tx: tile.0, ty: tile.1, out }, opts);
+        Ok(InFlight { tile, out, reply })
+    }
+
+    /// Waits for a tile and seals its slot, or frees the slot if the render failed.
+    async fn finish_tile(&self, InFlight { out, reply, .. }: InFlight) -> Result<Lease, PortError> {
+        let sealed = match reply.await {
+            Ok(Reply::Rendered { out: got }) if got == out => self.pool.seal(out),
+            Ok(other) => Err(unexpected("RenderTile", &other)),
+            Err(e) => Err(e),
+        };
+        if sealed.is_err() {
+            // The generation bumps, so a late adapter write through this lease is detectable.
+            self.release(out);
+        }
+        sealed
+    }
+
+    /// Copies a sealed tile into host memory and frees its slot.
+    fn take_pixels(&self, lease: Lease) -> Result<Arc<[u8]>, PortError> {
+        let mut px: Arc<[u8]> = std::iter::repeat_n(0, TILE_BYTES as usize).collect();
+        let read = self.pool.read_into(lease, Arc::get_mut(&mut px).expect("not shared yet"));
+        self.release(lease);
+        read.map(|_| px)
+    }
+
+    /// Frees a slot. If that fails the slot leaks until the pool goes; nothing else would show it.
+    fn release(&self, lease: Lease) {
+        if let Err(leak) = self.pool.release(lease) {
+            tracing::warn!(slot = lease.slot, "pool slot leaked: {leak}");
+        }
     }
 
     /// Exports the document with its current state. Returns the bytes written.
@@ -239,23 +313,10 @@ impl StubClient {
         }
     }
 
-    /// Releases the document's tiles, stops restoring it, and tells the adapter to drop it.
-    pub async fn close(&self, mut doc: StubDoc) -> Result<(), PortError> {
+    /// Stops restoring the document and tells the adapter to drop it.
+    pub async fn close(&self, doc: StubDoc) -> Result<(), PortError> {
         lock(&self.docs).remove(&doc.doc);
-        let released = self.release_tiles(&mut doc);
-        expect_done("Close", self.client.call(Request::Close { doc: doc.doc }, CallOptions::default()).await?)?;
-        released
-    }
-
-    /// Releases every committed tile; returns the first failure after trying all.
-    fn release_tiles(&self, doc: &mut StubDoc) -> Result<(), PortError> {
-        let mut result = Ok(());
-        for (_, lease) in std::mem::take(&mut doc.tiles) {
-            if let Err(e) = self.pool.release(lease) {
-                result = result.and(Err(e));
-            }
-        }
-        result
+        expect_done("Close", self.client.call(Request::Close { doc: doc.doc }, CallOptions::default()).await?)
     }
 }
 
@@ -275,92 +336,9 @@ fn expect_done(call: &str, reply: Reply) -> Result<(), PortError> {
     }
 }
 
-/// Tiles of the grid not in `committed`, row by row.
-fn missing_tiles(width: u32, height: u32, committed: &BTreeMap<(u32, u32), Lease>) -> Vec<(u32, u32)> {
-    let (cols, rows) = tile_grid(width, height);
-    (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).filter(|t| !committed.contains_key(t)).collect()
-}
-
-/// RGBA8 rows of a `width` x `height` image from its tiles (edge tiles cropped).
-fn assemble<B: AsRef<[u8]>>(width: u32, height: u32, mut tile: impl FnMut(u32, u32) -> Result<B, PortError>) -> Result<Vec<u8>, PortError> {
-    let (w, h, t) = (width as usize, height as usize, TILE as usize);
-    let mut out = vec![0u8; w * h * 4];
-    let (cols, rows) = tile_grid(width, height);
-    for ty in 0..rows {
-        for tx in 0..cols {
-            let bytes = tile(tx, ty)?;
-            let bytes = bytes.as_ref();
-            if (bytes.len() as u64) < TILE_BYTES {
-                return Err(PortError::InvalidRequest(format!("tile ({tx}, {ty}) is {} bytes, needs {TILE_BYTES}", bytes.len())));
-            }
-            let (x0, y0) = (tx as usize * t, ty as usize * t);
-            let cw = t.min(w - x0);
-            for r in 0..t.min(h - y0) {
-                let d = ((y0 + r) * w + x0) * 4;
-                out[d..d + cw * 4].copy_from_slice(&bytes[r * t * 4..(r * t + cw) * 4]);
-            }
-        }
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use port_harness::pool::Access;
-
-    fn lease(slot: u32) -> Lease {
-        Lease { slot, generation: 1, access: Access::Read }
-    }
-
-    #[test]
-    fn missing_tiles_skips_committed() {
-        let mut committed = BTreeMap::new();
-        assert_eq!(missing_tiles(130, 65, &committed).len(), 6);
-        committed.insert((1, 0), lease(0));
-        committed.insert((2, 1), lease(1));
-        assert_eq!(missing_tiles(130, 65, &committed), vec![(0, 0), (2, 0), (0, 1), (1, 1)]);
-        assert!(missing_tiles(0, 0, &committed).is_empty());
-    }
-
-    #[test]
-    fn assemble_crops_edge_tiles() {
-        let (w, h) = (70u32, 65u32);
-        // Tile (tx, ty) pixel (x, y) is [tx, ty, x, y]; padding beyond the image is garbage
-        // (0xEE) and must not leak into the output.
-        let tiles: BTreeMap<(u32, u32), Vec<u8>> = (0..2)
-            .flat_map(|ty| (0..2).map(move |tx| (tx, ty)))
-            .map(|(tx, ty)| {
-                let mut b = vec![0xEE; TILE_BYTES as usize + 8];
-                for y in 0..TILE {
-                    for x in 0..TILE {
-                        if tx * TILE + x < w && ty * TILE + y < h {
-                            let i = ((y * TILE + x) * 4) as usize;
-                            b[i..i + 4].copy_from_slice(&[tx as u8, ty as u8, x as u8, y as u8]);
-                        }
-                    }
-                }
-                ((tx, ty), b)
-            })
-            .collect();
-        let out = assemble(w, h, |tx, ty| Ok(tiles[&(tx, ty)].as_slice())).unwrap();
-        assert_eq!(out.len(), (w * h * 4) as usize);
-        let px = |x: u32, y: u32| -> [u8; 4] { out[((y * w + x) * 4) as usize..][..4].try_into().unwrap() };
-        assert_eq!(px(0, 0), [0, 0, 0, 0]);
-        assert_eq!(px(63, 63), [0, 0, 63, 63]);
-        assert_eq!(px(64, 0), [1, 0, 0, 0]);
-        assert_eq!(px(69, 64), [1, 1, 5, 0]);
-        assert_eq!(px(3, 64), [0, 1, 3, 0]);
-        assert!(!out.contains(&0xEE));
-    }
-
-    #[test]
-    fn assemble_reports_missing_and_short_tiles() {
-        let r = assemble(10, 10, |_, _| Err::<&[u8], _>(PortError::InvalidRequest("missing".into())));
-        assert_eq!(r, Err(PortError::InvalidRequest("missing".into())));
-        let short = [0u8; 4];
-        assert!(matches!(assemble(10, 10, |_, _| Ok(&short[..])), Err(PortError::InvalidRequest(_))));
-    }
 
     #[test]
     fn restore_replays_set_state_per_doc() {

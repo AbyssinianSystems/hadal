@@ -133,6 +133,7 @@ Restart policy: one struct used by the supervisor and by workflow `on_failure { 
 - Writes are copy-on-write: the adapter writes into fresh tiles, the reply lists them, and the app swaps them in atomically on commit.
   - A crash mid-write leaves the committed tiles untouched, provided read leases are mapped read-only in the adapter. Otherwise a stray pointer in C code can corrupt committed pixels before the crash. Requirement: committed tiles are mapped read-only in the adapter, which sets the mapping granularity (one mapping per tile, or per page-aligned tile group). Covered by a robustness case (3.9).
   - Cost: extra memory for in-flight tiles. The pool needs a budget and an eviction policy to disk.
+- The pool carries tiles across; it does not store them (ADR-029). The host copies a finished tile into its own memory and frees the slot, so the pool is sized for the renders in flight, not for the documents. Read leases remain for engines that need earlier pixels back.
 - Raster layer pixels live in host-owned tiles, so painted work survives an adapter crash because the memory belongs to the app.
 - How painted strokes appear in the recipe and in undo is open (section 8): the hard rules say the edit stack is a text recipe and undo goes through commands. Either strokes are stored as replayable dab commands (pure recipe, but slow replay and engine determinism needed) or as pixel sidecar files the recipe references by hash (fast, but the recipe is not self-contained). Old tiles could serve as an undo cache under either option, not as the source of truth.
 - Large source assets (RAW files, video) are read by the adapter directly from paths the app grants. The app does not ship file bytes over IPC.
@@ -145,6 +146,8 @@ Restart policy: one struct used by the supervisor and by workflow `on_failure { 
 | B. Shared GPU textures | Adapter renders on GPU into a texture exported through an OS handle (DXGI shared handle, IOSurface, dma-buf); app imports it | No CPU copy; needed for GPU-native engines | Different code per OS; wgpu external-memory import support must be verified; GPU context sharing across processes is fragile |
 
 Proposal: A for 0.1. Phase 1 engines are mostly CPU. Revisit B when a GPU-native engine needs full-frame live output (3D viewport in Phase 5, possibly motion previews in Phase 4).
+
+An edit's reply lists the rects it can change; the host renders the tiles under them, several requests in flight, and the canvas uploads only those (ADR-029). Engine tiles are the canvas's 256 px tiles.
 
 Pan and zoom never cross IPC. The app keeps rendered tiles and a mip pyramid in its GPU cache; the 60 fps pan/zoom target in shell 0.1 is a host-only path. The adapter is asked only for tiles the cache lacks.
 
@@ -265,7 +268,8 @@ The port speaks in the tool's terms (layers, blend modes, dabs), not GEGL's (nod
 The shell 0.1 gate needs "a stub app opens a file, runs one command, exports". The stub adapter needs a port of its own that touches both planes:
 - `open(path) -> DocumentId`: reads a small image-like file (raw RGBA with a tiny header) into host-owned tiles.
 - `set_state(doc, rev, { invert: bool, tint: Color })` and `apply_delta`: exercises desired-state sync.
-- `render_region(doc, rev, rect, out: [TileRef])`: writes tiles through the data plane.
+- `apply_delta` answers with the rects the delta can change, worked out from the delta alone (ADR-029).
+- `render_tile(doc, rev, tile, out: Lease)`: writes one 256 px tile through the data plane. The host keeps several in flight.
 - `export(doc, rev, path)`: writes the result; long enough (configurable sleep) to exercise progress and the watchdog.
 - Debug operations, enabled only in test builds: `crash_now`, `hang_worker`, `hang_process`, `write_to_read_lease`. They drive the robustness cases.
 

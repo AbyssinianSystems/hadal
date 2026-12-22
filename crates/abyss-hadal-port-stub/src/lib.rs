@@ -8,9 +8,9 @@ mod client;
 pub mod messages;
 mod shared;
 
-pub use client::{StubClient, StubDoc};
+pub use client::{RenderedTile, StubClient, StubDoc};
 pub use messages::*;
-pub use shared::{apply_delta, tile_grid};
+pub use shared::{apply_delta, copy_tile, tile_grid, tiles_under};
 
 use port_harness::{Lane, PortDescriptor, Version, descriptor::Liveness, fnv1a64};
 use std::time::Duration;

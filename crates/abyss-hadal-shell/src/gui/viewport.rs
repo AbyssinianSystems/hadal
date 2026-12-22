@@ -154,6 +154,8 @@ impl shader::Primitive for Primitive {
         let view = self.view.scaled(scale);
         let at = std::time::Instant::now();
         p.0.checker = Some(Checker { size: self.checker.size * scale as f32, ..self.checker });
+        // An engine edit keeps the image id: only the tiles it changed upload again (ADR-029).
+        p.0.invalidate_changed(&self.image.pyramid, self.image.id);
         p.0.prepare(device, queue, &self.image.pyramid, self.image.id, &view, self.surround);
         p.0.set_origin(queue, [(bounds.x as f64 * scale) as f32, (bounds.y as f64 * scale) as f32]);
         let last = p.0.last;

@@ -165,6 +165,13 @@ impl TileCache {
         marked
     }
 
+    /// Marks every resident tile written since `pyr` was at `generation`, gutter neighbours
+    /// included, as [`TileCache::invalidate`] does. Returns how many slots were marked.
+    pub fn invalidate_since(&mut self, pyr: &Pyramid, generation: u64) -> usize {
+        let changed: Vec<TileKey> = self.map.keys().copied().filter(|&k| !pyr.unchanged_since(k, generation)).collect();
+        self.invalidate(&changed)
+    }
+
     /// True when `slot` holds `k`.
     pub fn holds(&self, slot: u32, k: TileKey) -> bool {
         self.owner.get(slot as usize).copied().flatten() == Some(k)
