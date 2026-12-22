@@ -119,6 +119,9 @@ fn bad_arguments_print_usage_and_exit_2() {
         &["--open"],
         &["--shot"],
         &["--gallery"],
+        &["--steps", "a.hcl"],
+        &["--steps", "a.hcl", "--out"],
+        &["--steps", "a.hcl", "--out", "dir", "--bench"],
         &["paths", "extra"],
         &["fonts"],
         &["fonts", "nope"],
@@ -289,6 +292,27 @@ fn run_prints_a_line_per_command_and_fails_at_the_first_bad_one() {
     let o = s.run(&["run", s.file("syntax.hcl", "command {").to_str().unwrap()]);
     assert_eq!(o.code, Some(1));
     assert!(o.stderr.contains("syntax.hcl"), "{}", o.stderr);
+}
+
+/// Issue #161: a step file with a mistake in it is refused before any window opens.
+#[test]
+fn steps_refuses_a_bad_file_and_names_the_step() {
+    let s = Scratch::new("steps");
+    let step = |body: &str| format!("{PINS}step \"Tint it\" {{\n{body}}}\n");
+    let cases = [
+        (step(&command("stub.sharpen")), "step \"Tint it\": unknown command `stub.sharpen`"),
+        (step(&command("stub.set_tint")), "step \"Tint it\": `stub.set_tint` needs parameter `color`"),
+        (step("capture \"a b\" {}\n"), "only letters"),
+        (command("stub.invert"), "unknown block type `command`"),
+    ];
+    for (src, want) in cases {
+        s.file("bad.hcl", &src);
+        let o = s.run(&["--steps", "bad.hcl", "--out", "shots"]);
+        assert_eq!(o.code, Some(1), "{}", o.stderr);
+        assert!(o.stderr.starts_with("bad.hcl: ") && o.stderr.contains(want), "{}", o.stderr);
+        assert!(!s.0.join("shots").exists());
+    }
+    assert_eq!(s.run(&["--steps", "missing.hcl", "--out", "shots"]).code, Some(1));
 }
 
 #[test]

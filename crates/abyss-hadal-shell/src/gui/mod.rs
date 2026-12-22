@@ -13,6 +13,7 @@ mod loads;
 mod palette;
 mod queue;
 mod sheet;
+pub mod steps;
 mod style;
 mod tabdrag;
 mod viewport;
@@ -53,6 +54,8 @@ pub struct Options {
     pub components: bool,
     /// Save an image of each section of the component sheet to this folder, then exit.
     pub gallery: Option<PathBuf>,
+    /// Run these steps with a screenshot after each, then exit (`--steps`).
+    pub steps: Option<steps::Plan>,
     /// Crash reports written since the GUI last started, to mention once in the status bar.
     pub crash_reports: Vec<PathBuf>,
 }
@@ -76,6 +79,7 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
         .title("Hadal")
         .subscription(App::subscription)
         .theme(move |_: &App| theme.clone())
+        .scale_factor(|app: &App| app.steps.as_ref().map_or(1.0, |s| s.scale))
         .window_size(WINDOW)
         .run()
         .map_err(|e| e.to_string())?;
@@ -127,6 +131,7 @@ pub enum Message {
     Focus(bool),
     Shot(window::Screenshot),
     Gallery(gallery::Msg),
+    Steps(steps::Msg),
     /// The canvas widget's size in logical pixels (window state, not a command).
     CanvasSize([f32; 2]),
     /// A job a command started (a load or an engine call) has finished (`Shell::submit`).
@@ -153,6 +158,7 @@ struct App {
     menu_open: Option<usize>,
     shot: Option<PathBuf>,
     frames: u32,
+    steps: Option<steps::Run>,
     bench: Option<Bench>,
     /// Jobs still running, oldest first: id and status label.
     jobs: Vec<(u64, String)>,
@@ -205,6 +211,7 @@ impl App {
             menu_open: None,
             shot: opts.shot,
             frames: 0,
+            steps: opts.steps.map(steps::Run::new),
             bench: None,
             jobs: vec![],
             next_job: 0,
@@ -526,6 +533,9 @@ impl App {
                 if self.bench.is_some() {
                     return self.bench_frame(at);
                 }
+                if self.steps.is_some() {
+                    return steps::frame(self);
+                }
                 // `--shot` waits for `--open` to finish loading and rendering.
                 if !self.jobs.is_empty() {
                     return Task::none();
@@ -543,6 +553,7 @@ impl App {
                 Some(g) => g.update(m),
                 None => Task::none(),
             },
+            Message::Steps(m) => steps::update(self, m),
             Message::Shot(img) => {
                 if let Some(path) = self.shot.take() {
                     match save_png(&path, &img) {
@@ -664,10 +675,10 @@ impl App {
         self.run(Invocation::new("layout.set").arg("layout", Value::Text(l.to_text())))
     }
 
-    /// `--shot`, `--gallery` and `--bench` runs take focus when the window opens; they ignore the keyboard so
+    /// `--shot`, `--gallery`, `--steps` and `--bench` runs take focus when the window opens; they ignore the keyboard so
     /// stray typing cannot change what they capture or measure.
     fn capturing(&self) -> bool {
-        self.shot.is_some() || self.gallery.is_some() || self.bench.is_some()
+        self.shot.is_some() || self.gallery.is_some() || self.steps.is_some() || self.bench.is_some()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -842,7 +853,7 @@ impl App {
             .into()
         });
         // The panel swallows clicks so only clicks outside it close the menu.
-        mouse_area(container(column(items)).width(l.t.space.s8 * 6.0).padding(l.t.space.s2).style(l.raised()))
+        mouse_area(container(column(items)).id(steps::region("menu")).width(l.t.space.s8 * 6.0).padding(l.t.space.s2).style(l.raised()))
             .on_press(Message::Noop)
             .into()
     }
@@ -894,11 +905,11 @@ impl App {
             let active = group.active_tab();
             // Panels are unique, so the active one names the group.
             let gi = self.synced.group_of(active);
-            let body = container(self.panel(active)).width(Length::Fill).height(Length::Fill).style(l.fill(if active == "canvas" {
-                l.canvas_surround
-            } else {
-                l.surface_1
-            }));
+            let body = container(self.panel(active))
+                .id(steps::region(active))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(l.fill(if active == "canvas" { l.canvas_surround } else { l.surface_1 }));
             // Always a stack, so starting a drag does not rebuild the panel's widget state.
             let zones = match gi {
                 Some(gi) if self.tab_drag.dragging() => self.drop_zones(gi, target.as_ref()),
@@ -914,6 +925,7 @@ impl App {
                 (panel_title(p).to_string(), p == active, msg, Some(p.clone()))
             }));
             let Some(gi) = gi else { return content };
+            let tabs = container(tabs).id(steps::region(active));
             let tabs = mouse_area(tabs).on_enter(Message::BarHover(gi, true)).on_exit(Message::BarHover(gi, false));
             // A tab dragged over this bar would land here: the selection colour marks it.
             let fill = if target == Some(tabdrag::Drop::Join(gi)) { l.selection } else { l.bg_app };
@@ -1349,6 +1361,7 @@ mod tests {
         ("tabdrag.rs", include_str!("tabdrag.rs")),
         ("queue.rs", include_str!("queue.rs")),
         ("sheet.rs", include_str!("sheet.rs")),
+        ("steps.rs", include_str!("steps.rs")),
         ("style.rs", include_str!("style.rs")),
     ];
 

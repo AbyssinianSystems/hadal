@@ -42,7 +42,7 @@ hcl-rs = "0.20"
 globset = "0.4"
 roxmltree = "0.21"
 thiserror = "2"
-# `selector`: find a widget's bounds by id (the component gallery crops to them).
+# `selector`: finds widgets' bounds in the running window, for `--gallery` and `--steps`.
 iced = { version = "0.14", features = ["advanced", "selector"] }
 # Dev only: drives the GUI's widget tree headless in tests (click by label, read messages).
 iced_test = "0.14"

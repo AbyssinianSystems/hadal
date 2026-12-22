@@ -6,6 +6,7 @@
 //! ```text
 //! hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench]   GUI
 //! hadal --gallery DIR                                               GUI: save an image of each section of the component sheet, then exit
+//! hadal --steps FILE --out DIR                                      GUI: run a step file, save a screenshot after each step, exit
 //! hadal run FILE                                                    headless: run a command file
 //! hadal serve [NAME] [--exit-on-stdin-eof]                                              headless: run commands sent over local IPC
 //! hadal send [--to NAME] FILE                                       send a command file (`-`: stdin) to `hadal serve`
@@ -35,13 +36,14 @@ mod fonts;
 mod gui;
 mod headless;
 mod ipc;
+mod stage;
 
-use abyss_hadal_core::{App, Config};
+use abyss_hadal_core::{App, Config, Shell, steps};
 use abyss_hadal_log::Paths;
 use abyss_hadal_port_image_host::ImageHost;
 use abyss_hadal_stub::{EngineLaunch, StubApp};
 use design_tokens::Tokens;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -115,7 +117,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components] [--gallery DIR]\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands [--json [--engines]]\n  hadal fonts list [--project DIR]\n  hadal fonts show FAMILY [--project DIR]\n  hadal fonts find FAMILY [--weight N] [--style STYLE] [--width WIDTH] [--project DIR]\n  hadal fonts check FILE\n  hadal paths\n  hadal --version"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components] [--gallery DIR]\n  hadal --steps FILE --out DIR\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands [--json [--engines]]\n  hadal fonts list [--project DIR]\n  hadal fonts show FAMILY [--project DIR]\n  hadal fonts find FAMILY [--weight N] [--style STYLE] [--width WIDTH] [--project DIR]\n  hadal fonts check FILE\n  hadal paths\n  hadal --version"
     );
     ExitCode::from(2)
 }
@@ -123,6 +125,26 @@ fn usage() -> ExitCode {
 /// Whether these arguments open the window (or fail as bad GUI flags): no subcommand.
 fn starts_gui(args: &[String]) -> bool {
     args.first().is_none_or(|a| a.starts_with("--") && a != "--help")
+}
+
+/// `hadal --steps FILE --out DIR` (ADR-037). Everything that can be refused without a window is.
+fn capture_steps(file: &Path, out: &Path) -> Result<(), String> {
+    let src = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let parsed = steps::parse(&src)?;
+    let steps = parsed.current(Shell::new(Config::default(), apps()).0.registry())?;
+    let tokens = tokens()?;
+    let base = file.parent().unwrap_or(Path::new(""));
+    let files: Vec<PathBuf> = parsed.files.iter().map(|f| base.join(f)).collect();
+    // Before `_log`, so the log file is closed when the folders go.
+    let stage = stage::Stage::set(&files)?;
+    let plan = gui::steps::Plan::new(steps, stage.project.clone(), out.to_path_buf())?;
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let paths = stage.paths();
+    let (extras, frames) = gui::frames::watch();
+    let _log = abyss_hadal_log::init_with("hadal", &paths, extras);
+    let opts = gui::Options { steps: Some(plan.clone()), ..Default::default() };
+    gui::run(Config { frames: Some(frames), ..config(&paths) }, tokens, opts)?;
+    plan.outcome()
 }
 
 fn main() -> ExitCode {
@@ -136,6 +158,18 @@ fn main() -> ExitCode {
     if abyss_hadal_log::wants_version(&args) {
         println!("{}", abyss_hadal_log::build_line("hadal"));
         return ExitCode::SUCCESS;
+    }
+    if let [flag, file, out_flag, out] = args.as_slice()
+        && flag == "--steps"
+        && out_flag == "--out"
+    {
+        return match capture_steps(file.as_ref(), out.as_ref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{file}: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     // Held until main returns: dropping it flushes the log file.
     let (_log, frames) = if starts_gui(&args) {

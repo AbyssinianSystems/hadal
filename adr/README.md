@@ -47,3 +47,4 @@ Rules:
 | [ADR-034](ADR-034-release-branch-and-merge-queue.md) | Work merges through a queue into release/next; macOS gates only the merge into main | Approved |
 | [ADR-035](ADR-035-tide-pins-its-own-commands.md) | Tide pins the commands it writes itself, and results carry no version | Approved |
 | [ADR-036](ADR-036-shared-cpu-pool.md) | One CPU pool with strict priorities, and one port runtime | Approved |
+| [ADR-037](ADR-037-step-files.md) | Step files drive screenshots, and what only a screenshot needs is not a command | Approved |
