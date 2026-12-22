@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Local pre-push check: commit messages and branch name (ADR-026), then fmt, clippy and tests for
-# only the crates changed since release/next, where feature branches merge (ADR-034).
+# the crates changed since release/next, where feature branches merge (ADR-034), and every crate
+# that depends on them, directly or not.
 # CI runs the whole workspace, macOS included before main; this catches most failures before a push.
 # Usage: scripts/preflight [--workspace]   Install as a pre-push hook: scripts/install-hooks
 set -euo pipefail
@@ -18,6 +19,20 @@ echo "preflight: commit messages and branch name"
 branch=$(git symbolic-ref --short -q HEAD || true)
 scripts/check-conventions --commits "$base..HEAD" ${branch:+--branch "$branch"}
 
+# Prints the workspace crates among the arguments plus all their dependents (dev and build
+# dependencies count: a test can break too).
+with_dependents() {
+  [ $# -gt 0 ] || return 0
+  cargo metadata --no-deps --locked --format-version 1 | python3 -c '
+import json, sys
+crates = {p["name"]: {d["name"] for d in p["dependencies"]} for p in json.load(sys.stdin)["packages"]}
+found = set(sys.argv[1:]) & crates.keys()
+while more := {name for name, deps in crates.items() if name not in found and deps & found}:
+    found |= more
+print("\n".join(sorted(found)))
+' "$@"
+}
+
 args=()
 if [ "${1:-}" = "--workspace" ]; then
   args=(--workspace)
@@ -27,6 +42,8 @@ else
   if printf '%s\n' "$changed" | grep -qE '^(Cargo\.(toml|lock)|rust-toolchain\.toml|rustfmt\.toml|deny\.toml)$'; then
     args=(--workspace)
   else
+    # Its own assignment, so a failure stops the script instead of looking like "no changes".
+    pkgs=$(with_dependents $pkgs)
     for p in $pkgs; do args+=(-p "$p"); done
   fi
 fi

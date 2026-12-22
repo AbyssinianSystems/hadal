@@ -43,7 +43,7 @@ Org repos (Abyssinian Systems, private):
 
 ## Working on an issue
 
-- Before pushing run `scripts/preflight`: fmt, clippy and tests for only the crates changed since `release/next` (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace, so do not repeat that locally.
+- Before pushing run `scripts/preflight`: fmt, clippy and tests for the crates changed since `release/next` and the crates that depend on them (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace, so do not repeat that locally.
 - Every commit and PR title is a conventional commit; every branch is a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks this in CI (ADR-026).
 - Branch from `release/next` and open PRs against it, never `main` (ADR-034). A merge queue rebase merges them; macOS does not gate it. Turn auto-merge on and the PR queues itself when green.
 - Every commit in a PR lands on `main` as written, sets the next version and appears in the release notes. Before queueing, fold fixups into the commit they fix, give each commit the right type (`!` if breaking) and put `Closes #N` in a commit message, not only in the PR. Update a branch by rebasing it, never by merging into it.
