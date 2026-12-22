@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Weekly update PRs for pinned GitHub Actions (SHA plus version comment) and Cargo dependencies.
-# Updates are grouped to keep the PR count low; security updates still open on their own.
+# They go to release/next like every other change (ADR-034); security updates ignore target-branch
+# and open against main, so change their base by hand. Updates are grouped to keep the PR count low; security updates still open on their own.
 # The Rust toolchain (rust-toolchain.toml, RUST_TOOLCHAIN) and CARGO_DENY_VERSION in ci.yml are
 # bumped by hand.
 
@@ -10,6 +11,7 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
+    target-branch: release/next
     schedule:
       interval: weekly
     commit-message:
@@ -21,6 +23,7 @@ updates:
   # semantic-release, used only by release.yml.
   - package-ecosystem: npm
     directory: /tools/release
+    target-branch: release/next
     schedule:
       interval: weekly
     commit-message:
@@ -31,6 +34,7 @@ updates:
 
   - package-ecosystem: cargo
     directory: /
+    target-branch: release/next
     schedule:
       interval: weekly
     commit-message:

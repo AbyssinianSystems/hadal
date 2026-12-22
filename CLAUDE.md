@@ -41,8 +41,12 @@ Org repos (Abyssinian Systems, private):
 
 ## Working on an issue
 
-- Before pushing run `scripts/preflight`: fmt, clippy and tests for only the crates changed since main (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace on all three OSes, so do not repeat that locally.
-- Every commit and PR title is a conventional commit; every branch is a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). The PR title becomes the commit on main and sets the next version, so pick its type with care and mark a breaking change with `!` (ADR-026). `scripts/check-conventions` checks this in CI.
+- Before pushing run `scripts/preflight`: fmt, clippy and tests for only the crates changed since `release/next` (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace, so do not repeat that locally.
+- Every commit and PR title is a conventional commit; every branch is a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks this in CI (ADR-026).
+- Branch from `release/next` and open PRs against it, never `main` (ADR-034). A merge queue rebase merges them; macOS does not gate it. Turn auto-merge on and the PR queues itself when green.
+- Every commit in a PR lands on `main` as written, sets the next version and appears in the release notes. Before queueing, fold fixups into the commit they fix, give each commit the right type (`!` if breaking) and put `Closes #N` in a commit message, not only in the PR. Update a branch by rebasing it, never by merging into it.
+- Work that depends on an open PR is a stack: branch from that PR's branch, open the PR against it, then link them bottom to top with `gh api -X POST repos/AbyssinianSystems/hadal/stacks -F 'pull_requests[]=N' -F 'pull_requests[]=M'`.
+- `release/next` goes to `main` in one PR titled `chore(release): ...`, merged with a merge commit once macOS passes. Open it only when Rihoj asks. Nothing else merges to `main`, hotfixes included. A failed macOS run on `release/next` blocks nothing but must be fixed before that PR.
 - Releases: only Rihoj starts the `release` workflow. Never run it, tag or create a GitHub release without Rihoj's explicit word.
 - Docs: change a status row in `docs/phase-0b-progress.md` only when an item's status changes. A change that settles nothing new needs no ADR; say so in the PR (the PR template has the checklist).
 
@@ -59,7 +63,7 @@ Org repos (Abyssinian Systems, private):
 - Licence: Hadal's own code is GPL-3.0-or-later; docs are CC-BY-SA-4.0. SPDX copyright text is `2026 Abyssinian Systems`. Record each dependency's and engine's licence as you add it. A GPL-3.0-only dependency makes the combined work GPLv3-only; flag any before adding.
 - Provenance: follow REUSE. Every file carries SPDX licence and copyright headers, licence texts live in `LICENSES/`, and any code copied from another project (for example from iced) is logged in `PROVENANCE.md` with upstream repo, commit, files, licence and changes. `reuse lint` runs in CI.
 - UI toolkit: iced. Accessibility (AccessKit) and wgpu upgrades come later through an iced fork, ours or an existing AccessKit fork, under GPL-3.0-or-later.
-- Targets: macOS, Windows, Linux. CI builds all three on every merge (unsigned).
+- Targets: macOS, Windows, Linux. CI tests all three before anything reaches `main` and builds all three there (unsigned).
 - Org sync: when a product name, app roster, repo layout or product-level posture changes here (`docs/names.md`, `docs/decisions.md`), open a matching PR in `AbyssinianSystems/AbyssinianSystems` (product doc, service entry, matrix row, BDR if the decision is org-level). Mark unconfirmed items `Unverified`. Hadal names intentionally break the `Abyss<Name>` pattern.
 - Contracts: any interface that crosses repository or product boundaries (for example the shell-to-app wire protocol once apps move to their own repos) needs an entry in `AbyssinianContracts` `docs/governance/product-scope-catalog.md` and a domain under `contracts/` before it is relied on. Ask before creating one.
 
