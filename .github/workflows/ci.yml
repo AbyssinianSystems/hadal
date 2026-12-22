@@ -259,7 +259,7 @@ jobs:
       # about 10x larger. Windows writes a .pdb and macOS a .dSYM (`packed`); Linux embeds the
       # DWARF (`off`) and the next step splits it out.
       # HADAL_COMMIT is compiled in: `--version`, the log's start line and crash reports show it.
-      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-tide -p abyss-hadal-harbor
+      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-tide -p abyss-hadal-harbor-cli
         env:
           HADAL_COMMIT: ${{ github.sha }}
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only

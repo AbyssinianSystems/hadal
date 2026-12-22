@@ -76,10 +76,17 @@ dependencies = [
 name = "abyss-hadal-harbor"
 version = "0.2.0"
 dependencies = [
- "abyss-hadal-log",
  "atomic-file",
  "globset",
  "roxmltree",
+]
+
+[[package]]
+name = "abyss-hadal-harbor-cli"
+version = "0.2.0"
+dependencies = [
+ "abyss-hadal-harbor",
+ "abyss-hadal-log",
 ]
 
 [[package]]

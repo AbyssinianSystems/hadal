@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Folder scans, filters and sidecar files on a real folder, through the library and `harbor`.
+//! Folder scans, filters and sidecar files on a real folder.
 
 use abyss_hadal_harbor::{Asset, Query, rate, scan, tag, untag};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 struct Dir(PathBuf);
 
@@ -109,28 +108,4 @@ fn a_sidecar_is_as_readable_as_its_asset() {
     std::fs::set_permissions(d.p("a.jpg.xmp"), std::fs::Permissions::from_mode(0o664)).unwrap();
     rate(&d.p("a.jpg"), 2).unwrap();
     assert_eq!(mode(), 0o664, "an existing sidecar keeps its own");
-}
-
-fn harbor(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_harbor")).args(args).output().unwrap()
-}
-
-#[test]
-fn command_line() {
-    let d = Dir::new("cli", &["a.jpg", "b.jpg"]);
-    let (dir, a, b) = (d.0.display().to_string(), d.p("a.jpg").display().to_string(), d.p("b.jpg").display().to_string());
-    assert!(harbor(&["rate", "4", &a, &b]).status.success());
-    assert!(harbor(&["tag", "final", &b]).status.success());
-    let o = harbor(&["find", &dir, "-min-rating", "4", "-tag", "final", "-paths"]);
-    assert_eq!(String::from_utf8_lossy(&o.stdout).trim_end(), b);
-    let o = harbor(&["show", &b]);
-    assert!(String::from_utf8_lossy(&o.stdout).contains("rating  4\ntags    final\n"));
-
-    std::fs::write(d.p("a.jpg.xmp"), "<oops").unwrap();
-    let o = harbor(&["find", &dir]);
-    assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("a.jpg.xmp"));
-    assert!(String::from_utf8_lossy(&o.stdout).contains("b.jpg"), "the rest is still listed");
-    assert_eq!(harbor(&["find", &dir, "-nope", "x"]).status.code(), Some(2));
-    assert_eq!(harbor(&["rate", "4"]).status.code(), Some(2));
 }
