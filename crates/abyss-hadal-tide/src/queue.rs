@@ -22,10 +22,10 @@
 //! inputs that finished.
 
 use crate::apply::{self, Event, Options, Outcome, Sink};
-use crate::plan::{BuildPlan, Plan};
+use crate::plan::{Approval, BuildPlan, Plan};
 use crate::state::State as BuildState;
 use abyss_hadal_core::paths::portable;
-use abyss_hadal_core::queue::{CANCELLED, Entry, Queue, Run, RunBuild, RunInput, RunStep, State};
+use abyss_hadal_core::queue::{CANCELLED, Entry, Queue, Run, RunBuild, RunInput, RunPause, RunStep, State};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -289,10 +289,17 @@ fn planned(base: &Path, b: &BuildPlan) -> Vec<RunInput> {
             RunInput {
                 path: portable(base, &i.path),
                 state,
-                steps: apply::rows(b, i).into_iter().map(|name| RunStep { name, state }).collect(),
+                steps: apply::rows(b, i).into_iter().map(|name| RunStep { pause: pause(b, &name), name, state }).collect(),
             }
         })
         .collect()
+}
+
+/// The pause behind a row of [`apply::rows`], as an approval names it. Step rows are command ids,
+/// which hold no space, so only a pause's row starts with `pause `.
+fn pause(b: &BuildPlan, row: &str) -> Option<RunPause> {
+    let p = row.strip_prefix("pause ").and_then(|n| b.pauses.iter().find(|p| p.name == n))?;
+    Some(RunPause { name: format!("{}.{}", b.name, p.name), per_file: matches!(p.approval, Approval::PerFile) })
 }
 
 /// `tide queue list`: one line per entry.
@@ -366,7 +373,7 @@ mod tests {
             inputs: vec![RunInput {
                 path: "in/a.hstb".into(),
                 state: State::Failed,
-                steps: vec![RunStep { name: "stub.broken".into(), state: State::Failed }],
+                steps: vec![RunStep { name: "stub.broken".into(), state: State::Failed, pause: None }],
             }],
         }]);
         let show = render_show(&e, Some(&run));

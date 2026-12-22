@@ -33,4 +33,5 @@ Rules:
 | [ADR-020](ADR-020-export-queue-store.md) | The export queue is a plain-text store in the state folder, run by its own process | Approved |
 | [ADR-021](ADR-021-macos-unsigned-at-first-alpha.md) | macOS ships unsigned at the first public alpha | Approved |
 | [ADR-022](ADR-022-approvals-bound-to-content.md) | A pause approval covers the content it was given for | Approved |
+| [ADR-023](ADR-023-queue-panel-reads-the-store.md) | The Queue panel reads the store and never starts or probes a runner | Approved |
 | [ADR-024](ADR-024-font-library.md) | Fonts come from one exact-match index, read in process | Approved |

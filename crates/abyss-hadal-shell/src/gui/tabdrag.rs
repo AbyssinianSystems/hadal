@@ -175,8 +175,8 @@ mod tests {
         assert_eq!(d.release(&l), Some(("layers".into(), Drop::Reorder(0))));
 
         grab(&mut d, "history", 2);
-        assert_eq!(d.release(&l), Some(("history".into(), Drop::Reorder(1))), "empty end of its own bar");
-        grab(&mut d, "layers", 2);
+        assert_eq!(d.release(&l), Some(("history".into(), Drop::Reorder(2))), "empty end of its own bar");
+        grab(&mut d, "queue", 2);
         assert_eq!(d.release(&l), None, "already last");
     }
 

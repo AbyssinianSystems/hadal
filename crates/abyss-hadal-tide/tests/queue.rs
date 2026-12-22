@@ -268,6 +268,12 @@ fn a_waiting_entry_does_not_hold_up_the_queue_and_continues_once_approved() {
     assert!(show.contains("waiting   in/a.hstb") && show.contains("waiting   pause review"), "{show}");
     assert!(show.contains("complete  stub.invert") && show.contains("planned   stub.tint"), "{show}");
     assert!(!shared.parent().unwrap().join("out").exists());
+    // The run file says what approves each pause, for the shell's Queue panel.
+    let pause = |id: u64| {
+        let run = std::fs::read_to_string(f.queue().join(format!("runs/{id}.toml"))).unwrap();
+        (run.matches("name = \"q.review\"").count(), run.matches("per_file = true").count())
+    };
+    assert_eq!((pause(1), pause(3)), ((2, 0), (2, 2)));
 
     // Shared: one approval continues every file.
     assert_eq!(f.ok(&["approve", "1", "review"]).trim(), "entry 1: pending");

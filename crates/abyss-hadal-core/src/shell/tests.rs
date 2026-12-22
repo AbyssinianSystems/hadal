@@ -399,9 +399,9 @@ command "layout.move_tab" {
         assert_eq!(dock_layout::Layout::parse(&l.to_text()).unwrap(), l, "step {step} round-trips");
         seen.push(l);
     }
-    assert_eq!(seen[0].groups()[2].tabs, ["layers", "history"]);
+    assert_eq!(seen[0].groups()[2].tabs, ["layers", "history", "queue"]);
     // Properties joined the new group under the canvas; its old group closed.
-    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "layers"]);
+    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "layers", "queue"]);
     assert_eq!(s.layout().groups().len(), 3);
 
     // The whole file replays to the same layout, and it survives a save and reload.
