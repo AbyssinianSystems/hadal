@@ -35,3 +35,4 @@ Rules:
 | [ADR-023](ADR-023-queue-panel-reads-the-store.md) | The Queue panel reads the store and never starts or probes a runner | Approved |
 | [ADR-024](ADR-024-font-library.md) | Fonts come from one exact-match index, read in process | Approved |
 | [ADR-025](ADR-025-harbor-sidecars-no-index.md) | Harbor reads folders live and keeps ratings and tags in XMP sidecars | Approved |
+| [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved |

@@ -42,13 +42,15 @@ Org repos (Abyssinian Systems, private):
 ## Working on an issue
 
 - Before pushing run `scripts/preflight`: fmt, clippy and tests for only the crates changed since main (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace on all three OSes, so do not repeat that locally.
+- Every commit and PR title is a conventional commit; every branch is a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). The PR title becomes the commit on main and sets the next version, so pick its type with care and mark a breaking change with `!` (ADR-026). `scripts/check-conventions` checks this in CI.
+- Releases: only Rihoj starts the `release` workflow. Never run it, tag or create a GitHub release without Rihoj's explicit word.
 - Docs: change a status row in `docs/phase-0b-progress.md` only when an item's status changes. A change that settles nothing new needs no ADR; say so in the PR (the PR template has the checklist).
 
 ## Hard rules
 
 - Rust for everything: apps, shell, orchestrator, shared crates.
 - Shell first. No app work until the shell 0.1 gate passes (`docs/plan.md`, "Shell first").
-- 0.1 is internal feasibility testing. Nothing is released, signed or packaged for the public.
+- 0.1 is internal feasibility testing. Nothing is signed or packaged for the public. A 0.x release is a tag and notes only, no binaries (ADR-026).
 - Apps never call engine libraries directly. Every engine sits behind a port with a conformance test suite. Adapters run out of process by default.
 - Every user action is a typed, versioned command in the command registry. The GUI and workflow files drive the same commands. No GUI-only features.
 - Every app's edit stack saves and reloads as a plain-text recipe.

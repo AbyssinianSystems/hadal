@@ -1,0 +1,14 @@
+{
+  "name": "hadal-release",
+  "description": "Pins semantic-release for .github/workflows/release.yml (ADR-026). Not published.",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=26.13"
+  },
+  "devDependencies": {
+    "conventional-changelog-conventionalcommits": "10.4.3",
+    "semantic-release": "26.0.3"
+  }
+}
