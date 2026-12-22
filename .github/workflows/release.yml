@@ -3,7 +3,8 @@
 #
 # Runs semantic-release on main, by hand only (ADR-026): it picks the next version from the
 # conventional commits since the last tag, then pushes the tag and publishes a GitHub release with
-# notes. No binaries are attached. Settings: release.config.mjs. Pinned tool: tools/release.
+# notes and the unsigned builds ci.yml made of the same commit (ADR-030). Settings:
+# release.config.mjs. Pinned tool: tools/release.
 
 name: release
 
@@ -29,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # the tag and the GitHub release
+      actions: read # the builds from ci.yml
     env:
       DRY_RUN: ${{ inputs.dry_run }}
     steps:
@@ -46,6 +48,22 @@ jobs:
           if [ -z "$(git tag --list 'v*')" ]; then
             git tag v0.0.0 a413869ec21ac1ef0c06922c99575324bc9239e0
           fi
+      # The builds that passed CI for this exact commit, not a rebuild. They expire after 14 days;
+      # running the ci workflow on main makes them again.
+      - name: Fetch and package this commit's CI builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --workflow ci.yml --branch main --commit "$GITHUB_SHA" --status success \
+            --limit 1 --json databaseId --jq '.[].databaseId')
+          if [ -z "$run" ]; then
+            echo "::error::No successful ci run on main for $GITHUB_SHA. Wait for it or fix it, then run this again."
+            exit 1
+          fi
+          gh run download "$run" --dir "$RUNNER_TEMP/builds" --pattern "hadal-0.1-*-$GITHUB_SHA"
+          # semantic-release stops unless this is the version it is about to release.
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          scripts/package-release "$version" "$GITHUB_SHA" "$RUNNER_TEMP/builds" release-assets
       - run: npm ci --ignore-scripts --prefix tools/release
       - name: semantic-release
         env:

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // semantic-release settings (ADR-026). .github/workflows/release.yml runs this by hand only.
-// A release is a tag and a GitHub release with notes: no commit to main, no npm, no binaries.
+// A release is a tag and a GitHub release with notes: no commit to main, no npm.
+// The builds it attaches come from scripts/package-release (ADR-030).
 
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -40,7 +41,12 @@ export default {
     // No comments or labels on the issues and PRs in a release, and no failure issue.
     [
       "@semantic-release/github",
-      { successCommentCondition: false, failCommentCondition: false, releasedLabels: false },
+      {
+        assets: ["release-assets/*"],
+        successCommentCondition: false,
+        failCommentCondition: false,
+        releasedLabels: false,
+      },
     ],
   ],
 };

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Turns the unsigned builds of one CI run into release archives plus SHA256SUMS (ADR-030).
+# Usage: scripts/package-release VERSION COMMIT BUILDS_DIR OUT_DIR
+# BUILDS_DIR holds ci.yml's artifacts, one folder each: hadal-0.1-{Linux,Windows,macOS}-COMMIT.
+set -euo pipefail
+[ $# -eq 4 ] || { echo "usage: $0 VERSION COMMIT BUILDS_DIR OUT_DIR" >&2; exit 2; }
+version=$1 commit=$2 builds=$3
+mkdir -p "$4"
+out=$(cd "$4" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+package() { # runner OS, platform name, archive type, how to start an unsigned build
+  local src="$builds/hadal-0.1-$1-$commit" name="hadal-$version-$2" ext="" b
+  [ "$1" != Windows ] || ext=.exe
+  cp -R "$src" "$work/$name"
+  for b in hadal tide harbor hadal-adapter-stub; do
+    test -s "$work/$name/$b$ext"
+  done
+  for b in GPL-3.0-or-later.txt OFL-1.1.txt THIRD-PARTY-NOTICES.txt; do
+    test -s "$work/$name/$b"
+  done
+  # Artifact upload drops the executable bit.
+  find "$work/$name" -maxdepth 1 -type f ! -name '*.*' -exec chmod +x {} +
+  cat > "$work/$name/README.txt" <<EOF
+Hadal $version for $2, commit $commit.
+
+Pre-alpha, for testing. No app is usable yet. Do not open untrusted files with it.
+This build is unsigned. $4
+
+Licence: GPL-3.0-or-later (GPL-3.0-or-later.txt). Other licences: THIRD-PARTY-NOTICES.txt and
+OFL-1.1.txt. Source: https://github.com/AbyssinianSystems/hadal/tree/$commit
+EOF
+  if [ "$3" = zip ]; then
+    (cd "$work" && zip -qr "$out/$name.zip" "$name")
+  else
+    tar -czf "$out/$name.tar.gz" --owner=0 --group=0 -C "$work" "$name"
+  fi
+}
+
+glibc=$(objdump -T "$builds/hadal-0.1-Linux-$commit/hadal" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+package Linux linux-x86_64 tar.gz "It needs glibc ${glibc#GLIBC_} or newer."
+package Windows windows-x86_64 zip "SmartScreen may warn: choose More info, then Run anyway."
+package macOS macos-arm64 tar.gz "Gatekeeper blocks it until you run: xattr -dr com.apple.quarantine ."
+(cd "$out" && sha256sum "hadal-$version-"* > SHA256SUMS && cat SHA256SUMS)
