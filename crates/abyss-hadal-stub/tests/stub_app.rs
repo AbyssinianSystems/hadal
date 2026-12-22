@@ -307,6 +307,51 @@ fn a_document_reopened_with_state_matches_the_reference_renderer() {
     reference::within(&got.rgba, &want.rgba, want.width, TOLERANCE).unwrap_or_else(|e| panic!("exported: {e}"));
 }
 
+/// Issue #46: a caller learns the document, the bytes written and which engine wrote them,
+/// without reading the message.
+#[test]
+fn a_structured_reply_names_the_document_the_export_and_its_engine() {
+    let d = TempDir::new("reply");
+    stub_file(&d.0);
+    let mut s = engine_shell();
+    let text = r#"
+command "file.open" {
+  version = 1
+  path    = "in.hstb"
+}
+command "file.export" {
+  version = 1
+  path    = "out.hstb"
+}
+command "stub.invert" {
+  version = 1
+}
+"#;
+    let reply = s.run_reply(text, Some(&d.0));
+    assert!(reply.ok, "{reply:?}");
+    let doc = s.active_doc().unwrap().id().0;
+    assert!(reply.results.iter().all(|r| r.doc == Some(doc)), "{reply:?}");
+    let out = reply.results[1].exported.as_ref().expect("the export");
+    assert_eq!(out.path, d.0.join("out.hstb").display().to_string());
+    assert_eq!((out.bytes, out.port.as_str()), (std::fs::metadata(d.0.join("out.hstb")).unwrap().len(), "stub"));
+    assert_eq!(out.engine, s.engines()[0].health.version);
+    assert!(out.engine.is_some());
+    assert!(reply.results[0].exported.is_none() && reply.results[2].exported.is_none(), "only the export has a file: {reply:?}");
+}
+
+#[test]
+fn asking_for_engine_versions_starts_the_engine_or_says_why_not() {
+    let s = engine_shell();
+    assert_eq!(s.engines()[0].health.version, None, "engines start on first use");
+    let versions = s.engine_versions();
+    assert_eq!(versions.len(), 1);
+    assert_eq!((versions[0].0, versions[0].1.clone().ok()), ("stub", s.engines()[0].health.version.clone()));
+    assert!(versions[0].1.is_ok(), "{versions:?}");
+
+    let (s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(EngineLaunch::Off("not here".into())))]);
+    assert!(s.engine_versions()[0].1.as_ref().unwrap_err().contains("not here"));
+}
+
 /// The in-process stub adapter, watched and bent for the tile path (ADR-029).
 #[derive(Clone, Default)]
 struct Tiles {

@@ -29,6 +29,10 @@
 //! `watch` registers a workflow with a `source "watch"` (ADR-027): while `run -watch` runs, files
 //! that land in its watch folders are queued as a run over those files.
 //!
+//! `plan` and `build` first ask the shell for its build and engine versions (`hadal commands
+//! --json --engines`), which are part of the cache key: another build or engine reruns everything
+//! (ADR-028).
+//!
 //! All three check every step command with the shell (`hadal check`: id, version, argument
 //! names and types) before anything runs, so all three need `hadal` (issue #101).
 //!
@@ -44,6 +48,7 @@
 //! stderr. Results and errors for the user stay plain stdout and stderr.
 
 use abyss_hadal_core::queue::{Queue, State as Status};
+use abyss_hadal_core::schema::Schema;
 use abyss_hadal_tide::{apply, check, default_state_path, load, queue, state::State};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -128,11 +133,19 @@ fn main() -> ExitCode {
         Ok(s) => s,
         Err(e) => return fail(&[e]),
     };
-    let plan = match load(&file, &vars, &state) {
+    let hadal = hadal_bin(hadal);
+    let shell = match verb.as_str() {
+        // Shows no cached inputs, so its keys need no shell behind them.
+        "validate" => Schema::default(),
+        _ => match check::shell(&hadal) {
+            Ok(s) => s,
+            Err(errs) => return fail(&errs),
+        },
+    };
+    let plan = match load(&file, &vars, &state, &shell) {
         Ok(p) => p,
         Err(errs) => return fail(&errs),
     };
-    let hadal = hadal_bin(hadal);
     if let Err(errs) = check::commands(&plan, &hadal) {
         return fail(&errs);
     }

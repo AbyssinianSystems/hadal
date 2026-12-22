@@ -17,6 +17,7 @@
 //! it.
 
 use abyss_hadal_core::ipc::{self, Client};
+use abyss_hadal_core::reply::Reply;
 use abyss_hadal_core::{Config, Shell};
 use interprocess::local_socket::{Stream, prelude::*};
 use std::io::{BufReader, Read, Write};
@@ -49,11 +50,11 @@ struct Job {
     base: Option<PathBuf>,
     text: String,
     peer: Peer,
-    reply: mpsc::Sender<Reply>,
+    reply: mpsc::Sender<Answer>,
 }
 
-struct Reply {
-    lines: Vec<String>,
+struct Answer {
+    reply: Reply,
     /// Set when the server is quitting: dropped once the response is written.
     written: Option<mpsc::Sender<()>>,
 }
@@ -104,25 +105,20 @@ pub fn serve(config: Config, socket: &str, exit_on_stdin_eof: bool) -> ExitCode 
     tracing::info!(socket, pid = std::process::id(), "serving");
     for (n, job) in (1u64..).zip(queue) {
         let started = Instant::now();
-        let result = shell.run_text(&job.text, job.base.as_deref());
+        let reply = shell.run_reply(&job.text, job.base.as_deref());
         let elapsed = started.elapsed();
-        let lines: Vec<String> = match result {
-            Ok(log) => {
-                tracing::info!(request = n, client = %job.peer, commands = log.len(), elapsed = ?elapsed, "request ok");
-                std::iter::once("ok".to_string()).chain(log).collect()
-            }
-            Err(e) => {
-                // Debug format keeps the multi-line error on one log line.
-                tracing::info!(request = n, client = %job.peer, elapsed = ?elapsed, error = ?e, "request failed");
-                vec!["error".into(), e]
-            }
-        };
+        if reply.ok {
+            tracing::info!(request = n, client = %job.peer, commands = reply.results.len(), elapsed = ?elapsed, "request ok");
+        } else {
+            // Debug format keeps the multi-line error on one log line.
+            tracing::info!(request = n, client = %job.peer, elapsed = ?elapsed, error = ?reply.lines().join("\n"), "request failed");
+        }
         if !shell.quit_requested() {
-            let _ = job.reply.send(Reply { lines, written: None });
+            let _ = job.reply.send(Answer { reply, written: None });
             continue;
         }
         let (written, done) = mpsc::channel();
-        if job.reply.send(Reply { lines, written: Some(written) }).is_ok() {
+        if job.reply.send(Answer { reply, written: Some(written) }).is_ok() {
             let _ = done.recv_timeout(Duration::from_secs(5));
         }
         // Only `app.quit` sets the flag today; name the request so the log shows which one.
@@ -146,6 +142,14 @@ fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
         return;
     }
     let mut reader = BufReader::new(&conn);
+    match ipc::greet(&mut reader, &mut &conn, &abyss_hadal_log::build_id()) {
+        Ok(Some(hello)) => tracing::info!(client = %peer, build = hello.build, "connected"),
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!("refused a connection from {peer}: {e}");
+            return;
+        }
+    }
     loop {
         let request = match ipc::read_message(&mut reader) {
             Ok(Some(r)) => r,
@@ -155,7 +159,7 @@ fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
                 // Tell the client why, then drop it: after an over-long message the stream is
                 // out of step.
                 if e.kind() == std::io::ErrorKind::InvalidData {
-                    let _ = ipc::write_message(&mut &conn, &["error".into(), format!("request rejected: {e}")]);
+                    let _ = ipc::write_message(&mut &conn, &[Reply::refused(format!("request rejected: {e}")).to_json()]);
                 }
                 return;
             }
@@ -165,8 +169,8 @@ fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
         if jobs.send(Job { base, text, peer, reply }).is_err() {
             return;
         }
-        let Ok(Reply { lines, written }) = answer.recv() else { return };
-        let result = ipc::write_message(&mut &conn, &lines);
+        let Ok(Answer { reply, written }) = answer.recv() else { return };
+        let result = ipc::write_message(&mut &conn, &[reply.to_json()]);
         drop(written);
         if let Err(e) = result {
             tracing::warn!("cannot answer {peer}: {e}");
@@ -200,12 +204,12 @@ pub fn send(socket: &str, file: &str) -> ExitCode {
         "-" => std::env::current_dir().ok(),
         f => std::path::absolute(f).ok().and_then(|p| p.parent().map(Path::to_path_buf)),
     };
-    match Client::connect(socket).and_then(|mut c| c.request(dir.as_deref(), &text)) {
-        Ok((ok, lines)) => {
-            for l in &lines {
-                if ok { println!("{l}") } else { eprintln!("{l}") }
+    match Client::connect(socket, &abyss_hadal_log::build_id()).and_then(|mut c| c.request(dir.as_deref(), &text)) {
+        Ok(reply) => {
+            for l in &reply.lines() {
+                if reply.ok { println!("{l}") } else { eprintln!("{l}") }
             }
-            if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            if reply.ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
         Err(e) => {
             eprintln!("{socket}: {e}");

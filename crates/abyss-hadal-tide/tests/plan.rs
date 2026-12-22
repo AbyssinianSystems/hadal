@@ -5,6 +5,7 @@
 
 mod common;
 
+use abyss_hadal_core::schema::{AppSchema, EngineSchema, Schema};
 use abyss_hadal_tide::plan::{PostPlan, normalize, relative};
 use abyss_hadal_tide::state::{OutputState, State};
 use abyss_hadal_tide::{default_state_path, load};
@@ -66,13 +67,13 @@ fn setup(name: &str, wf: &str) -> (TempDir, PathBuf) {
 
 fn errors(wf: &str) -> Vec<String> {
     let (_d, f) = setup("errs", wf);
-    load(&f, &BTreeMap::new(), &State::default()).unwrap_err()
+    load(&f, &BTreeMap::new(), &State::default(), &Schema::default()).unwrap_err()
 }
 
 #[test]
 fn plans_per_file_with_segments_variables_and_input_values() {
     let (d, f) = setup("plan", WF);
-    let p = load(&f, &BTreeMap::new(), &State::default()).unwrap();
+    let p = load(&f, &BTreeMap::new(), &State::default(), &Schema::default()).unwrap();
     let b = &p.builds[0];
     assert_eq!(b.pauses.len(), 1);
     assert_eq!(b.pauses[0].approval, abyss_hadal_tide::plan::Approval::Shared, "shared is the default");
@@ -92,32 +93,32 @@ fn plans_per_file_with_segments_variables_and_input_values() {
     assert!(text.contains("|| pause review: check #ff8800"), "{text}");
 
     // -var overrides the default, and changes the key.
-    let p2 = load(&f, &BTreeMap::from([("tint".into(), "#000000".into())]), &State::default()).unwrap();
+    let p2 = load(&f, &BTreeMap::from([("tint".into(), "#000000".into())]), &State::default(), &Schema::default()).unwrap();
     assert_ne!(p2.builds[0].inputs[0].key, a.key);
 }
 
 #[test]
 fn keys_follow_input_bytes_and_cached_needs_unchanged_outputs() {
     let (d, f) = setup("cache", WF);
-    let p = load(&f, &BTreeMap::new(), &State::default()).unwrap();
+    let p = load(&f, &BTreeMap::new(), &State::default(), &Schema::default()).unwrap();
     let a = &p.builds[0].inputs[0];
     let out = d.0.join("out.hstb");
     std::fs::write(&out, b"exported").unwrap();
     let sha = abyss_hadal_tide::state::sha256_file(&out).unwrap();
     let mut st = State::default();
     st.record("b", &a.path, &a.key, vec![OutputState { path: out.display().to_string(), sha256: sha }]);
-    let p = load(&f, &BTreeMap::new(), &st).unwrap();
+    let p = load(&f, &BTreeMap::new(), &st, &Schema::default()).unwrap();
     assert!(p.builds[0].inputs[0].cached);
     assert!(!p.builds[0].inputs[1].cached);
     assert!(p.render(&st).contains("1 to run, 1 cached"));
 
     // An edited output is no longer cached.
     std::fs::write(&out, b"edited").unwrap();
-    assert!(!load(&f, &BTreeMap::new(), &st).unwrap().builds[0].inputs[0].cached);
+    assert!(!load(&f, &BTreeMap::new(), &st, &Schema::default()).unwrap().builds[0].inputs[0].cached);
     std::fs::write(&out, b"exported").unwrap();
     // An edited input changes the key.
     stub_file(&d.0.join("in/a.hstb"), 4, 3, 1);
-    assert!(!load(&f, &BTreeMap::new(), &st).unwrap().builds[0].inputs[0].cached);
+    assert!(!load(&f, &BTreeMap::new(), &st, &Schema::default()).unwrap().builds[0].inputs[0].cached);
 }
 
 #[test]
@@ -179,7 +180,7 @@ build "b" {
     };
     let f = project(&here);
     let mut st = State::new(&here);
-    let p = load(&f, &BTreeMap::new(), &st).unwrap();
+    let p = load(&f, &BTreeMap::new(), &st, &Schema::default()).unwrap();
     let a = p.builds[0].inputs[0].clone();
     // The step that runs still gets absolute paths; only the key and the state are relative.
     assert_eq!(a.steps[0].commands[1].args["path"], command_registry::Value::Text(here.join("look.hcl").display().to_string()));
@@ -197,14 +198,14 @@ build "b" {
     let f2 = project(&there);
     std::fs::copy(&state_file, there.join("w.tidestate.toml")).unwrap();
     let st2 = State::load(&there.join("w.tidestate.toml"), &there).unwrap();
-    let p2 = load(&f2, &BTreeMap::new(), &st2).unwrap();
+    let p2 = load(&f2, &BTreeMap::new(), &st2, &Schema::default()).unwrap();
     let a2 = &p2.builds[0].inputs[0];
     assert_eq!(a2.key, a.key, "the key does not depend on the folder");
     assert!(a2.cached);
     assert!(st2.approved("b", "review", &a2.path, &a2.key));
     // A changed output there is still noticed.
     std::fs::write(there.join("out/a.hstb"), b"edited").unwrap();
-    assert!(!load(&f2, &BTreeMap::new(), &st2).unwrap().builds[0].inputs[0].cached);
+    assert!(!load(&f2, &BTreeMap::new(), &st2, &Schema::default()).unwrap().builds[0].inputs[0].cached);
 }
 
 #[test]
@@ -341,7 +342,7 @@ fn a_file_two_sources_match_is_one_input() {
     );
     assert!(wf.contains("source.folder.again"));
     let (_d, f) = setup("dedup", &wf);
-    let p = load(&f, &BTreeMap::new(), &State::default()).unwrap();
+    let p = load(&f, &BTreeMap::new(), &State::default(), &Schema::default()).unwrap();
     let names: Vec<_> = p.builds[0].inputs.iter().map(|i| i.path.file_name().unwrap().to_owned()).collect();
     assert_eq!(names, ["a.hstb", "b.hstb"]);
 }
@@ -365,7 +366,7 @@ fn pause_approval_mode_is_checked() {
     approval = "per_file""#,
         ),
     );
-    let p = load(&f, &BTreeMap::new(), &State::default()).unwrap();
+    let p = load(&f, &BTreeMap::new(), &State::default(), &Schema::default()).unwrap();
     assert_eq!(p.builds[0].pauses[0].approval, abyss_hadal_tide::plan::Approval::PerFile);
     let errs = errors(&WF.replace(
         r#"message = "check ${var.tint}""#,
@@ -403,7 +404,7 @@ build "b" {
 }
 "##;
     let (d, f) = setup("recipe-key", RECIPE);
-    let key = || load(&f, &BTreeMap::new(), &State::new(&d.0)).map(|p| p.builds[0].inputs[0].key.clone());
+    let key = || load(&f, &BTreeMap::new(), &State::new(&d.0), &Schema::default()).map(|p| p.builds[0].inputs[0].key.clone());
     let e = key().unwrap_err();
     // One error per recipe, though two steps and two inputs use it.
     assert_eq!(e.len(), 1, "{e:?}");
@@ -415,6 +416,35 @@ build "b" {
     assert_ne!(key().unwrap(), before, "an edited recipe must rerun its inputs");
 }
 
+/// Issue #46: outputs of another hadal build, or of another version of an engine the input uses,
+/// read as cached.
+#[test]
+fn the_key_covers_the_shell_build_and_the_engines_an_input_uses() {
+    let (_d, f) = setup("shell-key", WF);
+    let app = |id: &str, ext: &str, port: &str| AppSchema { id: id.into(), file_types: vec![ext.into()], ports: vec![port.into()] };
+    let engine = |port: &str, version: &str| EngineSchema { port: port.into(), version: Some(version.into()), error: None };
+    let shell = Schema {
+        build: "0.1.0+aaa".into(),
+        // `stub` runs the steps, `viewer` only opens the input, `other` has nothing to do with it.
+        apps: vec![app("stub", "x", "stub"), app("viewer", "hstb", "decode"), app("other", "y", "other")],
+        engines: vec![engine("decode", "d 1"), engine("other", "o 1"), engine("stub", "s 1")],
+        ..Schema::default()
+    };
+    let key = |s: &Schema| load(&f, &BTreeMap::new(), &State::default(), s).unwrap().builds[0].inputs[0].key.clone();
+    let before = key(&shell);
+    assert_eq!(key(&shell), before);
+    let with = |change: &dyn Fn(&mut Schema)| {
+        let mut s = shell.clone();
+        change(&mut s);
+        key(&s)
+    };
+    assert_ne!(with(&|s| s.build = "0.1.0+bbb".into()), before, "another build");
+    assert_ne!(with(&|s| s.engines[2] = engine("stub", "s 2")), before, "the steps' engine");
+    assert_ne!(with(&|s| s.engines[0] = engine("decode", "d 2")), before, "the engine that opens the file");
+    assert_ne!(with(&|s| s.engines[2].version = None), before, "an engine that cannot say");
+    assert_eq!(with(&|s| s.engines[1] = engine("other", "o 2")), before, "an engine the input does not use");
+}
+
 fn watching(wf: &str) -> String {
     wf.replace("source \"folder\"", "source \"watch\"").replace("source.folder.in", "source.watch.in")
 }
@@ -424,13 +454,13 @@ fn watching(wf: &str) -> String {
 fn a_watch_source_lists_its_folder_and_must_not_catch_its_own_exports() {
     let (d, wf) = setup("watch-source", &watching(WF));
     let st = State::new(&d.0);
-    assert_eq!(load(&wf, &BTreeMap::new(), &st).unwrap().builds[0].inputs.len(), 2);
+    assert_eq!(load(&wf, &BTreeMap::new(), &st, &Schema::default()).unwrap().builds[0].inputs.len(), 2);
     std::fs::write(&wf, watching(WF).replace("out/$", "in/$")).unwrap();
-    let errs = load(&wf, &BTreeMap::new(), &st).unwrap_err().join("; ");
+    let errs = load(&wf, &BTreeMap::new(), &st, &Schema::default()).unwrap_err().join("; ");
     assert!(errs.contains("source.watch.in watches"), "{errs}");
     // Same folder, but a name the glob does not match.
     std::fs::write(&wf, watching(WF).replace("out/${input.stem}.done.hstb", "in/${input.stem}.done")).unwrap();
-    assert!(load(&wf, &BTreeMap::new(), &st).is_ok());
+    assert!(load(&wf, &BTreeMap::new(), &st, &Schema::default()).is_ok());
 }
 
 /// A run over some files plans those only, and leaves other runs' approvals alone.
@@ -440,7 +470,7 @@ fn a_partial_plan_holds_its_files_and_keeps_other_approvals() {
     let mut st = State::new(&d.0);
     let (a, b) = (d.0.join("in/a.hstb"), d.0.join("in/b.hstb"));
     let only = std::collections::BTreeSet::from([normalize(&b)]);
-    let plan = abyss_hadal_tide::load_files(&wf, &BTreeMap::new(), &st, Some(&only)).unwrap();
+    let plan = abyss_hadal_tide::load_files(&wf, &BTreeMap::new(), &st, &Schema::default(), Some(&only)).unwrap();
     assert!(plan.partial);
     assert_eq!(plan.builds[0].inputs.iter().map(|i| i.path.clone()).collect::<Vec<_>>(), [normalize(&b)]);
     st.approve("b", "review", &a, "k1");

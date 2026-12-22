@@ -102,9 +102,13 @@ impl Work {
     }
 }
 
-struct Request {
-    work: Work,
-    reply: mpsc::Sender<Done>,
+enum Request {
+    Work {
+        work: Work,
+        reply: mpsc::Sender<Done>,
+    },
+    /// Asks what serves the port ([`PortEngine::version`]), outside any command.
+    Version(mpsc::Sender<Result<String, String>>),
 }
 
 /// A finished [`Job`]. Hand it to `Shell::finish` on the thread that owns the shell. Cheap to
@@ -258,6 +262,14 @@ impl EngineSlot {
         self.health.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// What serves this port, starting the engine if needed. Blocks until it answers.
+    pub(crate) fn version(&self) -> Result<String, String> {
+        let (reply, answer) = mpsc::channel();
+        let gone = || format!("{} engine stopped (its thread panicked)", self.port);
+        self.tx.as_ref().ok_or_else(gone)?.send(Request::Version(reply)).map_err(|_| gone())?;
+        answer.recv().map_err(|_| gone())?
+    }
+
     /// Starts the next request this slot owes, if it is idle: queued exports first (each
     /// carries its own snapshot, taken earlier), then a sync if `docs` differ from what the
     /// engine was last sent, or if the last request failed and a command just ran (`retry`).
@@ -284,7 +296,7 @@ impl EngineSlot {
             Work::Export(e) => Some(e.clone()),
             Work::Sync(_) => None,
         };
-        let sent = self.tx.as_ref().is_some_and(|tx| tx.send(Request { work, reply }).is_ok());
+        let sent = self.tx.as_ref().is_some_and(|tx| tx.send(Request::Work { work, reply }).is_ok());
         let kind = if sent { JobKind::Engine { port: self.port, reply: rx } } else { JobKind::Ready(stopped(self.port, export)) };
         Some(Job { label, kind })
     }
@@ -303,7 +315,17 @@ impl Drop for EngineSlot {
 
 fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: Arc<Mutex<EngineHealth>>) {
     let port = engine.port();
-    while let Ok(Request { work, reply }) = rx.recv() {
+    let publish = |engine: &dyn PortEngine| *health.lock().unwrap_or_else(|e| e.into_inner()) = engine.health();
+    while let Ok(request) = rx.recv() {
+        let (work, reply) = match request {
+            Request::Work { work, reply } => (work, reply),
+            Request::Version(reply) => {
+                let version = engine.version();
+                publish(&*engine);
+                let _ = reply.send(version);
+                continue;
+            }
+        };
         let kind = work.kind();
         let started = Instant::now();
         let done = match work {
@@ -319,7 +341,7 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: 
         } else {
             tracing::debug!(port, request = kind, ms = took.as_secs_f64() * 1000.0, "engine request");
         }
-        *health.lock().unwrap_or_else(|e| e.into_inner()) = engine.health();
+        publish(&*engine);
         // The shell may be gone (window closed mid-request); nothing to tell then.
         let _ = reply.send(Done(Finished::Engine(done)));
     }

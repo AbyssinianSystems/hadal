@@ -10,6 +10,7 @@
 //! hadal send [--to NAME] FILE                                       send a command file (`-`: stdin) to `hadal serve`
 //! hadal check FILE                                                  check a command file (`-`: stdin) without running it
 //! hadal commands                                                    list every command
+//! hadal commands --json [--engines]                                 the same as JSON, with the build, the apps and (--engines: starts them) engine versions
 //! hadal fonts list|show|find|check ...                              headless: fonts from the project, the library and the OS
 //! hadal paths                                                       print the config, state, log and cache folders
 //! hadal --version                                                   print the version and commit of this build
@@ -87,7 +88,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands\n  hadal fonts list [--project DIR]\n  hadal fonts show FAMILY [--project DIR]\n  hadal fonts find FAMILY [--weight N] [--style STYLE] [--width WIDTH] [--project DIR]\n  hadal fonts check FILE\n  hadal paths\n  hadal --version"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components]\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands [--json [--engines]]\n  hadal fonts list [--project DIR]\n  hadal fonts show FAMILY [--project DIR]\n  hadal fonts find FAMILY [--weight N] [--style STYLE] [--width WIDTH] [--project DIR]\n  hadal fonts check FILE\n  hadal paths\n  hadal --version"
     );
     ExitCode::from(2)
 }
@@ -126,7 +127,12 @@ fn main() -> ExitCode {
             Some(f) if args.len() == 2 => headless::check(config(), f),
             _ => usage(),
         },
-        Some("commands") if args.len() == 1 => headless::list(config()),
+        Some("commands") => match args[1..].iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            [] => headless::list(config()),
+            ["--json"] => headless::list_json(config(), false),
+            ["--json", "--engines"] => headless::list_json(config(), true),
+            _ => usage(),
+        },
         Some("fonts") => fonts::run(paths.fonts_dir(), &args[1..]).unwrap_or_else(usage),
         Some("serve") => {
             // `--exit-on-stdin-eof`: stop when stdin closes, so a parent that holds the pipe
