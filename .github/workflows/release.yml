@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Runs semantic-release on main, by hand only (ADR-026): it picks the next version from the
+# conventional commits since the last tag, then pushes the tag and publishes a GitHub release with
+# notes. No binaries are attached. Settings: release.config.mjs. Pinned tool: tools/release.
+
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Show the next version and its notes without releasing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: semantic-release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the tag and the GitHub release
+    env:
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.1"
+      # Without an earlier tag semantic-release starts at 1.0.0. This one makes the first release
+      # 0.1.0. It sits on the last commit whose #N numbers mean the archive repo, so the notes link
+      # only to this repo's issues. A real run pushes it with the release tag; a dry run does not.
+      - name: Baseline tag, first release only
+        run: |
+          if [ -z "$(git tag --list 'v*')" ]; then
+            git tag v0.0.0 a413869ec21ac1ef0c06922c99575324bc9239e0
+          fi
+      - run: npm ci --ignore-scripts --prefix tools/release
+      - name: semantic-release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+          tools/release/node_modules/.bin/semantic-release "${args[@]}"

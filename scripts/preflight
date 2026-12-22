@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Local pre-push check: fmt, clippy and tests for only the crates changed since main.
+# Local pre-push check: commit messages and branch name (ADR-026), then fmt, clippy and tests for
+# only the crates changed since main.
 # CI runs the whole workspace on three OSes; this catches most failures before a push.
 # Usage: scripts/preflight [--workspace]   Install as a pre-push hook: scripts/install-hooks
 set -euo pipefail
@@ -11,6 +12,10 @@ cd "$(git rev-parse --show-toplevel)"
 base=origin/main
 git rev-parse --verify -q "$base" >/dev/null || base=main
 changed=$(git diff --name-only "$(git merge-base "$base" HEAD)" HEAD; git diff --name-only HEAD; git ls-files --others --exclude-standard)
+
+echo "preflight: commit messages and branch name"
+branch=$(git symbolic-ref --short -q HEAD || true)
+scripts/check-conventions --commits "$base..HEAD" ${branch:+--branch "$branch"}
 
 args=()
 if [ "${1:-}" = "--workspace" ]; then
