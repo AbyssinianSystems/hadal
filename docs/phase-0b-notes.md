@@ -113,7 +113,7 @@ Benchmark (`hadal --bench`, release, Windows, RTX 5060 Ti, 20 logical CPUs, vsyn
 - Tile uploads: 459 tiles over 64 frames, at most 32 a frame (the budget), at most 56 tiles waiting on a coarser fallback. The CPU cost of building gutters, premultiplying and calling `write_texture` is p50 0.5 to 1.2 ms and max 3.5 to 12.9 ms per uploading frame. These are cold first uploads, measured on the CPU side only, not GPU transfer time and not dirty re-uploads after an edit. Dirty re-uploads now have their own bench (see "Dirty-tile invalidation" below).
 - The 100 MP level 0 builds in about 45 ms here; mips build on a background thread in about 100 ms.
 
-Not measured: scale factors other than 1, macOS, Linux GUI. Vsync-off headroom: `pan_bench` (2026-12-19), RTX numbers in "RTX run 2".
+Not measured: scale factors other than 1, macOS in a window (headless: "Mac run"), Linux GUI. Vsync-off headroom: `pan_bench` (2026-12-19), RTX numbers in "RTX run 2".
 
 ### Dirty-tile invalidation (2026-12-19)
 
@@ -391,6 +391,39 @@ Second looks:
 - Not measured with two canvases on a real GPU, or on Windows and macOS outside CI.
 - iced shares one renderer between windows that redraw on their own clocks. A second window that sits still while the first animates would lose its texture and may lose tiles, and make them again on its next redraw. Hadal has one window today.
 
+### Mac run (issue #173, 2026-12-22)
+
+A friend of the owner ran the benches and the sandbox tests on their own Mac: M4 Max (14 cores, 36 GB, Metal), macOS 26.4.1, release benches, commit `c86d04e`. The Mac was on battery the whole time, and whether Low Power Mode was on was not recorded, so read these as a floor, not the best this machine does.
+
+`pan_bench`, 5 cold runs of 900 paced frames each, prepare + GPU wait:
+
+| | p50 | p95 | p99 | max | frames over budget |
+|---|---|---|---|---|---|
+| 1080p, 60 Hz | 1.86 ms | 3.31 ms | 5.41 ms | 7.95 ms | 0 of 4,500 |
+| 4K, 60 Hz | 2.00 ms | 5.33 ms | 7.04 ms | 10.34 ms | 0 of 4,500 |
+| 4K, 120 Hz (`--frame-ms 8.33`) | 1.86 ms | 4.47 ms | 6.06 ms | 10.59 ms | 6 of 4,500 |
+
+- The approved pass line is for the RTX box, but the Mac's 1080p run meets its `pan_bench` half: no frame over 16.7 ms. The windowed `hadal --bench` half was not run on the Mac.
+- 4K at 120 Hz is not clean: 6 frames ran over 8.33 ms, in 4 of the 5 runs. The bench lists only each run's first 20 slow frames, which shows 3 of the 6. All 3 are frame 102, the first frame of a 32-tile upload burst at level 0 (8.7 to 10.1 ms, 4.9 to 5.8 ms of it in `prepare`). Waiting for the GPU after each frame makes these upper bounds.
+- 4K at 60 Hz: 10 frames over half the budget, 8 to 32 uploads each.
+- Upload CPU per uploading frame, p50 / p95 / max: 1.25 / 3.31 / 4.79 ms at 1080p, 2.34 / 4.42 / 5.84 ms at 4K, 1.71 / 3.47 / 8.12 ms at 4K and 120 Hz. The upload time limit lowered the tile count on 15, 31 and 20 uploading frames.
+- First pixels at frame 1 or 2 (17 to 20 ms). Longest detail lag 66 ms at 1080p, 234 ms at 4K, 117 ms at 4K and 120 Hz.
+
+`dirty_bench`, 30 edits each, p50 against the 2026-12-19 run on an M4 Max ("Dirty-tile invalidation" above):
+
+| | upload CPU per frame, before / now | prepare + GPU wait, before / now | edit to clean, now |
+|---|---|---|---|
+| 100%, dab in one tile | 0.16 / 0.11 ms | 1.48 / 1.43 ms | 1.43 ms |
+| 100%, dab on a tile corner | 0.61 / 0.29 ms | 1.93 / 1.62 ms | 1.63 ms |
+| 100%, 1024x16 stroke | 0.81 / 0.41 ms | 2.13 / 1.74 ms | 1.74 ms |
+| 100%, fill the visible area | 3.96 / 0.99 ms | 5.29 / 2.35 ms | 4.70 ms (was 9.2) |
+| Fit, 32 px dab | 1.49 / 0.13 ms | 2.79 / 1.45 ms | 2.91 ms |
+| Fit, 2000x2000 fill | 17.4 / 0.08 ms | 18.7 / 1.59 ms | 4.42 ms |
+
+The Fit rows are the first Mac numbers for the off-thread mip rebuild: the slowest frame after a 2000x2000 fill is 2.98 ms, where the rebuild on the calling thread took 18.7 ms. The rebuild itself takes 1.91 ms p50 on the worker.
+
+Sandbox, with `HADAL_SANDBOX=require`: all three tests in `abyss-hadal-port-stub-conformance/tests/sandbox.rs` pass, and every stub adapter in them logged `sandbox_init` applied. Under the same setting both conformance suites pass on both transports: stub 30 passed, 2 skipped, 2 measured; image 36 passed, 2 skipped, 2 measured. The run's `HOME` was a temporary folder, so an adapter started from a real home folder was not covered.
+
 ### Frame watchdog and present timing (issue #54, ADR-030, 2026-12-22)
 
 - Every GUI frame is split into update, view, wait, draw, acquire, render and present (`abyss-hadal-core/src/frames.rs`). Acquire and present are wgpu's own spans around `get_current_texture` and `present`.
@@ -525,7 +558,7 @@ Second looks:
 - Atomic writes (archive issue #84): Tide state and checksums, `layout.save`, `history.export_recipe` and stub exports all go through `atomic-file`.
 - Tests: `abyss-hadal-port-stub-conformance/tests/sandbox.rs` runs the real stub adapter under `require` and probes read of a user file, write beside it, write in its temp dir, TCP and exec (only the temp write may work); the same probe in process shows each step is real. Fails as expected with `HADAL_SANDBOX=off`. Passes on Linux 6.18 (Landlock ABI 7).
 - Second looks:
-  - macOS and Windows layers compile and pass clippy but have not run. Run the conformance suite (`cargo test -p abyss-hadal-port-stub-conformance`), the sandbox test and the gate test on both before merge.
+  - macOS and Windows layers compile and pass clippy but had not run when this was written. macOS has since passed in CI and on a real Mac ("Mac run", 2026-12-22); Windows has not run outside CI. Run the conformance suite (`cargo test -p abyss-hadal-port-stub-conformance`), the sandbox test and the gate test on both before merge.
   - Default is best effort: on a kernel without Landlock the adapter runs with seccomp only and says so in its log.
   - Windows leaves persistent ACEs on the adapter binary, its folder and declared folders, and an AppContainer profile per adapter id.
   - Stub schema hash and wire version changed; old adapters are refused at handshake.
