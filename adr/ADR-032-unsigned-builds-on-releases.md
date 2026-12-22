@@ -20,7 +20,7 @@ ADR-026 made a release a tag and notes, because the hard rule in `CLAUDE.md` sai
 ## Consequences and Tradeoffs
 
 - The public can now run Hadal before any app is usable. Windows and macOS warn about unsigned builds.
-- The Linux build needs a glibc at least as new as the CI runner's, which leaves out older distributions. The archive's README names the version.
+- The Linux build needs a glibc at least as new as the CI runner's, which leaves out older distributions. The archive's README names the version.  ADR-041 pins the runner and sets the floor.
 - There is no Intel macOS or Arm Linux or Windows build, because CI has none.
 - Debug symbols are not attached. They expire with the CI artifacts, so a crash in an old release can only be resolved by rebuilding its commit.
 
