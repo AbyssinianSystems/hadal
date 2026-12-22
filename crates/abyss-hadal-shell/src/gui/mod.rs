@@ -6,6 +6,7 @@
 //! stays here is purely presentational state (the palette's query, a text field's draft).
 
 mod dock;
+pub mod frames;
 mod harbor;
 mod palette;
 mod queue;
@@ -14,7 +15,9 @@ mod style;
 mod tabdrag;
 mod viewport;
 
+use abyss_hadal_core::frames::Frames;
 use abyss_hadal_core::{Config, Done, Invocation, Job, ParamKind, Shell, Value, View, panel_title};
+use abyss_hadal_log::TIMING_TARGET;
 use abyss_hadal_stub::StubState;
 use command_registry::{Key, Shortcut};
 use design_tokens::{Rgba, Tokens};
@@ -25,6 +28,8 @@ use iced::widget::{Space, button, column, container, mouse_area, pane_grid, row,
 use iced::{Alignment, Element, Length, Subscription, Task, keyboard, mouse, window};
 use palette::Palette;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
 use style::Look;
 
 #[derive(Clone, Debug, Default)]
@@ -51,7 +56,7 @@ pub struct Options {
 pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> {
     let look = Look::new(tokens);
     let theme = look.theme();
-    let app = iced::application(move || App::boot(config.clone(), look.clone(), opts.clone()), App::update, App::view);
+    let app = iced::application(move || App::boot(config.clone(), look.clone(), opts.clone()), App::timed_update, App::timed_view);
     style::FONTS
         .iter()
         .fold(app, |app, f| app.font(*f))
@@ -65,7 +70,7 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
 }
 
 /// Commands whose path parameter names a file to write, so the GUI shows a save dialog.
-const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export"];
+const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export", "app.save_frame_times"];
 
 const MENUS: &[&str] = &["File", "Edit", "Image", "View", "Window"];
 
@@ -102,7 +107,7 @@ pub enum Message {
     Harbor(harbor::Msg),
     TintDraft(String),
     Frame(std::time::Instant),
-    /// The window gained (true) or lost focus; `--bench` records it.
+    /// The window gained (true) or lost focus; the frame watchdog and `--bench` record it.
     Focus(bool),
     Shot(window::Screenshot),
     /// The canvas widget's size in logical pixels (window state, not a command).
@@ -142,6 +147,8 @@ struct App {
     /// Dragging a panel tab to reorder, join or split (presentational until the drop runs a command).
     tab_drag: tabdrag::TabDrag,
     queue: queue::View,
+    /// The frame watchdog (ADR-027), shared with the canvas and the present timing.
+    frame_times: Arc<Frames>,
 }
 
 /// `--bench` state: frame intervals, the cost of each `view.set` through the shell, and the
@@ -162,6 +169,7 @@ struct Bench {
 
 impl App {
     fn boot(config: Config, look: Look, opts: Options) -> (App, Task<Message>) {
+        let frame_times = config.frames.clone().unwrap_or_default();
         let (shell, warning) = Shell::new(config, crate::apps());
         let synced = shell.layout().clone();
         let mut app = App {
@@ -184,6 +192,7 @@ impl App {
             canvas_pending: Default::default(),
             tab_drag: Default::default(),
             queue: Default::default(),
+            frame_times,
         };
         // Once at start, so the first frame (and `--shot`) shows the queue; the subscription
         // keeps it current from there.
@@ -199,6 +208,7 @@ impl App {
                 app.set_status(e.to_string(), true);
             }
             eprintln!("bench: 100 MP level 0 built in {:.0} ms (mips continue in the background)", t.elapsed().as_secs_f64() * 1000.0);
+            app.frame_times.set_continuous();
             app.bench = Some(Bench {
                 frame: 0,
                 last: None,
@@ -250,6 +260,7 @@ impl App {
     /// The one path to the shell. Everything the GUI does that changes state passes here.
     /// Nothing here waits on an engine: the work a command starts runs off this thread.
     fn run(&mut self, inv: Invocation) -> Task<Message> {
+        self.frame_times.command(&inv.id);
         let was_open = self.shell.palette_open();
         let (r, jobs) = self.shell.submit(&inv);
         match r {
@@ -336,6 +347,24 @@ impl App {
                 t.chain(iced::widget::operation::focus(palette::field_id(0)))
             }
         }
+    }
+
+    /// [`App::update`] as the toolkit calls it: timed, for the frame watchdog.
+    fn timed_update(&mut self, m: Message) -> Task<Message> {
+        let _span = tracing::info_span!(target: TIMING_TARGET, "update").entered();
+        let start = Instant::now();
+        let task = self.update(m);
+        self.frame_times.update(start, Instant::now());
+        task
+    }
+
+    /// [`App::view`] as the toolkit calls it: timed, for the frame watchdog.
+    fn timed_view(&self) -> Element<'_, Message> {
+        let _span = tracing::info_span!(target: TIMING_TARGET, "view").entered();
+        let start = Instant::now();
+        let view = self.view();
+        self.frame_times.view(start, Instant::now());
+        view
     }
 
     fn update(&mut self, m: Message) -> Task<Message> {
@@ -456,6 +485,7 @@ impl App {
                 Task::none()
             }
             Message::Focus(gained) => {
+                self.frame_times.focus(gained);
                 // The window taking focus as it opens (before the first frame) is startup, not
                 // interference.
                 if let Some(b) = &mut self.bench
@@ -580,6 +610,7 @@ impl App {
                 log.iter().map(|f| f.info.upload_budget).min().unwrap_or(0),
                 log.iter().map(|f| f.info.upload_budget).max().unwrap_or(0)
             );
+            frames::print_bench(&self.frame_times.recent());
             return iced::exit();
         }
         let Some(img) = self.shell.active_doc().and_then(|d| d.image().cloned()) else { return Task::none() };
@@ -616,6 +647,7 @@ impl App {
             keyboard::listen().map(Message::Key),
             iced::event::listen_with(nav_key),
             iced::event::listen_with(left_button),
+            iced::event::listen_with(focus_change),
             self.queue.subscription(&self.shell),
         ])
     }
@@ -970,7 +1002,9 @@ impl App {
                 let pending = self.canvas_pending.clone();
                 return column![
                     tabs,
-                    shader(viewport::Canvas { image, view, surround, checker, log, pending }).width(Length::Fill).height(Length::Fill)
+                    shader(viewport::Canvas { image, view, surround, checker, log, pending, frames: self.frame_times.clone() })
+                        .width(Length::Fill)
+                        .height(Length::Fill)
                 ]
                 .into();
             }
@@ -1273,6 +1307,7 @@ mod tests {
         ("palette.rs", include_str!("palette.rs")),
         ("viewport.rs", include_str!("viewport.rs")),
         ("dock.rs", include_str!("dock.rs")),
+        ("frames.rs", include_str!("frames.rs")),
         ("tabdrag.rs", include_str!("tabdrag.rs")),
         ("queue.rs", include_str!("queue.rs")),
         ("sheet.rs", include_str!("sheet.rs")),
@@ -1339,6 +1374,23 @@ mod tests {
     pub(super) fn app_with(config: Config) -> App {
         let look = Look::new(crate::tokens().unwrap());
         App::boot(config, look, Options::default()).0
+    }
+
+    #[test]
+    fn the_watchdog_sees_updates_views_and_the_last_command() {
+        let mut a = app();
+        let _ = a.timed_update(Message::Command("palette.open"));
+        drop(a.timed_view());
+        let end = Instant::now();
+        a.frame_times.present(end, end);
+        let f = a.frame_times.recent().pop().unwrap();
+        assert_eq!(f.command.as_deref(), Some("palette.open"));
+        assert!(f.phase(abyss_hadal_core::frames::Phase::Update) > std::time::Duration::ZERO);
+        assert!(f.phase(abyss_hadal_core::frames::Phase::View) > std::time::Duration::ZERO);
+
+        let _ = a.timed_update(Message::Focus(false));
+        a.frame_times.present(end, end);
+        assert!(!a.frame_times.recent().pop().unwrap().focused);
     }
 
     /// Clicks the widget showing `label` in the current view and feeds the messages it produces

@@ -66,6 +66,8 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | tracing | 0.1 | MIT | port-harness, abyss-hadal-shell, abyss-hadal-tide, abyss-hadal-log (diagnostic events, ADR-004). Already in the tree through iced and wgpu. |
 | tracing-subscriber | 0.3 | MIT | abyss-hadal-log (stderr and file output, `HADAL_LOG` filter); port-harness tests. Features `std`, `fmt`, `ansi`, `env-filter`, `registry`. |
 | tracing-appender | 0.2 | MIT | abyss-hadal-log (daily rolling log file, background writer) |
+| tracing-chrome | 0.7 | MIT | abyss-hadal-log (`HADAL_TRACE` timeline files, ADR-027). Brings serde_json (MIT OR Apache-2.0). |
+| profiling | 1 | MIT OR Apache-2.0 | abyss-hadal-shell, for its `profile-with-tracing` feature only (wgpu's scopes as spans, ADR-027). Already in the tree through wgpu. |
 | tempfile | 3 | MIT OR Apache-2.0 | atomic-file (random temp names, archive issue #84); port-harness (private adapter temp dirs, archive issue #72). Already in the tree. |
 | getrandom | 0.4 | MIT OR Apache-2.0 | port-harness (random port link names, archive issue #72). Already in the tree. |
 | widestring | 1 | MIT OR Apache-2.0 | abyss-hadal-core, port-harness (Windows: wide strings for Win32 calls, SDDL and AppContainer names) |

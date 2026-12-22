@@ -16,6 +16,7 @@ mod app;
 mod commands;
 mod context;
 mod docs;
+pub mod frames;
 mod harbor;
 mod image_io;
 pub mod ipc;

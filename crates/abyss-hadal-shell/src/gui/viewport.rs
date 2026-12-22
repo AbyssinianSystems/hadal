@@ -7,7 +7,9 @@
 //! itself lives in the document (core); this module only reads it.
 
 use super::Message;
+use abyss_hadal_core::frames::Frames;
 use abyss_hadal_core::{Image, Invocation, Value, View};
+use abyss_hadal_log::TIMING_TARGET;
 use gpu_canvas::render::{CanvasRenderer, Checker, FrameInfo};
 use iced::widget::shader;
 use iced::{Rectangle, mouse};
@@ -40,6 +42,8 @@ pub struct Canvas {
     /// to keep frames coming until it reaches zero, so a still window still receives tiles that
     /// finish building in the background.
     pub pending: Arc<AtomicUsize>,
+    /// The frame watchdog: told when a redraw starts, when another is wanted, and each `prepare`.
+    pub frames: Arc<Frames>,
 }
 
 #[derive(Default)]
@@ -60,6 +64,9 @@ impl shader::Program<Message> for Canvas {
     type Primitive = Primitive;
 
     fn update(&self, state: &mut State, event: &iced::Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<shader::Action<Message>> {
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(at)) = event {
+            self.frames.redraw(*at);
+        }
         let size = [bounds.width, bounds.height];
         if state.size != Some(size) {
             state.size = Some(size);
@@ -69,7 +76,11 @@ impl shader::Program<Message> for Canvas {
             let now = (self.image.id, self.view);
             let changed = state.seen != Some(now);
             state.seen = Some(now);
-            return (changed || self.pending.load(Ordering::Relaxed) > 0).then(shader::Action::request_redraw);
+            let again = changed || self.pending.load(Ordering::Relaxed) > 0;
+            if again {
+                self.frames.again();
+            }
+            return again.then(shader::Action::request_redraw);
         }
         let iced::Event::Mouse(ev) = event else { return None };
         match ev {
@@ -117,6 +128,7 @@ impl shader::Program<Message> for Canvas {
             checker: self.checker,
             log: self.log.clone(),
             pending: self.pending.clone(),
+            frames: self.frames.clone(),
         }
     }
 }
@@ -128,6 +140,7 @@ pub struct Primitive {
     checker: Checker,
     log: Option<FrameLog>,
     pending: Arc<AtomicUsize>,
+    frames: Arc<Frames>,
 }
 
 impl std::fmt::Debug for Primitive {
@@ -151,14 +164,17 @@ impl shader::Primitive for Primitive {
         // The renderer works in physical pixels; iced sets the pass viewport to these bounds.
         let scale = viewport.scale_factor() as f64;
         let view = self.view.scaled(scale);
+        let _span = tracing::info_span!(target: TIMING_TARGET, "canvas prepare").entered();
         let at = std::time::Instant::now();
         p.0.checker = Some(Checker { size: self.checker.size * scale as f32, ..self.checker });
         p.0.prepare(device, queue, &self.image.pyramid, self.image.id, &view, self.surround);
         p.0.set_origin(queue, [(bounds.x as f64 * scale) as f32, (bounds.y as f64 * scale) as f32]);
         let last = p.0.last;
         self.pending.store(last.unbuilt + last.stale + last.deferred, Ordering::Relaxed);
+        let took = at.elapsed();
+        self.frames.prepare(took, last.uploads);
         if let Some(log) = &self.log {
-            log.lock().unwrap().push(Prepared { at, ms: at.elapsed().as_secs_f64() * 1000.0, info: p.0.last });
+            log.lock().unwrap().push(Prepared { at, ms: took.as_secs_f64() * 1000.0, info: last });
         }
     }
 
