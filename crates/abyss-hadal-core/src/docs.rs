@@ -61,7 +61,8 @@ impl Zoom {
 /// A document's pixels. Shared with the renderer, which builds mips as it needs them.
 #[derive(Clone)]
 pub struct Image {
-    /// Unique per image for the life of the process; the renderer keys its tile cache on it.
+    /// Unique per image for the life of the process; the renderer keys its tile cache on it. An
+    /// engine edit keeps it and raises [`Pyramid::generation`].
     pub id: u64,
     pub pyramid: Arc<Pyramid>,
 }
@@ -91,7 +92,7 @@ impl std::fmt::Debug for Image {
 
 impl PartialEq for Image {
     fn eq(&self, other: &Image) -> bool {
-        self.id == other.id
+        (self.id, self.pyramid.generation) == (other.id, other.pyramid.generation)
     }
 }
 
@@ -285,9 +286,62 @@ impl Documents {
             d.image = Some(image);
         }
     }
+
+    /// Replaces a document's pixels with an edit of them, under the same image id. Mips the
+    /// canvas built for tiles the edit left alone carry over. A pyramid that cannot be a later
+    /// state of the shown one gets a new id instead, so stale tiles never stay on screen.
+    pub(crate) fn edit_image(&mut self, id: DocId, pyramid: Arc<Pyramid>) {
+        let Some(shown) = self.get_mut(id).and_then(|d| d.image.as_mut()) else { return self.set_image(id, pyramid) };
+        let old = &shown.pyramid;
+        if (old.width, old.height) != (pyramid.width, pyramid.height) || pyramid.generation <= old.generation {
+            return self.set_image(id, pyramid);
+        }
+        pyramid.adopt(old);
+        shown.pyramid = pyramid;
+    }
 }
 
 /// A document's name from its source: the file name.
 pub(crate) fn name_of(source: &Path) -> String {
     source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| source.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpu_canvas::{TILE, TILE_BYTES, TileKey};
+
+    fn tile(v: u8) -> Arc<[u8]> {
+        vec![v; TILE_BYTES].into()
+    }
+
+    #[test]
+    fn an_edit_keeps_the_image_id_and_the_mips_it_did_not_touch() {
+        let mut docs = Documents::default();
+        let id = docs.add("a".into(), "a".into(), "app", Box::new(()));
+        // Four tiles in a row: two level-1 tiles.
+        let mut engine = Pyramid::from_shared_tiles(4 * TILE, TILE, (0..4).map(|_| tile(100)));
+        docs.edit_image(id, Arc::new(engine.snapshot()));
+        let first = docs.get(id).unwrap().image().expect("an edit without an image sets one").clone();
+        first.pyramid.build_all_levels();
+
+        engine.replace_tiles([((0, 0), tile(200))]);
+        docs.edit_image(id, Arc::new(engine.snapshot()));
+        let second = docs.get(id).unwrap().image().unwrap().clone();
+        assert_eq!(second.id, first.id);
+        assert_ne!(second, first, "same image, other pixels");
+        assert_eq!((first.pyramid.pixel(0, 0, 0)[0], second.pyramid.pixel(0, 0, 0)[0]), (100, 200));
+        let mip = |p: &Pyramid, x| p.tile(TileKey { level: 1, x, y: 0 }).as_ptr();
+        assert_eq!(mip(&second.pyramid, 1), mip(&first.pyramid, 1), "carried over, not rebuilt");
+        assert_eq!(second.pyramid.pixel(1, 0, 0)[0], 200);
+
+        // Not a later state of the shown pixels, or another size: a new image.
+        docs.edit_image(id, Arc::new(engine.snapshot()));
+        let third = docs.get(id).unwrap().image().unwrap().id;
+        assert_ne!(third, first.id);
+        let mut other = Pyramid::from_shared_tiles(TILE, TILE, [tile(1)]);
+        (0..5).for_each(|_| other.replace_tiles([((0, 0), tile(2))]));
+        docs.edit_image(id, Arc::new(other));
+        assert_ne!(docs.get(id).unwrap().image().unwrap().id, third);
+    }
 }

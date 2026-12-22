@@ -8,6 +8,7 @@
 //! encoded bytes instead (what most viewers do) darkens fine detail: a black and white checker
 //! would average to sRGB 128 instead of the correct 188.
 
+use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock};
 
 /// Tile edge in pixels.
@@ -37,7 +38,7 @@ pub struct Pyramid {
     pub width: u32,
     pub height: u32,
     pub levels: Vec<Level>,
-    /// Counts `write_rgba8` calls. A tile built from a snapshot taken at generation `g` is still
+    /// Counts writes (`write_rgba8`, `replace_tiles`). A tile built from a snapshot taken at generation `g` is still
     /// right if [`Pyramid::unchanged_since`] says so.
     pub generation: u64,
 }
@@ -147,6 +148,21 @@ impl Pyramid {
                 });
             }
         });
+        p
+    }
+
+    /// Level 0 from finished tiles, row by row, taken as they are (no copy). Each is `TILE_BYTES`
+    /// of RGBA8. Bytes past the image edge are never read, so they may hold anything.
+    pub fn from_shared_tiles(width: u32, height: u32, tiles: impl IntoIterator<Item = Arc<[u8]>>) -> Pyramid {
+        let mut p = Pyramid::shape(width, height);
+        let l0 = &mut p.levels[0];
+        let mut n = 0;
+        for tile in tiles {
+            assert_eq!(tile.len(), TILE_BYTES, "tile size");
+            l0.tiles[n] = OnceLock::from(tile);
+            n += 1;
+        }
+        assert_eq!(n, l0.tiles.len(), "one tile per grid cell");
         p
     }
 
@@ -315,14 +331,37 @@ impl Pyramid {
                 }
             }
         }
-        for level in 1..self.levels.len() {
-            let l = &mut self.levels[level];
-            let shift = TILE.trailing_zeros() + level as u32; // level-0 pixels per tile, as a shift
-            for ty in y >> shift..=(y + h - 1) >> shift {
-                for tx in x >> shift..=(x + w - 1) >> shift {
+        self.drop_mips(x / TILE..=(x + w - 1) / TILE, y / TILE..=(y + h - 1) / TILE);
+    }
+
+    /// Swaps in whole level-0 tiles, `((x, y), pixels)` with `TILE_BYTES` of RGBA8 each, as one
+    /// write: the generation goes up by one (not at all without tiles), and the mip tiles above
+    /// drop so they rebuild on next use. Nothing is copied, and a snapshot keeps the old tiles.
+    /// Bytes past the image edge are never read. Pair it with the renderer's `invalidate_changed`.
+    pub fn replace_tiles(&mut self, tiles: impl IntoIterator<Item = ((u32, u32), Arc<[u8]>)>) {
+        let mut started = false;
+        for ((x, y), tile) in tiles {
+            assert_eq!(tile.len(), TILE_BYTES, "tile size");
+            if !std::mem::replace(&mut started, true) {
+                self.generation += 1;
+            }
+            let l0 = &mut self.levels[0];
+            assert!(x < l0.tiles_x && y < l0.tiles_y, "tile inside the image");
+            let i = (y * l0.tiles_x + x) as usize;
+            l0.tiles[i] = OnceLock::from(tile);
+            l0.edited[i] = self.generation;
+            self.drop_mips(x..=x, y..=y);
+        }
+    }
+
+    /// Drops the mip tiles above these level-0 tiles and marks them written in this generation.
+    fn drop_mips(&mut self, xs: RangeInclusive<u32>, ys: RangeInclusive<u32>) {
+        for (level, l) in self.levels.iter_mut().enumerate().skip(1) {
+            for ty in ys.start() >> level..=ys.end() >> level {
+                for tx in xs.start() >> level..=xs.end() >> level {
                     let i = (ty * l.tiles_x + tx) as usize;
                     l.tiles[i].take();
-                    l.edited[i] = generation;
+                    l.edited[i] = self.generation;
                 }
             }
         }
@@ -830,6 +869,56 @@ mod tests {
         // The write dropped level-1 tile (0,0) and the root; the snapshot still has its copies.
         assert!(!p.gutter_ready(TileKey { level: 1, x: 0, y: 0 }));
         assert!(snap.gutter_ready(TileKey { level: 1, x: 0, y: 0 }));
+    }
+
+    /// Whole-tile swaps behave as a write of the same pixels: same mips, one generation however
+    /// many tiles, and a snapshot keeps what it had.
+    #[test]
+    fn replace_tiles_matches_a_write_of_the_same_pixels() {
+        let (w, h) = (700, 600);
+        let mut a = noise(w, h, 1, |a| a);
+        let new = noise(w, h, 2, |a| a);
+        let tile = |p: &Pyramid, x, y| p.levels[0].tiles[(y * p.levels[0].tiles_x + x) as usize].get().unwrap().clone();
+        a.build_all_levels();
+        let before = a.snapshot();
+        a.replace_tiles([]);
+        assert_eq!(a.generation, 0, "no tiles, no edit");
+        // Garbage past the image edge in the corner tile must not reach a mip or a gutter.
+        let mut corner = tile(&new, 2, 2).to_vec();
+        for (i, px) in corner.chunks_mut(4).enumerate() {
+            if i as u32 % TILE >= w - 2 * TILE || i as u32 / TILE >= h - 2 * TILE {
+                px.fill(0xEE);
+            }
+        }
+        a.replace_tiles([((0, 0), tile(&new, 0, 0)), ((2, 2), corner.into())]);
+        assert_eq!(a.generation, 1);
+        assert_eq!(before.pixel(0, 5, 5), noise(w, h, 1, |a| a).pixel(0, 5, 5));
+        let key = |level, x, y| TileKey { level, x, y };
+        assert!(!a.unchanged_since(key(0, 0, 0), 0) && !a.unchanged_since(key(2, 0, 0), 0));
+        assert!(a.levels[1].tiles[1].get().is_some(), "a mip above untouched tiles stays built");
+
+        let mut want = noise(w, h, 1, |a| a);
+        let block = |x0: u32, y0: u32, bw: u32, bh: u32| -> Vec<u8> {
+            (0..bh).flat_map(|y| (0..bw).map(move |x| (x, y))).flat_map(|(x, y)| new.pixel(0, (x0 + x) as i64, (y0 + y) as i64)).collect()
+        };
+        want.write_rgba8(0, 0, TILE, TILE, &block(0, 0, TILE, TILE));
+        want.write_rgba8(512, 512, w - 512, h - 512, &block(512, 512, w - 512, h - 512));
+        for (level, l) in want.levels.iter().enumerate() {
+            for (x, y) in (0..l.tiles_y).flat_map(|y| (0..l.tiles_x).map(move |x| (x, y))) {
+                let k = key(level as u8, x, y);
+                assert!(a.tile_with_gutter(k) == want.tile_with_gutter(k), "{k:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_tiles_make_the_same_image() {
+        let p = noise(300, 520, 3, |a| a);
+        let q = Pyramid::from_shared_tiles(300, 520, p.levels[0].tiles.iter().map(|t| t.get().unwrap().clone()));
+        for (x, y) in [(0, 0), (299, 519), (256, 255)] {
+            assert_eq!(p.pixel(0, x, y), q.pixel(0, x, y));
+        }
+        assert_eq!(p.pixel(2, 10, 10), q.pixel(2, 10, 10));
     }
 
     #[test]

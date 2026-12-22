@@ -15,7 +15,7 @@ pub mod reference;
 
 pub use launch::launcher;
 
-use abyss_hadal_port_stub::{DebugOp, Request, Stub, StubClient, TILE_BYTES};
+use abyss_hadal_port_stub::{DebugOp, Request, Stub, StubClient, TILE, TILE_BYTES, tile_grid};
 use port_harness::BoxFuture;
 use port_harness::PortError;
 use port_harness::conformance::{Case, Fixtures, Session, Transport, shared_cases};
@@ -30,11 +30,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub const TOLERANCE: u8 = 1;
 /// Tint used by the functional cases (sRGB).
 pub const TINT: [u8; 3] = [255, 96, 24];
-/// Test image size: not a multiple of the tile edge, so edge tiles are partial.
-pub const WIDTH: u32 = 150;
-pub const HEIGHT: u32 = 90;
-/// Pool slots per session; the test image needs 3 x 2 tiles, twice over for re-renders.
-pub const SLOTS: u32 = 32;
+/// Test image size: 3 x 2 tiles, and not a multiple of the tile edge, so edge tiles are partial.
+pub const WIDTH: u32 = 2 * TILE + 22;
+pub const HEIGHT: u32 = TILE + 26;
+/// Pool slots per session of the shared cases, which keep every tile of the image committed.
+const SLOTS: u32 = 16;
 
 /// Generated files for one run, in a temp dir removed on drop.
 pub struct StubFixtures {
@@ -124,9 +124,13 @@ impl Fixtures<Stub> for StubFixtures {
         Box::pin(async move {
             let pool = session.pool.clone().ok_or_else(|| PortError::InvalidRequest("session has no pool".into()))?;
             let sc = StubClient::attach(session.client.clone(), pool);
-            let mut doc = sc.open(&self.image_path()).await?;
-            sc.render_all(&mut doc).await?;
-            Ok(doc.tiles.values().copied().collect())
+            let doc = sc.open(&self.image_path()).await?;
+            let (cols, rows) = tile_grid(doc.width, doc.height);
+            let mut leases = vec![];
+            for tile in (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))) {
+                leases.push(sc.render_to_slot(&doc, tile).await?);
+            }
+            Ok(leases)
         })
     }
 }

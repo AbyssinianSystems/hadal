@@ -5,8 +5,8 @@
 //! Pixel comparisons use [`reference::within`] (max channel delta), never byte equality.
 
 use crate::reference::{self, Image};
-use crate::{SLOTS, StubFixtures, TINT, TOLERANCE};
-use abyss_hadal_port_stub::{DebugOp, Reply, Request, Stub, StubClient, StubDelta, StubDoc, StubState, TILE};
+use crate::{StubFixtures, TINT, TOLERANCE};
+use abyss_hadal_port_stub::{DebugOp, Reply, Request, Stub, StubClient, StubDelta, StubDoc, StubState, copy_tile, tile_grid};
 use port_harness::conformance::{Case, CaseKind, Env, Outcome, SHUTDOWN_GRACE};
 use port_harness::supervisor::CallOptions;
 use port_harness::wire::Event;
@@ -34,7 +34,7 @@ impl Case<Stub> for Functional {
     }
     fn run<'a>(&'a self, env: &'a Env<Stub>) -> BoxFuture<'a, Outcome> {
         Box::pin(async move {
-            let sc = match StubClient::start((env.launch)(), SLOTS).await {
+            let sc = match StubClient::start((env.launch)()).await {
                 Ok(sc) => sc,
                 Err(e) => return Outcome::Fail(format!("start: {e}")),
             };
@@ -66,30 +66,52 @@ fn err(what: &str) -> impl Fn(PortError) -> String + '_ {
     move |e| format!("{what}: {e}")
 }
 
-async fn open(fx: &StubFixtures, sc: &StubClient) -> Result<StubDoc, String> {
-    let doc = sc.open(&fx.image_path()).await.map_err(err("open"))?;
+/// An open document and its pixels as a host keeps them: only the tiles rendered again change.
+/// So a dirty report that misses changed pixels leaves old ones here, and the compare fails.
+struct Shown {
+    doc: StubDoc,
+    rgba: Vec<u8>,
+}
+
+async fn open(fx: &StubFixtures, sc: &StubClient) -> Result<Shown, String> {
+    let shown = open_path(sc, &fx.image_path()).await?;
+    let doc = &shown.doc;
     if (doc.width, doc.height) != (fx.image.width, fx.image.height) {
         return Err(format!("opened {}x{}, file is {}x{}", doc.width, doc.height, fx.image.width, fx.image.height));
     }
-    Ok(doc)
+    let (cols, rows) = tile_grid(doc.width, doc.height);
+    if doc.pending.len() != (cols * rows) as usize {
+        return Err(format!("{} tiles to render after open, expected {cols}x{rows}", doc.pending.len()));
+    }
+    Ok(shown)
 }
 
-/// Renders every tile and compares the committed image with the reference for `doc.state`.
-async fn render_and_check(fx: &StubFixtures, sc: &StubClient, doc: &mut StubDoc) -> Result<Vec<u8>, String> {
-    sc.render_all(doc).await.map_err(err("render_all"))?;
-    let want_tiles = (doc.width.div_ceil(TILE) * doc.height.div_ceil(TILE)) as usize;
-    if doc.tiles.len() != want_tiles {
-        return Err(format!("{} tiles committed, expected {want_tiles}", doc.tiles.len()));
+async fn open_path(sc: &StubClient, path: &str) -> Result<Shown, String> {
+    let doc = sc.open(path).await.map_err(err("open"))?;
+    let rgba = vec![0; doc.width as usize * doc.height as usize * 4];
+    Ok(Shown { doc, rgba })
+}
+
+async fn render(sc: &StubClient, s: &mut Shown) -> Result<(), String> {
+    for (at, px) in sc.render(&mut s.doc).await.map_err(err("render"))? {
+        copy_tile(s.doc.width, s.doc.height, at, &px, &mut s.rgba);
     }
-    let got = sc.pixels(doc).map_err(err("pixels"))?;
-    let want = reference::render(&fx.image, &doc.state);
-    reference::within(&got, &want.rgba, doc.width, TOLERANCE).map_err(|e| format!("state {:?}: {e}", doc.state))?;
-    Ok(got)
+    if !s.doc.pending.is_empty() {
+        return Err(format!("{} tiles still pending after a render", s.doc.pending.len()));
+    }
+    Ok(())
+}
+
+/// Renders what is pending and compares the whole image with the reference for its state.
+async fn render_and_check(fx: &StubFixtures, sc: &StubClient, s: &mut Shown) -> Result<(), String> {
+    render(sc, s).await?;
+    let want = reference::render(&fx.image, &s.doc.state);
+    reference::within(&s.rgba, &want.rgba, want.width, TOLERANCE).map_err(|e| format!("state {:?}: {e}", s.doc.state))
 }
 
 fn open_gives_size<'a>(fx: &'a StubFixtures, sc: &'a StubClient) -> BoxFuture<'a, Result<(), String>> {
     Box::pin(async move {
-        let doc = open(fx, sc).await?;
+        let doc = open(fx, sc).await?.doc;
         if doc.state != StubState::default() {
             return Err(format!("new document has state {:?}, expected default", doc.state));
         }
@@ -100,51 +122,49 @@ fn open_gives_size<'a>(fx: &'a StubFixtures, sc: &'a StubClient) -> BoxFuture<'a
 fn render_all_tiles<'a>(fx: &'a StubFixtures, sc: &'a StubClient) -> BoxFuture<'a, Result<(), String>> {
     Box::pin(async move {
         let mut doc = open(fx, sc).await?;
-        render_and_check(fx, sc, &mut doc).await.map(|_| ())
+        render_and_check(fx, sc, &mut doc).await
     })
 }
 
 fn invert<'a>(fx: &'a StubFixtures, sc: &'a StubClient) -> BoxFuture<'a, Result<(), String>> {
     Box::pin(async move {
         let mut doc = open(fx, sc).await?;
-        sc.apply(&mut doc, StubDelta::Invert(true)).await.map_err(err("apply invert"))?;
-        render_and_check(fx, sc, &mut doc).await.map(|_| ())
+        sc.apply(&mut doc.doc, StubDelta::Invert(true)).await.map_err(err("apply invert"))?;
+        render_and_check(fx, sc, &mut doc).await
     })
 }
 
 fn tint<'a>(fx: &'a StubFixtures, sc: &'a StubClient) -> BoxFuture<'a, Result<(), String>> {
     Box::pin(async move {
         let mut doc = open(fx, sc).await?;
-        sc.apply(&mut doc, StubDelta::Tint(Some(TINT))).await.map_err(err("apply tint"))?;
-        render_and_check(fx, sc, &mut doc).await.map(|_| ())
+        sc.apply(&mut doc.doc, StubDelta::Tint(Some(TINT))).await.map_err(err("apply tint"))?;
+        render_and_check(fx, sc, &mut doc).await
     })
 }
 
 fn delta_then_rerender<'a>(fx: &'a StubFixtures, sc: &'a StubClient) -> BoxFuture<'a, Result<(), String>> {
     Box::pin(async move {
         let mut doc = open(fx, sc).await?;
-        sc.apply(&mut doc, StubDelta::Invert(true)).await.map_err(err("apply invert"))?;
+        sc.apply(&mut doc.doc, StubDelta::Invert(true)).await.map_err(err("apply invert"))?;
         render_and_check(fx, sc, &mut doc).await?;
-        let rev = doc.rev;
-        sc.apply(&mut doc, StubDelta::Tint(Some(TINT))).await.map_err(err("apply tint"))?;
-        if doc.rev <= rev {
-            return Err(format!("revision did not advance on delta ({rev} -> {})", doc.rev));
-        }
-        if !doc.tiles.is_empty() {
-            return Err(format!("{} stale tiles still committed after a delta", doc.tiles.len()));
+        let rev = doc.doc.rev;
+        sc.apply(&mut doc.doc, StubDelta::Tint(Some(TINT))).await.map_err(err("apply tint"))?;
+        if doc.doc.rev <= rev {
+            return Err(format!("revision did not advance on delta ({rev} -> {})", doc.doc.rev));
         }
         render_and_check(fx, sc, &mut doc).await?;
-        sc.apply(&mut doc, StubDelta::Invert(false)).await.map_err(err("apply invert off"))?;
-        render_and_check(fx, sc, &mut doc).await.map(|_| ())
+        sc.apply(&mut doc.doc, StubDelta::Invert(false)).await.map_err(err("apply invert off"))?;
+        render_and_check(fx, sc, &mut doc).await
     })
 }
 
 fn export_round_trip<'a>(fx: &'a StubFixtures, sc: &'a StubClient) -> BoxFuture<'a, Result<(), String>> {
     Box::pin(async move {
         let mut doc = open(fx, sc).await?;
-        sc.apply(&mut doc, StubDelta::Invert(true)).await.map_err(err("apply invert"))?;
-        sc.apply(&mut doc, StubDelta::Tint(Some(TINT))).await.map_err(err("apply tint"))?;
-        let rendered = render_and_check(fx, sc, &mut doc).await?;
+        sc.apply(&mut doc.doc, StubDelta::Invert(true)).await.map_err(err("apply invert"))?;
+        sc.apply(&mut doc.doc, StubDelta::Tint(Some(TINT))).await.map_err(err("apply tint"))?;
+        render_and_check(fx, sc, &mut doc).await?;
+        let Shown { doc, rgba: rendered } = doc;
 
         let out = fx.out_path("export.hstb");
         // Long enough to need progress events under the 1 s watchdog.
@@ -160,10 +180,9 @@ fn export_round_trip<'a>(fx: &'a StubFixtures, sc: &'a StubClient) -> BoxFuture<
         }
         reference::within(&decoded.rgba, &rendered, doc.width, TOLERANCE).map_err(|e| format!("export vs render: {e}"))?;
 
-        let mut back = sc.open(&out).await.map_err(err("reopen export"))?;
-        sc.render_all(&mut back).await.map_err(err("render reopened"))?;
-        let again = sc.pixels(&back).map_err(err("pixels reopened"))?;
-        reference::within(&again, &rendered, doc.width, TOLERANCE).map_err(|e| format!("reopened vs render: {e}"))
+        let mut back = open_path(sc, &out).await.map_err(|e| format!("reopen export: {e}"))?;
+        render(sc, &mut back).await?;
+        reference::within(&back.rgba, &rendered, doc.width, TOLERANCE).map_err(|e| format!("reopened vs render: {e}"))
     })
 }
 
