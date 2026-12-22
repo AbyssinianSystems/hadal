@@ -28,6 +28,7 @@ abyss-hadal-port-stub-conformance = { path = "crates/abyss-hadal-port-stub-confo
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
 abyss-hadal-harbor = { path = "crates/abyss-hadal-harbor" }
 atomic-file = { path = "crates/atomic-file" }
+font-library = { path = "crates/font-library" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 hcl-rs = "0.20"

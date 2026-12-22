@@ -477,6 +477,34 @@ pub(crate) fn register(r: &mut Registry<Context>) {
         ctx.say(format!("Removed entry {} ({})", e.id, e.workflow));
         Ok(Effect::Done)
     });
+
+    // Fonts: the user's font library (ADR-024). OS and project fonts are never changed.
+    r.register(
+        CommandSpec::new("font.import", 1, "Import font", App)
+            .param(path("Font file to copy into the library (.ttf, .otf, .ttc, .otc)"))
+            .help("Copies a font file into the Hadal font library, where every app finds it"),
+        |ctx, a| {
+            let i = the_fonts(ctx)?.import(&path_arg(a, "path")).map_err(|e| e.to_string())?;
+            let what = if i.already_there { "Already in the font library" } else { "Imported" };
+            ctx.say(format!("{what}: {} ({})", i.file, i.faces.join(", ")));
+            Ok(Effect::Done)
+        },
+    );
+    r.register(
+        CommandSpec::new("font.remove", 1, "Remove font from library", App)
+            .param(ParamSpec::required("file", ParamKind::Text, "File name in the font library"))
+            .help("Deletes the library's copy of a font file; `hadal fonts list` shows the names"),
+        |ctx, a| {
+            the_fonts(ctx)?.remove(a.text("file")).map_err(|e| e.to_string())?;
+            ctx.say(format!("Removed {} from the font library", a.text("file")));
+            Ok(Effect::Done)
+        },
+    );
+}
+
+/// The user's font library, where the shell was told to keep it.
+fn the_fonts(ctx: &Context) -> Result<font_library::Library, String> {
+    ctx.fonts_dir.as_ref().map(font_library::Library::at).ok_or_else(|| "no font library: the shell has no state folder".to_string())
 }
 
 /// The export queue, where the shell was told to keep it.

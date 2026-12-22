@@ -56,3 +56,27 @@ Second looks:
 - It does not watch the folder: changes made elsewhere show after Refresh.
 - Rating and tagging are not undoable.
 - Sidecars were checked against hand-written Adobe-style XMP, not files saved by Lightroom, darktable or digiKam.
+
+## Font manager (issue #15, ADR-024, 2026-12-21)
+
+Headless local library built: `crates/font-library`, two shell commands and `hadal fonts`. No app uses it yet.
+
+```sh
+hadal fonts list [--project DIR]              # every face: source, weight, style, width, family, file
+hadal fonts show Inter                        # axes, embedding permission, licence, SHA-256
+hadal fonts find Inter --weight 600           # the one file for a request; exit 1 if missing
+hadal fonts check fonts.toml                  # exit 1 if a listed font is missing or not embeddable
+```
+
+- Sources, in lookup order: the project's `fonts/` folder, the user's library (`fonts/` in the state folder, `hadal paths`), the OS.
+- Lookup is exact. A missing weight, style or width is an error that lists what the family has.
+- Commands: `font.import` (`path`), `font.remove` (`file`, the name in the library).
+- Required fonts (`fonts.toml`): `format = 1`, then `[[font]]` with `family` and optional `weight`, `style`, `width`. The file's folder is the project.
+- Tests: `crates/font-library/tests/library.rs`, and `fonts_are_imported_found_checked_and_removed` in `crates/abyss-hadal-shell/tests/cli.rs`.
+
+Not built: GUI panel and font picker (needs Claude Design input), online catalogues, an export policy rule on fonts (#17).
+
+Second looks:
+- The lookup API is a guess until Ammonite's text uses it (Phase 2).
+- Embedding permission is the flag in the font file, not its licence. "Preview and print" counts as embeddable.
+- An `oblique` request never uses a variable font's `slnt` axis.

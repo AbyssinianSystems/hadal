@@ -36,6 +36,8 @@ pub struct Context {
     pub(crate) ui: Ui,
     /// The export queue's folder, for the `queue.*` commands.
     pub(crate) queue_dir: Option<PathBuf>,
+    /// The user's font library folder, for the `font.*` commands.
+    pub(crate) fonts_dir: Option<PathBuf>,
     /// One engine per port name, each on its own worker thread.
     pub(crate) engines: BTreeMap<&'static str, EngineSlot>,
     pub(crate) histories: BTreeMap<DocId, History<Context>>,
