@@ -14,6 +14,8 @@ use std::sync::{Arc, OnceLock};
 /// Tile edge in pixels.
 pub const TILE: u32 = 256;
 pub const TILE_BYTES: usize = (TILE * TILE * 4) as usize;
+/// Bytes of a tile with its one-pixel border ([`Pyramid::tile_with_gutter`]).
+pub const GUTTER_BYTES: usize = ((TILE + 2) * (TILE + 2) * 4) as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TileKey {
@@ -233,38 +235,49 @@ impl Pyramid {
     /// the image edge), `(TILE + 2)^2` pixels. The border lets the GPU filter across tile seams
     /// exactly as it would inside one texture.
     ///
-    /// In-image rows of the tile are copied whole; only the border and pixels past the image
-    /// edge go through [`Pyramid::pixel`]. Same bytes as the per-pixel version kept in the tests.
+    /// Same bytes as the per-pixel version kept in the tests.
     pub fn tile_with_gutter(&self, k: TileKey) -> Vec<u8> {
-        let side = (TILE + 2) as usize;
-        let mut out = vec![0u8; side * side * 4];
-        let inner = self.tile(k);
-        let (ox, oy) = (k.x as i64 * TILE as i64, k.y as i64 * TILE as i64);
+        let mut out = vec![0u8; GUTTER_BYTES];
+        self.write_tile_with_gutter(k, &mut out);
+        out
+    }
+
+    /// [`Pyramid::tile_with_gutter`] into a buffer of [`GUTTER_BYTES`] that the caller reuses.
+    /// Every byte is overwritten.
+    ///
+    /// Each row is one copy from the tile plus a pixel from the tile on either side. Past the
+    /// image edge nothing is looked up: columns repeat the row's last pixel and rows repeat the
+    /// row above, so an edge tile costs no more than one inside the image.
+    pub fn write_tile_with_gutter(&self, k: TileKey, out: &mut [u8]) {
+        const T: usize = TILE as usize;
+        const ROW: usize = (T + 2) * 4;
+        assert_eq!(out.len(), GUTTER_BYTES, "gutter buffer size");
         let l = &self.levels[k.level as usize];
-        // In-image pixels of this tile per row and column.
-        let cols = (l.width as i64 - ox).clamp(0, TILE as i64) as usize;
-        let rows = (l.height as i64 - oy).clamp(0, TILE as i64) as usize;
-        let put = |out: &mut [u8], gx: usize, gy: usize, px: [u8; 4]| {
-            let o = (gy * side + gx) * 4;
-            out[o..o + 4].copy_from_slice(&px);
-        };
-        for gy in 0..side {
-            let y = gy as i64 - 1;
-            if (0..rows as i64).contains(&y) {
-                let src = y as usize * TILE as usize * 4;
-                let dst = (gy * side + 1) * 4;
-                out[dst..dst + cols * 4].copy_from_slice(&inner[src..src + cols * 4]);
-                put(&mut out, 0, gy, self.pixel(k.level, ox - 1, oy + y));
-                for gx in cols + 1..side {
-                    put(&mut out, gx, gy, self.pixel(k.level, ox + gx as i64 - 1, oy + y));
-                }
+        // In-image columns of this tile.
+        let cols = (l.width - k.x * TILE).min(TILE) as usize;
+        let (left, right) = (k.x > 0, k.x + 1 < l.tiles_x);
+        let top = k.y * TILE;
+        let mut last = None;
+        for gy in 0..T + 2 {
+            // The image row this one shows: the nearest one, past the top or bottom edge.
+            let y = (top + gy as u32).saturating_sub(1).min(l.height - 1);
+            let at = gy * ROW;
+            if last.replace(y) == Some(y) {
+                out.copy_within(at - ROW..at, at);
+                continue;
+            }
+            let src = (y % TILE) as usize * T * 4;
+            let row_of = |x: u32| &self.tile(TileKey { level: k.level, x, y: y / TILE })[src..src + T * 4];
+            let (mid, row) = (row_of(k.x), &mut out[at..at + ROW]);
+            row[4..4 + cols * 4].copy_from_slice(&mid[..cols * 4]);
+            row[..4].copy_from_slice(if left { &row_of(k.x - 1)[(T - 1) * 4..] } else { &mid[..4] });
+            if right {
+                row[ROW - 4..].copy_from_slice(&row_of(k.x + 1)[..4]);
             } else {
-                for gx in 0..side {
-                    put(&mut out, gx, gy, self.pixel(k.level, ox + gx as i64 - 1, oy + y));
-                }
+                let edge: [u8; 4] = mid[(cols - 1) * 4..cols * 4].try_into().expect("four bytes");
+                row[4 + cols * 4..].as_chunks_mut::<4>().0.fill(edge);
             }
         }
-        out
     }
 
     /// Every tile, at every level, whose uploaded pixels change when level-0 pixels in `rect`
@@ -826,13 +839,18 @@ mod tests {
     #[test]
     fn gutter_matches_per_pixel_reference() {
         // Odd sizes: partial tiles on the right and bottom edges at every level, and a level
-        // narrower than one tile.
-        for p in [noise(1001, 613, 7, |a| a), noise(300, 1030, 8, |_| 255), noise(257, 257, 9, |a| a)] {
+        // narrower than one tile. Then edges that fall on a tile seam, one pixel, and one row.
+        let sizes = [(1001, 613), (300, 1030), (257, 257), (512, 256), (1, 1), (700, 1)];
+        // One buffer for every tile, as the renderer does: no byte of the last tile may survive.
+        let mut reused = vec![0xAB; GUTTER_BYTES];
+        for (i, (w, h)) in sizes.into_iter().enumerate() {
+            let p = noise(w, h, 7 + i as u64, |a| a);
             for (level, l) in p.levels.iter().enumerate() {
                 for y in 0..l.tiles_y {
                     for x in 0..l.tiles_x {
                         let k = TileKey { level: level as u8, x, y };
-                        assert!(p.tile_with_gutter(k) == gutter_reference(&p, k), "{k:?}");
+                        p.write_tile_with_gutter(k, &mut reused);
+                        assert!(reused == gutter_reference(&p, k), "{w}x{h} {k:?}");
                     }
                 }
             }
