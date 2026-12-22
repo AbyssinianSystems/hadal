@@ -84,7 +84,8 @@ Command palette: floating (elev.2) over the canvas. Each row shows the command n
 - Workflow step indicator: pending, planned, running, waiting, complete, cached, failed.
 - Number field: default (scrub by dragging the label), focused (accent ring; arrows step 1, Shift 10), invalid (error border and message).
 - Layer row: default, hover, selected, hidden.
-- Colour picker (compact): SV square, hue strip, swatch, hex field, gamut note.
+- Colour picker (compact): SV square, hue strip, swatch, hex field, gamut note. Wheel variant: hue and saturation disc, value strip.
+- Graph editor (curves, levels): grid, histogram, curve; handles default and active.
 - Select (closed, hover, open), menu item (idle, hover, selected, disabled), toggle (on, off, disabled), checkbox (checked, unchecked, disabled), tabs (active, idle, hover), tooltip (always shows shortcut and command id).
 
 Every state above is resolved from tokens in the `design-components` crate (ADR-002). `docs/component-states.md` lists each one with its token names and text contrast; `hadal --components` draws them all. The states the canvas did not show at first (select hover, unchecked and disabled checkbox, disabled toggle, tab hover, menu item hover and disabled) are confirmed as built and are on the canvas board now (ADR-018).

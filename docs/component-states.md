@@ -348,13 +348,38 @@ Each row is one part of one component state, named by the token it comes from. T
 | --- | --- |
 | sv width | 150 px |
 | sv height | 120 px |
+| wheel size | 120 px |
 | hue width | 14 px |
 | radius | 4 px |
+| marker | text.primary `#E8EAED` |
+| marker edge | bg.app `#121316` |
+| marker size | 10 px |
 | swatch border | border.strong `#40454D` |
 | swatch height | 36 px |
 | hex fill | surface.3 `#2B2F35` |
 | hex border | border.strong `#40454D` |
 | note | text.muted `#868C94` |
+
+## graph-editor
+
+### graph-editor
+
+| Part | Value |
+| --- | --- |
+| width | 150 px |
+| height | 120 px |
+| row height | 14 px |
+| fill | surface.2 `#22252A` |
+| border | border.strong `#40454D` |
+| radius | 4 px |
+| grid | border.subtle `#2E3238` |
+| histogram | border.hover `#4A5059` |
+| line | text.primary `#E8EAED` |
+| line width | 1.5 px |
+| handle | text.primary `#E8EAED` |
+| handle active | accent `#5B9BFF` |
+| handle edge | bg.app `#121316` |
+| handle size | 10 px |
 
 ## select
 

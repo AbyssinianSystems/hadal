@@ -290,13 +290,20 @@ pub fn row(t: &Tokens, s: Row) -> RowLook {
     }
 }
 
-/// The compact colour picker's chrome. The SV square and hue strip draw the colour space itself,
-/// which is content, not tokens.
+/// The colour picker's chrome, compact or wheel. The SV square, wheel and strips draw the colour
+/// space itself, which is content, not tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PickerLook {
     pub sv_size: (f32, f32),
+    /// Diameter of the wheel.
+    pub wheel_size: f32,
+    /// Width of the strip beside the square or wheel.
     pub hue_width: f32,
     pub radius: f32,
+    /// The ring on the picked colour, and the line around it that shows it on any colour.
+    pub marker: Rgba,
+    pub marker_edge: Rgba,
+    pub marker_size: f32,
     /// Outline around the current colour swatch.
     pub swatch_border: Stroke,
     pub swatch_height: f32,
@@ -310,12 +317,53 @@ pub fn picker(t: &Tokens) -> PickerLook {
     let c = &t.color;
     PickerLook {
         sv_size: (t.control.picker_sv_width, t.control.picker_sv_height),
+        wheel_size: t.control.picker_sv_height,
         hue_width: t.control.picker_hue_width,
         radius: t.radius.md,
+        marker: c.text_primary,
+        marker_edge: c.bg_app,
+        marker_size: t.control.step_dot,
         swatch_border: Stroke { color: c.border_strong, width: 1.0 },
         swatch_height: t.control.swatch_height,
         hex: field(t, Field::Default),
         note: c.text_muted,
+    }
+}
+
+/// The graph under curves and levels: a surface with grid, histogram, curve and handles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GraphLook {
+    pub size: (f32, f32),
+    /// Height of the levels editor's handle and output rows.
+    pub row_height: f32,
+    pub fill: Rgba,
+    pub border: Rgba,
+    pub radius: f32,
+    pub grid: Rgba,
+    pub histogram: Rgba,
+    pub line: Stroke,
+    pub handle: Rgba,
+    /// The selected or dragged handle.
+    pub handle_active: Rgba,
+    pub handle_edge: Rgba,
+    pub handle_size: f32,
+}
+
+pub fn graph(t: &Tokens) -> GraphLook {
+    let c = &t.color;
+    GraphLook {
+        size: (t.control.picker_sv_width, t.control.picker_sv_height),
+        row_height: t.control.picker_hue_width,
+        fill: c.surface_2,
+        border: c.border_strong,
+        radius: t.radius.md,
+        grid: c.border_subtle,
+        histogram: c.border_hover,
+        line: Stroke { color: c.text_primary, width: 1.5 },
+        handle: c.text_primary,
+        handle_active: c.accent,
+        handle_edge: c.bg_app,
+        handle_size: t.control.step_dot,
     }
 }
 
@@ -598,13 +646,37 @@ pub fn catalogue(t: &Tokens) -> Vec<Entry> {
         vec![
             ("sv width", Value::Px(pk.sv_size.0)),
             ("sv height", Value::Px(pk.sv_size.1)),
+            ("wheel size", Value::Px(pk.wheel_size)),
             ("hue width", Value::Px(pk.hue_width)),
             ("radius", Value::Px(pk.radius)),
+            ("marker", Value::Color(pk.marker)),
+            ("marker edge", Value::Color(pk.marker_edge)),
+            ("marker size", Value::Px(pk.marker_size)),
             ("swatch border", Value::Color(pk.swatch_border.color)),
             ("swatch height", Value::Px(pk.swatch_height)),
             ("hex fill", color_or_none(pk.hex.input.fill)),
             ("hex border", color_or_none(pk.hex.input.border.map(|b| b.color))),
             ("note", Value::Color(pk.note)),
+        ],
+    ));
+    let g = graph(t);
+    out.push(entry(
+        "graph-editor".into(),
+        vec![
+            ("width", Value::Px(g.size.0)),
+            ("height", Value::Px(g.size.1)),
+            ("row height", Value::Px(g.row_height)),
+            ("fill", Value::Color(g.fill)),
+            ("border", Value::Color(g.border)),
+            ("radius", Value::Px(g.radius)),
+            ("grid", Value::Color(g.grid)),
+            ("histogram", Value::Color(g.histogram)),
+            ("line", Value::Color(g.line.color)),
+            ("line width", Value::Px(g.line.width)),
+            ("handle", Value::Color(g.handle)),
+            ("handle active", Value::Color(g.handle_active)),
+            ("handle edge", Value::Color(g.handle_edge)),
+            ("handle size", Value::Px(g.handle_size)),
         ],
     ));
     for s in Select::ALL {
@@ -781,6 +853,7 @@ mod tests {
             "layer-row.selected",
             "layer-row.hidden",
             "colour-picker",
+            "graph-editor",
             "select.closed",
             "select.hover",
             "select.open",
