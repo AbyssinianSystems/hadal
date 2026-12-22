@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Test manifest for the fake raster adapter: reports port major 2 so the host must reject it. Never ship this one.
+format = 1
+id = "hadal.adapter.raster-fake"
+adapter = "hadal-raster-fake"
+port = "raster"
+port_version = "1.0.0"
+engine = "raster-reference"
+engine_licence = "GPL-3.0-or-later"
+program = "hadal-raster-fake"
+args = ["--fake-major", "2"]
+
+[limits]
+memory_mb = 1024
+processes = 1
+
+[declared]
+network = false
+folders = []

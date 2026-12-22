@@ -40,6 +40,7 @@ abyss-hadal-port-image = { path = "crates/abyss-hadal-port-image" }
 abyss-hadal-port-image-host = { path = "crates/abyss-hadal-port-image-host" }
 abyss-hadal-port-image-conformance = { path = "crates/abyss-hadal-port-image-conformance" }
 abyss-hadal-adapter-image = { path = "crates/abyss-hadal-adapter-image" }
+abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
 abyss-hadal-harbor = { path = "crates/abyss-hadal-harbor" }
 atomic-file = { path = "crates/atomic-file" }
@@ -94,6 +95,10 @@ tracing-chrome = "0.7"
 profiling = { version = "1", default-features = false, features = ["profile-with-tracing"] }
 # Windows wide strings for named pipe security descriptors (interprocess takes `U16CStr`).
 widestring = "1"
+
+# Compares whole pictures pixel by pixel: unoptimised, its tests take ten times as long.
+[profile.dev.package.abyss-hadal-port-raster-conformance]
+opt-level = 2
 
 [profile.release]
 # Line tables for backtraces and profiling. CI keeps them out of the artifact and uploads them

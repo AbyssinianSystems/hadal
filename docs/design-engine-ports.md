@@ -247,21 +247,19 @@ Rust-specific notes:
 
 Traits in the harness: `PortDescriptor` (name, version, message types), `Transport`, `BufferPool`, `ConformanceCase`. Concrete in the harness: socket and pipe transports, the in-process transport, the shared memory pool, the supervisor.
 
-### 3.12 Worked example: raster port (sketch, not a full spec)
+### 3.12 Worked example: raster port
 
-Engine-neutral types: `DocumentId`, `Revision`, `LayerId`, `TileRef` (lease), `ColorSpace`, `Rect`, `Scale`.
+Built 2026-12-22; the contract is `design-raster-port.md`. What changed from the sketch that stood here (ADR-048):
 
-Graph model: nodes are pixel layers (tiles owned by the app), adjustment layers (operation + parameters), groups, with blend mode and opacity on each. The adapter keeps it in our own raster engine (ADR-047).
+- `create_document` and `set_state` are one request, `SetDocument`.
+- The host sends layer pixels tile by tile (`WriteTile`); the sketch did not say how they got there.
+- `render_region` with a scale is `RenderTile` with a level, one 256 px tile each (ADR-029).
+- `export` is gone: the image codec port writes files.
+- `paint_dabs` comes with our own brush engine (`raster-engine.md`, step 4).
+- New: listing and choosing a GPU or CPU, with types every port shares (`port_harness::device`, ADR-049).
+- `capabilities` is the handshake, and `reset` is `Close`.
 
-Operations:
-- `create_document(size, depth, color_space) -> DocumentId`
-- `set_state(doc, rev, Graph)` and `apply_delta(doc, rev, GraphDelta)`
-- `paint_dabs(doc, rev, layer, brush, dabs[]) -> [TileRef]` (copy-on-write tiles, lane interactive)
-- `render_region(doc, rev, rect, scale, out: [TileRef])` (lane interactive or background)
-- `export(doc, rev, format, options, path)` (lane batch)
-- `capabilities()`, `reset()`
-
-The port speaks in the tool's terms (layers, blend modes, dabs), not an engine's (nodes, pads, buffers). A second adapter implements the same list.
+The port speaks in the tool's terms (layers, blend modes, masks), not an engine's (nodes, pads, buffers). A second adapter implements the same list.
 
 ### 3.13 Stub port for shell 0.1
 

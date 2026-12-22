@@ -1,6 +1,6 @@
 # Raster and brush engine: scope and build order
 
-Status: planned, nothing built. Decision: `adr/ADR-047-own-raster-engine.md`. Port sketch: `design-engine-ports.md` 3.12.
+Status: the port (step 2) is built, without brush messages. No engine yet. Decision: `adr/ADR-047-own-raster-engine.md`. Port contract: `design-raster-port.md`.
 
 ## What replaces what
 
@@ -21,7 +21,7 @@ All of it is Cuttle 0.1.
 | Step | Contents |
 | --- | --- |
 | 1. GPU check | Can the adapter use a GPU inside the sandbox on all three systems? One kernel source or two? |
-| 2. Port | Messages, limits, device list and choice, conformance suite (Cuttle issue #3) |
+| 2. Port | Built (Cuttle issue #3): messages, limits, device list and choice, conformance suite; brush messages come with step 4 |
 | 3. Layer engine | Tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | See "Brushes" |
 | 5. Selections and filters | Selections, then batches 2 to 10, in order |
