@@ -10,7 +10,7 @@ Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a 
 
 Names (working, pending trademark checks): suite Hadal; apps Cuttle (raster), Lantern (photo/RAW), Seal (PDF), Ammonite (vector), Current (video), Sonar (audio), Strata (layout), Reef (UI design), Drift (motion), Medusa (2D animation), Octo (3D texture), Diatom (material graph), Trench (3D staging); services Harbor (asset browser) and Tide (workflow engine, `tide plan` / `tide build`). Do not use "AbyssForge": it is a separate existing project.
 
-Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase-0a-results.md`. Licence: GPL-3.0-or-later. Phase 0b (shell 0.1 on iced) is built and its gate has passed; what exists and its status per item is in `docs/phase-0b-progress.md`.
+Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase-0a-results.md`. Licence: GPL-3.0-or-later. Phase 0b (shell 0.1 on iced) is built and its gate has passed; what exists and its status per item is in `docs/phase-0b-progress.md`. The Phase 0c (shell services) gate test passes; what is built and what is left is in `docs/phase-0c-progress.md`.
 
 ## Where things are
 

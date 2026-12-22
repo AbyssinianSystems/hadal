@@ -7,6 +7,8 @@
 
 mod common;
 
+use abyss_hadal_port_stub::StubState;
+use abyss_hadal_port_stub_conformance::{TOLERANCE, reference};
 use common::{TempDir, hadal, stub_file};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -590,22 +592,31 @@ fn a_watch_folder_queues_runs_and_approves_nothing() {
     assert_eq!(f.ok(&["watches"]).lines().count(), 1);
 }
 
-/// Issue #17, and what the Phase 0c gate asks for: a watch folder starts a workflow that exports
-/// through a policy. A file that breaks it fails its own run, and the next file still runs.
+/// The Phase 0c gate (issue #18, `docs/plan.md`): a watch folder starts a workflow that exports
+/// through a policy. Runs the shipped example as it is. Files only land once the runner is
+/// watching, one that breaks the policy fails its own run and exports nothing, and what does reach
+/// `out/watched` is checked against the CPU reference renderer, not only against another run of
+/// the same shell and adapter.
 #[test]
-fn a_watch_folder_exports_through_a_policy() {
-    let f = Fixture::new("watch-policy");
-    let wf = f.workflow("one", "");
-    let dir = wf.parent().unwrap().to_path_buf();
-    let plain = std::fs::read_to_string(&wf).unwrap();
-    let checked = plain
-        .replace("source \"folder\"", "source \"watch\"")
-        .replace("source.folder.in", "source.watch.in")
-        .replace("stem}.hstb\"", "stem}.hstb\"\n    policy = [\"narrow\"]")
-        + "policy \"narrow\" {\n  rule \"max_width\" {\n    condition = output.width <= 64\n  }\n}\n";
-    std::fs::write(&wf, checked).unwrap();
-    // a is 70 wide; b, 5 wide, lands later.
-    std::fs::rename(dir.join("in/b.hstb"), dir.join("b.hstb")).unwrap();
+fn gate_0c_a_watch_folder_starts_a_workflow_that_exports_through_a_policy() {
+    let f = Fixture::new("gate-0c");
+    let root = &f.root.0;
+    let wf = root.join("examples/workflows/watch.tide.hcl");
+    let drop = root.join("out/drop");
+    for d in [wf.parent().unwrap(), &drop, &root.join("made")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/workflows/watch.tide.hcl");
+    std::fs::copy(example, &wf).unwrap();
+    // Files are made elsewhere and moved in, so none is seen half written.
+    let land = |name: &str, w: u32, h: u32| {
+        let made = root.join("made").join(name);
+        stub_file(&made, w, h, 40);
+        let bytes = std::fs::read(&made).unwrap();
+        std::fs::rename(made, drop.join(name)).unwrap();
+        bytes
+    };
+
     f.ok(&["watch", &arg(&wf)]);
     let _runner = Runner(f.cmd(&["run", "-watch"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     let until = |want: &[&str]| {
@@ -615,13 +626,24 @@ fn a_watch_folder_exports_through_a_policy() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
+
+    land("wide.hstb", 2049, 3);
     until(&["failed"]);
-    assert!(f.reason(1).contains("narrow.max_width: not met (output.width = 70)"), "{}", f.reason(1));
+    assert!(f.reason(1).contains("web_safe.max_width: at most 2048 wide (output.width = 2049)"), "{}", f.reason(1));
     let show = f.ok(&["show", "1"]);
     assert!(show.contains("failed    export"), "{show}");
-    std::fs::rename(dir.join("b.hstb"), dir.join("in/b.hstb")).unwrap();
+
+    // At the limit, and the next file still runs.
+    let input = land("fits.hstb", 2048, 3);
     until(&["failed", "complete"]);
-    assert!(!dir.join("out/a.hstb").exists());
-    let want = built_by_tide_build(&f, "", &[]);
-    assert_eq!(std::fs::read(dir.join("out/b.hstb")).unwrap(), std::fs::read(want.join("b.hstb")).unwrap());
+    let show = f.ok(&["show", "2"]);
+    assert!(show.contains("watch 1") && show.contains("fits.hstb") && !show.contains("wide.hstb"), "{show}");
+    let out: Vec<_> = std::fs::read_dir(root.join("out/watched")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(out, ["fits.hstb"], "only the file that meets the policy is exported");
+
+    // Invert, then tint #ff8800 in linear light.
+    let want = reference::render(&reference::decode(&input).unwrap(), &StubState { invert: true, tint: Some([0xFF, 0x88, 0x00]) });
+    let got = reference::decode(&std::fs::read(root.join("out/watched/fits.hstb")).unwrap()).unwrap();
+    assert_eq!((got.width, got.height), (want.width, want.height));
+    reference::within(&got.rgba, &want.rgba, want.width, TOLERANCE).unwrap();
 }

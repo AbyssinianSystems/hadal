@@ -2,6 +2,18 @@
 
 Shell services (`docs/plan.md`, "Phase 0c"): asset browser, export queue as workflow runner, font manager, watch-folder triggers, policy checks on export. Gate: a watch folder starts a workflow that exports through a policy.
 
+## Gate (issue #18, 2026-12-22)
+
+Met, for stub files. The plan names no owner check for this gate.
+
+- Test: `gate_0c_a_watch_folder_starts_a_workflow_that_exports_through_a_policy` in `crates/abyss-hadal-tide/tests/queue.rs`, with real `tide`, `hadal` and stub adapter processes. A file that breaks the policy exports nothing and the next one still runs. The export is compared with the CPU reference renderer.
+- It runs `examples/workflows/watch.tide.hcl` as shipped. The steps to try it by hand are at the top of that file.
+- Linux and Windows run it before a merge into `release/next`; macOS runs it after, and again before `main` (ADR-034).
+
+Second looks:
+- The gate covers the queue, watch folders and policies. It uses neither Harbor nor the font library.
+- The gate test is headless. In the GUI, a watch is registered from the palette (`queue.watch`) and its runs show in the Queue panel, but the runner is started from a terminal.
+
 ## Export queue (issue #14, ADR-020, 2026-12-20)
 
 Headless half built; the GUI view of it is below ("Queue panel").
@@ -142,7 +154,7 @@ Second looks:
 Built: `policy` blocks in workflow files, checked before an `export` reaches its path (`workflow-language.md`, "Policies"). Rules on size, bytes and format, for stub files.
 
 - Code: `crates/media-policy` (expressions, rules, the check), `crates/abyss-hadal-tide/src/output.rs` (reads the facts), `export` in `apply.rs`.
-- Tests: `crates/media-policy/tests/policy.rs`; Tide's `tests/plan.rs` (mistakes, cache key), `tests/gate.rs` (blocked, warned, passed) and `tests/queue.rs` (a watch folder exporting through a policy, what the 0c gate asks for).
+- Tests: `crates/media-policy/tests/policy.rs`; Tide's `tests/plan.rs` (mistakes, cache key), `tests/gate.rs` (blocked, warned, passed) and `tests/queue.rs` (the 0c gate).
 
 Not built: colour space, metadata, font and loudness rules (no export has them yet), checks on `file.export` outside a workflow, a warning state in the Queue panel (warnings are in the run's log).
 
