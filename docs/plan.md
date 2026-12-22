@@ -32,7 +32,7 @@ As of 2026-12-13. Mirrors the plan doc at https://claude.ai/artifact/5dYBjuGfdAU
 - The shared feel comes from the shell, not the theme. Building apps first and theming later gives 13 reskinned apps.
 - Automation can swallow the project. Workflow engine v0 stays small: steps, per-file runs, one pause, plan and apply. No conditionals or remote runners yet.
 - Several candidate "engines" are whole apps (darktable, Scribus, Inkscape, Kdenlive). Wrap their libraries (LibRaw, HarfBuzz, lib2geom, MLT). Every engine pick is a candidate until its spike passes.
-- Some candidate engines may not fit GPL-3.0-or-later (a GPL-3.0-only one makes the combined work GPLv3-only). The port layer and its conformance tests keep a replacement cheap.
+- An engine, or a library it loads, may not fit GPL-3.0-or-later. No candidate is ruled out so far, and no GPL-3.0-only part ships (ADR-042). The port layer and its conformance tests keep a replacement cheap.
 - Rust has few ready-made pro widgets, so the reusable crates list is real work before apps move.
 
 ## Architecture
@@ -138,7 +138,7 @@ Non-goals for every 0.1: public release, installers and signing, plugin systems,
 6. Phase 3, layout and generative: Page layout, UI design, generative service. Gate: vector and raster files place into a layout and a workflow exports it as PDF.
 7. Phase 4, motion: Motion and compositing, 2D animation.
 8. Phase 5, 3D: 3D texture paint, Material graph, 3D staging.
-9. After the 0.1 round: finish the engine licence review under GPL-3.0-or-later, and plan replacements for any engine it rules out before any public release.
+9. After the 0.1 round: recheck the licences of the engines that ship (ADR-042), and plan replacements for any engine it rules out before any public release.
 
 Every app's 0.1 gate:
 - Uses only shell regions and shared components; passes the feel checklist.

@@ -41,6 +41,27 @@ Spike code is the owner's own GPL-3.0-or-later code; listed so the origin is tra
 | `crates/abyss-hadal-tide/src/{model,parse}.rs` | `spikes/hcl-workflow/src/{model,parse}.rs` | Steps hold `command` blocks (id, version, arguments) or a `recipe`; `policy` blocks refused for v0 |
 | `crates/abyss-hadal-tide/src/plan.rs` | `spikes/hcl-workflow/src/plan.rs` | Expanded per input file, with content-hash keys, typed command arguments and path normalisation |
 
+## Candidate engines
+
+Licences of the C and C++ engines in `docs/plan.md`, reviewed 2026-12-22 from upstream sources (ADR-042). None ships yet. When an adapter adds one, move it to a table of shipped engines with its version, licence and enabled build options.
+
+| Engine | Licence | Fits GPL-3.0-or-later | Note |
+| --- | --- | --- | --- |
+| GEGL | LGPL-3.0-or-later; some filters GPL-3.0-or-later | Yes | Build with Poppler off: it is GPL-2.0-only or GPL-3.0-only |
+| babl | LGPL-3.0-or-later; five extension files GPL-3.0-or-later | Yes | |
+| libmypaint | ISC | Yes | Brush packs are separate works |
+| FFmpeg | LGPL-2.1-or-later; GPL-2.0-or-later with `--enable-gpl` | Yes | Never `--enable-nonfree`. Check each external codec. |
+| MLT | LGPL-2.1-or-later, with GPL modules | Mostly | Leave out the `xine` module: `yadif.c` and `yadif.h` state no GPL version |
+| Lensfun | LGPL; database CC-BY-SA-3.0 | Yes | README says version 3, the public header version 2 or later. The database needs attribution. |
+| LibRaw | LGPL-2.1 or CDDL-1.0 | Yes | Use it under the LGPL |
+| lib2geom | LGPL-2.1-only or MPL-1.1 | Yes | Use it under the LGPL, whose section 3 allows a newer GPL |
+| libsndfile | LGPL-2.1 | Yes | "Or later" not checked |
+| FreeType | FreeType License or GPL-2.0-or-later | Yes | |
+| Skia, PDFium, OpenColorIO, RNNoise | BSD-style | Yes | Third-party code in Skia and PDFium not reviewed |
+| qpdf, Tesseract, Filament, MaterialX, OpenImageIO, Cycles | Apache-2.0 | Yes | |
+| HarfBuzz, Rhubarb Lip Sync | MIT-style | Yes | |
+| ICU | Unicode-3.0 | Yes | |
+
 ## Dependencies
 
 Direct dependencies of the root workspace, with licence. Transitive licences are listed below from `cargo metadata`; `cargo deny check` enforces the licence allow list, advisories and sources in CI (`deny.toml`).
