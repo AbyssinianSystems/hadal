@@ -17,7 +17,7 @@ thiserror.workspace = true
 fontdb = "0.24"
 # What fontdb does not read: variable axes, embedding permission, licence text.
 read-fonts = "0.47"
-sha2 = "0.11"
+sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
