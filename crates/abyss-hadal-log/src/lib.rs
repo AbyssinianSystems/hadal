@@ -20,28 +20,33 @@
 //! - **Build identity**: [`build_line`] (version and commit) is what `--version` prints, and it
 //!   is in the start line of every log and at the top of every crash report.
 //!
+//! - **Timing** (ADR-030): [`init_with`] can also time chosen spans ([`SpanProbe`]) and write a
+//!   timeline file. The logs never show spans that exist only for timing.
+//!
 //! If the log folder cannot be created or opened, logging carries on with stderr only and says
 //! so once.
 
 mod crash;
 mod identity;
 mod paths;
+mod profile;
 
 pub use crash::{KEEP_CRASH_REPORTS, take_unseen_crash_reports};
 pub use identity::{COMMIT, VERSION, build_line, wants_version};
 pub use paths::Paths;
+pub use profile::{SpanProbe, SpanSink, TIMING_TARGET};
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use tracing::{Event, Subscriber};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{Builder, Rotation};
+use tracing_subscriber::filter::{FilterExt, filter_fn};
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{self, FmtContext, FormatEvent, FormatFields, MakeWriter};
-use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::layer::{Filter, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
-use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, Layer};
+use tracing_subscriber::{EnvFilter, Layer, Registry};
 
 /// The file's filter when `HADAL_LOG` and `RUST_LOG` are unset: Hadal's own crates at info,
 /// everything else (iced, wgpu, tokio) at warn. Targets match by prefix; the binaries' own
@@ -63,6 +68,7 @@ const PANIC_TARGET: &str = "abyss_hadal_log::panic";
 #[must_use = "dropping this stops file logging; keep it until main returns"]
 pub struct Logging {
     _guard: Option<WorkerGuard>,
+    _trace: Option<tracing_chrome::FlushGuard>,
     log_dir: Option<PathBuf>,
 }
 
@@ -73,21 +79,50 @@ impl Logging {
     }
 }
 
+/// What a binary adds to the logs. The default adds nothing.
+#[derive(Default)]
+pub struct Extras {
+    pub probe: Option<SpanProbe>,
+    /// Write a Chrome trace of the whole run to this file.
+    pub trace: Option<PathBuf>,
+}
+
 /// Installs the global subscriber for binary `app` (`hadal`, `tide`): stderr plus the log file
 /// under `paths`. Also installs the panic hook and logs one start line. Calling it again in the
 /// same process does nothing beyond returning a second, inert [`Logging`].
 pub fn init(app: &'static str, paths: &Paths) -> Logging {
+    init_with(app, paths, Extras::default())
+}
+
+/// [`init`], plus `extras`. A trace file that cannot be created is logged, and the run goes on.
+pub fn init_with(app: &'static str, paths: &Paths, extras: Extras) -> Logging {
     let (filters, bad_spec) = Filters::from_env();
     let (writer, guard, log_dir, file_error) = match open_file(app, paths) {
         Ok(Some((w, g, d))) => (Some(w), Some(g), Some(d), None),
         Ok(None) => (None, None, None, Some("no state folder (no home directory and HADAL_STATE_DIR unset)".to_string())),
         Err(e) => (None, None, None, Some(e)),
     };
-    let stderr_layer =
-        fmt::layer().with_writer(std::io::stderr).without_time().with_ansi(std::io::stderr().is_terminal()).with_filter(filters.stderr);
-    let file_layer = writer.map(|w| file_layer(w, filters.file));
-    if tracing_subscriber::registry().with(stderr_layer).with(file_layer).try_init().is_err() {
-        return Logging { _guard: None, log_dir: None };
+    // A list, not `.with(Option<layer>)`: an absent optional layer counts as wanting everything,
+    // which would switch on every wgpu profiling span (about 0.3 us each, over 100 a frame).
+    let mut layers: Vec<BoxedLayer> = vec![stderr_layer(filters.stderr).boxed()];
+    layers.extend(writer.map(|w| file_layer(w, filters.file).boxed()));
+    layers.extend(extras.probe.map(|p| p.layer().boxed()));
+    let mut trace_guard = None;
+    let mut trace_error = None;
+    if let Some(p) = &extras.trace {
+        match profile::chrome_layer(p) {
+            Ok((layer, guard)) => {
+                layers.push(layer.boxed());
+                trace_guard = Some(guard);
+            }
+            Err(e) => trace_error = Some(format!("no trace file: cannot create {}: {e}", p.display())),
+        }
+    }
+    let subscriber = tracing_subscriber::registry().with(layers);
+    // Not `try_init`: tracing-chrome switches on tracing-subscriber's `tracing-log` feature, and
+    // `try_init` would then also bridge iced's and wgpu's `log` records, which ADR-004 leaves out.
+    if tracing::subscriber::set_global_default(subscriber).is_err() {
+        return Logging { _guard: None, _trace: None, log_dir: None };
     }
     let crash_dir = paths.crash_dir();
     if let Some(dir) = &crash_dir {
@@ -100,6 +135,9 @@ pub fn init(app: &'static str, paths: &Paths) -> Logging {
     if let Some(e) = file_error {
         tracing::warn!("log file off: {e}");
     }
+    if let Some(e) = trace_error {
+        tracing::warn!("{e}");
+    }
     tracing::info!(
         target: "abyss_hadal_log",
         app,
@@ -111,7 +149,7 @@ pub fn init(app: &'static str, paths: &Paths) -> Logging {
         args = ?std::env::args().skip(1).collect::<Vec<_>>(),
         "started"
     );
-    Logging { _guard: guard, log_dir }
+    Logging { _guard: guard, _trace: trace_guard, log_dir }
 }
 
 type FileParts = (tracing_appender::non_blocking::NonBlocking, WorkerGuard, PathBuf);
@@ -131,17 +169,32 @@ fn open_file(app: &str, paths: &Paths) -> Result<Option<FileParts>, String> {
     Ok(Some((writer, guard, dir)))
 }
 
+type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
+
+/// The stderr layer: level, component and message, no time.
+fn stderr_layer<S>(filter: EnvFilter) -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fmt::layer().with_writer(std::io::stderr).without_time().with_ansi(std::io::stderr().is_terminal()).with_filter(log_filter(filter))
+}
+
 /// The file layer: no colour, pid first, full format with UTC time.
 fn file_layer<S, W>(writer: W, filter: EnvFilter) -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
-    W: for<'w> MakeWriter<'w> + 'static,
+    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
     fmt::layer()
         .with_writer(writer)
         .with_ansi(false)
         .event_format(WithPid { pid: std::process::id(), inner: fmt::format().with_ansi(false) })
-        .with_filter(filter)
+        .with_filter(log_filter(filter))
+}
+
+/// `filter`, without the spans that exist only for timing.
+fn log_filter<S: Subscriber>(filter: EnvFilter) -> impl Filter<S> {
+    filter.and(filter_fn(|m| !profile::is_timing_span(m)))
 }
 
 /// The two outputs' filters.
@@ -275,6 +328,34 @@ mod tests {
         assert!(!out.contains("theirs"), "{out}");
         assert!(out.contains("their warning"), "{out}");
         assert!(!out.contains("too fine"), "{out}");
+    }
+
+    /// Info would otherwise put `Surface::present:` and the like in front of the message.
+    #[test]
+    fn lines_logged_inside_a_timing_span_do_not_show_it() {
+        let (f, _) = Filters::parse(Some(("HADAL_LOG", "info")));
+        let out = capture(f.file, || {
+            let _timing = tracing::info_span!(target: "wgpu_core::present", "Surface::present").entered();
+            let _ours = tracing::info_span!(target: TIMING_TARGET, "update").entered();
+            let _other = tracing::info_span!(target: "port_harness::link", "request").entered();
+            tracing::info!(target: "hadal::gui", "hello");
+        });
+        assert!(out.contains("request: hadal::gui: hello"), "{out}");
+        assert!(!out.contains("present") && !out.contains("update"), "{out}");
+    }
+
+    /// The default setup must leave wgpu's other profiling scopes off: there are over 100 a frame.
+    #[test]
+    fn only_probed_timing_spans_are_on_by_default() {
+        let filters = Filters::parse(None).0;
+        let probe = SpanProbe { krate: "wgpu_core", names: &["Surface::present"], sink: Box::new(|_, _, _| {}) };
+        let layers: Vec<BoxedLayer> =
+            vec![stderr_layer(filters.stderr).boxed(), file_layer(Buf::default(), filters.file).boxed(), probe.layer().boxed()];
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layers), || {
+            assert!(!tracing::info_span!(target: "wgpu_core::present", "Surface::present").is_disabled());
+            assert!(tracing::info_span!(target: "wgpu_core::device::queue", "Queue::submit").is_disabled());
+            assert!(tracing::info_span!(target: TIMING_TARGET, "update").is_disabled());
+        });
     }
 
     #[test]

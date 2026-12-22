@@ -3,7 +3,7 @@
 //
 // semantic-release settings (ADR-026). .github/workflows/release.yml runs this by hand only.
 // A release is a tag and a GitHub release with notes: no commit to main, no npm.
-// The builds it attaches come from scripts/package-release (ADR-030).
+// The builds it attaches come from scripts/package-release (ADR-032).
 
 import { readFile } from "node:fs/promises";
 import path from "node:path";

@@ -21,7 +21,7 @@ Status: **unconfirmed**. [CONTRIBUTING.md](CONTRIBUTING.md) says outside pull re
 
 ## Releases
 
-The maintainer starts each release by hand ([ADR-026](adr/ADR-026-releases-and-conventions.md)). A 0.x release carries notes and unsigned test builds ([ADR-030](adr/ADR-030-unsigned-builds-on-releases.md)). See [SECURITY.md](SECURITY.md) for supported versions.
+The maintainer starts each release by hand ([ADR-026](adr/ADR-026-releases-and-conventions.md)). A 0.x release carries notes and unsigned test builds ([ADR-032](adr/ADR-032-unsigned-builds-on-releases.md)). See [SECURITY.md](SECURITY.md) for supported versions.
 
 ## Conduct
 

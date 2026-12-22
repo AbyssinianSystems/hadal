@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Turns the unsigned builds of one CI run into release archives plus SHA256SUMS (ADR-030).
+# Turns the unsigned builds of one CI run into release archives plus SHA256SUMS (ADR-032).
 # Usage: scripts/package-release VERSION COMMIT BUILDS_DIR OUT_DIR
 # BUILDS_DIR holds ci.yml's artifacts, one folder each: hadal-0.1-{Linux,Windows,macOS}-COMMIT.
 set -euo pipefail

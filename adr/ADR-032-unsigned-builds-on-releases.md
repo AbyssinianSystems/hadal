@@ -1,4 +1,4 @@
-# ADR-030: Releases Carry the Unsigned CI Builds
+# ADR-032: Releases Carry the Unsigned CI Builds
 
 Status: Approved
 Date: 2026-12-22
@@ -7,13 +7,14 @@ Approvers: Rihoj
 
 ## Context
 
-ADR-026 made a release a tag and notes, because the hard rule in `CLAUDE.md` said nothing in 0.1 is packaged for the public. 0.1.0 went out that way on 2026-12-22, and Rihoj noted that it had no compiled assets. CI already builds Linux, Windows and macOS for every merge and stages them with their licence texts and third-party notices, but those artifacts expire after 14 days.
+ADR-026 made a release a tag and notes, because the hard rule in `CLAUDE.md` said nothing in 0.1 is packaged for the public. 0.1.0 went out that way on 2026-12-22, and Rihoj then chose to attach unsigned builds, to 0.1.0 as well. CI already builds Linux, Windows and macOS for every merge and stages them with their licence texts and third-party notices, but those artifacts expire after 14 days.
 
 ## Decision
 
 - Every release carries `hadal-<version>-linux-x86_64.tar.gz`, `-windows-x86_64.zip`, `-macos-arm64.tar.gz` and `SHA256SUMS`. This supersedes the "attaches no binaries" clause of ADR-026.
 - The archives hold the builds `ci.yml` made and tested for the released commit, not a rebuild. With no successful CI run on `main` for that commit, the release stops before tagging.
 - The builds are unsigned and there are no installers. The README in each archive says pre-alpha, unsigned, and not for untrusted files.
+- The workflow's `attach_to` input adds the builds to a release that lacks them, while their CI artifacts still exist. It is for 0.1.0 and for a release whose upload failed, and it never replaces a file.
 - A dry run also fetches and packages the builds, so it shows packaging failures without releasing.
 
 ## Consequences and Tradeoffs

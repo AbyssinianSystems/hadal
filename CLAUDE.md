@@ -50,7 +50,7 @@ Org repos (Abyssinian Systems, private):
 
 - Rust for everything: apps, shell, orchestrator, shared crates.
 - Shell first. No app work until the shell 0.1 gate passes (`docs/plan.md`, "Shell first").
-- 0.1 is internal feasibility testing. Nothing is signed and there are no installers. A 0.x release is a tag, notes and the unsigned CI builds, labelled pre-alpha (ADR-026, ADR-030).
+- 0.1 is internal feasibility testing. Nothing is signed and there are no installers. A 0.x release is a tag, notes and the unsigned CI builds, labelled pre-alpha (ADR-026, ADR-032).
 - Apps never call engine libraries directly. Every engine sits behind a port with a conformance test suite. Adapters run out of process by default.
 - Every user action is a typed, versioned command in the command registry. The GUI and workflow files drive the same commands. No GUI-only features.
 - Every app's edit stack saves and reloads as a plain-text recipe.
