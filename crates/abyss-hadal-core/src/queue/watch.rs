@@ -77,6 +77,12 @@ fn read<T: DeserializeOwned>(p: &Path, format: impl Fn(&T) -> u32) -> Result<Opt
     }
 }
 
+/// Whether two stored paths lead to one file, through symlinks too. Two watches over one file
+/// would run everything twice.
+fn same_file(a: &str, b: &str) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 impl Queue {
     fn watches_file(&self) -> PathBuf {
         self.dir.join("watches.toml")
@@ -117,7 +123,9 @@ impl Queue {
         }
         let (workflow, state_file) = (absolute(workflow)?, state_file.map(absolute).transpose()?.unwrap_or_default());
         self.change_watches(|s| {
-            if let Some(w) = s.watches.iter().find(|w| w.workflow == workflow && w.state_file == state_file && w.vars == vars) {
+            if let Some(w) =
+                s.watches.iter().find(|w| same_file(&w.workflow, &workflow) && same_file(&w.state_file, &state_file) && w.vars == vars)
+            {
                 return Err(format!("watch {} already watches for {workflow}", w.id));
             }
             let w = Watch { id: s.next_id, workflow, state_file, vars };
@@ -167,6 +175,12 @@ mod tests {
         assert_eq!(q.watches().unwrap(), []);
         let one = q.watch(&wf, None, BTreeMap::new()).unwrap();
         assert!(q.watch(&wf, None, BTreeMap::new()).unwrap_err().contains("watch 1 already"));
+        // The same file by another path (macOS: `/var` is `/private/var`).
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
+            assert!(q.watch(&dir.join("link/w.tide.hcl"), None, BTreeMap::new()).unwrap_err().contains("watch 1 already"));
+        }
         let vars = BTreeMap::from([("k".to_string(), "v".to_string())]);
         assert_eq!(q.watch(&wf, None, vars.clone()).unwrap().id, 2, "other values are another watch");
         assert!(q.watch(&dir.join("missing.hcl"), None, BTreeMap::new()).unwrap_err().contains("not a file"));
