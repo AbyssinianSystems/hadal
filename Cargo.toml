@@ -44,7 +44,7 @@ thiserror = "2"
 iced = { version = "0.14", features = ["advanced"] }
 # Dev only: drives the GUI's widget tree headless in tests (click by label, read messages).
 iced_test = "0.14"
-dirs = "6"
+dirs = "7"
 png = "0.18"
 # The image codec adapter's engine (ADR-031). Only `abyss-hadal-adapter-image` links these:
 # apps ask the port.
