@@ -8,15 +8,21 @@
 //! [`Registry`] validates against the spec before the handler runs. Edit commands return an undo
 //! action, which [`History`] keeps; the applied edits, in order, are the session's recipe.
 //!
+//! Versions belong to command sets, not to single commands: one owner registers its commands
+//! through a [`CommandSet`] with one version. A file says which version of each set it was written
+//! for ([`Pins`]), and [`Registry::upgrade`] brings an older file's commands to the current one.
+//!
 //! The crate knows nothing about any UI toolkit or file format. `C` is whatever context the
 //! handlers act on.
 
 mod filter;
 mod history;
+mod set;
 mod shortcut;
 
 pub use filter::filter;
 pub use history::{History, HistoryEntry};
+pub use set::{CommandSet, Pins, SetInfo};
 pub use shortcut::{Key, Shortcut};
 
 use serde::{Deserialize, Serialize};
@@ -117,9 +123,6 @@ impl fmt::Display for Value {
 pub struct CommandSpec {
     /// Stable id, `domain.verb`, e.g. `view.zoom_in`. Workflow files call this.
     pub id: &'static str,
-    /// Bumped when parameters or meaning change. Invocations must name the version they were
-    /// written for.
-    pub version: u32,
     pub title: &'static str,
     pub kind: Kind,
     /// Top-level menu the command appears in, if any.
@@ -135,8 +138,8 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
-    pub fn new(id: &'static str, version: u32, title: &'static str, kind: Kind) -> CommandSpec {
-        CommandSpec { id, version, title, kind, menu: None, shortcut: None, also: vec![], params: vec![], help: "", needs_document: false }
+    pub fn new(id: &'static str, title: &'static str, kind: Kind) -> CommandSpec {
+        CommandSpec { id, title, kind, menu: None, shortcut: None, also: vec![], params: vec![], help: "", needs_document: false }
     }
     pub fn menu(mut self, menu: &'static str) -> Self {
         self.menu = Some(menu);
@@ -178,18 +181,18 @@ impl CommandSpec {
     }
 }
 
-/// One request to run a command, from any source.
+/// One request to run a command, from any source, written for the current version of its set.
+/// Commands from a file go through [`Registry::upgrade`] first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Invocation {
     pub id: String,
-    pub version: u32,
     #[serde(default)]
     pub args: BTreeMap<String, Value>,
 }
 
 impl Invocation {
-    pub fn new(id: impl Into<String>, version: u32) -> Invocation {
-        Invocation { id: id.into(), version, args: BTreeMap::new() }
+    pub fn new(id: impl Into<String>) -> Invocation {
+        Invocation { id: id.into(), args: BTreeMap::new() }
     }
     pub fn arg(mut self, name: &str, v: Value) -> Self {
         self.args.insert(name.to_string(), v);
@@ -236,8 +239,14 @@ impl Args {
 pub enum CommandError {
     #[error("unknown command `{0}`")]
     Unknown(String),
-    #[error("`{id}` version {found} is not supported (this build has version {current})")]
-    Version { id: String, found: u32, current: u32 },
+    #[error("command set `{set}` is not pinned (`{id}` is in it): add `{set} = {current}`")]
+    Unpinned { id: String, set: &'static str, current: u32 },
+    #[error("this build has no command set `{0}`")]
+    UnknownSet(String),
+    #[error("command set `{set}` is pinned at version {found}; this build reads versions {oldest} to {current}")]
+    SetVersion { set: &'static str, found: u32, oldest: u32, current: u32 },
+    #[error("`{id}` cannot be upgraded from version {from} of command set `{set}`: {reason}")]
+    Upgrade { id: String, set: &'static str, from: u32, reason: String },
     #[error("`{id}` has no parameter `{name}`")]
     UnknownParam { id: String, name: String },
     #[error("`{id}` needs parameter `{name}`")]
@@ -288,46 +297,32 @@ pub type Check<C> = Box<dyn Fn(&C) -> Result<(), CommandError> + Send + Sync>;
 
 struct Entry<C> {
     spec: CommandSpec,
+    /// Index into [`Registry::sets`].
+    set: usize,
     handler: Handler<C>,
     check: Option<Check<C>>,
 }
 
 pub struct Registry<C> {
     commands: Vec<Entry<C>>,
+    sets: Vec<set::Set>,
 }
 
 impl<C> Default for Registry<C> {
     fn default() -> Self {
-        Registry { commands: vec![] }
+        Registry { commands: vec![], sets: vec![] }
     }
 }
 
 impl<C> Registry<C> {
-    /// Panics on a duplicate id or shortcut: both are bugs in the code that registers them.
-    pub fn register(&mut self, spec: CommandSpec, handler: impl Fn(&mut C, &Args) -> Result<Effect<C>, String> + Send + Sync + 'static) {
-        self.add(spec, None, Box::new(handler));
-    }
-
-    /// As [`Registry::register`], for a command that can only run when `check` passes. The check
-    /// sees the context alone, never the arguments, so it can answer before a dialog asks for
-    /// them.
-    pub fn register_when(
-        &mut self,
-        spec: CommandSpec,
-        check: impl Fn(&C) -> Result<(), CommandError> + Send + Sync + 'static,
-        handler: impl Fn(&mut C, &Args) -> Result<Effect<C>, String> + Send + Sync + 'static,
-    ) {
-        self.add(spec, Some(Box::new(check)), Box::new(handler));
-    }
-
-    fn add(&mut self, spec: CommandSpec, check: Option<Check<C>>, handler: Handler<C>) {
+    fn add(&mut self, set: usize, spec: CommandSpec, check: Option<Check<C>>, handler: Handler<C>) {
         assert!(self.spec(spec.id).is_none(), "duplicate command `{}`", spec.id);
         if let Some(s) = spec.shortcut.iter().chain(&spec.also).find(|s| self.by_shortcut(s).is_some())
             && let Some(other) = self.by_shortcut(s)
         {
             panic!("shortcut {s} of `{}` is already used by `{}`", spec.id, other.id);
         }
-        self.commands.push(Entry { spec, handler, check });
+        self.commands.push(Entry { spec, set, handler, check });
     }
 
     fn entry(&self, id: &str) -> Option<&Entry<C>> {
@@ -358,11 +353,11 @@ impl<C> Registry<C> {
         self.specs().filter(|s| s.menu == Some(menu)).collect()
     }
 
-    /// An invocation of the current version with every parameter at its default. Fails if a
+    /// An invocation with every parameter at its default. Fails if a
     /// parameter is required.
     pub fn invocation(&self, id: &str) -> Result<Invocation, CommandError> {
         let spec = self.spec(id).ok_or_else(|| CommandError::Unknown(id.into()))?;
-        let mut inv = Invocation::new(id, spec.version);
+        let mut inv = Invocation::new(id);
         for p in &spec.params {
             match &p.default {
                 Some(v) => {
@@ -374,12 +369,9 @@ impl<C> Registry<C> {
         Ok(inv)
     }
 
-    /// Checks the version and every argument against the spec and fills defaults.
+    /// Checks every argument against the spec and fills defaults.
     pub fn validate(&self, inv: &Invocation) -> Result<(&CommandSpec, Args), CommandError> {
         let spec = self.spec(&inv.id).ok_or_else(|| CommandError::Unknown(inv.id.clone()))?;
-        if inv.version != spec.version {
-            return Err(CommandError::Version { id: inv.id.clone(), found: inv.version, current: spec.version });
-        }
         if let Some(name) = inv.args.keys().find(|k| !spec.params.iter().any(|p| p.name == k.as_str())) {
             return Err(CommandError::UnknownParam { id: inv.id.clone(), name: name.clone() });
         }
@@ -413,7 +405,7 @@ impl<C> Registry<C> {
             }
             (_, _) => None,
         };
-        let invocation = Invocation { id: inv.id.clone(), version: inv.version, args: args.into_map() };
+        let invocation = Invocation { id: inv.id.clone(), args: args.into_map() };
         Ok(Executed { spec, undo, invocation })
     }
 }

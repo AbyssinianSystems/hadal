@@ -86,6 +86,7 @@
 //! the borrow checker gives that only at drop. Cost: at most `2 * slots` views per adapter.
 
 use crate::error::PortError;
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -99,13 +100,13 @@ mod sys;
 #[path = "pool_unix.rs"]
 mod sys;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 pub enum Access {
     Read,
     Write,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 pub struct Lease {
     pub slot: u32,
     pub generation: u32,
@@ -113,7 +114,7 @@ pub struct Lease {
 }
 
 /// What an adapter needs to open the pool. Sent in `Frame::Accept`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct PoolSpec {
     /// OS name or inheritable handle value, as the platform implementation needs.
     pub id: String,

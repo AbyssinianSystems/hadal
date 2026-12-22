@@ -10,7 +10,7 @@ Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a 
 
 Names (working, pending trademark checks): suite Hadal; apps Cuttle (raster), Lantern (photo/RAW), Seal (PDF), Ammonite (vector), Current (video), Sonar (audio), Strata (layout), Reef (UI design), Drift (motion), Medusa (2D animation), Octo (3D texture), Diatom (material graph), Trench (3D staging); services Harbor (asset browser) and Tide (workflow engine, `tide plan` / `tide build`). Do not use "AbyssForge": it is a separate existing project.
 
-Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase-0a-results.md`. Licence: GPL-3.0-or-later. Phase 0b (shell 0.1 on iced) is built and its gate has passed; what exists and its status per item is in `docs/phase-0b-progress.md`.
+Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase-0a-results.md`. Licence: GPL-3.0-or-later. Phase 0b (shell 0.1 on iced) is built and its gate has passed; what exists and its status per item is in `docs/phase-0b-progress.md`. The Phase 0c (shell services) gate test passes; what is built and what is left is in `docs/phase-0c-progress.md`.
 
 ## Where things are
 
@@ -18,7 +18,7 @@ Docs, by question:
 - What are we building, in what order, and what are the gates? `docs/plan.md`
 - What is built and its status? `docs/phase-0b-progress.md` (short status file). Dated notes and measurements: `docs/phase-0b-notes.md` (long: open one section, add new work as a new dated section). Departures from design: `docs/phase-0b-deviations.md`. Phase 0c (shell services, export queue): `docs/phase-0c-progress.md`.
 - Why was it decided? `adr/` (one file per decision, rules in `adr/README.md`; every new decision gets one). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
-- Automation and workflow files: `docs/workflow-language.md`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`.
+- Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`.
 - Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
 - Names and trademark checks: `docs/names.md`. Adobe vs open source: `docs/research.md`. Agreed but unscheduled work: `docs/backlog.md`.
 - Issue and PR numbers: plain `#N` is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive` (everything before the repo went public on 2026-12-20).
@@ -27,7 +27,7 @@ Crates (`crates/`, root workspace; suite crates are `abyss-hadal-*`, reusable on
 - Shell: `abyss-hadal-shell` (iced GUI or headless runner), `abyss-hadal-core` (app seam, documents, commands, recipes; no UI toolkit), `abyss-hadal-log` (directories, logging), `abyss-hadal-tide` (workflow orchestrator, gate test), `abyss-hadal-harbor` (asset browser: folder scans, XMP sidecars).
 - Stub app and port: `abyss-hadal-stub` (app 0), `abyss-hadal-port-stub`, `abyss-hadal-port-stub-conformance`, `abyss-hadal-adapter-stub` (out-of-process fake engine).
 - Image codec port (PNG, JPEG, TIFF, WebP): `abyss-hadal-port-image`, `abyss-hadal-adapter-image` (binary `hadal-adapter-image`), `abyss-hadal-port-image-conformance`, `abyss-hadal-port-image-host` (what the shell and apps use).
-- Reusable: `command-registry`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`, `font-library`.
+- Reusable: `command-registry`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`, `font-library`, `media-policy`.
 
 Source artifacts (claude.ai, owner only):
 - Plan doc: https://claude.ai/artifact/5dYBjuGfdAUF5ZHkXfmPBu
@@ -42,8 +42,12 @@ Org repos (Abyssinian Systems, private):
 
 ## Working on an issue
 
-- Before pushing run `scripts/preflight`: fmt, clippy and tests for only the crates changed since main (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace on all three OSes, so do not repeat that locally.
-- Every commit and PR title is a conventional commit; every branch is a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). The PR title becomes the commit on main and sets the next version, so pick its type with care and mark a breaking change with `!` (ADR-026). `scripts/check-conventions` checks this in CI.
+- Before pushing run `scripts/preflight`: fmt, clippy and tests for only the crates changed since `release/next` (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace, so do not repeat that locally.
+- Every commit and PR title is a conventional commit; every branch is a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks this in CI (ADR-026).
+- Branch from `release/next` and open PRs against it, never `main` (ADR-034). A merge queue rebase merges them; macOS does not gate it. Turn auto-merge on and the PR queues itself when green.
+- Every commit in a PR lands on `main` as written, sets the next version and appears in the release notes. Before queueing, fold fixups into the commit they fix, give each commit the right type (`!` if breaking) and put `Closes #N` in a commit message, not only in the PR. Update a branch by rebasing it, never by merging into it.
+- Work that depends on an open PR is a stack: branch from that PR's branch, open the PR against it, then link them bottom to top with `gh api -X POST repos/AbyssinianSystems/hadal/stacks -F 'pull_requests[]=N' -F 'pull_requests[]=M'`.
+- `release/next` goes to `main` in one PR titled `chore(release): ...`, merged with a merge commit once macOS passes. Open it only when Rihoj asks. Nothing else merges to `main`, hotfixes included. A failed macOS run on `release/next` blocks nothing but must be fixed before that PR.
 - Releases: only Rihoj starts the `release` workflow. Never run it, tag or create a GitHub release without Rihoj's explicit word.
 - Docs: change a status row in `docs/phase-0b-progress.md` only when an item's status changes. A change that settles nothing new needs no ADR; say so in the PR (the PR template has the checklist).
 
@@ -60,7 +64,7 @@ Org repos (Abyssinian Systems, private):
 - Licence: Hadal's own code is GPL-3.0-or-later; docs are CC-BY-SA-4.0. SPDX copyright text is `2026 Abyssinian Systems`. Record each dependency's and engine's licence as you add it. A GPL-3.0-only dependency makes the combined work GPLv3-only; flag any before adding.
 - Provenance: follow REUSE. Every file carries SPDX licence and copyright headers, licence texts live in `LICENSES/`, and any code copied from another project (for example from iced) is logged in `PROVENANCE.md` with upstream repo, commit, files, licence and changes. `reuse lint` runs in CI.
 - UI toolkit: iced. Accessibility (AccessKit) and wgpu upgrades come later through an iced fork, ours or an existing AccessKit fork, under GPL-3.0-or-later.
-- Targets: macOS, Windows, Linux. CI builds all three on every merge (unsigned).
+- Targets: macOS, Windows, Linux. CI tests all three before anything reaches `main` and builds all three there (unsigned).
 - Org sync: when a product name, app roster, repo layout or product-level posture changes here (`docs/names.md`, `docs/decisions.md`), open a matching PR in `AbyssinianSystems/AbyssinianSystems` (product doc, service entry, matrix row, BDR if the decision is org-level). Mark unconfirmed items `Unverified`. Hadal names intentionally break the `Abyss<Name>` pattern.
 - Contracts: any interface that crosses repository or product boundaries (for example the shell-to-app wire protocol once apps move to their own repos) needs an entry in `AbyssinianContracts` `docs/governance/product-scope-catalog.md` and a domain under `contracts/` before it is relied on. Ask before creating one.
 

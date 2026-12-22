@@ -7,13 +7,15 @@
 use crate::expr::{Expr, Scope, Value, eval};
 use crate::model::*;
 use crate::state::State;
-use abyss_hadal_core::recipe::encode_commands;
+use abyss_hadal_core::recipe::{encode_commands, shell_pins};
 use abyss_hadal_core::schema::Schema;
 use abyss_hadal_harbor::Query;
-use command_registry::{Invocation, Value as Arg};
+use command_registry::{Invocation, Pins, Value as Arg};
+use media_policy::Policy;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Apps that can run steps. Shell 0.1 has the stub app only; later this comes from each app's
 /// command registry.
@@ -25,7 +27,8 @@ pub const KNOWN_POST: &[&str] = &["export", "checksum"];
 /// 2: paths in the key are relative to the workflow's folder (issue #12).
 /// 3: a step's recipe is hashed by its contents, not only its path (issue #106).
 /// 4: the shell's build and the engines an input uses are in the key (ADR-028).
-const KEY_FORMAT: &str = "tide-key-4";
+/// 5: the workflow's command set pins are in the key, and commands carry no version (ADR-007).
+const KEY_FORMAT: &str = "tide-key-5";
 
 /// What expressions see: `var.*`, per file `input.*`, and `file()`.
 pub struct LoadScope {
@@ -65,6 +68,13 @@ pub fn validate(wf: &Workflow) -> Vec<String> {
         if !KNOWN_SOURCES.contains(&s.kind.as_str()) {
             errs.push(format!("{}: unknown source type `{}`", s.address(), s.kind));
         }
+    }
+    let mut policies = BTreeSet::new();
+    for p in &wf.policies {
+        if !policies.insert(p.name.as_str()) {
+            errs.push(format!("policy `{}` declared twice", p.name));
+        }
+        errs.extend(p.problems(crate::output::FACTS));
     }
     let mut builds = BTreeSet::new();
     for b in &wf.builds {
@@ -108,6 +118,14 @@ pub fn validate(wf: &Workflow) -> Vec<String> {
                             if !attrs.contains_key("path") {
                                 errs.push(format!("build `{}`: post-processor `export` needs `path`", b.name));
                             }
+                            match export_policies(attrs) {
+                                Ok(names) => {
+                                    for n in names.iter().filter(|n| !policies.contains(**n)) {
+                                        errs.push(format!("build `{}`: policy `{n}` is not declared", b.name));
+                                    }
+                                }
+                                Err(e) => errs.push(format!("build `{}` post-processor `export`: {e}", b.name)),
+                            }
                         }
                         "checksum" if !exported => {
                             errs.push(format!("build `{}`: post-processor `checksum` needs an `export` before it", b.name))
@@ -115,7 +133,7 @@ pub fn validate(wf: &Workflow) -> Vec<String> {
                         k if !KNOWN_POST.contains(&k) => errs.push(format!("build `{}`: unknown post-processor `{k}`", b.name)),
                         _ => {}
                     }
-                    for k in attrs.keys().filter(|k| !(kind == "export" && *k == "path")) {
+                    for k in attrs.keys().filter(|k| !(kind == "export" && matches!(k.as_str(), "path" | "policy"))) {
                         errs.push(format!("build `{}` post-processor `{kind}`: unknown attribute `{k}`", b.name));
                     }
                 }
@@ -123,6 +141,20 @@ pub fn validate(wf: &Workflow) -> Vec<String> {
         }
     }
     errs
+}
+
+/// The policies an `export` names: `policy = ["web_safe"]`. Plain strings only, so `tide
+/// validate` can tell a missing one.
+fn export_policies(attrs: &BTreeMap<String, Expr>) -> Result<Vec<&str>, String> {
+    let bad = || "`policy` must be a list of policy names, as in [\"web_safe\"]".to_string();
+    match attrs.get("policy") {
+        None => Ok(vec![]),
+        // An empty list reads as checked and checks nothing.
+        Some(Expr::Array(items)) if !items.is_empty() => {
+            items.iter().map(|e| if let Expr::Str(s) = e { Ok(s.as_str()) } else { Err(bad()) }).collect()
+        }
+        Some(_) => Err(bad()),
+    }
 }
 
 /// Variable values: defaults, overridden by `-var name=value`. Missing ones are errors.
@@ -208,14 +240,29 @@ pub struct StepPlan {
     pub label: String,
     /// Number of pauses before this step: pauses split the build into segments.
     pub segment: usize,
+    /// The workflow's pins: what `commands` were written for. The same for every step.
+    pub pins: Arc<Pins>,
     pub commands: Vec<Invocation>,
+    /// `recipe.apply` for the step's recipe, run after `commands`. Tide writes it, so it goes out
+    /// under Tide's own pins and not the workflow's (ADR-035).
+    pub recipe: Option<Invocation>,
     pub attempts: u32,
+}
+
+impl StepPlan {
+    /// The requests the step sends, in order, each with the pins its commands were written for.
+    pub fn requests(&self) -> impl Iterator<Item = (Pins, &[Invocation])> {
+        let own = (!self.commands.is_empty()).then(|| ((*self.pins).clone(), self.commands.as_slice()));
+        own.into_iter().chain(self.recipe.as_ref().map(|r| (shell_pins(), std::slice::from_ref(r))))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PostPlan {
     Export {
         path: PathBuf,
+        /// The file must meet these to reach `path`. Shared by every input of the build.
+        policies: Vec<Arc<Policy>>,
     },
     /// Writes `<last export>.sha256`.
     Checksum,
@@ -406,6 +453,7 @@ type RecipeHashes = BTreeMap<PathBuf, Result<String, String>>;
 fn step_plan(
     b: &str,
     st: &Step,
+    pins: &Arc<Pins>,
     segment: usize,
     scope: &LoadScope,
     for_key: Option<&mut RecipeHashes>,
@@ -420,7 +468,7 @@ fn step_plan(
     };
     let mut commands = vec![];
     for c in &st.commands {
-        let mut inv = Invocation::new(&c.id, c.version);
+        let mut inv = Invocation::new(&c.id);
         for (k, e) in &c.args {
             let cctx = format!("{ctx}.command.{}.{k}", c.id);
             match eval(e, scope).map_err(|err| format!("{cctx}: {err}")).and_then(|v| arg(v, &cctx)) {
@@ -430,14 +478,15 @@ fn step_plan(
         }
         commands.push(inv);
     }
+    let mut recipe = None;
     if let Some(r) = &st.recipe {
         match eval_str(r, scope, &format!("{ctx}.recipe")) {
             Ok(p) => {
                 let path = absolute_in(&scope.base_dir, &p);
                 let inv = match for_key {
-                    None => Invocation::new("recipe.apply", 1).arg("path", Arg::Text(path.display().to_string())),
+                    None => Invocation::new("recipe.apply").arg("path", Arg::Text(path.display().to_string())),
                     Some(hashes) => {
-                        let inv = Invocation::new("recipe.apply", 1).arg("path", Arg::Text(portable(&scope.base_dir, &path)));
+                        let inv = Invocation::new("recipe.apply").arg("path", Arg::Text(portable(&scope.base_dir, &path)));
                         let sha = match hashes.get(&path) {
                             Some(known) => known.clone().ok(),
                             None => {
@@ -455,12 +504,13 @@ fn step_plan(
                         }
                     }
                 };
-                commands.push(inv);
+                recipe = Some(inv);
             }
             Err(e) => push(e, errs),
         }
     }
-    StepPlan { label: format!("{}.{}", st.app, st.name), segment, commands, attempts: st.restart.map_or(0, |r| r.attempts) }
+    let attempts = st.restart.map_or(0, |r| r.attempts);
+    StepPlan { label: format!("{}.{}", st.app, st.name), segment, pins: Arc::clone(pins), commands, recipe, attempts }
 }
 
 /// Fills in each input's key and cached flag, across the cores: hashing every input (and every
@@ -537,11 +587,19 @@ fn key(base: &Path, path: &Path, steps: &[StepPlan], post: &[PostPlan], shell: &
     }
     for s in steps {
         h.update(format!("\nstep {} segment {} attempts {}\n", s.label, s.segment, s.attempts).as_bytes());
-        h.update(encode_commands(&s.commands).as_bytes());
+        for (pins, commands) in s.requests() {
+            h.update(encode_commands(&pins, commands).as_bytes());
+        }
     }
     for p in post {
         match p {
-            PostPlan::Export { path } => h.update(format!("\npost export {}", portable(base, path)).as_bytes()),
+            PostPlan::Export { path, policies } => {
+                h.update(format!("\npost export {}", portable(base, path)).as_bytes());
+                // Nothing for an export without policies, so keys from before them still hold.
+                for p in policies {
+                    h.update(format!("\npolicy {p:?}").as_bytes());
+                }
+            }
             PostPlan::Checksum => h.update(b"\npost checksum"),
         }
     }
@@ -571,6 +629,8 @@ pub fn plan_files(
     let mut scope = LoadScope { vars, base_dir: base_dir.to_path_buf(), input: None };
     let mut builds = vec![];
     let mut recipes = RecipeHashes::new();
+    let pins = Arc::new(wf.pins.clone());
+    let declared: Vec<Arc<Policy>> = wf.policies.iter().cloned().map(Arc::new).collect();
     for b in &wf.builds {
         scope.input = None;
         let mut files = vec![];
@@ -612,7 +672,7 @@ pub fn plan_files(
             let mut for_key = vec![];
             for item in &b.items {
                 match item {
-                    BuildItem::Step(st) => for_key.push(step_plan(&b.name, st, segment, &scope, Some(&mut recipes), &mut errs)),
+                    BuildItem::Step(st) => for_key.push(step_plan(&b.name, st, &pins, segment, &scope, Some(&mut recipes), &mut errs)),
                     BuildItem::Pause { .. } => segment += 1,
                     BuildItem::PostProcessor { .. } => {}
                 }
@@ -622,11 +682,16 @@ pub fn plan_files(
             let (mut steps, mut post, mut segment) = (vec![], vec![], 0);
             for item in &b.items {
                 match item {
-                    BuildItem::Step(st) => steps.push(step_plan(&b.name, st, segment, &scope, None, &mut errs)),
+                    BuildItem::Step(st) => steps.push(step_plan(&b.name, st, &pins, segment, &scope, None, &mut errs)),
                     BuildItem::Pause { .. } => segment += 1,
                     BuildItem::PostProcessor { kind, attrs } => match kind.as_str() {
                         "export" => match eval_str(&attrs["path"], &scope, &format!("build.{}.post-processor.export.path", b.name)) {
-                            Ok(p) => post.push(PostPlan::Export { path: absolute_in(base_dir, &p) }),
+                            Ok(p) => {
+                                // `validate` has reported a bad list or a policy that is not declared.
+                                let names = export_policies(attrs).unwrap_or_default();
+                                let policies = names.iter().filter_map(|n| declared.iter().find(|d| d.name == *n)).cloned().collect();
+                                post.push(PostPlan::Export { path: absolute_in(base_dir, &p), policies });
+                            }
                             Err(e) => errs.push(e),
                         },
                         _ => post.push(PostPlan::Checksum),
@@ -651,7 +716,7 @@ pub fn plan_files(
         watch_sources(wf).filter_map(|s| folder_source(s, &scope, &mut vec![]).map(|(dir, m)| (s.address(), dir, m))).collect();
     for b in &builds {
         for (i, p) in b.inputs.iter().flat_map(|i| i.post.iter().map(move |p| (i, p))) {
-            let PostPlan::Export { path } = p else { continue };
+            let PostPlan::Export { path, .. } = p else { continue };
             let caught = |dir: &Path, m: &globset::GlobMatcher| {
                 path.parent() == Some(dir) && path.file_name().is_some_and(|n| m.is_match(Path::new(n)))
             };
@@ -670,7 +735,7 @@ pub fn plan_files(
         let mut outs = BTreeMap::new();
         for i in &b.inputs {
             for p in &i.post {
-                if let PostPlan::Export { path } = p
+                if let PostPlan::Export { path, .. } = p
                     && let Some(other) = outs.insert(path.clone(), i.path.clone())
                 {
                     errs.push(format!(
@@ -717,7 +782,7 @@ impl Plan {
                     let name = rel(&i.path);
                     for s in i.steps.iter().filter(|s| s.segment == seg) {
                         let mark = if i.cached { "=" } else { "+" };
-                        let cmds: Vec<String> = s.commands.iter().map(|c| c.id.clone()).collect();
+                        let cmds: Vec<String> = s.commands.iter().chain(&s.recipe).map(|c| c.id.clone()).collect();
                         let retry = if s.attempts > 0 { format!(" (restart x{})", s.attempts) } else { String::new() };
                         out += &format!("  {mark} {name:<24} {:<20} {}{retry}\n", s.label, cmds.join(", "));
                     }
@@ -727,7 +792,11 @@ impl Plan {
                 for p in &i.post {
                     let mark = if i.cached { "=" } else { ">" };
                     match p {
-                        PostPlan::Export { path } => out += &format!("  {mark} {:<24} export -> {}\n", rel(&i.path), rel(path)),
+                        PostPlan::Export { path, policies } => {
+                            let names: Vec<&str> = policies.iter().map(|p| p.name.as_str()).collect();
+                            let checked = if names.is_empty() { String::new() } else { format!(" (policy {})", names.join(", ")) };
+                            out += &format!("  {mark} {:<24} export -> {}{checked}\n", rel(&i.path), rel(path));
+                        }
                         PostPlan::Checksum => out += &format!("  {mark} {:<24} checksum\n", rel(&i.path)),
                     }
                 }
@@ -791,8 +860,15 @@ mod tests {
         let p = dir.join("in.bin");
         let bytes: Vec<u8> = (0..200_000u32).map(|i| (i * 7) as u8).collect();
         std::fs::write(&p, &bytes).unwrap();
-        let steps =
-            vec![StepPlan { label: "stub.invert".into(), segment: 0, commands: vec![Invocation::new("stub.invert", 1)], attempts: 1 }];
+        let pins = Pins::from([("stub".to_string(), 1)]);
+        let steps = vec![StepPlan {
+            label: "stub.invert".into(),
+            segment: 0,
+            pins: Arc::new(pins.clone()),
+            commands: vec![Invocation::new("stub.invert")],
+            recipe: None,
+            attempts: 1,
+        }];
         let post = vec![PostPlan::Checksum];
         let mut h = Sha256::new();
         h.update(KEY_FORMAT.as_bytes());
@@ -801,7 +877,7 @@ mod tests {
         h.update(b"\nshell ");
         for s in &steps {
             h.update(format!("\nstep {} segment {} attempts {}\n", s.label, s.segment, s.attempts).as_bytes());
-            h.update(encode_commands(&s.commands).as_bytes());
+            h.update(encode_commands(&pins, &s.commands).as_bytes());
         }
         h.update(b"\npost checksum");
         assert_eq!(key(&dir, &p, &steps, &post, &Schema::default()).unwrap(), hex(&h.finalize()));

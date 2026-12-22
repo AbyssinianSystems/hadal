@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const QUIT: &str = "command \"app.quit\" {\n  version = 1\n}\n";
+const QUIT: &str = "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand \"app.quit\" {}\n";
 
 /// A unique socket name per test and run.
 fn name(tag: &str) -> String {
@@ -72,7 +72,7 @@ fn an_idle_client_does_not_block_others() {
     let _idle = ipc::connect(&n).unwrap();
     let half = ipc::connect(&n).unwrap();
     (&half).write_all(b"command \"app.quit\" {\n").unwrap();
-    let reply = Client::connect(&n, "test").unwrap().request(None, "command \"no.such\" {\n  version = 1\n}\n").unwrap();
+    let reply = Client::connect(&n, "test").unwrap().request(None, "command \"no.such\" {}\n").unwrap();
     assert!(!reply.ok);
     assert_eq!(reply.results.len(), 1, "{reply:?}");
     server.quit(&n);
@@ -136,7 +136,7 @@ fn requests_are_logged_to_the_log_file() {
     let n = name("log");
     let _ = std::fs::remove_dir_all(scratch(&n).join("logs"));
     let server = Server::start(&n);
-    let reply = Client::connect(&n, "test").unwrap().request(None, "command \"no.such\" {\n  version = 1\n}\n").unwrap();
+    let reply = Client::connect(&n, "test").unwrap().request(None, "command \"no.such\" {}\n").unwrap();
     assert!(!reply.ok);
     server.quit(&n);
     let logs: Vec<_> = std::fs::read_dir(scratch(&n).join("logs")).unwrap().map(|e| e.unwrap().path()).collect();
@@ -197,7 +197,7 @@ fn connections_open_with_a_versioned_hello() {
     // The way clients spoke before the handshake. The command must not run.
     let old = first(&["command \"app.quit\" {", "  version = 1", "}"]);
     assert_eq!(old[0], "error");
-    assert!(old[1].contains("open the connection with `hadal-ipc 1 <build id>`"), "{old:?}");
+    assert!(old[1].contains("open the connection with `hadal-ipc 2 <build id>`"), "{old:?}");
     server.quit(&n);
 }
 
@@ -206,8 +206,9 @@ fn replies_carry_one_result_per_command() {
     let n = name("reply");
     let server = Server::start(&n);
     let mut c = Client::connect(&n, "test").unwrap();
-    let new = "command \"doc.new_test\" {\n  version = 1\n}\n";
-    let reply = c.request(None, &format!("{new}{new}command \"no.such\" {{\n  version = 1\n}}\n{new}")).unwrap();
+    let pins = "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\n";
+    let new = "command \"doc.new_test\" {}\n";
+    let reply = c.request(None, &format!("{pins}{new}{new}command \"no.such\" {{}}\n{new}")).unwrap();
     assert!(!reply.ok);
     let ran: Vec<(&str, bool)> = reply.results.iter().map(|r| (r.command.as_str(), r.ok)).collect();
     assert_eq!(ran, [("doc.new_test", true), ("doc.new_test", true), ("no.such", false)]);
@@ -216,6 +217,6 @@ fn replies_carry_one_result_per_command() {
     // Text that does not parse runs nothing, and the connection stays usable.
     let reply = c.request(None, "command {").unwrap();
     assert!(!reply.ok && reply.results.is_empty() && reply.error.is_some(), "{reply:?}");
-    assert!(c.request(None, new).unwrap().ok);
+    assert!(c.request(None, &format!("{pins}{new}")).unwrap().ok);
     server.quit(&n);
 }

@@ -39,14 +39,11 @@ fn text(o: &Output) -> String {
 
 const STEPS: &str = r##"
   step "stub" "invert" {
-    command "stub.invert" {
-      version = 1
-    }
+    command "stub.invert" {}
   }
   step "stub" "tint" {
     command "stub.set_tint" {
-      version = 1
-      color   = "#ff8800"
+      color = "#ff8800"
     }
   }
 "##;
@@ -54,6 +51,12 @@ const STEPS: &str = r##"
 fn workflow(extra_before_post: &str) -> String {
     format!(
         r##"
+hadal {{
+  required_commands {{
+    hadal = 1
+    stub  = 1
+  }}
+}}
 source "folder" "in" {{
   path = "in"
   glob = "*.hstb"
@@ -91,20 +94,21 @@ fn a_workflow_and_a_command_file_export_the_same_bytes() {
     for name in ["a", "b"] {
         let cmds = format!(
             r##"
+hadal {{
+  required_commands {{
+    hadal = 1
+    stub  = 1
+  }}
+}}
 command "file.open" {{
-  version = 1
-  path    = "in/{name}.hstb"
+  path = "in/{name}.hstb"
 }}
-command "stub.invert" {{
-  version = 1
-}}
+command "stub.invert" {{}}
 command "stub.set_tint" {{
-  version = 1
-  color   = "#ff8800"
+  color = "#ff8800"
 }}
 command "file.export" {{
-  version = 1
-  path    = "direct/{name}.hstb"
+  path = "direct/{name}.hstb"
 }}
 "##
         );
@@ -150,9 +154,7 @@ fn a_pause_waits_until_approved_then_continues() {
     message = "look at the inverted set"
   }
   step "stub" "untint" {
-    command "stub.clear_tint" {
-      version = 1
-    }
+    command "stub.clear_tint" {}
   }
 "##;
     let d = setup("pause", &workflow(pause));
@@ -208,9 +210,7 @@ fn a_failing_step_restarts_then_fails_and_records_nothing() {
     // fails when it runs: nothing has been undone, so there is nothing to redo.
     let bad = r##"
   step "stub" "broken" {
-    command "history.redo" {
-      version = 1
-    }
+    command "history.redo" {}
     on_failure {
       restart {
         attempts = 1
@@ -319,4 +319,59 @@ fn an_unwritable_state_file_fails_before_any_work() {
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     assert!(text(&o).contains("cannot write the state file, nothing was run"), "{}", text(&o));
     assert!(!d.0.join("out").exists(), "no input should have run");
+}
+
+/// Issue #17: an export that breaks an `error` rule never reaches its path, whatever was there
+/// stays, and a `warn` rule only logs.
+#[test]
+fn an_export_reaches_its_path_only_through_its_policies() {
+    let policy = |max: u32| {
+        format!(
+            r##"
+policy "web_safe" {{
+  rule "max_width" {{
+    condition = output.width <= {max}
+    message   = "at most {max} wide"
+  }}
+  rule "short" {{
+    condition = output.height < 60
+    level     = "warn"
+  }}
+}}
+"##
+        )
+    };
+    let checked = |max| workflow("").replace("stem}.hstb\"", "stem}.hstb\"\n    policy = [\"web_safe\"]") + &policy(max);
+    // a is 70 x 9, b is 5 x 66.
+    let d = setup("policy", &checked(64));
+    std::fs::create_dir_all(d.0.join("out")).unwrap();
+    std::fs::write(d.0.join("out/a.hstb"), "before").unwrap();
+    let names = || {
+        let mut v: Vec<_> = std::fs::read_dir(d.0.join("out")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    };
+    let o = tide(&["build", "w.tide.hcl"], &d.0);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let t = text(&o);
+    assert!(t.contains("blocked by policy, a.hstb not written: web_safe.max_width: at most 64 wide (output.width = 70)"), "{t}");
+    assert_eq!(std::fs::read(d.0.join("out/a.hstb")).unwrap(), b"before");
+    assert_eq!(names(), ["a.hstb"], "the refused file is gone");
+
+    std::fs::write(d.0.join("w.tide.hcl"), checked(70)).unwrap();
+    let o = tide(&["build", "w.tide.hcl"], &d.0);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(t.contains("policy warning: web_safe.short: not met (output.height = 66)"), "{t}");
+    assert_eq!(t.matches("policy warning").count(), 1, "{t}");
+    assert_eq!(names(), ["a.hstb", "b.hstb"]);
+    // The check changes nothing about the file.
+    let plain = setup("policy-ref", &workflow(""));
+    let o = tide(&["build", "w.tide.hcl"], &plain.0);
+    assert!(o.status.success(), "{}", text(&o));
+    for n in ["out/a.hstb", "out/b.hstb"] {
+        assert_eq!(std::fs::read(d.0.join(n)).unwrap(), std::fs::read(plain.0.join(n)).unwrap(), "{n}");
+    }
+    let o = tide(&["build", "w.tide.hcl"], &d.0);
+    assert!(o.status.success() && text(&o).matches("cached").count() == 2, "{}", text(&o));
 }

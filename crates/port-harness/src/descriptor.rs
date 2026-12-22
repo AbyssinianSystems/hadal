@@ -3,12 +3,13 @@
 
 //! What a port is: names, versions, message types and per-request policy.
 
+use postcard_schema::Schema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt::Debug;
 use std::time::Duration;
 
 /// Semver for ports. The host rejects an adapter whose major differs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub struct Version {
     pub major: u32,
     pub minor: u32,
@@ -16,7 +17,7 @@ pub struct Version {
 }
 
 /// Priority lane (3.3). Interactive jumps the adapter's queue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 pub enum Lane {
     Interactive,
     Background,
@@ -62,14 +63,19 @@ pub trait PortDescriptor: Send + Sync + 'static {
     /// inside macOS's 31 byte POSIX shared memory name limit.
     const RESOURCE_PREFIX: &'static str;
     const VERSION: Version;
-    /// Hash of the message schema source, so a stale adapter binary is refused before any frame
-    /// is decoded. Use `fnv1a64(include_str!("messages.rs").as_bytes())`.
-    const SCHEMA_HASH: u64;
+    /// Constants host and adapter must agree on that the message types do not show: tile size,
+    /// limits, file magic. Part of [`schema_hash`](crate::wire::schema_hash) with the message
+    /// types, so a change refuses old adapter binaries. The compiler cannot tell when one is
+    /// missing: add each such constant here. A change of meaning alone needs a new major
+    /// in [`Self::VERSION`].
+    const WIRE_CONSTS: &'static [u64];
 
-    type Request: Serialize + DeserializeOwned + Clone + Debug + Send + Sync + 'static;
-    type Reply: Serialize + DeserializeOwned + Clone + Debug + Send + Sync + 'static;
+    /// `Schema` (derive it next to `Serialize`) feeds the schema hash. The derive ignores serde
+    /// attributes other than `rename`, so message types must not use `skip`, `with` and the like.
+    type Request: Schema + Serialize + DeserializeOwned + Clone + Debug + Send + Sync + 'static;
+    type Reply: Schema + Serialize + DeserializeOwned + Clone + Debug + Send + Sync + 'static;
     /// Port-specific one-way events (besides progress).
-    type Event: Serialize + DeserializeOwned + Clone + Debug + Send + Sync + 'static;
+    type Event: Schema + Serialize + DeserializeOwned + Clone + Debug + Send + Sync + 'static;
 
     fn lane(req: &Self::Request) -> Lane;
     fn liveness(req: &Self::Request) -> Liveness;
@@ -79,9 +85,13 @@ pub trait PortDescriptor: Send + Sync + 'static {
     fn coalesce_key(req: &Self::Request) -> Option<u64>;
 }
 
-/// FNV-1a, 64 bit. `const`, so a schema hash is computed at build time.
+/// FNV-1a, 64 bit.
 pub const fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv1a64_from(0xcbf2_9ce4_8422_2325, bytes)
+}
+
+/// Carries on an FNV-1a hash from state `h`.
+pub(crate) const fn fnv1a64_from(mut h: u64, bytes: &[u8]) -> u64 {
     let mut i = 0;
     while i < bytes.len() {
         h ^= bytes[i] as u64;

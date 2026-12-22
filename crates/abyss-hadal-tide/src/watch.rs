@@ -160,6 +160,11 @@ mod tests {
     use super::*;
 
     const WF: &str = r#"
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
 source "watch" "in" {
   path = "in"
   glob = "*.txt"
@@ -167,9 +172,7 @@ source "watch" "in" {
 build "b" {
   sources = ["source.watch.in"]
   step "stub" "invert" {
-    command "stub.invert" {
-      version = 1
-    }
+    command "stub.invert" {}
   }
   post-processor "export" {
     path = "out/${input.name}"

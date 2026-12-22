@@ -29,8 +29,13 @@ mod shell;
 mod ui;
 
 pub use abyss_hadal_harbor::{Asset, Listing, MAX_RATING};
-pub use app::{App, AppCommands, EngineDocs, EngineHealth, EngineState, ImageOpener, PortEngine, SHELL_DOCS, SHELL_GROUPS};
-pub use command_registry::{Args, CommandError, CommandSpec, Effect, Invocation, Kind, ParamKind, ParamSpec, Registry, Value};
+pub use app::{
+    App, AppCommands, EngineDocs, EngineHealth, EngineState, ImageOpener, PortEngine, SHELL_DOCS, SHELL_GROUPS, SHELL_SET,
+    SHELL_SET_VERSION,
+};
+pub use command_registry::{
+    Args, CommandError, CommandSet, CommandSpec, Effect, Invocation, Kind, ParamKind, ParamSpec, Pins, Registry, SetInfo, Value,
+};
 pub use context::Context;
 pub use docs::{DocId, DocState, Document, Documents, Image, Zoom};
 pub use gpu_canvas::{Pyramid, View};

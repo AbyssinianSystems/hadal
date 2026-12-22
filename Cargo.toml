@@ -8,7 +8,7 @@ members = ["crates/*"]
 exclude = ["spikes"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
@@ -32,10 +32,11 @@ abyss-hadal-adapter-image = { path = "crates/abyss-hadal-adapter-image" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
 abyss-hadal-harbor = { path = "crates/abyss-hadal-harbor" }
 atomic-file = { path = "crates/atomic-file" }
+media-policy = { path = "crates/media-policy" }
 font-library = { path = "crates/font-library" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.9"
+toml = "1.2"
 hcl-rs = "0.20"
 globset = "0.4"
 roxmltree = "0.21"
@@ -43,7 +44,7 @@ thiserror = "2"
 iced = { version = "0.14", features = ["advanced"] }
 # Dev only: drives the GUI's widget tree headless in tests (click by label, read messages).
 iced_test = "0.14"
-dirs = "6"
+dirs = "7"
 png = "0.18"
 # The image codec adapter's engine (ADR-031). Only `abyss-hadal-adapter-image` links these:
 # apps ask the port.
@@ -58,8 +59,10 @@ pollster = "1.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "macros", "io-util"] }
 interprocess = { version = "2", features = ["tokio"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
+# Hash of the message types for the port preamble (port-harness, #65).
+postcard-schema = { version = "0.2.6", default-features = false, features = ["use-std", "derive"] }
 libc = "0.2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_JobObjects"] }
 rfd = "0.15"
 # Random-name temp files and dirs: atomic writes (atomic-file, archive issue #84), private adapter temp dirs (port-harness, archive issue #72).
 tempfile = "3"

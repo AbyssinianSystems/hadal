@@ -2,6 +2,18 @@
 
 Shell services (`docs/plan.md`, "Phase 0c"): asset browser, export queue as workflow runner, font manager, watch-folder triggers, policy checks on export. Gate: a watch folder starts a workflow that exports through a policy.
 
+## Gate (issue #18, 2026-12-22)
+
+Met, for stub files. The plan names no owner check for this gate.
+
+- Test: `gate_0c_a_watch_folder_starts_a_workflow_that_exports_through_a_policy` in `crates/abyss-hadal-tide/tests/queue.rs`, with real `tide`, `hadal` and stub adapter processes. A file that breaks the policy exports nothing and the next one still runs. The export is compared with the CPU reference renderer.
+- It runs `examples/workflows/watch.tide.hcl` as shipped. The steps to try it by hand are at the top of that file.
+- Linux and Windows run it before a merge into `release/next`; macOS runs it after, and again before `main` (ADR-034).
+
+Second looks:
+- The gate covers the queue, watch folders and policies. It uses neither Harbor nor the font library.
+- The gate test is headless. In the GUI, a watch is registered from the palette (`queue.watch`) and its runs show in the Queue panel, but the runner is started from a terminal.
+
 ## Export queue (issue #14, ADR-020, 2026-12-20)
 
 Headless half built; the GUI view of it is below ("Queue panel").
@@ -57,13 +69,13 @@ A step's `recipe` file is now hashed by its bytes into each input's key (key for
 
 ## Serve handshake and engine versions in the cache key (issue #46, ADR-028, 2026-12-22)
 
-- `hadal serve` and its clients open with `hadal-ipc 1 <build id>`; responses are JSON, one result per command.
+- `hadal serve` and its clients open with `hadal-ipc 1 <build id>` (now 2, ADR-035); responses are JSON, one result per command.
 - `hadal commands --json [--engines]` describes a build for other programs.
-- Tide's key format is `tide-key-4`: another hadal build, or another version of an engine an input uses, reruns it. Existing state reruns every input once and its pauses ask again.
+- Tide's key format is `tide-key-4` (now 5): another hadal build, or another version of an engine an input uses, reruns it. Existing state reruns every input once and its pauses ask again.
 
 Second looks:
 - Any new hadal commit reruns everything, even one that cannot change output.
-- Local builds are all `0.1.0+dev`, so a local rebuild reruns nothing. Delete the state file to force it.
+- Local builds are all `<version>+dev`, so a local rebuild reruns nothing. Delete the state file to force it.
 
 ## Harbor (issue #13, ADR-025, 2026-12-21)
 
@@ -107,7 +119,7 @@ hadal fonts check fonts.toml                  # exit 1 if a listed font is missi
 - Required fonts (`fonts.toml`): `format = 1`, then `[[font]]` with `family` and optional `weight`, `style`, `width`. The file's folder is the project.
 - Tests: `crates/font-library/tests/library.rs`, and `fonts_are_imported_found_checked_and_removed` in `crates/abyss-hadal-shell/tests/cli.rs`.
 
-Not built: GUI panel and font picker (needs Claude Design input), online catalogues, an export policy rule on fonts (#17).
+Not built: GUI panel and font picker (needs Claude Design input), online catalogues, an export policy rule on fonts (needs an export that embeds fonts, ADR-033).
 
 Second looks:
 - The lookup API is a guess until Ammonite's text uses it (Phase 2).
@@ -136,3 +148,30 @@ Second looks:
 - A file in a waiting run that is overwritten before the approval is processed is approved as overwritten (ADR-022's open gap).
 - Two workflows that export into each other's watch folders loop.
 - The 2 s settle time and one look a second are Claude's picks, not measured on a slow or network copy.
+
+## Policy checks on export (issues #17 and #26, ADR-033, 2026-12-22)
+
+Built: `policy` blocks in workflow files, checked before an `export` reaches its path (`workflow-language.md`, "Policies"). Rules on size, bytes and format, for stub files.
+
+- Code: `crates/media-policy` (expressions, rules, the check), `crates/abyss-hadal-tide/src/output.rs` (reads the facts), `export` in `apply.rs`.
+- Tests: `crates/media-policy/tests/policy.rs`; Tide's `tests/plan.rs` (mistakes, cache key), `tests/gate.rs` (blocked, warned, passed) and `tests/queue.rs` (the 0c gate).
+
+Not built: colour space, metadata, font and loudness rules (no export has them yet), checks on `file.export` outside a workflow, a warning state in the Queue panel (warnings are in the run's log).
+
+Second looks:
+- A step can still call `file.export` itself and skip the policy.
+- One blocked file stops its build, so the files after it wait for the next run.
+
+## Command set versions and upgrades (issues #69 and #44, ADR-007, ADR-035, 2026-12-22)
+
+Built: one version per command set, pinned once in a `hadal` header by command files, recipes and Tide workflows, and an upgrade chain that brings older files to the current version as they are read.
+
+- Code: `crates/command-registry/src/set.rs` (sets, pins, upgrade steps), `abyss-hadal-core/src/recipe.rs` (the header), `App::commands_version` and `AppCommands::upgrade` in `abyss-hadal-core/src/app.rs`. The changelogs are `docs/commands/hadal.md` and `docs/commands/stub.md`.
+- Both sets are at version 1, so no real upgrade step exists yet. Tests use made-up sets: the chain in `command-registry/src/tests.rs`, an old recipe through a whole shell in `abyss-hadal-core/src/shell/tests.rs`.
+- Files from before this do not load. The error says where the version goes.
+- Recipe `format` is 2, the `hadal serve` protocol is 2, and Tide's key format is `tide-key-5`: existing state reruns every input once and its pauses ask again.
+
+Second looks:
+- Nothing detects a changed command that should have bumped its set. That is on review, with the rules in ADR-007.
+- A file pinned at an old version may use a command added later: only the ids and arguments after the upgrade are checked.
+- A step's `recipe` file is still not checked until it is applied, its pins included.

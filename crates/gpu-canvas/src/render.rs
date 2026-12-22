@@ -22,12 +22,21 @@
 //! image pixel shows as a sharp square when magnified, as in other raster editors.
 
 use crate::cache::{FramePlan, TileCache, UploadBudget};
-use crate::pyramid::{Pyramid, TILE, TileKey};
+use crate::pyramid::{GUTTER_BYTES, Pyramid, TILE, TileKey};
 use crate::view::View;
 use bytemuck::{Pod, Zeroable};
 use std::sync::{Mutex, mpsc};
 
 const SLOT: u32 = TILE + 2;
+/// Bytes per row of a slot's pixels as built.
+const ROW: usize = (SLOT * 4) as usize;
+/// Bytes per row of a slot in the staging buffer: `ROW` rounded up to what a buffer to texture
+/// copy requires, so wgpu copies the rows as they are instead of repacking them.
+const STAGED_ROW: usize = ROW.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+/// Bytes of a slot in the staging buffer.
+const STAGED_SLOT: usize = STAGED_ROW * SLOT as usize;
+// D3D12 wants texture data in a buffer to start at a multiple of 512. Whole slots keep to it.
+const _: () = assert!(STAGED_SLOT.is_multiple_of(512));
 
 /// True when the canvas samples with nearest filtering: at `zoom` (screen pixels per image
 /// pixel) of 1.0 and above. Below that the pyramid level plus bilinear filtering applies.
@@ -149,7 +158,7 @@ pub struct FrameInfo {
     pub reuploads: usize,
     /// Visible invalidated tiles still showing old pixels, waiting for budget.
     pub stale: usize,
-    /// CPU time on the calling thread to build gutters and call `write_texture` for this frame's
+    /// CPU time on the calling thread to build gutters into staging memory for this frame's
     /// uploads, plus the snapshot handed to the background rebuild. No mips build here: tiles
     /// whose mips are missing build in the background (`unbuilt`, `rebuilding`). Not GPU time.
     pub upload_cpu_ms: f64,
@@ -184,7 +193,7 @@ struct Job {
     fail: bool,
 }
 
-/// A finished rebuild: premultiplied gutter tiles ready for `write_texture`.
+/// A finished rebuild: premultiplied gutter tiles ready for [`CanvasRenderer::stage`].
 struct Done {
     image: u64,
     snap: Pyramid,
@@ -286,6 +295,11 @@ pub struct CanvasRenderer {
     per_row: u32,
     atlas_px: u32,
     pub cache: TileCache,
+    /// GPU buffer the uploads pass through on their way to the atlas, sized for a full upload
+    /// frame and reused every frame.
+    staging: wgpu::Buffer,
+    /// Slots of `staging` taken since the last submit.
+    staged: usize,
     /// Tile uploads per frame: a count, lowered while uploads cost more than its time target.
     /// `prepare` copies it into `cache.upload_budget` every frame, so set the limits here.
     pub uploads: UploadBudget,
@@ -466,6 +480,8 @@ impl CanvasRenderer {
             per_row,
             atlas_px,
             cache: TileCache::new(per_row * per_row, UploadBudget::DEFAULT.max_tiles),
+            staging: staging_buffer(device, UploadBudget::DEFAULT.max_tiles),
+            staged: 0,
             uploads: UploadBudget::DEFAULT,
             tile_pipeline,
             tile_bind,
@@ -508,10 +524,12 @@ impl CanvasRenderer {
         }
         self.ensure_target(device, w, h);
         let t = std::time::Instant::now();
-        let finished = self.finish_rebuild(queue, pyr, image_id);
+        // The copies into the atlas go first in the same command buffer as the pass that samples it.
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas linear pass") });
+        let finished = self.finish_rebuild(device, queue, &mut encoder, pyr, image_id);
         self.cache.upload_budget = self.uploads.tiles();
         let plan = self.cache.plan(pyr, view);
-        self.upload(queue, pyr, image_id, &plan);
+        self.upload(device, queue, &mut encoder, pyr, image_id, &plan);
         self.last.upload_budget = self.cache.upload_budget;
         self.last.uploads += finished.0;
         self.last.reuploads += finished.0;
@@ -549,7 +567,6 @@ impl CanvasRenderer {
 
         let (target, _) = self.target.as_ref().expect("target built above");
         let view_tex = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas linear pass") });
         {
             let [r, g, b, a] = surround;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -577,6 +594,7 @@ impl CanvasRenderer {
             }
         }
         queue.submit([encoder.finish()]);
+        self.staged = 0;
         self.last.quads = instances.len();
         self.last.deferred = plan.deferred;
     }
@@ -677,7 +695,14 @@ impl CanvasRenderer {
     /// Uploads a finished background rebuild, if one is ready. A tile whose slot changed hands or
     /// whose pixels were written again since the snapshot is marked dirty again instead. Returns
     /// the tiles uploaded and the rebuild's wall time.
-    fn finish_rebuild(&mut self, queue: &wgpu::Queue, pyr: &Pyramid, image_id: u64) -> (usize, f64) {
+    fn finish_rebuild(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        pyr: &Pyramid,
+        image_id: u64,
+    ) -> (usize, f64) {
         let Some(rb) = &mut self.rebuilder else { return (0, 0.0) };
         let outcome = match rb.ready.take() {
             Some(o) => o,
@@ -707,26 +732,39 @@ impl CanvasRenderer {
             return (0, 0.0);
         }
         pyr.adopt(&done.snap);
-        let mut n = 0;
+        let mut current = vec![];
         for (slot, k, px) in done.tiles {
             if !self.cache.holds(slot, k) {
                 continue;
             }
             if pyr.unchanged_since(k, done.snap.generation) {
-                self.write_slot(queue, slot, &px);
-                n += 1;
+                current.push((slot, px));
             } else {
                 self.cache.invalidate(&[k]);
             }
         }
-        (n, done.ms)
+        let slots: Vec<u32> = current.iter().map(|&(slot, _)| slot).collect();
+        if let Some(mut view) = self.stage(device, queue, encoder, &slots) {
+            for ((_, px), staged) in current.iter().zip(view.as_chunks_mut::<STAGED_SLOT>().0) {
+                copy_rows(px, staged);
+            }
+        }
+        (current.len(), done.ms)
     }
 
     /// Copies a planned frame's tiles into their slots. An in-place refresh whose mips are not
     /// built goes to the background rebuild instead, and its slot keeps drawing the old pixels.
     /// New tiles are planned only once their mips exist; the plan's `unbuilt` tiles join the
     /// background job, so nothing here builds a mip.
-    fn upload(&mut self, queue: &wgpu::Queue, pyr: &Pyramid, image_id: u64, plan: &FramePlan) {
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        pyr: &Pyramid,
+        image_id: u64,
+        plan: &FramePlan,
+    ) {
         let mut background = vec![];
         let mut waiting = 0;
         let mut ready = vec![];
@@ -746,8 +784,9 @@ impl CanvasRenderer {
         }
         let uploaded = ready.len();
         let t = std::time::Instant::now();
-        for (slot, px) in gutter_tiles(pyr, &ready) {
-            self.write_slot(queue, slot, &px);
+        let slots: Vec<u32> = ready.iter().map(|&(slot, _)| slot).collect();
+        if let Some(mut view) = self.stage(device, queue, encoder, &slots) {
+            build_staged(pyr, ready.iter().map(|&(_, k)| k).zip(view.as_chunks_mut::<STAGED_SLOT>().0).collect());
         }
         // Only this part scales with the tile count, so only it sizes the next frames' budget.
         self.uploads.record(uploaded, t.elapsed().as_secs_f64() * 1000.0);
@@ -775,40 +814,99 @@ impl CanvasRenderer {
         self.last.rebuild_failures = self.rebuild_failures;
     }
 
-    fn write_slot(&self, queue: &wgpu::Queue, slot: u32, px: &[u8]) {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.atlas,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: slot % self.per_row * SLOT, y: slot / self.per_row * SLOT, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            px,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SLOT * 4), rows_per_image: Some(SLOT) },
-            wgpu::Extent3d { width: SLOT, height: SLOT, depth_or_array_layers: 1 },
-        );
+    /// Staging memory for `slots`, `STAGED_SLOT` bytes each in that order, and the copies from it
+    /// into the atlas. The caller fills the view and drops it before the submit. `None` for no
+    /// slots, or when the device is lost: then the uploads are skipped, as nothing can
+    /// draw them either.
+    fn stage(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        slots: &[u32],
+    ) -> Option<wgpu::QueueWriteBufferView> {
+        let size = wgpu::BufferSize::new((slots.len() * STAGED_SLOT) as u64)?;
+        let start = (self.staged * STAGED_SLOT) as u64;
+        // A large background rebuild lands in one frame, past the upload budget. It gets a buffer
+        // for that frame only, rather than keep that much memory for good.
+        let extra = (start + size.get() > self.staging.size()).then(|| staging_buffer(device, slots.len()));
+        let (buffer, start) = match &extra {
+            Some(b) => (b, 0),
+            None => {
+                self.staged += slots.len();
+                (&self.staging, start)
+            }
+        };
+        let view = queue.write_buffer_with(buffer, start, size)?;
+        for (i, slot) in slots.iter().enumerate() {
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: start + (i * STAGED_SLOT) as u64,
+                        bytes_per_row: Some(STAGED_ROW as u32),
+                        rows_per_image: Some(SLOT),
+                    },
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.atlas,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: slot % self.per_row * SLOT, y: slot / self.per_row * SLOT, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d { width: SLOT, height: SLOT, depth_or_array_layers: 1 },
+            );
+        }
+        Some(view)
     }
 }
 
-/// Gutter pixels, premultiplied, for tiles whose mips are built, split across the cores when
-/// there are enough tiles to pay for the threads. Full 32-tile upload frames were the slowest
-/// frames of a cold pan once mips stopped blocking (`pan_bench`).
-fn gutter_tiles(pyr: &Pyramid, tiles: &[(u32, TileKey)]) -> Vec<(u32, Vec<u8>)> {
-    let one = |&(slot, k): &(u32, TileKey)| {
-        let mut px = pyr.tile_with_gutter(k);
-        crate::pyramid::premultiply_srgb(&mut px);
-        (slot, px)
+fn staging_buffer(device: &wgpu::Device, slots: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("canvas tile staging"),
+        size: (slots * STAGED_SLOT) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    })
+}
+
+/// Copies a slot's rows into staging memory at its wider stride. The bytes between rows are
+/// never read.
+fn copy_rows(px: &[u8], staged: &mut [u8; STAGED_SLOT]) {
+    for (src, dst) in px.as_chunks::<ROW>().0.iter().zip(staged.as_chunks_mut::<STAGED_ROW>().0) {
+        dst[..ROW].copy_from_slice(src);
+    }
+}
+
+/// Writes gutter pixels, premultiplied, into staging memory for tiles whose mips are built,
+/// split across the cores when there are enough tiles to pay for the threads. Full 32-tile
+/// upload frames were the slowest frames of a cold pan once mips stopped blocking (`pan_bench`).
+///
+/// Each thread builds in one ordinary buffer of its own and copies the result over: staging
+/// memory can be uncached, where the reads that premultiplying and edge rows need are very slow.
+fn build_staged(pyr: &Pyramid, mut tiles: Vec<(TileKey, &mut [u8; STAGED_SLOT])>) {
+    let build = |part: &mut [(TileKey, &mut [u8; STAGED_SLOT])]| {
+        let mut px = vec![0u8; GUTTER_BYTES];
+        for (k, staged) in part {
+            pyr.write_tile_with_gutter(*k, &mut px);
+            crate::pyramid::premultiply_srgb(&mut px);
+            copy_rows(&px, staged);
+        }
     };
-    // About 0.1 to 0.3 ms a tile: below 4 tiles a thread costs more than it saves.
+    if tiles.is_empty() {
+        return;
+    }
+    // Under 0.1 ms a tile: below 4 tiles a thread costs more than it saves.
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(tiles.len() / 4).max(1);
     if threads == 1 {
-        return tiles.iter().map(one).collect();
+        return build(&mut tiles);
     }
     let chunk = tiles.len().div_ceil(threads);
     std::thread::scope(|s| {
-        let parts: Vec<_> = tiles.chunks(chunk).map(|part| s.spawn(move || part.iter().map(one).collect::<Vec<_>>())).collect();
-        parts.into_iter().flat_map(|p| p.join().expect("gutter thread")).collect()
-    })
+        for part in tiles.chunks_mut(chunk) {
+            s.spawn(move || build(part));
+        }
+    });
 }
 
 #[cfg(test)]

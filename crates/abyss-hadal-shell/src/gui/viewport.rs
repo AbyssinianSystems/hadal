@@ -57,7 +57,7 @@ pub struct State {
 }
 
 fn run(id: &str, args: &[(&str, f64)]) -> Message {
-    Message::Run(args.iter().fold(Invocation::new(id, 1), |i, (k, v)| i.arg(k, Value::Float(*v))))
+    Message::Run(args.iter().fold(Invocation::new(id), |i, (k, v)| i.arg(k, Value::Float(*v))))
 }
 
 impl shader::Program<Message> for Canvas {

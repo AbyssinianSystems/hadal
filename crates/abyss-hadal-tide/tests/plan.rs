@@ -14,6 +14,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const WF: &str = r##"
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
 variable "tint" { default = "#ff8800" }
 
 source "folder" "in" {
@@ -25,9 +30,7 @@ build "b" {
   sources = ["source.folder.in"]
 
   step "stub" "invert" {
-    command "stub.invert" {
-      version = 1
-    }
+    command "stub.invert" {}
   }
 
   pause "review" {
@@ -36,8 +39,7 @@ build "b" {
 
   step "stub" "tint" {
     command "stub.set_tint" {
-      version = 1
-      color   = var.tint
+      color = var.tint
     }
     on_failure {
       restart {
@@ -86,7 +88,7 @@ fn plans_per_file_with_segments_variables_and_input_values() {
         [("stub.invert", 0, 0), ("stub.tint", 1, 2)]
     );
     assert_eq!(a.steps[1].commands[0].args.get("color"), Some(&command_registry::Value::Text("#ff8800".into())));
-    assert_eq!(a.post, [PostPlan::Export { path: normalize(&d.0.join("out/a.done.hstb")) }, PostPlan::Checksum]);
+    assert_eq!(a.post, [PostPlan::Export { path: normalize(&d.0.join("out/a.done.hstb")), policies: vec![] }, PostPlan::Checksum]);
     assert!(!a.cached);
     let text = p.render(&State::default());
     assert!(text.contains("2 input(s), 2 to run, 0 cached"), "{text}");
@@ -141,6 +143,11 @@ fn state_round_trips_and_refuses_garbage() {
 #[test]
 fn a_moved_project_keeps_its_cache_and_approvals() {
     const PER_FILE: &str = r##"
+hadal {
+  required_commands {
+    stub = 1
+  }
+}
 source "folder" "in" {
   path = "in"
 }
@@ -150,8 +157,7 @@ build "b" {
 
   step "stub" "open" {
     command "stub.set_tint" {
-      version = 1
-      color   = "${input.path} in ${input.dir}"
+      color = "${input.path} in ${input.dir}"
     }
     recipe = "look.hcl"
   }
@@ -183,7 +189,10 @@ build "b" {
     let p = load(&f, &BTreeMap::new(), &st, &Schema::default()).unwrap();
     let a = p.builds[0].inputs[0].clone();
     // The step that runs still gets absolute paths; only the key and the state are relative.
-    assert_eq!(a.steps[0].commands[1].args["path"], command_registry::Value::Text(here.join("look.hcl").display().to_string()));
+    assert_eq!(
+        a.steps[0].recipe.as_ref().unwrap().args["path"],
+        command_registry::Value::Text(here.join("look.hcl").display().to_string())
+    );
     let out = here.join("out/a.hstb");
     let sha = abyss_hadal_tide::state::sha256_file(&out).unwrap();
     st.record("b", &a.path, &a.key, vec![OutputState { path: out.display().to_string(), sha256: sha }]);
@@ -269,15 +278,13 @@ build "b" {
   sources = ["source.folder.nope"]
   post-processor "checksum" {}
   step "raster" "x" {
-    command "a" {
-      version = 1
-    }
+    command "a" {}
   }
   post-processor "upload" {}
 }
 "##,
     );
-    assert!(errs.iter().any(|e| e.contains("`policy` blocks are not in workflow v0")), "{errs:?}");
+    assert!(errs.iter().any(|e| e.contains("policy `p` has no rules")), "{errs:?}");
     let errs = errors(
         r##"
 source "folder" "in" { path = "in" }
@@ -285,9 +292,7 @@ build "b" {
   sources = ["source.folder.nope"]
   post-processor "checksum" {}
   step "raster" "x" {
-    command "a" {
-      version = 1
-    }
+    command "a" {}
   }
   post-processor "upload" {}
 }
@@ -313,15 +318,19 @@ build "b" {
   sources = ["source.folder.in"]
   step "stub" "empty" {}
   step "stub" "bad" {
-    command "stub.invert" {}
+    command "stub.invert" {
+      version = 1
+    }
     colour = "#fff"
   }
 }
 "##,
     );
-    for want in
-        ["step `empty`: needs `command` blocks or a `recipe`", "command `stub.invert`: missing `version`", "unknown attribute `colour`"]
-    {
+    for want in [
+        "step `empty`: needs `command` blocks or a `recipe`",
+        "command `stub.invert`: `version` does not go in a `command` block",
+        "unknown attribute `colour`",
+    ] {
         assert!(errs.iter().any(|e| e.contains(want)), "missing {want:?} in {errs:?}");
     }
 }
@@ -477,4 +486,71 @@ fn a_partial_plan_holds_its_files_and_keeps_other_approvals() {
     st.approve("b", "review", &b, "old");
     st.retain_approvals("b", [(b.as_path(), "new")].into_iter(), true);
     assert!(st.approved("b", "review", &a, "k1") && !st.approved("b", "review", &b, "old"));
+}
+
+const CHECKED: &str = r##"
+source "folder" "in" {
+  path = "in"
+  glob = "*.hstb"
+}
+policy "web_safe" {
+  rule "max_width" {
+    condition = output.width <= 2048 && output.format == "hstb"
+    message   = "at most 2048 wide"
+  }
+  rule "small" {
+    condition = output.bytes < 1000
+    level     = "warn"
+  }
+}
+build "b" {
+  sources = ["source.folder.in"]
+  post-processor "export" {
+    path   = "out/${input.name}"
+    policy = ["web_safe"]
+  }
+}
+"##;
+
+/// Issue #17: a policy is part of the work, so changing one reruns the inputs it checks.
+#[test]
+fn an_export_names_its_policies_and_the_key_covers_them() {
+    let key = |wf: &str| {
+        let (_d, f) = setup("policy", wf);
+        let p = load(&f, &BTreeMap::new(), &State::default(), &Schema::default()).unwrap();
+        (p.builds[0].inputs[0].key.clone(), p.render(&State::default()))
+    };
+    let (checked, text) = key(CHECKED);
+    assert!(text.contains("(policy web_safe)"), "{text}");
+    assert_eq!(checked, key(CHECKED).0, "the same workflow has the same key");
+    assert_ne!(checked, key(&CHECKED.replace("2048 &&", "1024 &&")).0);
+    assert_ne!(checked, key(&CHECKED.replace("\"warn\"", "\"error\"")).0);
+    // A policy no export names changes nothing.
+    let unused = CHECKED.replace("    policy = [\"web_safe\"]\n", "");
+    assert_eq!(key(&unused).0, key(&unused.replace("2048 &&", "1024 &&")).0);
+}
+
+#[test]
+fn policy_mistakes_are_found_before_anything_runs() {
+    for (from, to, want) in [
+        ("[\"web_safe\"]", "[\"web_saef\"]", "policy `web_saef` is not declared"),
+        ("[\"web_safe\"]", "\"web_safe\"", "`policy` must be a list of policy names"),
+        ("[\"web_safe\"]", "[]", "`policy` must be a list of policy names"),
+        ("output.bytes", "output.color_space", "`output.color_space` is not known (known: bytes, format, height, width)"),
+        ("output.bytes", "var.max", "`var` is not available in a policy"),
+        ("\"warn\"", "\"soft\"", "`level` must be \"error\" or \"warn\""),
+        ("message ", "mesage ", "unknown attribute `mesage`"),
+        ("condition = output.bytes < 1000", "", "rule `small`: missing `condition`"),
+        ("rule \"small\"", "rule \"max_width\"", "rule `max_width` declared twice"),
+        ("rule \"small\"", "rules \"small\"", "unknown block `rules`"),
+        (
+            "build \"b\"",
+            "policy \"web_safe\" {\n  rule \"r\" {\n    condition = true\n  }\n}\nbuild \"b\"",
+            "policy `web_safe` declared twice",
+        ),
+    ] {
+        assert!(CHECKED.contains(from), "{from}");
+        let errs = errors(&CHECKED.replace(from, to));
+        assert!(errs.iter().any(|e| e.contains(want)), "{want}: {errs:?}");
+    }
 }

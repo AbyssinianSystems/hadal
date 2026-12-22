@@ -12,7 +12,7 @@ pub use client::{RenderedTile, StubClient, StubDoc};
 pub use messages::*;
 pub use shared::{apply_delta, copy_tile, tile_grid, tiles_under};
 
-use port_harness::{Lane, PortDescriptor, Version, descriptor::Liveness, fnv1a64};
+use port_harness::{Lane, PortDescriptor, Version, descriptor::Liveness};
 use std::time::Duration;
 
 /// Marker type for the stub port.
@@ -22,7 +22,7 @@ impl PortDescriptor for Stub {
     const NAME: &'static str = "stub";
     const RESOURCE_PREFIX: &'static str = "hadal";
     const VERSION: Version = Version { major: 1, minor: 0, patch: 0 };
-    const SCHEMA_HASH: u64 = fnv1a64(include_str!("messages.rs").as_bytes());
+    const WIRE_CONSTS: &'static [u64] = &[TILE as u64, u32::from_le_bytes(FILE_MAGIC) as u64];
 
     type Request = Request;
     type Reply = Reply;

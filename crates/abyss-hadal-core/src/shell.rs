@@ -3,7 +3,7 @@
 
 //! The one entry point for commands.
 
-use crate::app::{App, AppCommands, EngineHealth, EngineState, ImageOpener, check_app_id};
+use crate::app::{App, AppCommands, EngineHealth, EngineState, ImageOpener, SHELL_SET, SHELL_SET_VERSION, check_app_id};
 use crate::commands;
 use crate::context::{AppEntry, Context};
 use crate::docs::{DocId, Document, Documents};
@@ -44,10 +44,10 @@ impl Shell {
     /// replaced by the default.
     ///
     /// Panics on an app bug: a malformed or duplicate app id, a command outside the app's prefix,
-    /// a duplicate command id or shortcut, or two apps claiming one file type.
+    /// a duplicate command id or shortcut, a parameter called `version`, or two apps claiming one file type.
     pub fn new(config: Config, apps: Vec<Box<dyn App>>) -> (Shell, Option<String>) {
         let mut registry = Registry::default();
-        commands::register(&mut registry);
+        commands::register(&mut registry.command_set(SHELL_SET, SHELL_SET_VERSION));
         let mut entries: Vec<AppEntry> = vec![];
         let mut engines = BTreeMap::new();
         for mut app in apps {
@@ -60,7 +60,8 @@ impl Shell {
                     panic!("apps `{}` and `{id}` both open .{t} files", other.id);
                 }
             }
-            app.commands(&mut AppCommands { app: id, registry: &mut registry });
+            let set = registry.command_set(id, app.commands_version());
+            app.commands(&mut AppCommands { app: id, set });
             let mut ports = vec![];
             for e in app.engines() {
                 let port = e.port();
@@ -71,6 +72,10 @@ impl Shell {
                 }
             }
             entries.push(AppEntry { app, id, file_types, ports });
+        }
+        // `version` in a `command` block is an error that points at the file's pins (ADR-007).
+        if let Some(s) = registry.specs().find(|s| s.params.iter().any(|p| p.name == "version")) {
+            panic!("`{}` has a parameter `version`: that name is reserved", s.id);
         }
         let (layout, warning) = match &config.layout_path {
             Some(p) if p.exists() => {
@@ -207,7 +212,8 @@ impl Shell {
         (r, self.ctx.pump(false))
     }
 
-    /// Runs every command in a file, in order, stopping at the first failure. Relative paths in
+    /// Runs every command in a file, in order, stopping at the first failure. Bad pins or a
+    /// command that cannot be upgraded (ADR-007) refuse the whole file before any runs. Relative paths in
     /// the file resolve against the file's folder.
     pub fn run_file(&mut self, path: &Path) -> Result<Vec<String>, String> {
         let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -225,25 +231,24 @@ impl Shell {
     /// As [`Shell::run_text`], with one structured result per command that ran: what `hadal
     /// serve` answers.
     pub fn run_reply(&mut self, src: &str, base: Option<&Path>) -> Reply {
-        let file = match recipe::parse(src) {
-            Ok(f) => f,
+        let commands = match recipe::parse(src).and_then(|f| f.current(&self.ctx.registry)) {
+            Ok(c) => c,
             Err(e) => return Reply::refused(format!("<input>:\n{e}")),
         };
         let mut results = vec![];
-        for (i, inv) in file.commands.iter().enumerate() {
+        for (i, inv) in commands.iter().enumerate() {
             self.ctx.exported = None;
             let r = self.run_at(inv, base);
             let ok = r.is_ok();
             results.push(CommandResult {
                 command: inv.id.clone(),
-                version: inv.version,
                 ok,
                 message: r.unwrap_or_else(|e| e.to_string()),
                 doc: self.ctx.docs.active_id().map(|d| d.0),
                 exported: self.ctx.exported.take(),
             });
             if !ok {
-                let error = format!("command {} of {} failed", i + 1, file.commands.len());
+                let error = format!("command {} of {} failed", i + 1, commands.len());
                 return Reply { ok: false, results, error: Some(error) };
             }
         }

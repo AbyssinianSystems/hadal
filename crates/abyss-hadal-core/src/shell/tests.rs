@@ -18,14 +18,14 @@ impl App for TestApp {
         "test"
     }
     fn commands(&self, r: &mut AppCommands<'_>) {
-        r.register(CommandSpec::new("test.toggle", 1, "Toggle", Kind::Edit).needs_document(), |ctx, _| {
+        r.register(CommandSpec::new("test.toggle", "Toggle", Kind::Edit).needs_document(), |ctx, _| {
             ctx.edit_active(|s: &mut T| {
                 s.on = !s.on;
                 Box::new(|s: &mut T| s.on = !s.on)
             })
         });
         r.register(
-            CommandSpec::new("test.set_label", 1, "Set label", Kind::Edit).needs_document().param(ParamSpec::required(
+            CommandSpec::new("test.set_label", "Set label", Kind::Edit).needs_document().param(ParamSpec::required(
                 "label",
                 ParamKind::Text,
                 "Label",
@@ -40,7 +40,7 @@ impl App for TestApp {
         );
         // Checked: greyed out while there is no label to clear.
         r.register_when(
-            CommandSpec::new("test.clear_label", 1, "Clear label", Kind::Edit).needs_document(),
+            CommandSpec::new("test.clear_label", "Clear label", Kind::Edit).needs_document(),
             |ctx| match ctx.docs().active().and_then(|d| d.state_as::<T>()) {
                 Some(T { label: Some(_), .. }) => Ok(()),
                 _ => Err(CommandError::Failed("Clear label needs a label".into())),
@@ -53,7 +53,7 @@ impl App for TestApp {
             },
         );
         r.register(
-            CommandSpec::new("test.link", 1, "Link file", Kind::Edit).needs_document().param(ParamSpec::required(
+            CommandSpec::new("test.link", "Link file", Kind::Edit).needs_document().param(ParamSpec::required(
                 "path",
                 ParamKind::Path,
                 "File to link",
@@ -66,7 +66,7 @@ impl App for TestApp {
                 })
             },
         );
-        r.register(CommandSpec::new("test.noop", 1, "No-op", Kind::App), |_, _| Ok(Effect::Done));
+        r.register(CommandSpec::new("test.noop", "No-op", Kind::App), |_, _| Ok(Effect::Done));
     }
     fn file_types(&self) -> &'static [&'static str] {
         &["tdoc"]
@@ -101,7 +101,7 @@ impl Drop for TempDir {
 }
 
 fn inv(id: &str) -> Invocation {
-    Invocation::new(id, 1)
+    Invocation::new(id)
 }
 fn with(id: &str, k: &str, v: &str) -> Invocation {
     inv(id).arg(k, Value::Text(v.into()))
@@ -180,7 +180,7 @@ fn edits_need_a_document() {
 
 /// A valid invocation of `spec`: every parameter filled, paths inside `dir`.
 fn full_invocation(spec: &CommandSpec, dir: &Path) -> Invocation {
-    let mut i = Invocation::new(spec.id, spec.version);
+    let mut i = Invocation::new(spec.id);
     for p in &spec.params {
         let v = match &p.kind {
             ParamKind::Bool => Value::Bool(true),
@@ -223,7 +223,10 @@ fn command_file_export_without_a_document_fails_before_writing() {
     let d = TempDir::new("needs-doc-file");
     let out = d.0.join("x.hstb");
     let (mut s, _) = new_shell(Config::default());
-    let src = format!("command \"file.export\" {{\n  version = 1\n  path = {:?}\n}}\n", out.display().to_string());
+    let src = format!(
+        "hadal {{\n  required_commands {{\n    hadal = 1\n  }}\n}}\ncommand \"file.export\" {{\n  path = {:?}\n}}\n",
+        out.display().to_string()
+    );
     let err = s.run_text(&src, None).unwrap_err();
     assert!(err.contains("Export needs an open document"), "{err}");
     assert!(!out.exists());
@@ -238,7 +241,7 @@ fn an_app_edit_must_need_a_document() {
             "e"
         }
         fn commands(&self, r: &mut AppCommands<'_>) {
-            r.register(CommandSpec::new("e.x", 1, "X", Kind::Edit), |ctx, _| ctx.edit_active(|_: &mut ()| Box::new(|_: &mut ()| ())));
+            r.register(CommandSpec::new("e.x", "X", Kind::Edit), |ctx, _| ctx.edit_active(|_: &mut ()| Box::new(|_: &mut ()| ())));
         }
         fn file_types(&self) -> &'static [&'static str] {
             &[]
@@ -300,12 +303,13 @@ fn recipes_refuse_non_edits() {
     let d = TempDir::new("nonedit");
     let mut s = shell_with_doc(&d.0);
     let p = d.0.join("bad.recipe.hcl");
-    std::fs::write(&p, "recipe {\n  format = 1\n}\ncommand \"view.zoom_in\" {\n  version = 1\n}\n").unwrap();
+    std::fs::write(&p, "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\nrecipe {\n  format = 2\n}\ncommand \"view.zoom_in\" {}\n")
+        .unwrap();
     let e = s.run(&with("recipe.apply", "path", p.to_str().unwrap())).unwrap_err().to_string();
     assert!(e.contains("not an edit"), "{e}");
 
     // A bad command late in a recipe stops it before the first edit runs.
-    std::fs::write(&p, "recipe {\n  format = 1\n}\ncommand \"test.toggle\" {\n  version = 1\n}\ncommand \"test.set_label\" {\n  version = 1\n  color = \"red\"\n}\n").unwrap();
+    std::fs::write(&p, "hadal {\n  required_commands {\n    test = 1\n  }\n}\nrecipe {\n  format = 2\n}\ncommand \"test.toggle\" {}\ncommand \"test.set_label\" {\n  color = \"red\"\n}\n").unwrap();
     let e = s.run(&with("recipe.apply", "path", p.to_str().unwrap())).unwrap_err().to_string();
     assert!(e.contains("color"), "{e}");
     assert!(!state(&s).on, "nothing applied");
@@ -319,16 +323,18 @@ fn command_file_resolves_relative_paths_and_stops_at_failure() {
     std::fs::write(
         &cmds,
         r#"
+hadal {
+  required_commands {
+    hadal = 1
+    test  = 1
+  }
+}
 command "file.open" {
-  version = 1
-  path    = "in.tdoc"
+  path = "in.tdoc"
 }
-command "test.toggle" {
-  version = 1
-}
+command "test.toggle" {}
 command "history.export_recipe" {
-  version = 1
-  path    = "out.recipe.hcl"
+  path = "out.recipe.hcl"
 }
 "#,
     )
@@ -338,7 +344,7 @@ command "history.export_recipe" {
     assert_eq!(log.len(), 3);
     assert!(d.0.join("out.recipe.hcl").is_file());
 
-    std::fs::write(&cmds, "command \"test.toggle\" {\n  version = 1\n}\ncommand \"test.nope\" {\n  version = 1\n}\ncommand \"test.toggle\" {\n  version = 1\n}\n").unwrap();
+    std::fs::write(&cmds, "hadal {\n  required_commands {\n    test = 1\n  }\n}\ncommand \"test.toggle\" {}\ncommand \"test.nope\" {}\ncommand \"test.toggle\" {}\n").unwrap();
     let err = s.run_file(&cmds).unwrap_err();
     assert!(err.contains("unknown command `test.nope`") && err.contains("command 2 of 3"), "{err}");
     assert!(!state(&s).on, "first command ran, third did not");
@@ -369,21 +375,23 @@ fn tab_drags_replay_from_a_command_file_and_round_trip() {
     // The three drops the GUI sends: reorder, split, join.
     std::fs::write(
         &cmds,
-        r#"command "layout.reorder_tab" {
-  version = 1
-  panel   = "layers"
-  index   = 0
+        r#"hadal {
+  required_commands {
+    hadal = 1
+  }
+}
+command "layout.reorder_tab" {
+  panel = "layers"
+  index = 0
 }
 command "layout.split_tab" {
-  version = 1
-  panel   = "history"
-  group   = 0
-  side    = "bottom"
+  panel = "history"
+  group = 0
+  side  = "bottom"
 }
 command "layout.move_tab" {
-  version = 1
-  panel   = "properties"
-  group   = 1
+  panel = "properties"
+  group = 1
 }
 "#,
     )
@@ -392,8 +400,9 @@ command "layout.move_tab" {
     let mut seen = vec![];
     for step in 1..=3 {
         let text = std::fs::read_to_string(&cmds).unwrap();
-        let blocks: Vec<_> = text.split_inclusive("}\n").collect();
-        std::fs::write(d.0.join("one.hcl"), blocks[step - 1]).unwrap();
+        let (header, blocks) = text.split_at(text.find("command ").unwrap());
+        let blocks: Vec<_> = blocks.split_inclusive("}\n").collect();
+        std::fs::write(d.0.join("one.hcl"), format!("{header}{}", blocks[step - 1])).unwrap();
         s.run_file(&d.0.join("one.hcl")).unwrap();
         let l = s.layout().clone();
         assert_eq!(dock_layout::Layout::parse(&l.to_text()).unwrap(), l, "step {step} round-trips");
@@ -632,7 +641,7 @@ impl App for Bad {
         self.0
     }
     fn commands(&self, r: &mut AppCommands<'_>) {
-        r.register(CommandSpec::new(self.1, 1, "Bad", Kind::App), |_, _| Ok(Effect::Done));
+        r.register(CommandSpec::new(self.1, "Bad", Kind::App), |_, _| Ok(Effect::Done));
     }
     fn file_types(&self) -> &'static [&'static str] {
         &[]
@@ -658,6 +667,89 @@ fn an_app_prefix_must_end_at_a_dot() {
 #[should_panic(expected = "reserved by the shell")]
 fn an_app_cannot_take_a_shell_group_as_its_id() {
     let _ = Shell::new(Config::default(), vec![Box::new(Bad("history", "history.wipe"))]);
+}
+
+#[test]
+#[should_panic(expected = "reserved by the shell")]
+fn an_app_cannot_take_the_shell_command_set_as_its_id() {
+    let _ = Shell::new(Config::default(), vec![Box::new(Bad("hadal", "hadal.x"))]);
+}
+
+/// An app whose set is at version 2: it renamed `up.name` to `up.set_name` and dropped `up.wipe`.
+struct Up;
+
+impl App for Up {
+    fn id(&self) -> &'static str {
+        "up"
+    }
+    fn commands_version(&self) -> u32 {
+        2
+    }
+    fn commands(&self, r: &mut AppCommands<'_>) {
+        let name = ParamSpec::required("name", ParamKind::Text, "");
+        r.register(CommandSpec::new("up.set_name", "Set name", Kind::Edit).needs_document().param(name), |ctx, a| {
+            let name = a.text("name").to_string();
+            ctx.edit_active(move |s: &mut String| {
+                let before = std::mem::replace(s, name);
+                Box::new(move |s: &mut String| *s = before)
+            })
+        });
+        r.upgrade(1, "up.name", |mut i| {
+            i.id = "up.set_name".into();
+            if let Some(v) = i.args.remove("to") {
+                i.args.insert("name".into(), v);
+            }
+            Ok(i)
+        });
+        r.upgrade(1, "up.wipe", |_| Err("removed in version 2".into()));
+    }
+    fn file_types(&self) -> &'static [&'static str] {
+        &["up"]
+    }
+    fn new_doc(&self, _: &Path) -> Box<dyn crate::DocState> {
+        Box::new(String::new())
+    }
+}
+
+/// ADR-007: a recipe written for an older set runs on the new build, and exporting it again
+/// writes the current version. One that cannot be upgraded changes nothing.
+#[test]
+fn an_old_recipe_is_upgraded_and_exports_at_the_current_version() {
+    let d = TempDir::new("upgrade");
+    std::fs::write(d.0.join("in.up"), b"x").unwrap();
+    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(Up)]);
+    s.run(&with("file.open", "path", d.0.join("in.up").to_str().unwrap())).unwrap();
+    let name = |s: &Shell| s.active_doc().unwrap().state_as::<String>().unwrap().clone();
+    let recipe = |version: u32, edits: &str| {
+        let p = d.0.join("old.recipe.hcl");
+        let text = format!("hadal {{\n  required_commands {{\n    up = {version}\n  }}\n}}\nrecipe {{\n  format = 2\n}}\n{edits}");
+        std::fs::write(&p, text).unwrap();
+        with("recipe.apply", "path", p.to_str().unwrap())
+    };
+    let old = "command \"up.name\" {\n  to = \"a\"\n}\n";
+
+    let e = s.run(&recipe(1, &format!("{old}command \"up.wipe\" {{}}\n"))).unwrap_err().to_string();
+    assert!(e.contains("`up.wipe` cannot be upgraded from version 1") && e.contains("removed in version 2"), "{e}");
+    let e = s.run(&recipe(3, old)).unwrap_err().to_string();
+    assert!(e.contains("pinned at version 3; this build reads versions 1 to 2"), "{e}");
+    assert_eq!((name(&s).as_str(), s.history().0.len()), ("", 0), "nothing ran");
+
+    s.run(&recipe(1, old)).unwrap();
+    assert_eq!(name(&s), "a");
+    let out = d.0.join("new.recipe.hcl");
+    s.run(&with("history.export_recipe", "path", out.to_str().unwrap())).unwrap();
+    let new = crate::recipe::parse(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(new.pins.into_iter().collect::<Vec<_>>(), [("up".to_string(), 2)], "only the sets it uses");
+    assert_eq!(new.commands, [with("up.set_name", "name", "a")]);
+}
+
+#[test]
+fn a_file_that_does_not_pin_what_it_uses_runs_nothing() {
+    let (mut s, _) = new_shell(Config::default());
+    let before = s.layout().clone();
+    let e = s.run_text("command \"layout.move_tab\" {\n  panel = \"layers\"\n  group = 1\n}\n", None).unwrap_err();
+    assert!(e.contains("add `hadal = 1` to `hadal { required_commands { ... } }` at the top of the file"), "{e}");
+    assert_eq!(s.layout(), &before);
 }
 
 #[test]
@@ -687,7 +779,7 @@ fn harbor_browses_filters_rates_and_tags() {
     assert_eq!(s.layout().groups()[2].active_tab(), "harbor", "browsing shows the panel");
 
     // The same commands from a file, with a path relative to it.
-    let file = "command \"harbor.rate\" {\n  version = 1\n  path    = \"a.tdoc\"\n  rating  = 4\n}\ncommand \"harbor.tag\" {\n  version = 1\n  path    = \"a.tdoc\"\n  tag     = \"final\"\n}\n";
+    let file = "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand \"harbor.rate\" {\n  path   = \"a.tdoc\"\n  rating = 4\n}\ncommand \"harbor.tag\" {\n  path = \"a.tdoc\"\n  tag  = \"final\"\n}\n";
     s.run_text(file, Some(&d.0)).unwrap();
     s.run(&inv("harbor.filter").arg("min_rating", Value::Int(4)).arg("tag", Value::Text("Final".into()))).unwrap();
     assert_eq!(shown(&s), ["a.tdoc"], "the listing follows the change");

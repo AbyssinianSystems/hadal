@@ -21,9 +21,12 @@ atomic-file.workspace = true
 tracing.workspace = true
 command-registry.workspace = true
 hcl-rs.workspace = true
+media-policy.workspace = true
 serde.workspace = true
 toml.workspace = true
 globset.workspace = true
+# The folder an export waits in while its policies are checked.
+tempfile.workspace = true
 sha2 = "0.10"
 
 [dev-dependencies]
