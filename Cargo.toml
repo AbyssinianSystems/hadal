@@ -32,6 +32,7 @@ abyss-hadal-adapter-image = { path = "crates/abyss-hadal-adapter-image" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
 abyss-hadal-harbor = { path = "crates/abyss-hadal-harbor" }
 atomic-file = { path = "crates/atomic-file" }
+media-policy = { path = "crates/media-policy" }
 font-library = { path = "crates/font-library" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

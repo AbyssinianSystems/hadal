@@ -43,4 +43,5 @@ Rules:
 | [ADR-030](ADR-030-frame-watchdog.md) | The frame watchdog is always on and times wgpu through its own profiling scopes | Approved |
 | [ADR-031](ADR-031-image-codec-engine.md) | The image codec port uses Rust crates and keeps each file's pixel depth | Approved |
 | [ADR-032](ADR-032-unsigned-builds-on-releases.md) | Releases carry the unsigned CI builds | Approved |
+| [ADR-033](ADR-033-export-policies.md) | An export reaches its path only after its policies pass | Approved |
 | [ADR-034](ADR-034-release-branch-and-merge-queue.md) | Work merges through a queue into release/next; macOS gates only the merge into main | Approved |

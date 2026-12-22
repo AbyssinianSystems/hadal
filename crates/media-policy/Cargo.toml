@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "media-policy"
+description = "Rules checked against what a finished media file is: size, format and whatever else its reader reports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true

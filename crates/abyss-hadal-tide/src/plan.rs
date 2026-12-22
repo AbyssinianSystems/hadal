@@ -11,9 +11,11 @@ use abyss_hadal_core::recipe::encode_commands;
 use abyss_hadal_core::schema::Schema;
 use abyss_hadal_harbor::Query;
 use command_registry::{Invocation, Value as Arg};
+use media_policy::Policy;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Apps that can run steps. Shell 0.1 has the stub app only; later this comes from each app's
 /// command registry.
@@ -66,6 +68,13 @@ pub fn validate(wf: &Workflow) -> Vec<String> {
             errs.push(format!("{}: unknown source type `{}`", s.address(), s.kind));
         }
     }
+    let mut policies = BTreeSet::new();
+    for p in &wf.policies {
+        if !policies.insert(p.name.as_str()) {
+            errs.push(format!("policy `{}` declared twice", p.name));
+        }
+        errs.extend(p.problems(crate::output::FACTS));
+    }
     let mut builds = BTreeSet::new();
     for b in &wf.builds {
         if !builds.insert(&b.name) {
@@ -108,6 +117,14 @@ pub fn validate(wf: &Workflow) -> Vec<String> {
                             if !attrs.contains_key("path") {
                                 errs.push(format!("build `{}`: post-processor `export` needs `path`", b.name));
                             }
+                            match export_policies(attrs) {
+                                Ok(names) => {
+                                    for n in names.iter().filter(|n| !policies.contains(**n)) {
+                                        errs.push(format!("build `{}`: policy `{n}` is not declared", b.name));
+                                    }
+                                }
+                                Err(e) => errs.push(format!("build `{}` post-processor `export`: {e}", b.name)),
+                            }
                         }
                         "checksum" if !exported => {
                             errs.push(format!("build `{}`: post-processor `checksum` needs an `export` before it", b.name))
@@ -115,7 +132,7 @@ pub fn validate(wf: &Workflow) -> Vec<String> {
                         k if !KNOWN_POST.contains(&k) => errs.push(format!("build `{}`: unknown post-processor `{k}`", b.name)),
                         _ => {}
                     }
-                    for k in attrs.keys().filter(|k| !(kind == "export" && *k == "path")) {
+                    for k in attrs.keys().filter(|k| !(kind == "export" && matches!(k.as_str(), "path" | "policy"))) {
                         errs.push(format!("build `{}` post-processor `{kind}`: unknown attribute `{k}`", b.name));
                     }
                 }
@@ -123,6 +140,20 @@ pub fn validate(wf: &Workflow) -> Vec<String> {
         }
     }
     errs
+}
+
+/// The policies an `export` names: `policy = ["web_safe"]`. Plain strings only, so `tide
+/// validate` can tell a missing one.
+fn export_policies(attrs: &BTreeMap<String, Expr>) -> Result<Vec<&str>, String> {
+    let bad = || "`policy` must be a list of policy names, as in [\"web_safe\"]".to_string();
+    match attrs.get("policy") {
+        None => Ok(vec![]),
+        // An empty list reads as checked and checks nothing.
+        Some(Expr::Array(items)) if !items.is_empty() => {
+            items.iter().map(|e| if let Expr::Str(s) = e { Ok(s.as_str()) } else { Err(bad()) }).collect()
+        }
+        Some(_) => Err(bad()),
+    }
 }
 
 /// Variable values: defaults, overridden by `-var name=value`. Missing ones are errors.
@@ -216,6 +247,8 @@ pub struct StepPlan {
 pub enum PostPlan {
     Export {
         path: PathBuf,
+        /// The file must meet these to reach `path`. Shared by every input of the build.
+        policies: Vec<Arc<Policy>>,
     },
     /// Writes `<last export>.sha256`.
     Checksum,
@@ -541,7 +574,13 @@ fn key(base: &Path, path: &Path, steps: &[StepPlan], post: &[PostPlan], shell: &
     }
     for p in post {
         match p {
-            PostPlan::Export { path } => h.update(format!("\npost export {}", portable(base, path)).as_bytes()),
+            PostPlan::Export { path, policies } => {
+                h.update(format!("\npost export {}", portable(base, path)).as_bytes());
+                // Nothing for an export without policies, so keys from before them still hold.
+                for p in policies {
+                    h.update(format!("\npolicy {p:?}").as_bytes());
+                }
+            }
             PostPlan::Checksum => h.update(b"\npost checksum"),
         }
     }
@@ -571,6 +610,7 @@ pub fn plan_files(
     let mut scope = LoadScope { vars, base_dir: base_dir.to_path_buf(), input: None };
     let mut builds = vec![];
     let mut recipes = RecipeHashes::new();
+    let declared: Vec<Arc<Policy>> = wf.policies.iter().cloned().map(Arc::new).collect();
     for b in &wf.builds {
         scope.input = None;
         let mut files = vec![];
@@ -626,7 +666,12 @@ pub fn plan_files(
                     BuildItem::Pause { .. } => segment += 1,
                     BuildItem::PostProcessor { kind, attrs } => match kind.as_str() {
                         "export" => match eval_str(&attrs["path"], &scope, &format!("build.{}.post-processor.export.path", b.name)) {
-                            Ok(p) => post.push(PostPlan::Export { path: absolute_in(base_dir, &p) }),
+                            Ok(p) => {
+                                // `validate` has reported a bad list or a policy that is not declared.
+                                let names = export_policies(attrs).unwrap_or_default();
+                                let policies = names.iter().filter_map(|n| declared.iter().find(|d| d.name == *n)).cloned().collect();
+                                post.push(PostPlan::Export { path: absolute_in(base_dir, &p), policies });
+                            }
                             Err(e) => errs.push(e),
                         },
                         _ => post.push(PostPlan::Checksum),
@@ -651,7 +696,7 @@ pub fn plan_files(
         watch_sources(wf).filter_map(|s| folder_source(s, &scope, &mut vec![]).map(|(dir, m)| (s.address(), dir, m))).collect();
     for b in &builds {
         for (i, p) in b.inputs.iter().flat_map(|i| i.post.iter().map(move |p| (i, p))) {
-            let PostPlan::Export { path } = p else { continue };
+            let PostPlan::Export { path, .. } = p else { continue };
             let caught = |dir: &Path, m: &globset::GlobMatcher| {
                 path.parent() == Some(dir) && path.file_name().is_some_and(|n| m.is_match(Path::new(n)))
             };
@@ -670,7 +715,7 @@ pub fn plan_files(
         let mut outs = BTreeMap::new();
         for i in &b.inputs {
             for p in &i.post {
-                if let PostPlan::Export { path } = p
+                if let PostPlan::Export { path, .. } = p
                     && let Some(other) = outs.insert(path.clone(), i.path.clone())
                 {
                     errs.push(format!(
@@ -727,7 +772,11 @@ impl Plan {
                 for p in &i.post {
                     let mark = if i.cached { "=" } else { ">" };
                     match p {
-                        PostPlan::Export { path } => out += &format!("  {mark} {:<24} export -> {}\n", rel(&i.path), rel(path)),
+                        PostPlan::Export { path, policies } => {
+                            let names: Vec<&str> = policies.iter().map(|p| p.name.as_str()).collect();
+                            let checked = if names.is_empty() { String::new() } else { format!(" (policy {})", names.join(", ")) };
+                            out += &format!("  {mark} {:<24} export -> {}{checked}\n", rel(&i.path), rel(path));
+                        }
                         PostPlan::Checksum => out += &format!("  {mark} {:<24} checksum\n", rel(&i.path)),
                     }
                 }
