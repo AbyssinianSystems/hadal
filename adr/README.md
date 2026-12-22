@@ -49,4 +49,5 @@ Rules:
 | [ADR-036](ADR-036-shared-cpu-pool.md) | One CPU pool with strict priorities, and one port runtime | Approved |
 | [ADR-037](ADR-037-step-files.md) | Step files drive screenshots, and what only a screenshot needs is not a command | Approved |
 | [ADR-038](ADR-038-guides-and-docs-site.md) | User guides are Markdown whose steps run, built into a site with mdBook | Approved |
-| [ADR-039](ADR-039-docs-site-repo.md) | The docs site is published from its own repo, hadal-docs, by a GitHub App | Approved |
+| [ADR-039](ADR-039-docs-site-repo.md) | The docs site is published from its own repo, hadal-docs, by a GitHub App | Approved (private key and environment superseded by ADR-040) |
+| [ADR-040](ADR-040-docs-app-workload-federation.md) | The docs App trusts the workflow's identity instead of a stored key | Approved |

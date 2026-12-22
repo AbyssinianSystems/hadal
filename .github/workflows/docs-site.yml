@@ -6,9 +6,10 @@
 # moves only at a promotion (ADR-034), so the public guides match released code. Pull requests build
 # the same site in gallery.yml.
 #
-# The push uses a GitHub App installed on hadal-docs alone. Its settings are in this repository's
-# `docs-site` environment, which only main may use: variable DOCS_APP_CLIENT_ID, secret
-# DOCS_APP_PRIVATE_KEY.
+# The push uses a GitHub App installed on hadal-docs alone. No key is stored: the App has a workload
+# federation policy that trusts this file, on main, for the two events below (ADR-040). Renaming
+# the file or adding an event means changing that policy too. The repository variable
+# DOCS_APP_CLIENT_ID names the App; it is not a secret.
 
 name: docs site
 
@@ -56,20 +57,20 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # A job of its own, so nothing that compiles or runs project code sees the App's key. It does not
-  # run if the build failed: the old site stays up.
+  # A job of its own, so nothing that compiles or runs project code can sign in as the App. It does
+  # not run if the build failed: the old site stays up.
   publish:
     name: publish to hadal-docs
     needs: build
     runs-on: ubuntu-latest
-    environment: docs-site
-    permissions: {}
+    permissions:
+      id-token: write # the workflow identity that the App trusts
     steps:
+      # Exchanges that identity for a token limited to hadal-docs, revoked when the job ends.
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
         with:
           client-id: ${{ vars.DOCS_APP_CLIENT_ID }}
-          private-key: ${{ secrets.DOCS_APP_PRIVATE_KEY }}
           owner: AbyssinianSystems
           repositories: hadal-docs
           permission-contents: write
