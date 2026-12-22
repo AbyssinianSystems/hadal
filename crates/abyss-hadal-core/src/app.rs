@@ -134,12 +134,21 @@ pub struct EngineHealth {
     pub version: Option<String>,
 }
 
+/// Pixels an engine hands back for one document.
+#[derive(Clone)]
+pub(crate) struct NewPixels {
+    pub(crate) doc: DocId,
+    pub(crate) pyramid: Arc<Pyramid>,
+    /// The image the document already shows, edited, rather than another one.
+    pub(crate) edited: bool,
+}
+
 /// What an engine may do during [`PortEngine::sync`]: read a copy of the documents, give them
 /// pixels, and refuse one it cannot open. Pixels and refusals reach the real documents when the
 /// shell applies the finished request.
 pub struct EngineDocs {
     pub(crate) docs: Vec<EngineDoc>,
-    pub(crate) pixels: Vec<(DocId, Arc<Pyramid>)>,
+    pub(crate) pixels: Vec<NewPixels>,
     pub(crate) refused: Vec<DocId>,
 }
 
@@ -152,16 +161,27 @@ impl EngineDocs {
         self.docs.iter().find(|d| d.id == id)
     }
 
-    /// Replaces `id`'s pixels.
+    /// Gives `id` a new image. The canvas uploads all of it.
     pub fn set_pixels(&mut self, id: DocId, pyramid: Pyramid) {
-        self.pixels.retain(|(d, _)| *d != id);
-        self.pixels.push((id, Arc::new(pyramid)));
+        self.pixels.retain(|p| p.doc != id);
+        self.pixels.push(NewPixels { doc: id, pyramid: Arc::new(pyramid), edited: false });
+    }
+
+    /// Gives `id` an edit of the image it has: the canvas uploads only the changed tiles and
+    /// keeps the rest (ADR-029). `pyramid` must descend from the one this engine last gave for
+    /// `id`, through [`Pyramid::snapshot`] and writes (`replace_tiles`, `write_rgba8`): the
+    /// writes record what changed.
+    pub fn edit_pixels(&mut self, id: DocId, pyramid: Pyramid) {
+        // Over an image from this same sync it is still a new image to the document.
+        let edited = !self.pixels.iter().any(|p| p.doc == id && !p.edited);
+        self.pixels.retain(|p| p.doc != id);
+        self.pixels.push(NewPixels { doc: id, pyramid: Arc::new(pyramid), edited });
     }
 
     /// Closes a document the engine could not open, so it never shows as open.
     pub fn refuse(&mut self, id: DocId) {
         self.docs.retain(|d| d.id != id);
-        self.pixels.retain(|(d, _)| *d != id);
+        self.pixels.retain(|p| p.doc != id);
         self.refused.push(id);
     }
 }

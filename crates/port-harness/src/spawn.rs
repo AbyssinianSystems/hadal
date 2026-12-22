@@ -412,8 +412,12 @@ mod tests {
         assert!(text.contains(&format!("TMPDIR={}", temp.0.display())), "{text}");
         for l in text.lines().filter(|l| l.contains('=')) {
             let k = l.split_once('=').unwrap().0;
-            assert!(["TMPDIR", "RUST_BACKTRACE", "RUST_LOG", "PWD", "SHLVL", "_", "OLDPWD"].contains(&k), "unexpected {k}:\n{text}");
+            assert!(
+                ["TMPDIR", "RUST_BACKTRACE", "RUST_LOG", "PWD", "SHLVL", "_", "OLDPWD", "MALLOC_ARENA_MAX"].contains(&k),
+                "unexpected {k}:\n{text}"
+            );
         }
+        assert_eq!(text.contains("MALLOC_ARENA_MAX=2"), cfg!(target_os = "linux"), "{text}");
         // Compare resolved paths: on macOS /var is a symlink to /private/var, and pwd resolves it.
         let cwd = std::fs::canonicalize(text.lines().last().unwrap()).unwrap();
         assert_eq!(cwd, std::fs::canonicalize(&temp.0).unwrap());

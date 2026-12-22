@@ -8,8 +8,9 @@ use port_harness::grant::FileRef;
 use port_harness::pool::Lease;
 use serde::{Deserialize, Serialize};
 
-/// Tile edge in pixels; tiles are RGBA8, straight alpha, sRGB.
-pub const TILE: u32 = 64;
+/// Tile edge in pixels; tiles are RGBA8, straight alpha, sRGB. The canvas's own tile size, so a
+/// rendered tile goes into the document's pyramid whole (ADR-029).
+pub const TILE: u32 = 256;
 pub const TILE_BYTES: u64 = (TILE * TILE * 4) as u64;
 
 /// Stub source file: `HSTB`, u32 LE width, u32 LE height, then width*height RGBA8 rows.
@@ -66,11 +67,13 @@ pub enum Request {
         file: FileRef,
         state: StubState,
     },
+    /// Applies an edit. Answers `Applied` with the pixels the edit can change.
     ApplyDelta {
         doc: u64,
         delta: StubDelta,
     },
-    /// Renders tile (tx, ty) with the current state into the write lease `out`.
+    /// Renders tile (tx, ty) with the current state into the write lease `out`. The host keeps
+    /// several in flight, so tiles may finish in any order.
     RenderTile {
         doc: u64,
         tx: u32,
@@ -99,6 +102,14 @@ pub enum Reply {
         height: u32,
     },
     Done,
+    /// `dirty`: the document's pixels the delta can change, as `[x0, y0, x1, y1]` rects, end
+    /// exclusive; the host renders the tiles under them again and keeps the rest. Work it out
+    /// from the delta, never by comparing with the state the adapter holds: the request may be a
+    /// retry after a restart whose `SetState` already carried this delta, and an empty answer
+    /// would leave the old pixels on screen.
+    Applied {
+        dirty: Vec<[u32; 4]>,
+    },
     Rendered {
         out: Lease,
     },

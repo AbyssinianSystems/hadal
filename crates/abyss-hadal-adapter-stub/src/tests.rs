@@ -65,6 +65,10 @@ impl Ctx for FakeCtx {
     }
 }
 
+/// An image of 2x2 tiles whose edge tiles are 6 pixels wide and 1 high.
+const W: u32 = TILE + 6;
+const H: u32 = TILE + 1;
+
 const WRITE: Lease = Lease { slot: 0, generation: 1, access: Access::Write };
 
 /// A fresh, empty directory under the system temp dir.
@@ -139,13 +143,13 @@ fn file_round_trip() {
     let rgba = pattern(3, 2);
     let bytes = file::encode(3, 2, &rgba);
     assert_eq!(&bytes[..4], b"HSTB");
-    assert_eq!(file::parse(&bytes).unwrap(), file::Image { width: 3, height: 2, rgba });
+    assert_eq!(file::parse(bytes).unwrap(), file::Image { width: 3, height: 2, rgba });
 }
 
 #[test]
 fn malformed_files_are_errors_not_panics() {
     let good = file::encode(2, 2, &pattern(2, 2));
-    let malformed = |b: &[u8]| matches!(file::parse(b), Err(file::ParseError::Malformed(_)));
+    let malformed = |b: &[u8]| matches!(file::parse(b.to_vec()), Err(file::ParseError::Malformed(_)));
     assert!(malformed(b""));
     assert!(malformed(b"HSTB\x01\x00"));
     assert!(malformed(&[b"XXXX", &good[4..]].concat()));
@@ -204,14 +208,14 @@ fn invert_happens_before_tint() {
 
 #[test]
 fn edge_tiles_are_padded_transparent() {
-    let (w, h) = (70, 65);
+    let (w, h) = (TILE + 6, TILE + 1);
     let src = pattern(w, h);
     let luts = render::Luts::new(&StubState { invert: true, tint: None });
     let mut out = vec![0xAA; TILE_BYTES as usize + 100];
     render::render_tile(&src, w, h, &luts, 1, 1, &mut out);
-    // Inside: tile (1,1) pixel (0,0) is image (64,64); last inside pixel is (69,64).
-    assert_eq!(px(&out, TILE, 0, 0), luts.pixel(px(&src, w, 64, 64)));
-    assert_eq!(px(&out, TILE, 5, 0), luts.pixel(px(&src, w, 69, 64)));
+    // Inside: tile (1,1) pixel (0,0) is image (TILE, TILE); the last inside pixel is 5 to its right.
+    assert_eq!(px(&out, TILE, 0, 0), luts.pixel(px(&src, w, TILE, TILE)));
+    assert_eq!(px(&out, TILE, 5, 0), luts.pixel(px(&src, w, TILE + 5, TILE)));
     // Outside the image: transparent black, in both directions.
     assert_eq!(px(&out, TILE, 6, 0), [0; 4]);
     assert_eq!(px(&out, TILE, 0, 1), [0; 4]);
@@ -222,7 +226,7 @@ fn edge_tiles_are_padded_transparent() {
 
 #[test]
 fn interior_tile_matches_source_rows() {
-    let (w, h) = (130, 130);
+    let (w, h) = (2 * TILE + 2, TILE + 2);
     let src = pattern(w, h);
     let luts = render::Luts::new(&StubState::default());
     let mut out = vec![0; TILE_BYTES as usize];
@@ -239,20 +243,24 @@ fn interior_tile_matches_source_rows() {
 #[test]
 fn open_render_delta() {
     let dir = temp_dir("open-render");
-    let (path, src) = fixture(&dir, "a.hstb", 70, 65);
+    let (path, src) = fixture(&dir, "a.hstb", W, H);
     let engine = StubEngine::new(false, None);
     let reply = engine.run(Request::Open { source: path.clone(), file: FileRef(0) }, &FakeCtx::reading(&path)).unwrap();
-    let Reply::Opened { doc, width: 70, height: 65 } = reply else { panic!("{reply:?}") };
+    let Reply::Opened { doc, width: W, height: H } = reply else { panic!("{reply:?}") };
 
     let plain = render(&engine, doc, 0, 0);
-    assert_eq!(px(&plain, TILE, 3, 4), px(&src, 70, 3, 4));
+    assert_eq!(px(&plain, TILE, 3, 4), px(&src, W, 3, 4));
 
     let ctx = FakeCtx::new();
-    assert_eq!(engine.run(Request::ApplyDelta { doc, delta: StubDelta::Invert(true) }, &ctx).unwrap(), Reply::Done);
-    assert_eq!(engine.run(Request::ApplyDelta { doc, delta: StubDelta::Tint(Some([200, 100, 50])) }, &ctx).unwrap(), Reply::Done);
+    let whole = Reply::Applied { dirty: vec![[0, 0, W, H]] };
+    assert_eq!(engine.run(Request::ApplyDelta { doc, delta: StubDelta::Invert(true) }, &ctx).unwrap(), whole);
+    assert_eq!(engine.run(Request::ApplyDelta { doc, delta: StubDelta::Tint(Some([200, 100, 50])) }, &ctx).unwrap(), whole);
+    // A retry after a restart finds its delta already in the restored state. The host still
+    // shows the old pixels, so the answer must not be "nothing changed".
+    assert_eq!(engine.run(Request::ApplyDelta { doc, delta: StubDelta::Invert(true) }, &ctx).unwrap(), whole);
     let state = StubState { invert: true, tint: Some([200, 100, 50]) };
     let edited = render(&engine, doc, 1, 1);
-    assert_eq!(px(&edited, TILE, 2, 0), reference(px(&src, 70, 66, 64), &state));
+    assert_eq!(px(&edited, TILE, 2, 0), reference(px(&src, W, TILE + 2, TILE), &state));
     assert_eq!(px(&edited, TILE, 6, 0), [0; 4]);
 }
 
@@ -274,7 +282,7 @@ fn open_bad_files_are_engine_errors() {
 #[test]
 fn render_rejects_bad_requests() {
     let dir = temp_dir("render-bad");
-    let (path, _) = fixture(&dir, "a.hstb", 70, 65);
+    let (path, _) = fixture(&dir, "a.hstb", W, H);
     let engine = StubEngine::new(false, None);
     let doc = open(&engine, &path);
     let ctx = FakeCtx::new();
@@ -333,21 +341,21 @@ fn close_forgets_the_doc() {
 #[test]
 fn export_writes_rendered_image_with_progress() {
     let dir = temp_dir("export");
-    let (path, src) = fixture(&dir, "a.hstb", 70, 65);
+    let (path, src) = fixture(&dir, "a.hstb", W, H);
     let engine = StubEngine::new(false, None);
     let doc = open(&engine, &path);
     engine.run(Request::ApplyDelta { doc, delta: StubDelta::Invert(true) }, &FakeCtx::new()).unwrap();
     let out = dir.join("out.hstb");
     // Stale bytes from an earlier attempt must not survive (a retried export).
-    std::fs::write(&out, vec![0xEE; 100_000]).unwrap();
+    std::fs::write(&out, vec![0xEE; 1_000_000]).unwrap();
     let ctx = FakeCtx::granting(std::fs::OpenOptions::new().read(true).write(true).open(&out).unwrap());
     let r = engine.run(Request::Export { doc, file: FileRef(0), sleep_ms: 120 }, &ctx).unwrap();
     let written = std::fs::read(&out).unwrap();
     assert_eq!(r, Reply::Exported { bytes: written.len() as u64 });
-    let image = file::parse(&written).unwrap();
-    assert_eq!((image.width, image.height), (70, 65));
+    let image = file::parse(written).unwrap();
+    assert_eq!((image.width, image.height), (W, H));
     let state = StubState { invert: true, tint: None };
-    assert_eq!(px(&image.rgba, 70, 69, 64), reference(px(&src, 70, 69, 64), &state));
+    assert_eq!(px(&image.rgba, W, W - 1, TILE), reference(px(&src, W, W - 1, TILE), &state));
     assert_eq!(ctx.progress.into_inner(), vec![(50, 120), (100, 120), (120, 120), (120, 120)]);
 }
 

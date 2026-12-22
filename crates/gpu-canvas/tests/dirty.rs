@@ -279,3 +279,28 @@ fn slow_uploads_lower_the_next_frames_tile_count() {
     frame(&mut r);
     assert_eq!((r.last.upload_budget, r.last.uploads), (32, 32), "{:?}", r.last);
 }
+
+/// An engine edit arrives as a new pyramid that shares the untouched tiles, under the same image
+/// id: `invalidate_changed` finds the changed tiles from the pyramid itself, once, also when two
+/// edits land between frames.
+#[test]
+fn edits_under_the_same_id_show_after_invalidate_changed() {
+    let Some((device, queue)) = gpu("edits_under_the_same_id_show_after_invalidate_changed") else { return };
+    let grey = |v: u8| -> std::sync::Arc<[u8]> { [v, v, v, 255].repeat(gpu_canvas::TILE_BYTES / 4).into() };
+    let mut host = Pyramid::from_shared_tiles(1024, 256, (0..4).map(|_| grey(128)));
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    let view = View { center: [512.0, 128.0], zoom: 1.0, size: [1024.0, 64.0] };
+    let first = host.snapshot();
+    assert_eq!(r.invalidate_changed(&first, 1), 0, "nothing resident yet");
+    assert!(row(&device, &queue, &mut r, &first, &view, 32).iter().all(|&v| v == 128));
+    assert_eq!(r.invalidate_changed(&first, 1), 0, "no edit");
+
+    host.replace_tiles([((0, 0), grey(10))]);
+    host.replace_tiles([((3, 0), grey(200))]);
+    let shown = host.snapshot();
+    // Tiles 0 and 3, 1 and 2 for their gutters, and the root mip.
+    assert_eq!(r.invalidate_changed(&shown, 1), 5);
+    assert_eq!(r.invalidate_changed(&shown, 1), 0, "marked once");
+    let after = row(&device, &queue, &mut r, &shown, &view, 32);
+    assert_eq!((after[100], after[300], after[700], after[900]), (10, 128, 128, 200));
+}

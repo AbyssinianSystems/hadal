@@ -302,6 +302,8 @@ pub struct CanvasRenderer {
     target: Option<(wgpu::Texture, wgpu::BindGroup)>,
     /// Identity of the image the cache holds tiles for.
     image: Option<u64>,
+    /// The generation of that image whose edits [`CanvasRenderer::invalidate_changed`] has marked.
+    marked: u64,
     /// 1.0 when `draw` must encode to sRGB in the shader (non-sRGB target).
     encode: f32,
     pub last: FrameInfo,
@@ -475,6 +477,7 @@ impl CanvasRenderer {
             blit_uniform,
             target: None,
             image: None,
+            marked: 0,
             encode,
             last: FrameInfo::default(),
             sharp: true,
@@ -501,6 +504,7 @@ impl CanvasRenderer {
         if self.image != Some(image_id) {
             self.cache.clear();
             self.image = Some(image_id);
+            self.marked = pyr.generation;
         }
         self.ensure_target(device, w, h);
         let t = std::time::Instant::now();
@@ -586,6 +590,19 @@ impl CanvasRenderer {
     /// marked.
     pub fn invalidate(&mut self, pyr: &Pyramid, rect: [u32; 4]) -> usize {
         self.cache.invalidate(&pyr.dirty_tiles(rect))
+    }
+
+    /// [`CanvasRenderer::invalidate`] for a caller that has the edited pyramid but not the rects:
+    /// marks every resident tile written since the last call, by the generation each tile
+    /// records. So edits that landed between two frames are all covered. Call it before `prepare`
+    /// with the same arguments; for an image other than the last prepared it does nothing, as
+    /// `prepare` starts that one afresh. Returns how many slots were marked.
+    pub fn invalidate_changed(&mut self, pyr: &Pyramid, image_id: u64) -> usize {
+        if self.image != Some(image_id) || self.marked == pyr.generation {
+            return 0;
+        }
+        let since = std::mem::replace(&mut self.marked, pyr.generation);
+        self.cache.invalidate_since(pyr, since)
     }
 
     /// Where `draw` places the canvas inside the caller's target, in physical pixels.
