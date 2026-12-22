@@ -36,9 +36,10 @@ Rules:
 | [ADR-023](ADR-023-queue-panel-reads-the-store.md) | The Queue panel reads the store and never starts or probes a runner | Approved |
 | [ADR-024](ADR-024-font-library.md) | Fonts come from one exact-match index, read in process | Approved |
 | [ADR-025](ADR-025-harbor-sidecars-no-index.md) | Harbor reads folders live and keeps ratings and tags in XMP sidecars | Approved |
-| [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved (no-binaries clause superseded by ADR-032) |
+| [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved (no-binaries clause superseded by ADR-032, squash merging by ADR-034) |
 | [ADR-027](ADR-027-watch-folders.md) | The queue runner watches folders and runs each batch on its own | Approved |
 | [ADR-028](ADR-028-serve-handshake-and-engine-keys.md) | hadal serve opens with a versioned handshake, answers in JSON, and its build is in Tide's cache key | Approved |
 | [ADR-029](ADR-029-engine-tile-path.md) | Engine tiles are canvas-sized, cross in a small pool, and edits report what they changed | Approved |
 | [ADR-030](ADR-030-frame-watchdog.md) | The frame watchdog is always on and times wgpu through its own profiling scopes | Approved |
 | [ADR-032](ADR-032-unsigned-builds-on-releases.md) | Releases carry the unsigned CI builds | Approved |
+| [ADR-034](ADR-034-release-branch-and-merge-queue.md) | Work merges through a queue into release/next; macOS gates only the merge into main | Approved |

@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Conventional commits and branch names on every pull request (ADR-026). The PR title matters most:
-# squash merging makes it the commit on main, which semantic-release reads (release.yml).
+# Conventional commits and branch names on every pull request (ADR-026). Every commit matters:
+# rebase merging puts each one on release/next and then main, where semantic-release reads it
+# (ADR-034, release.yml). Pull requests into main must come from release/next.
 # Separate from ci.yml so that editing a title reruns this check and not the test matrix.
 
 name: conventions
@@ -10,12 +11,14 @@ name: conventions
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
 
 concurrency:
-  group: conventions-${{ github.event.pull_request.number }}
+  group: conventions-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -28,9 +31,17 @@ jobs:
           fetch-depth: 0
       - run: scripts/check-conventions --self-test
       # Titles and branch names are untrusted text: pass them through the environment only.
-      - name: Check the PR title, branch name and commits
+      - name: Check the PR title, branch name, base and commits
+        if: github.event_name == 'pull_request'
         env:
+          BASE: ${{ github.event.pull_request.base.ref }}
           TITLE: ${{ github.event.pull_request.title }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
-        run: scripts/check-conventions --title "$TITLE" --branch "$BRANCH" --commits "$RANGE"
+        run: scripts/check-conventions --title "$TITLE" --branch "$BRANCH" --base "$BASE" --commits "$RANGE"
+      # The commits as the queue rebased them. The pull requests in the group passed the rest.
+      - name: Check the merge group's commits
+        if: github.event_name == 'merge_group'
+        env:
+          RANGE: ${{ github.event.merge_group.base_sha }}..${{ github.event.merge_group.head_sha }}
+        run: scripts/check-conventions --commits "$RANGE"
