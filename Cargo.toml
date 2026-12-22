@@ -53,7 +53,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "ti
 image-webp = "0.2.5"
 tiff = "0.11.3"
 # Must match the wgpu that iced uses (iced 0.14: wgpu 27).
-wgpu = "27"
+wgpu = "31"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1.0"
 # Port harness (design-engine-ports.md 3.10): tokio on the host, plain threads in adapters.
