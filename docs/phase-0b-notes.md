@@ -358,12 +358,21 @@ Why it happens on this box:
 - Every hitch fell on a full minute. Over all 14 runs, the 5 that crossed one hitched and the 9 that did not had none.
 - A separate listener saw the `ImmersiveColorSet` broadcast just after a full minute, and the wallpaper and accent values in the registry changed over the same minute.
 
-Not proven:
-- No run was made with the slideshow or the automatic accent colour off. That is the confirming test.
+Confirming test, same day: the accent colour set by hand, the slideshow left running, and three more traced runs timed to cross a full minute. None hitched.
+
+| | Automatic accent (the 379 ms run) | Manual accent (three runs) |
+|---|---|---|
+| Slowest frame after the first 10 | 379 ms | 22.4 ms |
+| Longest `PeekMessageW` call | 322 ms | 0.24 ms |
+| Theme messages received | 36 | 0 |
+
+The wallpaper was seen to change during two of the three; the first run had no such check. So the trigger is Windows changing the accent colour, not the new wallpaper. Automatic accent was not switched back on to see the hitch return.
+
+Still open:
 - About 60% of the long call is inside the window's message handlers. Where the rest goes, and why one change sends so many rounds, is not known.
 - The 2026-12-19 stalls are the same size, but have no clock times to match. The 180 ms frame 3 of 2026-12-20 did not recur and is not explained by this.
 
-For later runs: turn the slideshow off, and keep the screen unlocked. Behind the lock screen a run drew about 4 frames a second, all of it in acquire.
+For later runs: turn the automatic accent colour off, and keep the screen unlocked. Behind the lock screen a run drew about 4 frames a second, all of it in acquire.
 
 ## Stub documents through the engine (2026-12-18)
 
