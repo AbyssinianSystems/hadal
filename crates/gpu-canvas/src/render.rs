@@ -31,9 +31,9 @@ use crate::cache::{FramePlan, TileCache, UploadBudget};
 use crate::pyramid::{GUTTER_BYTES, Pyramid, TILE, TileKey};
 use crate::view::View;
 use bytemuck::{Pod, Zeroable};
-use cpu_pool::{Pool, Priority};
+use cpu_pool::{Cancel, Pool, Priority};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 const SLOT: u32 = TILE + 2;
 /// Bytes per row of a slot's pixels as built.
@@ -215,7 +215,13 @@ pub const REBUILD_RETRY: std::time::Duration = std::time::Duration::from_secs(1)
 /// build mips for (no slot yet), `tiles` are resident tiles to rebuild and premultiply for their slots.
 struct Job {
     serial: u64,
-    snap: Pyramid,
+    /// Shared with the renderer, which takes finished mips from it on every frame.
+    snap: Arc<Pyramid>,
+    /// The snapshot of the job this one replaces. That one has ended by the time this one runs,
+    /// so everything it built, up to its last unit, carries over.
+    before: Option<Arc<Pyramid>>,
+    priority: Priority,
+    cancel: Cancel,
     warm: Vec<TileKey>,
     tiles: Vec<(u32, TileKey)>,
     /// Makes the worker panic instead of building ([`CanvasRenderer::fail_next_rebuild`]).
@@ -224,7 +230,6 @@ struct Job {
 
 /// A finished rebuild: premultiplied gutter tiles ready for [`CanvasRenderer::stage`].
 struct Done {
-    snap: Pyramid,
     tiles: Vec<(u32, TileKey, Vec<u8>)>,
     ms: f64,
 }
@@ -275,9 +280,8 @@ impl Rebuilder {
 struct ImageState {
     /// The generation whose edits [`CanvasRenderer::invalidate_changed`] has marked.
     marked: u64,
-    /// The serial of the background job in flight, if any: one at a time per image, so a long
-    /// build of one image does not keep another's from being queued.
-    job: Option<u64>,
+    /// The background job in flight, if any: one at a time per image.
+    job: Option<InFlight>,
     /// The slot tiles of that job (it may have only `warm` tiles).
     busy: Vec<(u32, TileKey)>,
     /// The job's outcome, once taken off the worker's channel. It waits here for the next frame
@@ -287,28 +291,59 @@ struct ImageState {
     retry_at: Option<std::time::Instant>,
 }
 
+/// The renderer's side of a job the worker has or will get. Dropping it cancels the job.
+struct InFlight {
+    serial: u64,
+    priority: Priority,
+    /// The tiles it builds mips for, slot tiles aside.
+    warm: Vec<TileKey>,
+    snap: Arc<Pyramid>,
+    cancel: Cancel,
+}
+
+impl InFlight {
+    /// Whether to replace this job with one for what the canvas on this frame wants: `visible`
+    /// tiles without mips, and `edited` if slots on screen wait for a rebuild. True when it lacks
+    /// some of those, or still works on tiles that nothing shows any more. `shared` says other
+    /// canvases show the image too, so tiles this one does not want may be theirs.
+    fn outdated(&self, pyr: &Pyramid, visible: &[TileKey], edited: bool, shared: bool) -> bool {
+        let lacks = edited || visible.iter().any(|k| !self.warm.contains(k));
+        let off_screen = || self.priority == Priority::High && self.warm.iter().any(|k| !visible.contains(k) && !pyr.gutter_ready(*k));
+        lacks || (!shared && off_screen())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 impl ImageState {
     fn new(generation: u64) -> ImageState {
         ImageState { marked: generation, job: None, busy: vec![], ready: None, retry_at: None }
     }
 
-    /// No job may start now: one is in flight, or the last one failed too recently.
+    /// No job may start now: the one in flight rebuilds slots on screen, or the last one failed
+    /// too recently. A job with slot tiles always runs to its end. Its tiles count as clean in
+    /// the cache, and an edit on every frame would otherwise cancel it on every frame.
     fn held(&self) -> bool {
-        self.job.is_some() || self.retry_at.is_some_and(|t| std::time::Instant::now() < t)
+        !self.busy.is_empty() || self.retry_at.is_some_and(|t| std::time::Instant::now() < t)
     }
 }
 
 /// Hands an outcome to the image that waits for it. One no image waits for (its image left the
-/// screen) is dropped.
+/// screen, or another job replaced it) is dropped.
 fn deliver(images: &mut HashMap<u64, ImageState>, serial: u64, outcome: Outcome) {
-    if let Some(i) = images.values_mut().find(|i| i.job == Some(serial)) {
+    if let Some(i) = images.values_mut().find(|i| i.job.as_ref().is_some_and(|j| j.serial == serial)) {
         i.ready = Some(outcome);
     }
 }
 
-/// The worker is gone: every job it had not answered is lost, which is a failure.
-fn fail_unanswered(images: &mut HashMap<u64, ImageState>) {
-    for i in images.values_mut().filter(|i| i.job.is_some() && i.ready.is_none()) {
+/// The worker is gone: every job before serial `before` it had not answered is lost, which is a
+/// failure.
+fn fail_unanswered(images: &mut HashMap<u64, ImageState>, before: u64) {
+    for i in images.values_mut().filter(|i| i.job.as_ref().is_some_and(|j| j.serial < before) && i.ready.is_none()) {
         i.ready = Some(Outcome::Failed);
     }
 }
@@ -331,18 +366,23 @@ fn build(job: Job) -> Done {
     assert!(!job.fail, "rebuild failure requested (CanvasRenderer::fail_next_rebuild)");
     let t = std::time::Instant::now();
     let (pool, snap) = (Pool::shared(), &job.snap);
+    if let Some(before) = &job.before {
+        snap.adopt(before);
+    }
     let mut keys: Vec<TileKey> = job.tiles.iter().map(|&(_, k)| k).collect();
     keys.extend(&job.warm);
-    snap.build_gutters(&keys, Priority::High, &pool.cancel_token());
+    if !snap.build_gutters(&keys, job.priority, &job.cancel) {
+        return Done { tiles: vec![], ms: t.elapsed().as_secs_f64() * 1000.0 };
+    }
     let built: Vec<OnceLock<Vec<u8>>> = job.tiles.iter().map(|_| OnceLock::new()).collect();
-    pool.run(Priority::High, built.len(), |i| {
+    pool.run(job.priority, built.len(), |i| {
         let mut px = snap.tile_with_gutter(job.tiles[i].1);
         crate::pyramid::premultiply_srgb(&mut px);
         let _ = built[i].set(px);
     });
     let tiles = job.tiles.iter().zip(built).map(|(&(slot, k), px)| (slot, k, px.into_inner().expect("every tile was built"))).collect();
     let ms = t.elapsed().as_secs_f64() * 1000.0;
-    Done { snap: job.snap, tiles, ms }
+    Done { tiles, ms }
 }
 
 // Hosts such as iced keep the renderer in shared state.
@@ -786,7 +826,7 @@ impl CanvasRenderer {
             match done.recv_timeout(timeout.saturating_sub(start.elapsed())) {
                 Ok((serial, outcome)) => deliver(&mut self.images, serial, outcome),
                 Err(mpsc::RecvTimeoutError::Timeout) => return false,
-                Err(mpsc::RecvTimeoutError::Disconnected) => fail_unanswered(&mut self.images),
+                Err(mpsc::RecvTimeoutError::Disconnected) => fail_unanswered(&mut self.images, u64::MAX),
             }
         }
         true
@@ -818,14 +858,18 @@ impl CanvasRenderer {
                 Ok((serial, outcome)) => deliver(&mut self.images, serial, outcome),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    fail_unanswered(&mut self.images);
+                    fail_unanswered(&mut self.images, u64::MAX);
                     break;
                 }
             }
         }
         let state = self.images.get_mut(&image).expect("prepare made the image's state");
+        // Mips show as they are built, not only once the whole job is done.
+        if let Some(job) = &state.job {
+            pyr.adopt(&job.snap);
+        }
         let Some(outcome) = state.ready.take() else { return (0, 0.0) };
-        state.job = None;
+        let Some(job) = state.job.take() else { return (0, 0.0) };
         let busy = std::mem::take(&mut state.busy);
         let done = match outcome {
             Outcome::Built(d) => d,
@@ -840,13 +884,12 @@ impl CanvasRenderer {
                 return (0, 0.0);
             }
         };
-        pyr.adopt(&done.snap);
         let mut current = vec![];
         for (slot, k, px) in done.tiles {
             if !self.cache.holds(slot, image, k) {
                 continue;
             }
-            if pyr.unchanged_since(k, done.snap.generation) {
+            if pyr.unchanged_since(k, job.snap.generation) {
                 current.push((slot, px));
             } else {
                 self.cache.invalidate(image, &[k]);
@@ -863,8 +906,7 @@ impl CanvasRenderer {
 
     /// Copies a planned frame's tiles into their slots. An in-place refresh whose mips are not
     /// built goes to the background rebuild instead, and its slot keeps drawing the old pixels.
-    /// New tiles are planned only once their mips exist; the plan's `unbuilt` tiles join the
-    /// background job, so nothing here builds a mip. `sharing` is how many canvases split the
+    /// New tiles are planned only once their mips exist, so nothing here builds a mip. `sharing` is how many canvases split the
     /// upload budget this frame.
     #[allow(clippy::too_many_arguments)]
     fn upload(
@@ -903,27 +945,7 @@ impl CanvasRenderer {
         // Only this part scales with the tile count, so only it sizes the next frames' budget. The
         // time target is for the whole screen frame: a share of the tiles gets a share of the time.
         self.uploads.record(uploaded * sharing, t.elapsed().as_secs_f64() * 1000.0 * sharing as f64);
-        // Wanted tiles with no mips yet build in the same job, so no frame waits on a mip chain.
-        let state = self.images.get_mut(&image).expect("prepare made the image's state");
-        let warm = if state.held() { vec![] } else { plan.unbuilt.clone() };
-        if !background.is_empty() || !warm.is_empty() {
-            let fail = std::mem::take(&mut self.fail_next_rebuild);
-            self.last_job += 1;
-            let serial = self.last_job;
-            let job = Job { serial, snap: pyr.snapshot(), warm, tiles: background.clone(), fail };
-            let rb = self.rebuilder.get_or_insert_with(Rebuilder::spawn);
-            // A send fails only when the worker thread is gone: start another and hand it the job.
-            // Other images' jobs went with the old one.
-            if let Err(mpsc::SendError(job)) = rb.jobs.send(job) {
-                *rb = Rebuilder::spawn();
-                rb.jobs.send(job).expect("a rebuild worker that has just started");
-                fail_unanswered(&mut self.images);
-            }
-            let state = self.images.get_mut(&image).expect("prepare made the image's state");
-            state.busy = background;
-            state.job = Some(serial);
-            state.retry_at = None;
-        }
+        self.build_in_background(pyr, image, plan, background);
         self.last.unbuilt = plan.unbuilt.len();
         let rebuilding = self.images.get(&image).map_or(0, |i| i.busy.len());
         self.last.uploads = uploaded;
@@ -931,6 +953,63 @@ impl CanvasRenderer {
         self.last.rebuilding = rebuilding;
         self.last.stale = plan.stale + waiting + rebuilding;
         self.last.rebuild_failures = self.rebuild_failures;
+    }
+
+    /// Sends the worker what this frame found missing, most urgent first: `edited` slots and
+    /// visible tiles, else the root, else the ring around the view. A job in flight that no
+    /// longer fits is replaced; what it built is kept. So no frame waits on a mip chain, and
+    /// tiles that come on screen do not wait for ones that left it.
+    fn build_in_background(&mut self, pyr: &Pyramid, image: u64, plan: &FramePlan, edited: Vec<(u32, TileKey)>) {
+        let shared = self.canvases.values().filter(|c| c.image == image).count() > 1;
+        let state = self.images.get_mut(&image).expect("prepare made the image's state");
+        if state.held() {
+            return;
+        }
+        let (visible, rest) = plan.unbuilt.split_at(plan.unbuilt_visible);
+        if state.job.as_ref().is_some_and(|j| !j.outdated(pyr, visible, !edited.is_empty(), shared)) {
+            return;
+        }
+        // Dropped at the end of this function, which cancels it.
+        let old = state.job.take();
+        let mut warm = visible.to_vec();
+        if shared && let Some(old) = old.as_ref().filter(|j| j.priority == Priority::High) {
+            // Another canvas may be waiting for these.
+            warm.extend(old.warm.iter().filter(|k| !visible.contains(k) && !pyr.gutter_ready(**k)));
+        }
+        let priority = if !warm.is_empty() || !edited.is_empty() {
+            Priority::High
+        } else if !rest.is_empty() {
+            warm = rest.to_vec();
+            Priority::Normal
+        } else if !plan.prefetch.is_empty() {
+            warm = plan.prefetch.clone();
+            Priority::Low
+        } else {
+            return;
+        };
+        self.last_job += 1;
+        let (serial, snap, cancel) = (self.last_job, Arc::new(pyr.snapshot()), Pool::shared().cancel_token());
+        let before = old.as_ref().map(|j| j.snap.clone());
+        state.busy = edited.clone();
+        state.retry_at = None;
+        state.job = Some(InFlight { serial, priority, warm: warm.clone(), snap: snap.clone(), cancel: cancel.clone() });
+        // The worker takes one job at a time, so other images' less urgent ones make way too.
+        // Each ends early and is sent again by the next frame that shows its image.
+        for (_, other) in self.images.iter().filter(|(id, _)| **id != image) {
+            if let Some(job) = other.job.as_ref().filter(|j| j.priority > priority) {
+                job.cancel.cancel();
+            }
+        }
+        let fail = std::mem::take(&mut self.fail_next_rebuild);
+        let job = Job { serial, snap, before, priority, cancel, warm, tiles: edited, fail };
+        let rb = self.rebuilder.get_or_insert_with(Rebuilder::spawn);
+        // A send fails only when the worker thread is gone: start another and hand it the job.
+        // Other images' jobs went with the old one.
+        if let Err(mpsc::SendError(job)) = rb.jobs.send(job) {
+            *rb = Rebuilder::spawn();
+            rb.jobs.send(job).expect("a rebuild worker that has just started");
+            fail_unanswered(&mut self.images, serial);
+        }
     }
 
     /// Staging memory for `slots`, `STAGED_SLOT` bytes each in that order, and the copies from it
@@ -1026,7 +1105,35 @@ fn build_staged(pyr: &Pyramid, mut tiles: Vec<(TileKey, &mut [u8; STAGED_SLOT])>
 
 #[cfg(test)]
 mod tests {
-    use super::{Checker, View, checker_uniform, sharp_pixels};
+    use super::*;
+
+    #[test]
+    fn a_job_is_replaced_when_it_no_longer_fits_the_view() {
+        let pyr = Pyramid::from_rgba8(4096, 4096, &vec![128u8; 4096 * 4096 * 4]);
+        let key = |x| TileKey { level: 1, x, y: 0 };
+        let job = |priority, warm: &[TileKey]| InFlight {
+            serial: 1,
+            priority,
+            warm: warm.to_vec(),
+            snap: Arc::new(pyr.snapshot()),
+            cancel: Pool::shared().cancel_token(),
+        };
+        let visible = job(Priority::High, &[key(0), key(4)]);
+        assert!(!visible.outdated(&pyr, &[key(0), key(4)], false, false), "still what is wanted");
+        assert!(visible.outdated(&pyr, &[key(0), key(4), key(7)], false, false), "a new tile came into view");
+        assert!(visible.outdated(&pyr, &[key(0)], false, false), "a tile it works on left the view");
+        assert!(!visible.outdated(&pyr, &[key(0)], false, true), "it may be another canvas's");
+        assert!(visible.outdated(&pyr, &[key(0), key(4)], true, false), "slots on screen were edited");
+        pyr.build_gutters(&[key(4)], Priority::High, &Pool::shared().cancel_token());
+        assert!(!visible.outdated(&pyr, &[key(0)], false, false), "a tile it has finished does not count");
+
+        let ring = job(Priority::Low, &[key(6)]);
+        assert!(!ring.outdated(&pyr, &[], false, false), "nothing on screen waits");
+        assert!(ring.outdated(&pyr, &[key(0)], false, false));
+        let cancel = ring.cancel.clone();
+        drop(ring);
+        assert!(cancel.cancelled(), "a job nobody waits for stops");
+    }
 
     #[test]
     fn checker_covers_the_image_rect_and_anchors_at_its_corner() {

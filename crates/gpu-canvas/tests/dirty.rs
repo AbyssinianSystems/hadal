@@ -357,3 +357,70 @@ fn a_lost_device_does_not_panic_in_uploads() {
         assert!(r.last.uploads > tiles / 2, "the frame did try to upload: {:?}", r.last);
     }
 }
+
+/// One frame of image 1.
+fn prepare(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut CanvasRenderer, pyr: &Pyramid, view: &View) {
+    r.prepare(device, queue, &CanvasFrame { canvas: CANVAS, pyramid: pyr, image: 1, view: *view, surround: [0.0, 0.0, 0.0, 1.0] });
+}
+
+/// Visible tiles come before the rest of the image: on a fresh one they are complete, and on
+/// screen, before the build of the root (which needs every mip) has even begun (issue #50).
+#[test]
+fn visible_tiles_build_before_the_root() {
+    let Some((device, queue)) = gpu("visible_tiles_build_before_the_root") else { return };
+    let (w, h) = (4096u32, 4096u32);
+    let pyr = Pyramid::from_rgba8(w, h, &[200u8, 200, 200, 255].repeat((w * h) as usize));
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    r.uploads = gpu_canvas::UploadBudget::new(32, f64::INFINITY);
+    let view = View { center: [512.0, 512.0], zoom: 0.5, size: [256.0, 256.0] };
+    prepare(&device, &queue, &mut r, &pyr, &view);
+    assert!(r.last.deferred > 0, "{:?}", r.last);
+    assert!(r.wait_for_rebuild(std::time::Duration::from_secs(60)));
+    prepare(&device, &queue, &mut r, &pyr, &view);
+    assert_eq!((r.last.deferred, r.last.unbuilt), (0, 1), "only the root is missing: {:?}", r.last);
+    assert!(read_row(&device, &queue, &mut r, &view, 128).iter().all(|&v| v == 200));
+    row(&device, &queue, &mut r, &pyr, &view, 128);
+    assert!(pyr.gutter_ready(TileKey { level: pyr.coarsest(), x: 0, y: 0 }), "and the root follows");
+}
+
+/// A view that moves on while its tiles build does not leave the new ones waiting for a second
+/// job: the first is replaced at once.
+#[test]
+fn tiles_that_come_into_view_replace_the_job_in_flight() {
+    let Some((device, queue)) = gpu("tiles_that_come_into_view_replace_the_job_in_flight") else { return };
+    let (w, h) = (4096u32, 4096u32);
+    let pyr = Pyramid::from_rgba8(w, h, &[200u8, 200, 200, 255].repeat((w * h) as usize));
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    r.uploads = gpu_canvas::UploadBudget::new(32, f64::INFINITY);
+    let view = |x: f64| View { center: [x, 2048.0], zoom: 0.25, size: [256.0, 1024.0] };
+    prepare(&device, &queue, &mut r, &pyr, &view(512.0));
+    prepare(&device, &queue, &mut r, &pyr, &view(3584.0));
+    assert!(r.last.deferred > 0, "{:?}", r.last);
+    assert!(r.wait_for_rebuild(std::time::Duration::from_secs(60)));
+    prepare(&device, &queue, &mut r, &pyr, &view(3584.0));
+    assert_eq!(r.last.deferred, 0, "one job later the new view is complete: {:?}", r.last);
+}
+
+/// With nothing on screen missing, the tiles just outside the view get their mips back after an
+/// edit, so a pan finds them ready.
+#[test]
+fn tiles_around_the_view_build_ahead() {
+    let Some((device, queue)) = gpu("tiles_around_the_view_build_ahead") else { return };
+    let (w, h) = (4096u32, 4096u32);
+    let mut pyr = Pyramid::from_rgba8(w, h, &[200u8, 200, 200, 255].repeat((w * h) as usize));
+    pyr.build_all_levels();
+    let mut r = CanvasRenderer::new(&device, FORMAT);
+    // Exactly tile (3,3) of level 1.
+    let view = View { center: [1792.0, 1792.0], zoom: 0.5, size: [256.0, 256.0] };
+    row(&device, &queue, &mut r, &pyr, &view, 128);
+    let edit = [2700, 1700, 2800, 1800]; // inside tile (5,3), which borders the ring
+    pyr.write_rgba8(edit[0], edit[1], 100, 100, &[0u8; 40_000]);
+    r.invalidate(1, &pyr, edit);
+    let ring = TileKey { level: 1, x: 4, y: 3 };
+    assert!(!pyr.gutter_ready(ring));
+    prepare(&device, &queue, &mut r, &pyr, &view);
+    assert_eq!((r.last.unbuilt, r.last.stale), (0, 0), "nothing visible waits: {:?}", r.last);
+    assert!(r.wait_for_rebuild(std::time::Duration::from_secs(60)));
+    prepare(&device, &queue, &mut r, &pyr, &view);
+    assert!(pyr.gutter_ready(ring));
+}
