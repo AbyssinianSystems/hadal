@@ -455,16 +455,104 @@ fn an_edit_keeps_what_it_does_not_reach() {
     assert_eq!(doc.write_tile(PlaneId::Pixels(1), (0, 0), Some(&tile)), Some(Rect::new(0, 0, 272, 256)));
     assert_eq!(below(&doc), 2);
 
-    // A slider leaves the smaller copies of the layers.
+    // A slider leaves the smaller copies of the layers, and what is under the blur.
     tiles(&doc, 1);
-    assert_eq!(views(&doc), 4);
+    assert_eq!((below(&doc), views(&doc)), (4, 4));
     layers[2].opacity = 0.5;
     assert_eq!(doc.set_layers(layers.clone(), &[3]), [Rect::new(0, 0, 1024, 256)]);
-    assert_eq!((below(&doc), views(&doc)), (0, 4));
+    assert_eq!((below(&doc), views(&doc)), (4, 4));
+    // Another radius does not change what is under it, another opacity of the lowest layer does.
+    layers[1].content = Content::Adjustment(Op::BoxBlur { radius: 5 });
+    doc.set_layers(layers.clone(), &[2]);
+    assert_eq!(below(&doc), 4);
+    layers[0].opacity = 0.5;
+    doc.set_layers(layers.clone(), &[1]);
+    assert_eq!(below(&doc), 0);
     // They go with their layer.
     layers.pop();
     doc.set_layers(layers, &[3]);
     assert_eq!(views(&doc), 2);
+}
+
+/// Also in groups, and clipped to others.
+fn find(layers: &mut [Layer], id: u64) -> Option<&mut Layer> {
+    layers.iter_mut().find_map(|layer| {
+        if layer.id == id {
+            return Some(layer);
+        }
+        let Layer { clipped, content, .. } = layer;
+        let inside = if let Content::Group { layers, .. } = content { find(layers, id) } else { None };
+        inside.or_else(|| find(clipped, id))
+    })
+}
+
+#[test]
+fn changing_one_layer_again_and_again_shows_every_change() {
+    let kept = std::sync::atomic::AtomicUsize::new(0);
+    seeds(60, |seed| {
+        let (mut rng, last, mut doc) = random(seed);
+        // Mostly the same layer, and sometimes a tile painted on it or another edit in between.
+        for round in 0..3 {
+            let id = 1 + u64::from(rng.below(last as u32));
+            for step in 0..4 {
+                let level = rng.below(2) as u8;
+                tiles(&doc, level);
+                let mut layers = doc.layers.clone();
+                find(&mut layers, id).expect("no layer went away").opacity = 0.1 + 0.2 * step as f32;
+                let plane = PlaneId::Pixels(id);
+                if doc.has_plane(plane) && rng.one_in(3) {
+                    doc.write_tile(plane, (0, 0), Some(&rng.tile(plane, doc.depth)));
+                } else {
+                    doc.set_layers(layers, &[id]);
+                }
+                if rng.one_in(6) {
+                    let mut layers = doc.layers.clone();
+                    let other = rng.below(layers.len() as u32) as usize;
+                    layers[other].opacity = rng.unit();
+                    let other = layers[other].id;
+                    doc.set_layers(layers, &[other]);
+                }
+                kept.fetch_add(doc.program.kept().len(), std::sync::atomic::Ordering::Relaxed);
+                let what = format!("seed {seed}, layer {id}, round {round}, step {step}");
+                same(&what, &doc, level, &tiles(&doc, level), &tiles(&afresh(&doc), level));
+            }
+        }
+    });
+    assert!(kept.into_inner() > 50, "hardly any document kept what is below a layer");
+}
+
+#[test]
+fn only_repeated_changes_keep_what_is_below() {
+    let mut doc = Document::new((256, 256), Depth::U8, CACHE);
+    let mut layers: Vec<Layer> = (1..=5).map(|id| layer(id, Content::Pixels { offset: [0, 0] })).collect();
+    let tile = vec![200; PlaneId::Pixels(1).tile_bytes(Depth::U8)];
+    doc.set_layers(layers.clone(), &[]);
+    // Opening a document writes many tiles to a layer, but nobody looks in between.
+    for _ in 0..2 {
+        for id in 1..=5 {
+            doc.write_tile(PlaneId::Pixels(id), (0, 0), Some(&tile));
+        }
+    }
+    let mut below = |doc: &mut Document, id: u64| {
+        layers[id as usize - 1].opacity *= 0.9;
+        doc.set_layers(layers.clone(), &[id]);
+        tiles(doc, 0);
+        cache(doc).count(|k| matches!(k, Key::Below { .. }))
+    };
+    tiles(&doc, 0);
+    // The first change, the second, and more.
+    assert_eq!([4, 4, 4].map(|id| below(&mut doc, id)), [0, 1, 1]);
+    // Another layer: what was kept goes.
+    assert_eq!([5, 5].map(|id| below(&mut doc, id)), [0, 1]);
+    // One layer under it is no work to save.
+    assert_eq!([2, 2, 2].map(|id| below(&mut doc, id)), [0, 0, 0]);
+    // A brush stroke is as good as a slider.
+    let mut paint = |id| {
+        doc.write_tile(PlaneId::Pixels(id), (0, 0), Some(&tile));
+        tiles(&doc, 0);
+        cache(&doc).count(|k| matches!(k, Key::Below { .. }))
+    };
+    assert_eq!([4, 4, 4].map(&mut paint), [0, 1, 1]);
 }
 
 #[test]
