@@ -7,7 +7,7 @@ use crate::formulas::*;
 use crate::image::Level;
 use crate::kernels::{At, Kernels, Part, Reload, Sample, Stamp, Style, Tip};
 use brush_model::{Join, Mode};
-use raster_engine::simd::{Block, Lane, N, load_block, pixel, set_pixel, widest};
+use raster_engine::simd::{Block, Lane, N, copy_block, lanes, load_block, pixel, set_pixel, widest};
 use raster_engine::vector::{vec3f, vec4f};
 use raster_engine::{Depth, Lost, TILE};
 use std::collections::HashMap;
@@ -167,7 +167,7 @@ impl Tile {
                 || {
                     read(style, &self.before, start, &mut block);
                     for i in 0..N {
-                        let p = premultiplied(pixel(&block, i));
+                        let p = premultiplied(pixel(lanes(&block), i));
                         set_pixel(&mut block, i, p);
                     }
                 },
@@ -193,6 +193,7 @@ impl Tile {
         widest(
             #[inline(always)]
             || {
+                let mut block = [[0.0; N]; 4];
                 for y in part.y0..part.y1 {
                     for x in (part.x0..part.x1).step_by(N) {
                         let len = (part.x1 - x).min(N as u32) as usize;
@@ -201,9 +202,9 @@ impl Tile {
                             continue;
                         }
                         let start = y as usize * EDGE + x as usize;
-                        let mut block = load_block([0, 1, 2, 3].map(|c| &self.px[c][start..start + len]), 0..len);
+                        copy_block([0, 1, 2, 3].map(|c| &self.px[c][start..start + len]), 0..len, &mut block);
                         for (i, a) in shape.iter().enumerate() {
-                            let p = f(pixel(&block, i), a * strength);
+                            let p = f(pixel(lanes(&block), i), a * strength);
                             set_pixel(&mut block, i, p);
                         }
                         self.px.iter_mut().zip(&block).for_each(|(to, from)| to[start..start + len].copy_from_slice(&from[..len]));
@@ -236,14 +237,15 @@ impl Tile {
         widest(
             #[inline(always)]
             || {
+                let mut spare = [[0.0; N]; 4];
                 for y in part.y0 as usize..part.y1 as usize {
                     for x in (from..to).step_by(N) {
                         let start = y * EDGE + x;
                         let mut block = [[0.0; N]; 4];
                         read(style, &self.before, start, &mut block);
-                        let painted = load_block([0, 1, 2, 3].map(|c| &self.px[c][start..start + N]), 0..N);
+                        let painted = load_block([0, 1, 2, 3].map(|c| &self.px[c][start..start + N]), 0..N, &mut spare);
                         for i in 0..N {
-                            let p = f(pixel(&block, i), pixel(&painted, i));
+                            let p = f(pixel(lanes(&block), i), pixel(painted, i));
                             set_pixel(&mut block, i, p);
                         }
                         write(style, &mut self.now, start, &block);

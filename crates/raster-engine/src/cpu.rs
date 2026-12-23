@@ -3,6 +3,7 @@
 
 //! The CPU's kernels: loops over blocks of pixels, plain Rust.
 
+use crate::buffer::Buffer;
 use crate::cache::Cache;
 use crate::formulas::*;
 use crate::kernels::{Bytes, Kernels, Raw, Shares};
@@ -11,7 +12,7 @@ use crate::model::{Band, Combine, Op};
 use crate::op::box_blur;
 use crate::paint::{Row, Style};
 use crate::region::{Picture, Px, Rect, Region};
-use crate::simd::{N, load_block, pixel, set_pixel, widest, zip};
+use crate::simd::{N, load_block, pixel, set_pixel, store, widest, zip};
 use crate::vector::vec4f;
 use crate::{Depth, Lost, TILE};
 
@@ -19,7 +20,7 @@ pub struct Cpu;
 
 impl Bytes for Picture {
     fn bytes(&self) -> usize {
-        self.channels.iter().map(|c| size_of_val(&c[..])).sum()
+        self.channels.iter().map(|c| c.bytes()).sum()
     }
 }
 
@@ -34,12 +35,12 @@ impl Bytes for NoTile {
 
 impl Kernels for Cpu {
     type Picture = Picture;
-    type Mask = Region<f32>;
+    type Mask = Region;
     type View = View;
     type Tile = NoTile;
 
-    /// The pictures in use then stay in the processor's cache.
-    const BAND: u32 = 32;
+    /// The three pictures a step uses then fit in the processor's first cache (48 KiB).
+    const BAND: u32 = 4;
 
     fn apart<R>(&self, work: impl FnOnce(&Cpu) -> R) -> R {
         work(self)
@@ -53,7 +54,11 @@ impl Kernels for Cpu {
         Picture::filled(rect, value)
     }
 
-    fn filled_mask(&self, rect: Rect, value: f32) -> Region<f32> {
+    fn unwritten(&self, rect: Rect) -> Picture {
+        Picture::of_any(rect)
+    }
+
+    fn filled_mask(&self, rect: Rect, value: f32) -> Region {
         Region::filled(rect, value)
     }
 
@@ -69,7 +74,7 @@ impl Kernels for Cpu {
         runs(tile, onto.rect, 4, |run, samples| decode_pixels(tile.depth, samples, onto.row_mut(run, run.y0)));
     }
 
-    fn decode_mask(&self, _: &Cache<Cpu>, onto: &mut Region<f32>, tile: Raw) {
+    fn decode_mask(&self, _: &Cache<Cpu>, onto: &mut Region, tile: Raw) {
         runs(tile, onto.rect, 1, |run, samples| decode(tile.depth, samples, onto.row_mut(run, run.y0)));
     }
 
@@ -77,7 +82,7 @@ impl Kernels for Cpu {
         View::new(rect, depth, from.channels.iter().map(|c| shrink(rect, from.rect, shares, c)))
     }
 
-    fn shrink_mask(&self, from: &Region<f32>, rect: Rect, shares: Shares, depth: Depth) -> View {
+    fn shrink_mask(&self, from: &Region, rect: Rect, shares: Shares, depth: Depth) -> View {
         View::new(rect, depth, std::iter::once(shrink(rect, from.rect, shares, &from.px)))
     }
 
@@ -86,7 +91,7 @@ impl Kernels for Cpu {
         onto.channels.iter_mut().enumerate().for_each(|(c, channel)| view.copy_to(c, rect, channel));
     }
 
-    fn read_mask(&self, onto: &mut Region<f32>, view: &View) {
+    fn read_mask(&self, onto: &mut Region, view: &View) {
         view.copy_to(0, onto.rect, &mut onto.px);
     }
 
@@ -94,11 +99,11 @@ impl Kernels for Cpu {
         op.run(input, level, float)
     }
 
-    fn run_on_mask(&self, op: &Op, mask: &Region<f32>, level: u8) -> Region<f32> {
+    fn run_on_mask(&self, op: &Op, mask: &Region, level: u8) -> Region {
         Region { rect: mask.rect, px: op.run_on_mask(mask.rect, &mask.px, level) }
     }
 
-    fn brightness(&self, of: &Picture, rect: Rect, band: Band) -> Region<f32> {
+    fn brightness(&self, of: &Picture, rect: Rect, band: Band) -> Region {
         let band = band.numbers();
         from_picture(
             of,
@@ -108,7 +113,7 @@ impl Kernels for Cpu {
         )
     }
 
-    fn hue(&self, of: &Picture, rect: Rect, center: f32, width: f32, softness: f32) -> Region<f32> {
+    fn hue(&self, of: &Picture, rect: Rect, center: f32, width: f32, softness: f32) -> Region {
         from_picture(
             of,
             rect,
@@ -117,7 +122,7 @@ impl Kernels for Cpu {
         )
     }
 
-    fn detail(&self, of: &Picture, rect: Rect, radius: u32, level: u8, band: Band) -> Region<f32> {
+    fn detail(&self, of: &Picture, rect: Rect, radius: u32, level: u8, band: Band) -> Region {
         let band = band.numbers();
         let mut grey = from_picture(of, rect, detail_grey);
         let mean = box_blur(rect, &grey.px, radius, level);
@@ -130,7 +135,7 @@ impl Kernels for Cpu {
         grey
     }
 
-    fn combine(&self, mask: &mut Region<f32>, shape: &Region<f32>, combine: Combine, invert: bool) {
+    fn combine(&self, mask: &mut Region, shape: &Region, combine: Combine, invert: bool) {
         // 1 minus the shape, or the shape.
         let (slope, offset) = if invert { (-1.0, 1.0) } else { (1.0, 0.0) };
         let (mask, shape) = (&mut mask.px, &shape.px);
@@ -162,7 +167,7 @@ impl Kernels for Cpu {
         }
     }
 
-    fn join(&self, style: &Style, onto: &mut Picture, own: &Picture, mask: Option<&Region<f32>>) {
+    fn join(&self, style: &Style, onto: &mut Picture, own: &Picture, mask: Option<&Region>) {
         let rect = onto.rect;
         let [r, g, b, a] = onto.channels.each_mut().map(|c| c.chunks_exact_mut(rect.width()));
         style.join(r.zip(g).zip(b.zip(a)).zip(rect.y0..).map(|(((r, g), (b, a)), y)| Row {
@@ -237,7 +242,10 @@ impl View {
         for y in both.y0..both.y1 {
             let (to, from) = (&mut out[span(rect, y)], span(self.rect, y));
             match &self.channels[channel] {
-                Samples::Whole(v) => to.iter_mut().zip(&v[from]).for_each(|(o, v)| *o = from_whole(*v)),
+                Samples::Whole(v) => widest(
+                    #[inline(always)]
+                    || to.iter_mut().zip(&v[from]).for_each(|(o, v)| *o = from_whole(*v)),
+                ),
                 Samples::Float(v) => to.copy_from_slice(&v[from]),
             }
         }
@@ -299,7 +307,7 @@ fn to_premultiplied<const B: usize>(from: &[[u8; B]], mut out: [&mut [f32]; 4], 
                     let [r, g, b, a] = decode(*raw);
                     set_pixel(&mut block, i, premultiplied(vec4f(r, g, b, a)));
                 }
-                out.iter_mut().zip(&block).for_each(|(o, c)| o[n * N..][..from.len()].copy_from_slice(&c[..from.len()]));
+                out.iter_mut().zip(&block).for_each(|(o, c)| store(&mut o[n * N..][..from.len()], c));
             }
         },
     );
@@ -349,11 +357,12 @@ fn to_straight<const B: usize>(px: [&[f32]; 4], out: &mut [[u8; B]], encode: imp
     widest(
         #[inline(always)]
         || {
+            let mut spare = [[0.0; N]; 4];
             for (n, out) in out.chunks_mut(N).enumerate() {
-                let block = load_block(px, n * N..n * N + out.len());
+                let block = load_block(px, n * N..n * N + out.len(), &mut spare);
                 let mut raw = [[0; B]; N];
                 for (i, raw) in raw.iter_mut().enumerate() {
-                    let p = straight(pixel(&block, i));
+                    let p = straight(pixel(block, i));
                     *raw = encode([p.x, p.y, p.z, p.w]);
                 }
                 out.copy_from_slice(&raw[..out.len()]);
@@ -363,19 +372,20 @@ fn to_straight<const B: usize>(px: [&[f32]; 4], out: &mut [[u8; B]], encode: imp
 }
 
 /// `f` of every pixel in `rect`.
-fn from_picture(picture: &Picture, rect: Rect, f: impl Fn(vec4f) -> f32) -> Region<f32> {
-    let mut px = Vec::with_capacity(rect.area());
+fn from_picture(picture: &Picture, rect: Rect, f: impl Fn(vec4f) -> f32) -> Region {
+    let mut px = Buffer::with_room(rect.area());
     widest(
         #[inline(always)]
         || {
+            let mut spare = [[0.0; N]; 4];
             for y in rect.y0..rect.y1 {
                 let row = picture.row(rect, y);
                 for start in (0..rect.width()).step_by(N) {
                     let end = (start + N).min(rect.width());
-                    let block = load_block(row, start..end);
+                    let block = load_block(row, start..end, &mut spare);
                     let mut lane = [0.0; N];
                     for (i, value) in lane.iter_mut().enumerate() {
-                        *value = f(pixel(&block, i));
+                        *value = f(pixel(block, i));
                     }
                     px.extend_from_slice(&lane[..end - start]);
                 }

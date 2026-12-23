@@ -11,7 +11,7 @@ use crate::cache::Cache;
 use crate::model::{Band, Combine, Op};
 use crate::paint::Style;
 use crate::region::{Px, Rect};
-use crate::{Depth, Lost, PlaneId};
+use crate::{Depth, Lost, PlaneId, TILE};
 
 /// A tile of a plane as it was written, where it lies on the canvas.
 #[cfg_attr(not(feature = "wgpu"), allow(dead_code))] // The CPU decodes it in place and needs no name for it.
@@ -24,6 +24,17 @@ pub struct Raw<'a> {
     /// The canvas position of its first pixel.
     pub origin: (i32, i32),
     pub samples: &'a [u8],
+}
+
+impl Raw<'_> {
+    /// Whether it has every pixel of `rect`.
+    pub fn covers(&self, rect: Rect) -> bool {
+        let along = |origin: i32, from: u32, to: u32| {
+            let (origin, edge) = (i64::from(origin), i64::from(TILE));
+            origin <= i64::from(from) && i64::from(to) <= origin + edge
+        };
+        along(self.origin.0, rect.x0, rect.x1) && along(self.origin.1, rect.y0, rect.y1)
+    }
 }
 
 /// How the last column and the last row of a smaller copy are made: the share of the second of the
@@ -59,6 +70,10 @@ pub trait Kernels: Sized {
 
     fn rect(picture: &Self::Picture) -> Rect;
     fn filled(&self, rect: Rect, value: Px) -> Self::Picture;
+    /// Pixels of any value, for a caller that writes them all.
+    fn unwritten(&self, rect: Rect) -> Self::Picture {
+        self.filled(rect, [0.0; 4])
+    }
     fn filled_mask(&self, rect: Rect, value: f32) -> Self::Mask;
     fn duplicate(&self, picture: &Self::Picture) -> Self::Picture;
     /// Copies the pixels both have.

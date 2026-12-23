@@ -7,7 +7,7 @@ use crate::blend::{self, WithFormula, dissolve_threshold};
 use crate::formulas::*;
 use crate::model::{BlendMode, BlendRange, Channel, Composite, Input};
 use crate::program::How;
-use crate::simd::{Block, Lane, N, load, load_block, pixel, set_pixel, widest};
+use crate::simd::{Lane, Lanes, N, copy_block, lanes, load, load_block, pixel, set_pixel, store, widest};
 use crate::vector::{rgb, vec3f, vec4f};
 
 /// What a step joins to the picture.
@@ -173,30 +173,36 @@ impl Style<'_> {
         widest(
             #[inline(always)]
             || {
+                // Outside the loops, because clearing them for each block takes longer than the block.
+                let (mut below, mut spare, mut spare_mask) = ([[0.0; N]; 4], [[0.0; N]; 4], [0.0; N]);
                 for mut row in rows {
                     let len = row.onto[0].len();
                     for start in (0..len).step_by(N) {
                         let end = (start + N).min(len);
-                        let mut below = load_block(row.onto.each_ref().map(|c| &**c), start..end);
-                        let own = load_block(row.own, start..end);
-                        let mut mask = row.mask.map_or([1.0; N], |m| load(&m[start..end]));
+                        let [r, g, b, a] = &row.onto;
+                        copy_block([r, g, b, a], start..end, &mut below);
+                        let own = load_block(row.own, start..end, &mut spare);
+                        let mut mask = match row.mask {
+                            Some(m) => load(&m[start..end], &mut spare_mask),
+                            None => &[1.0; N],
+                        };
                         let mut strength = [self.how.opacity; N];
                         for range in &self.how.blend_if {
-                            self.allow(range, &below, &own, &mut strength);
+                            self.allow(range, lanes(&below), own, &mut strength);
                         }
                         if self.dissolves() {
-                            let alpha = if self.has_alpha() { own[3] } else { [1.0; N] };
+                            let alpha = if self.has_alpha() { own[3] } else { &[1.0; N] };
                             for i in 0..N {
                                 let threshold = dissolve_threshold(self.how.id, row.at.0 + start as u32 + i as u32, row.at.1);
                                 strength[i] = if alpha[i] * mask[i] * strength[i] > threshold { 1.0 } else { 0.0 };
                             }
-                            mask = [1.0; N];
+                            mask = &[1.0; N];
                         }
                         for i in 0..N {
-                            let p = f(pixel(&below, i), pixel(&own, i), mask[i], strength[i]);
+                            let p = f(pixel(lanes(&below), i), pixel(own, i), mask[i], strength[i]);
                             set_pixel(&mut below, i, p);
                         }
-                        row.onto.iter_mut().zip(&below).for_each(|(o, b)| o[start..end].copy_from_slice(&b[..end - start]));
+                        row.onto.iter_mut().zip(&below).for_each(|(o, b)| store(&mut o[start..end], b));
                     }
                 }
             },
@@ -205,7 +211,7 @@ impl Style<'_> {
 
     /// Lowers `strength` as far as a range asks for.
     #[inline(always)]
-    fn allow(&self, range: &BlendRange, below: &Block, own: &Block, strength: &mut Lane) {
+    fn allow(&self, range: &BlendRange, below: Lanes, own: Lanes, strength: &mut Lane) {
         let (weights, band) = (weights(range.channel), range.band.numbers());
         let solid = self.on_solid();
         for (i, strength) in strength.iter_mut().enumerate() {
