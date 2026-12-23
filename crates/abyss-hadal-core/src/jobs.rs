@@ -11,10 +11,9 @@
 //! [`Done`] to `Shell::finish`; headless runs wait on each job in turn, so scripts stay
 //! sequential.
 
-use crate::app::{EngineDocs, EngineHealth, NewPixels, PortEngine};
+use crate::app::{EngineDocs, EngineHealth, NewPixels, OpenedImage, PortEngine};
 use crate::docs::{DocId, DocState, Documents};
 use abyss_hadal_harbor::Listing;
-use gpu_canvas::Pyramid;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
@@ -121,7 +120,7 @@ pub(crate) enum Finished {
     Load {
         name: String,
         source: PathBuf,
-        result: Result<Arc<Pyramid>, String>,
+        result: Result<OpenedImage, String>,
     },
     Engine(EngineDone),
     /// A folder read for the asset browser, and which request it answers.
@@ -169,14 +168,14 @@ pub struct Job {
 }
 
 enum JobKind {
-    Load { name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<Pyramid, String> + Send> },
+    Load { name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<OpenedImage, String> + Send> },
     Engine { port: &'static str, reply: mpsc::Receiver<Done> },
     Scan { folder: PathBuf, wanted: u64 },
     Ready(Done),
 }
 
 impl Job {
-    pub(crate) fn load(name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<Pyramid, String> + Send>) -> Job {
+    pub(crate) fn load(name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<OpenedImage, String> + Send>) -> Job {
         Job { label: format!("Loading {name}"), kind: JobKind::Load { name, source, build } }
     }
 
@@ -193,7 +192,7 @@ impl Job {
     pub fn run(self) -> Done {
         match self.kind {
             JobKind::Load { name, source, build } => {
-                let result = build().map(Arc::new);
+                let result = build();
                 Done(Finished::Load { name, source, result })
             }
             JobKind::Engine { port, reply } => reply.recv().unwrap_or_else(|_| stopped(port, None)),

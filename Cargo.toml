@@ -28,6 +28,7 @@ design-components = { path = "crates/design-components" }
 command-registry = { path = "crates/command-registry" }
 dock-layout = { path = "crates/dock-layout" }
 cpu-pool = { path = "crates/cpu-pool" }
+colour-convert = { path = "crates/colour-convert" }
 colour-widgets = { path = "crates/colour-widgets", default-features = false }
 gpu-canvas = { path = "crates/gpu-canvas", default-features = false }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
@@ -66,6 +67,8 @@ png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff", "webp"] }
 image-webp = "0.2.5"
 tiff = "0.11.3"
+# ICC profiles and colour conversion (ADR-043). Only `colour-convert` uses it directly.
+moxcms = "0.8.2"
 # Must match the wgpu that iced uses (iced 0.14: wgpu 27).
 wgpu = "27"
 bytemuck = { version = "1", features = ["derive"] }
@@ -98,6 +101,10 @@ widestring = "1"
 
 # Compares whole pictures pixel by pixel: unoptimised, its tests take ten times as long.
 [profile.dev.package.abyss-hadal-port-raster-conformance]
+opt-level = 2
+
+# Builds and runs a table per image: unoptimised, colour tests take ten times as long.
+[profile.dev.package.moxcms]
 opt-level = 2
 
 [profile.release]
