@@ -21,6 +21,9 @@ use std::path::Path;
 /// Stub file extension.
 pub const STUB_EXT: &str = "hstb";
 
+/// Extension of a saved stub document: a stub file with its edits.
+pub const STUB_DOC_EXT: &str = "hstubdoc";
+
 /// The stub port's desired state (`design-engine-ports.md` 3.13): the stub app's document state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StubState {
@@ -75,6 +78,10 @@ impl App for StubApp {
 
     fn file_types(&self) -> &'static [&'static str] {
         &[STUB_EXT]
+    }
+
+    fn document_type(&self) -> Option<&'static str> {
+        Some(STUB_DOC_EXT)
     }
 
     fn new_doc(&self, _source: &Path) -> Box<dyn DocState> {

@@ -293,7 +293,7 @@ Waits for Phase 0c or Phase 1:
 
 - Memory: a 100 MP RGBA16F document is 800 MB before undo and in-flight tiles. The pool needs a budget (config), eviction of cold tiles to a swap file, and a per-document cap with a clear error.
 - Failover: adapter loss is routine, not exceptional (3.2). User work lives in the app process and on disk.
-- App crash: out of scope for this design; covered by the crash journal in ADR-045 (decided, not built). Host-owned shared memory dies with the app.
+- App crash: out of scope for this design; covered by the crash journal (ADR-045, ADR-056). Host-owned shared memory dies with the app.
 - Monitoring: the supervisor exposes per-adapter state, restart count, request latency histograms per lane, and pool usage. Shown in a debug panel and written to a local log; headless runs print a summary.
 
 ## 5. Phase 0a spike 2 plan
