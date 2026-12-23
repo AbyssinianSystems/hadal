@@ -1,6 +1,6 @@
 # Raster and brush engine: scope and build order
 
-Status: the port (step 2) is built, without brush messages. The layer engine (step 3) runs on the CPU and on the GPU; what is left of issue #188 is under "Left to do". Decision: `adr/ADR-047-own-raster-engine.md`. Port contract: `design-raster-port.md`.
+Status: the port (step 2) is built. The brush engine (step 4) is built for CPU and GPU, and has not run on a graphics card. The layer engine (step 3) runs on the CPU and on the GPU; what is left of issue #188 is under "Left to do". Decision: `adr/ADR-047-own-raster-engine.md`. Port contract: `design-raster-port.md`.
 
 ## What replaces what
 
@@ -21,9 +21,9 @@ All of it is Tyrian 0.1.
 | Step | Contents |
 | --- | --- |
 | 1. GPU check | Done, also on an NVIDIA card in Windows: the GPU works inside the sandbox, and how kernels are written is settled (`gpu-sandbox.md`, ADR-050, ADR-054) |
-| 2. Port | Built (`cuttle` issue #3): messages, limits, device list and choice, conformance suite; brush messages come with step 4 |
+| 2. Port | Built (`cuttle` issue #3): messages, limits, device list and choice, conformance suite, strokes |
 | 3. Layer engine | Built for CPU and GPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
-| 4. Brush engine | See "Brushes" |
+| 4. Brush engine | Built for CPU and GPU, see "The brush engine" |
 | 5. Selections and filters | Selections, then batches 2 to 10, in order |
 | 6. Paint simulation | See "Paint simulation" |
 
@@ -153,6 +153,64 @@ What a full brush engine needs. The first group matches what libmypaint gave us 
 - Stroke smoothing, tapers and symmetry.
 - Erase and paint-behind modes, and painting on masks.
 - A stroke is stored as its input points and settings, and replays the same on the same device.
+
+## The brush engine
+
+Crates `brush-model` (what a brush and a stroke are, their text and their commands) and `brush-engine` (paints them, on `raster-engine`'s GPU or on the CPU). `abyss-hadal-adapter-raster` puts it behind the port. Decision: `adr/ADR-059-brush-engine.md`.
+
+Every item under "Brushes" is a setting or a choice of `Brush`, has a command in the set `brush`, and works on both devices. `crates/brush-model/src/settings.rs` lists the settings with their ranges. What is worth knowing beyond that:
+
+- **Drives:** an input goes through a curve of up to 16 points and multiplies the setting. For angle and the colour shifts it is added.
+- **Jitter** is the input `random`, which can drive any setting. `stroke_random` is one number for the whole stroke.
+- **Opacity and flow:** a stroke builds up by flow and never covers more than its opacity.
+- **Smudge** above 0 paints in the wet: each dab picks up the average colour under it, mixes it with the brush's own paint and works it into the layer. Drag says how long colour stays on the brush, load how soon its own paint runs out, thinning how weak that paint is.
+- **Pigment** is two-constant Kubelka-Munk mixing over six bands. The spectra of red, green and blue are our own, fitted to published approximations of the CIE curves (Wyman, Sloan and Shirley, 2013).
+- **Image tips and grain** are 8-bit grey, up to 1024 pixels each way, with smaller copies for small dabs.
+- **Masks** take the paint's brightness. Erasing paints 0, painting behind is refused, and pigment is off.
+- **Tapers at the end** show when the stroke ends: it is then painted again.
+
+How it works:
+
+- `path.rs` turns points into dabs on the CPU, in `f64`, for both devices. The result depends on the points in order, not on how many came at once.
+- `stroke.rs` says which dabs touch which tiles. `Kernels` has the few functions that touch pixels, with a CPU (`cpu.rs`) and a GPU (`gpu.rs`, `kernels.wgsl`) behind it. Formulas for one pixel are in `formulas.rs`, written once (ADR-054).
+- The same stroke gives the same bits on the same device, with any number of threads. The GPU keeps to the CPU's result within one step of 255, two with pigment, and 0.0002 on average (`compare.rs`).
+- On Mesa's software GPU, 22 strokes with every feature differed by one step of 255 at most in `U8`, 0.00012 in `U16` and 0.000005 in `F32`.
+
+### Limits
+
+| Limit | Value |
+| --- | --- |
+| Dabs in a stroke, symmetry included | 2^20 |
+| Tiles a stroke touches | 2,048, or what fits the adapter's memory |
+| Drives on a brush | 64 |
+| Sectors of symmetry | 32, each with a mirrored copy |
+
+A stroke past them ends with `ResourceLimit`, and the layer is as it was before.
+
+### Speed
+
+`cargo run --release -p abyss-hadal-adapter-raster --example brush_bench`, 2026-12-23, on 4 virtual CPUs (shared, so expect some variation). A 250 px brush on the third of five layers, 3840 x 2160, through the port in one process. A frame is what a pen does in 1/60 s: painting, then compositing the changed tiles. The budget is 16.7 ms. Milliseconds, p50 / p95 of 200 frames:
+
+| Brush | 1500 px/s | 6000 px/s |
+| --- | --- | --- |
+| Hard round | 5.5 / 7.5 | 7.0 / 10.8 |
+| Soft round | 5.2 / 7.6 | 6.8 / 9.7 |
+| Paper grain | 6.0 / 7.6 | 9.4 / 13.9 |
+| Smudge | 4.7 / 6.3 | 6.9 / 10.0 |
+| Pigment | 6.8 / 10.2 | 9.3 / 13.5 |
+| Pigment in the wet | 6.6 / 8.4 | 12.1 / 16.2 |
+
+- These have a dab every 25 px, the default spacing. With one every 5 px at 6000 px/s, grain and pigment miss the budget: 21 to 23 ms at p50.
+- At 6000 px/s single frames took up to 23 ms.
+- The app's own upload to the screen comes on top.
+- **No graphics card has run it.** `--gpu 0` measures one. The software GPU here took 37 to 50 ms.
+
+### Left to do
+
+- Measure on a graphics card, and compare with the CPU there.
+- Commands reach users with Tyrian's editor (`cuttle` issue #4), which also has to load the images that brushes name.
+- A smudge that drags pixels, not one colour. Dabs that go on while the pen rests, as an airbrush does. Neither is in the list above.
+- Compare with libmypaint's reference strokes from the `cuttle` repo's spike, by output only.
 
 ## Paint simulation
 
