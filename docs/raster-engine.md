@@ -37,6 +37,8 @@ Crate `raster-engine`, whose only dependencies are for the GPU (feature `wgpu`, 
 - The engine starts no threads. The adapter renders as many tiles at once as the user allows.
 - Pixels are premultiplied `f32` while it works. The loops run on blocks of 64 pixels, channel by channel, with AVX2 where the processor has it and the same results where it does not.
 - An operation that reads past its pixel takes what is below from a cache of whole tiles, so neighbours do not work it out twice.
+- What is below a layer that keeps changing is kept too, from the second change in a row (`adr/ADR-057-keep-what-is-below-a-changing-layer.md`).
+- Where nothing reads past its pixel, the CPU works through a tile four rows at a time, so the pictures in use fit in the first cache. Each thread uses the memory of finished pictures again.
 - Previews use smaller copies of each layer, made when first needed. Copies and cache share a limit: 2 GiB for all documents of an adapter.
 
 ### Kernels
@@ -101,17 +103,35 @@ These are port features. Commands for them come with the editor (`cuttle` issue 
 | 5 layers under a 20 px blur, 3840 x 2160 | 136 / 158 | 28 / 30 |
 | 5 layers, Levels masked by brightness, 3840 x 2160 | 110 / 112 | 21 / 23 |
 
-- The budget for a preview is 50 ms (`design-engine-ports.md`, 3.6). The GPU keeps it at 4K. The CPU misses it at 1080p.
+- The budget for a preview is 50 ms (`design-engine-ports.md`, 3.6). The GPU keeps it at 4K.
 - The first preview of the 33 MP document also makes the smaller copies: 133 ms on the GPU for a 4K view, 439 ms on the CPU.
 - Asking for 4 tiles at once is as fast on the GPU as 20. One at a time takes about 1.5 times as long. The whole card's memory use peaked at 2.4 GB, about 1 GB of it in use before the run.
-- **The CPU figures look wrong for that machine.** Four virtual CPUs (Xeon, 2.8 GHz, Linux) take 70 to 76 ms for the 4K preview and about 20 ms for the 1080p one, a third of the desktop's times. The cause is not known.
+- The CPU column is from before the changes below.
+
+#### After the CPU work
+
+The table's CPU figures led to these changes: buffers used again, four-row strips, fewer copies, and keeping what is below. The pixels are the same. The old and the new build in turn, 12 runs each, median milliseconds for layer 2 from the bottom, the worst place for a slider:
+
+| Document | Desktop, before | Desktop, now | 4 virtual CPUs, before | 4 virtual CPUs, now |
+| --- | --- | --- | --- | --- |
+| 5 layers and Levels, 3840 x 2160 | 60 | 12 | 61 | 41 |
+| 20 layers and Levels, 3840 x 2160 | 251 | 28 | 191 | 124 |
+| 5 layers and Levels, 33 MP, previewed at 3840 x 2160 | 157 to 203 | 10 | 69 | 46 |
+| The same, previewed at 1920 x 1080 | 43 to 50 | 5 | 17 | 12 |
+| 5 layers under a 20 px blur, 3840 x 2160 | 175 | 120 | 179 | 145 |
+
+- The desktop is the one above, with 20 threads. The virtual CPUs are a shared Xeon at 2.3 GHz in Linux.
+- For the top pixel layer, the 4K preview takes 7 ms on the desktop and 25 ms on the virtual CPUs.
+- The desktop had been slower with 20 threads than with 4 (122 ms for the 4K preview). Now it takes 43 ms with 4 threads and 10 with 20. The likely cause is the memory manager: with one on Linux that hands memory back at once, the old build took 867 ms and the new one 46.
+- With 4 threads the 4K preview is just within its 50 ms. A slower or busier machine still misses it, and so do many layers.
+- On the desktop the CPU is now faster than the GPU's 21 ms for the 4K preview.
 
 ### Left to do
 
-- Find out why 20 cores in Windows are slower than 4 in Linux on previews.
+- Blurs: 5 layers under one take about 120 ms at 4K on 20 cores, hardly less than on 4.
+- Find out whether Automatic should prefer the GPU where the CPU is faster.
 - Measure on AMD, Intel and Apple cards, and on a real card in Linux.
 - Send several tiles to the GPU at once. Now each tile waits for its own answer.
-- Keep what is below the layer being changed, so a slider near the top costs only the layers above it.
 - `weighted-blend`, and comparing with GEGL's reference images.
 
 ## Rules for every operation

@@ -4,7 +4,7 @@ Status: Approved
 Date: 2026-12-23
 Owners: Rihoj
 Approvers: Rihoj
-Amended by: ADR-054 (settles the open question on sharing formulas with the GPU half)
+Amended by: ADR-054 (settles the open question on sharing formulas with the GPU half), ADR-057 (settles the one on keeping what is below)
 
 ## Context
 
