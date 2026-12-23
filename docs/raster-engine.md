@@ -4,7 +4,7 @@ Status: the port (step 2) is built. The brush engine (step 4) is built for CPU a
 
 ## What replaces what
 
-GEGL 0.4.72, built with the options in the `cuttle` repo's `spikes/engine`, lists 241 operations.
+GEGL 0.4.72, built with the options in the `tyrian` repo's `spikes/engine`, lists 241 operations.
 
 | Group | Count | What happens |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ All of it is Tyrian 0.1.
 | Step | Contents |
 | --- | --- |
 | 1. GPU check | Done, also on an NVIDIA card in Windows: the GPU works inside the sandbox, and how kernels are written is settled (`gpu-sandbox.md`, ADR-050, ADR-054) |
-| 2. Port | Built (`cuttle` issue #3): messages, limits, device list and choice, conformance suite, strokes |
+| 2. Port | Built (`tyrian` issue #3): messages, limits, device list and choice, conformance suite, strokes |
 | 3. Layer engine | Built for CPU and GPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | Built for CPU and GPU, see "The brush engine" |
 | 5. Selections and filters | Batch 2 is built in the engine and the port. Next: selections, then batches 3 to 10, in order |
@@ -88,7 +88,7 @@ How each operation is reached:
 | `piecewise-blend` | Layers with masks that follow brightness. By our reading of its name; not compared |
 | `weighted-blend` | Not built: no public definition checked yet |
 
-These are port features. Commands for them come with the editor (`cuttle` issue #4). Results are compared with the W3C formulas through the port's reference, not yet with GEGL's reference images.
+These are port features. Commands for them come with the editor (`tyrian` issue #4). Results are compared with the W3C formulas through the port's reference, not yet with GEGL's reference images.
 
 ### Batch 2
 
@@ -101,7 +101,7 @@ Decision: `adr/ADR-058-transforms-belong-to-the-layer.md`. A transform is part o
 | `tile` | `repeat` |
 | `border-align`, `pack`, `reset-origin` | `offset`. The app works it out from the sizes of the layers |
 
-As with batch 1, these are port features. Their commands come with the editor (`cuttle` issue #4).
+As with batch 1, these are port features. Their commands come with the editor (`tyrian` issue #4).
 
 - Canvas pixels are worked out from the pixels of the layer around them, in blocks that take one job each. Finished tiles are cached, so a slider elsewhere does not transform the layer again.
 - Up to half size it reads the layer itself, with a filter as wide as the picture shrinks. Below that it reads smaller copies.
@@ -267,9 +267,9 @@ A stroke past them ends with `ResourceLimit`, and the layer is as it was before.
 ### Left to do
 
 - Measure on a graphics card, and compare with the CPU there.
-- Commands reach users with Tyrian's editor (`cuttle` issue #4), which also has to load the images that brushes name.
+- Commands reach users with Tyrian's editor (`tyrian` issue #4), which also has to load the images that brushes name.
 - A smudge that drags pixels, not one colour. Dabs that go on while the pen rests, as an airbrush does. Neither is in the list above.
-- Compare with libmypaint's reference strokes from the `cuttle` repo's spike, by output only.
+- Compare with libmypaint's reference strokes from the `tyrian` repo's spike, by output only.
 
 ## Paint simulation
 
