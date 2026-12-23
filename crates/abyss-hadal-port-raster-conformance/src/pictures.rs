@@ -128,10 +128,16 @@ impl<'a> Shown<'a> {
         self.write(id, Plane::Pixels, edits).await
     }
 
+    /// Paints the plain mask's tiles.
     pub async fn paint_mask(&mut self, id: u64, at: &[(i32, i32)], picture: impl Fn(i32, i32) -> f64) -> Result<(), String> {
+        self.paint_shape(id, 0, at, picture).await
+    }
+
+    /// Paints the tiles of one painted shape in a mask.
+    pub async fn paint_shape(&mut self, id: u64, shape: u32, at: &[(i32, i32)], picture: impl Fn(i32, i32) -> f64) -> Result<(), String> {
         let depth = self.doc.spec().depth;
         let edits = at.iter().map(|&at| (at, Some(mask_tile(depth, at, &picture)))).collect();
-        self.write(id, Plane::Mask, edits).await
+        self.write(id, Plane::Mask(shape), edits).await
     }
 
     pub async fn write(&mut self, id: u64, plane: Plane, edits: Vec<abyss_hadal_port_raster::TileEdit>) -> Result<(), String> {
@@ -181,7 +187,7 @@ impl<'a> Shown<'a> {
         let (spec, graph) = (self.doc.spec(), self.doc.graph());
         let mut tiles = Tiles::default();
         for layer in &graph.layers {
-            for plane in [Plane::Pixels, Plane::Mask] {
+            for plane in layer.planes() {
                 for (at, tile) in self.doc.tiles(layer.id, plane).into_iter().flatten() {
                     tiles.write(spec.depth, layer.id, plane, *at, Some(tile));
                 }

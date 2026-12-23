@@ -5,7 +5,10 @@
 //! out the slow and plain way: the whole canvas, one layer at a time, in `f64`. Nothing here is
 //! meant to be fast or to be shared with an engine, so a mistake cannot hide in both.
 
-use abyss_hadal_port_raster::{BlendMode, Content, Depth, DocSpec, Graph, Layer, LayerId, MAX_LEVEL, Mask, Op, Plane, TILE, level_size};
+use abyss_hadal_port_raster::{
+    Band, BlendMode, Channel, Combine, Composite, Content, Depth, DocSpec, Graph, Layer, LayerId, MAX_LEVEL, MaskInput, MaskSource,
+    MaskStep, Op, Painted, Plane, Shape, TILE, TIP, dissolve_threshold, level_size,
+};
 use std::collections::HashMap;
 
 type Rgb = [f64; 3];
@@ -42,7 +45,7 @@ impl Tiles {
                     if !s.is_finite() {
                         *s = 0.0;
                     }
-                    if plane == Plane::Mask || i % 4 == 3 {
+                    if plane != Plane::Pixels || i % 4 == 3 {
                         *s = s.clamp(0.0, 1.0);
                     }
                 }
@@ -165,34 +168,67 @@ impl Compositor<'_> {
             match &layer.content {
                 Content::Adjustment(op) => {
                     let adjusted = self.run(op, &below);
+                    let mask = self.mask(layer, &below, &adjusted);
+                    let under = below.clone();
                     self.each(&mut below, |i, x, y, b| {
                         let (cb, ab) = unpremultiply(b);
                         let (ca, aa) = unpremultiply(adjusted.px[i]);
                         let c = self.over_backdrop(layer.blend, cb, ab, ca);
-                        mix(b, premultiply((c, aa)), self.strength(layer, x, y))
+                        let strength = mask[i] * f64::from(layer.opacity) * blend_if(layer, unpremultiply(under.px[i]), ca);
+                        mix(b, premultiply((c, aa)), dissolved(layer, x, y, strength))
                     });
                 }
                 Content::Group { isolated: false } => {
                     let inside = self.siblings(Some(layer.id), below.clone());
-                    self.each(&mut below, |i, x, y, b| mix(b, inside.px[i], self.strength(layer, x, y)));
+                    let mask = self.mask(layer, &below, &inside);
+                    self.each(&mut below, |i, _, _, b| mix(b, inside.px[i], mask[i] * f64::from(layer.opacity)));
                 }
-                Content::Pixels { .. } | Content::Group { isolated: true } => {
+                Content::Pixels { .. } | Content::Fill(_) | Content::Group { isolated: true } => {
                     let mut own = self.own_pixels(layer);
-                    self.each(&mut own, |_, x, y, p| p.map(|v| v * self.mask(layer, x, y)));
                     for l in clipped.iter().filter(|l| l.visible) {
                         self.clip_onto(l, &mut own);
                     }
-                    self.each(&mut below, |i, _, _, b| {
+                    let mask = self.mask(layer, &below, &own);
+                    self.each(&mut below, |i, x, y, b| {
                         let (cb, ab) = unpremultiply(b);
                         let (cs, a) = unpremultiply(own.px[i]);
-                        let a = a * f64::from(layer.opacity);
+                        let (mut a, mut strength) = (a * mask[i], f64::from(layer.opacity) * blend_if(layer, (cb, ab), cs));
+                        if layer.blend == BlendMode::Dissolve {
+                            (a, strength) = (dissolved(layer, x, y, a * strength), 1.0);
+                        }
                         let c = self.over_backdrop(layer.blend, cb, ab, cs);
-                        std::array::from_fn(|k| if k == 3 { a + ab * (1.0 - a) } else { a * c[k] + (1.0 - a) * b[k] })
+                        mix(b, self.combine(layer.composite, premultiply((c, a)), b), strength)
                     });
                 }
             }
         }
         below
+    }
+
+    /// The W3C operators, on premultiplied pixels.
+    fn combine(&self, composite: Composite, s: Premul, b: Premul) -> Premul {
+        let (a, ab) = (s[3], b[3]);
+        let (fa, fb) = match composite {
+            Composite::Over => (1.0, 1.0 - a),
+            Composite::Behind => (1.0 - ab, 1.0),
+            Composite::Copy => (1.0, 0.0),
+            Composite::In => (ab, 0.0),
+            Composite::BelowIn => (0.0, a),
+            Composite::Out => (1.0 - ab, 0.0),
+            Composite::BelowOut => (0.0, 1.0 - a),
+            Composite::Atop => (ab, 1.0 - a),
+            Composite::BelowAtop => (1.0 - ab, a),
+            Composite::Xor => (1.0 - ab, 1.0 - a),
+            Composite::Lighter => (1.0, 1.0),
+        };
+        let mut out: Premul = std::array::from_fn(|k| s[k] * fa + b[k] * fb);
+        if composite == Composite::Lighter {
+            out[3] = out[3].min(1.0);
+            if self.depth != Depth::F32 {
+                out = out.map(|v| v.min(1.0));
+            }
+        }
+        out
     }
 
     /// A clipped layer changes the colour of `base` and never its alpha.
@@ -202,10 +238,12 @@ impl Compositor<'_> {
             _ => self.own_pixels(layer),
         };
         let adjusts = matches!(layer.content, Content::Adjustment(_));
+        let mask = self.mask(layer, base, &own);
         self.each(base, |i, x, y, b| {
             let (cb, ab) = unpremultiply(b);
             let (cs, alpha) = unpremultiply(own.px[i]);
-            let a = if adjusts { 1.0 } else { alpha } * self.strength(layer, x, y);
+            let strength = mask[i] * f64::from(layer.opacity) * blend_if(layer, (cb, 1.0), cs);
+            let a = dissolved(layer, x, y, if adjusts { 1.0 } else { alpha } * strength);
             let mixed = self.blend(layer.blend, cb, cs);
             premultiply((std::array::from_fn(|k| cb[k] + (mixed[k] - cb[k]) * a), ab))
         });
@@ -219,23 +257,80 @@ impl Compositor<'_> {
                 let [r, g, b, a] = self.tiles.at(layer.id, Plane::Pixels, *offset, x, y).unwrap_or([0.0; 4]);
                 premultiply(([r, g, b], a))
             }),
+            Content::Fill([r, g, b, a]) => {
+                let c = [r, g, b].map(|v| f64::from(*v)).map(|v| if self.depth == Depth::F32 { v } else { v.clamp(0.0, 1.0) });
+                out.px.fill(premultiply((c, f64::from(*a))));
+            }
             Content::Group { .. } => out = self.siblings(Some(layer.id), out),
             Content::Adjustment(_) => unreachable!("an adjustment has no pixels of its own"),
         }
         out
     }
 
-    fn mask(&self, layer: &Layer, x: u32, y: u32) -> f64 {
-        match layer.mask {
-            Some(Mask { offset, outside, enabled: true }) => {
-                self.tiles.at(layer.id, Plane::Mask, offset, x, y).map_or(f64::from(outside), |[v]| v)
+    /// The mask's value at every pixel: 1 if there is none.
+    fn mask(&self, layer: &Layer, below: &Image, own: &Image) -> Vec<f64> {
+        // As an opaque grey picture, which is what operations on it see.
+        let mut mask = Image { size: self.size, px: vec![[1.0; 4]; below.px.len()] };
+        for step in layer.mask.iter().filter(|m| m.enabled).flat_map(|m| &m.steps) {
+            match step {
+                MaskStep::Filter(op) => {
+                    mask = self.run(op, &mask);
+                    self.each(&mut mask, |_, _, _, m| [m[0].clamp(0.0, 1.0), m[0].clamp(0.0, 1.0), m[0].clamp(0.0, 1.0), 1.0]);
+                }
+                MaskStep::Shape(Shape { source, invert, combine }) => {
+                    let shape = self.shape(layer.id, source, below, own);
+                    self.each(&mut mask, |i, _, _, [m, ..]| {
+                        let s = if *invert { 1.0 - shape[i] } else { shape[i] };
+                        let m = match combine {
+                            Combine::Intersect => m * s,
+                            Combine::Add => m + s - m * s,
+                            Combine::Subtract => m * (1.0 - s),
+                            Combine::Exclude => m + s - 2.0 * m * s,
+                        };
+                        [m, m, m, 1.0]
+                    });
+                }
             }
-            _ => 1.0,
         }
+        mask.px.into_iter().map(|[m, ..]| m).collect()
     }
 
-    fn strength(&self, layer: &Layer, x: u32, y: u32) -> f64 {
-        self.mask(layer, x, y) * f64::from(layer.opacity)
+    fn shape(&self, layer: LayerId, source: &MaskSource, below: &Image, own: &Image) -> Vec<f64> {
+        let of = |input: MaskInput| if input == MaskInput::Below { below } else { own };
+        match *source {
+            MaskSource::Painted(Painted { id, offset, outside }) => {
+                let (w, h) = self.size;
+                let at = |x, y| self.tiles.at(layer, Plane::Mask(id), offset, x, y).map_or(f64::from(outside), |[v]| v);
+                (0..h).flat_map(|y| (0..w).map(move |x| at(x, y))).collect()
+            }
+            MaskSource::Brightness { of: input, band } => {
+                let value = |&p: &Premul| {
+                    let (c, a) = unpremultiply(p);
+                    a * in_band(band, lum(c))
+                };
+                of(input).px.iter().map(value).collect()
+            }
+            MaskSource::Hue { of: input, center, width, softness } => {
+                let value = |&p: &Premul| {
+                    let (c, a) = unpremultiply(p);
+                    let c = c.map(|v| v.clamp(0.0, 1.0));
+                    let away = (hue(c) - f64::from(center)).rem_euclid(1.0);
+                    let past = away.min(1.0 - away) - f64::from(width) / 2.0;
+                    let near = 1.0 - rise(past, 0.0, f64::from(softness), false);
+                    a * near * (16.0 * sat(c)).min(1.0)
+                };
+                of(input).px.iter().map(value).collect()
+            }
+            MaskSource::Detail { of: input, radius, band } => {
+                let mut grey = of(input).clone();
+                self.each(&mut grey, |_, _, _, p| {
+                    let (c, a) = unpremultiply(p);
+                    [a * lum(c); 4]
+                });
+                let mean = self.box_blur(&grey, radius);
+                grey.px.iter().zip(&mean.px).map(|(v, m)| in_band(band, (v[0] - m[0]).abs())).collect()
+            }
+        }
     }
 
     /// The source colour over a backdrop of alpha `ab`: blended only as far as there is a backdrop.
@@ -254,7 +349,7 @@ impl Compositor<'_> {
         let mut colours = |f: &dyn Fn(f64) -> f64| {
             self.each(&mut out, |_, _, _, p| {
                 let (c, a) = unpremultiply(p);
-                premultiply((c.map(f), a))
+                premultiply((c.map(f).map(|v| self.kept(v)), a))
             })
         };
         match *op {
@@ -263,14 +358,32 @@ impl Compositor<'_> {
                 let [ib, iw, g, ob, ow] = [in_black, in_white, gamma, out_black, out_white].map(f64::from);
                 colours(&|c| ob + ((c - ib) / (iw - ib)).clamp(0.0, 1.0).powf(1.0 / g) * (ow - ob));
             }
-            Op::BoxBlur { radius } => {
-                let (w, h) = (self.size.0 as usize, self.size.1 as usize);
-                out.px = blur_rows(&out.px, w, radius as usize);
-                let turned = blur_rows(&transpose(&out.px, w, h), h, radius as usize);
-                out.px = transpose(&turned, h, w);
-            }
+            Op::BoxBlur { radius } => out = self.box_blur(input, radius),
+            Op::SlopeOffsetPower { slope, offset, power } => self.each(&mut out, |_, _, _, p| {
+                let (c, a) = unpremultiply(p);
+                let channel = |k: usize| {
+                    let v = c[k] * f64::from(slope[k]) + f64::from(offset[k]);
+                    self.kept(if power[k] == 1.0 { v } else { v.max(0.0).powf(power[k].into()) })
+                };
+                premultiply((std::array::from_fn(channel), a))
+            }),
+            Op::ClampAlpha { low, high } => self.each(&mut out, |_, _, _, p| {
+                let (c, a) = unpremultiply(p);
+                premultiply((c, a.clamp(low.into(), high.into())))
+            }),
         }
         out
+    }
+
+    /// Whole-number documents hold nothing outside 0 to 1, in between steps either.
+    fn kept(&self, v: f64) -> f64 {
+        if self.depth == Depth::F32 { v } else { v.clamp(0.0, 1.0) }
+    }
+
+    fn box_blur(&self, input: &Image, radius: u32) -> Image {
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let turned = transpose(&blur_rows(&input.px, w, radius as usize), w, h);
+        Image { size: self.size, px: transpose(&blur_rows(&turned, h, radius as usize), h, w) }
     }
 
     /// Replaces each pixel with `f(index, x, y, pixel)`.
@@ -280,6 +393,61 @@ impl Compositor<'_> {
             *p = f(i, x, y, *p);
         }
     }
+}
+
+/// What `Dissolve` makes of a layer's strength at a pixel. Other modes leave it alone.
+fn dissolved(layer: &Layer, x: u32, y: u32, strength: f64) -> f64 {
+    match layer.blend {
+        BlendMode::Dissolve => f64::from(u8::from(strength > f64::from(dissolve_threshold(layer.id, x, y)))),
+        _ => strength,
+    }
+}
+
+/// How far the ranges of `layer` let it show, over a pixel of colour and alpha `below`.
+fn blend_if(layer: &Layer, (cb, ab): Straight, own: Rgb) -> f64 {
+    let factor = |r: &abyss_hadal_port_raster::BlendRange| {
+        let look = |c: Rgb| match r.channel {
+            Channel::Brightness => lum(c),
+            Channel::Red => c[0],
+            Channel::Green => c[1],
+            Channel::Blue => c[2],
+        };
+        match r.of {
+            MaskInput::Own => in_band(r.band, look(own)),
+            MaskInput::Below => 1.0 - ab * (1.0 - in_band(r.band, look(cb))),
+        }
+    };
+    layer.blend_if.iter().map(factor).product()
+}
+
+fn in_band(band: Band, v: f64) -> f64 {
+    let v = v.clamp(0.0, 1.0);
+    let [rise0, rise1, fall0, fall1] = [band.rise[0], band.rise[1], band.fall[0], band.fall[1]].map(f64::from);
+    rise(v, rise0, rise1, true) * (1.0 - rise(v, fall0, fall1, false))
+}
+
+/// From 0 at `from` to 1 at `to`. Where the two are one step, `v` on it counts as `on`.
+fn rise(v: f64, from: f64, to: f64, on: bool) -> f64 {
+    let tip = f64::from(TIP);
+    if to - from <= tip {
+        f64::from(u8::from(if on { v >= from - tip } else { v > to + tip }))
+    } else {
+        ((v - from) / (to - from)).clamp(0.0, 1.0)
+    }
+}
+
+/// In turns; 0 for a grey.
+fn hue(c: Rgb) -> f64 {
+    let (_, hi) = min_max(c);
+    let d = sat(c);
+    let [r, g, b] = c;
+    let sixth = match () {
+        _ if d == 0.0 => 0.0,
+        _ if hi == r => (g - b) / d,
+        _ if hi == g => 2.0 + (b - r) / d,
+        _ => 4.0 + (r - g) / d,
+    };
+    (sixth / 6.0).rem_euclid(1.0)
 }
 
 /// Averages each pixel with `radius` neighbours either side. Past an end, the end pixel repeats.
@@ -306,22 +474,14 @@ fn transpose(px: &[Premul], width: usize, height: usize) -> Vec<Premul> {
 pub fn blend(mode: BlendMode, cb: Rgb, cs: Rgb) -> Rgb {
     let each = |f: fn(f64, f64) -> f64| std::array::from_fn(|k| f(cb[k], cs[k]));
     match mode {
-        BlendMode::Normal => cs,
+        BlendMode::Normal | BlendMode::Dissolve => cs,
         BlendMode::Multiply => each(|b, s| b * s),
         BlendMode::Screen => each(screen),
         BlendMode::Overlay => each(|b, s| hard_light(s, b)),
         BlendMode::Darken => each(f64::min),
         BlendMode::Lighten => each(f64::max),
-        BlendMode::ColorDodge => each(|b, s| match (b, s) {
-            (0.0, _) => 0.0,
-            (_, 1.0) => 1.0,
-            _ => (b / (1.0 - s)).min(1.0),
-        }),
-        BlendMode::ColorBurn => each(|b, s| match (b, s) {
-            (1.0, _) => 1.0,
-            (_, 0.0) => 0.0,
-            _ => 1.0 - ((1.0 - b) / s).min(1.0),
-        }),
+        BlendMode::ColorDodge => each(dodge),
+        BlendMode::ColorBurn => each(burn),
         BlendMode::HardLight => each(hard_light),
         BlendMode::SoftLight => each(soft_light),
         BlendMode::Difference => each(|b, s| (b - s).abs()),
@@ -338,6 +498,40 @@ pub fn blend(mode: BlendMode, cb: Rgb, cs: Rgb) -> Rgb {
             (_, 0.0) => 1.0,
             _ => (b / s).min(1.0),
         }),
+        BlendMode::DarkerColor => {
+            if lum(cs) < lum(cb) - f64::from(TIP) {
+                cs
+            } else {
+                cb
+            }
+        }
+        BlendMode::LighterColor => {
+            if lum(cs) > lum(cb) + f64::from(TIP) {
+                cs
+            } else {
+                cb
+            }
+        }
+        BlendMode::VividLight => each(|b, s| if s <= 0.5 { burn(b, 2.0 * s) } else { dodge(b, 2.0 * s - 1.0) }),
+        BlendMode::LinearLight => each(|b, s| (b + 2.0 * s - 1.0).clamp(0.0, 1.0)),
+        BlendMode::PinLight => each(|b, s| if s <= 0.5 { b.min(2.0 * s) } else { b.max(2.0 * s - 1.0) }),
+        BlendMode::HardMix => each(|b, s| f64::from(u8::from(b + s >= 1.0 - f64::from(TIP)))),
+    }
+}
+
+fn dodge(b: f64, s: f64) -> f64 {
+    match (b, s) {
+        (0.0, _) => 0.0,
+        (_, 1.0) => 1.0,
+        _ => (b / (1.0 - s)).min(1.0),
+    }
+}
+
+fn burn(b: f64, s: f64) -> f64 {
+    match (b, s) {
+        (1.0, _) => 1.0,
+        (_, 0.0) => 0.0,
+        _ => 1.0 - ((1.0 - b) / s).min(1.0),
     }
 }
 
@@ -414,6 +608,14 @@ mod tests {
         check(BlendMode::LinearBurn, [0.0, 0.0, 0.7]);
         check(BlendMode::Subtract, [0.0, 0.25, 0.0]);
         check(BlendMode::Divide, [0.2 / 0.6, 1.0, 0.8 / 0.9]);
+        // lum(b) = 0.443, lum(s) = 0.4265.
+        check(BlendMode::DarkerColor, s);
+        check(BlendMode::LighterColor, b);
+        // Dodge with 0.2, burn with 0.5, dodge with 0.8.
+        check(BlendMode::VividLight, [0.25, 0.0, 1.0]);
+        check(BlendMode::LinearLight, [0.4, 0.0, 1.0]);
+        check(BlendMode::PinLight, [0.2, 0.5, 0.8]);
+        check(BlendMode::HardMix, [0.0, 0.0, 1.0]);
     }
 
     /// The four that mix channels, by what defines them.
@@ -448,6 +650,57 @@ mod tests {
         assert_eq!([one(BlendMode::ColorDodge, 0.0, 1.0), one(BlendMode::ColorDodge, 0.1, 1.0)], [0.0, 1.0]);
         assert_eq!([one(BlendMode::ColorBurn, 1.0, 0.0), one(BlendMode::ColorBurn, 0.9, 0.0)], [1.0, 0.0]);
         assert_eq!([one(BlendMode::Divide, 0.0, 0.0), one(BlendMode::Divide, 0.1, 0.0)], [0.0, 1.0]);
+    }
+
+    #[test]
+    fn hard_mix_and_the_colour_picks_do_not_tip_on_rounding() {
+        // 0.1 + 0.9 in U8 steps, a hair under 1.
+        assert_eq!(blend(BlendMode::HardMix, [25.0 / 255.0 - 1e-7; 3], [230.0 / 255.0; 3]), [1.0; 3]);
+        let (b, s) = ([0.5; 3], [0.5 - 1e-7; 3]);
+        assert_eq!([blend(BlendMode::DarkerColor, b, s), blend(BlendMode::LighterColor, s, b)], [b, s]);
+    }
+
+    #[test]
+    fn bands_have_soft_and_hard_ends() {
+        let band = Band { rise: [0.2, 0.4], fall: [0.7, 0.7] };
+        let got = [0.0, 0.2, 0.3, 0.4, 0.7, 0.71, 1.0].map(|v| in_band(band, v));
+        for (g, w) in got.iter().zip([0.0, 0.0, 0.5, 1.0, 1.0, 0.0, 0.0]) {
+            assert!((g - w).abs() < 1e-6, "{got:?}");
+        }
+        assert_eq!([-3.0, 0.0, 1.0, 9.0].map(|v| in_band(Band::ALL, v)), [1.0; 4]);
+    }
+
+    #[test]
+    fn hues_go_round() {
+        for (c, want) in [([1.0, 0.0, 0.0], 0.0), ([0.0, 1.0, 0.0], 1.0 / 3.0), ([0.2, 0.2, 0.7], 2.0 / 3.0), ([1.0, 0.0, 1.0], 5.0 / 6.0)]
+        {
+            assert!((hue(c) - want).abs() < 1e-9, "{c:?} has hue {}", hue(c));
+        }
+    }
+
+    /// One pixel of each operator, by hand from the W3C table.
+    #[test]
+    fn composite_operators() {
+        let graph = Graph::default();
+        let c = Compositor { graph: &graph, tiles: &Tiles::default(), depth: Depth::U8, size: (1, 1) };
+        // Red at alpha 0.5 onto blue at alpha 0.8, premultiplied.
+        let (s, b) = ([0.5, 0.0, 0.0, 0.5], [0.0, 0.0, 0.8, 0.8]);
+        for (composite, [r, blue, a]) in [
+            (Composite::Over, [0.5, 0.4, 0.9]),
+            (Composite::Behind, [0.1, 0.8, 0.9]),
+            (Composite::Copy, [0.5, 0.0, 0.5]),
+            (Composite::In, [0.4, 0.0, 0.4]),
+            (Composite::BelowIn, [0.0, 0.4, 0.4]),
+            (Composite::Out, [0.1, 0.0, 0.1]),
+            (Composite::BelowOut, [0.0, 0.4, 0.4]),
+            (Composite::Atop, [0.4, 0.4, 0.8]),
+            (Composite::BelowAtop, [0.1, 0.4, 0.5]),
+            (Composite::Xor, [0.1, 0.4, 0.5]),
+            (Composite::Lighter, [0.5, 0.8, 1.0]),
+        ] {
+            let got = c.combine(composite, s, b);
+            assert!(got.iter().zip([r, 0.0, blue, a]).all(|(g, w)| (g - w).abs() < 1e-9), "{composite:?}: {got:?}");
+        }
     }
 
     #[test]
