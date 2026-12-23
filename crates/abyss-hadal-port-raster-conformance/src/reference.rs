@@ -54,6 +54,12 @@ impl Tiles {
         }
     }
 
+    /// The tiles of a plane as the port carries them.
+    pub fn encoded(&self, depth: Depth, layer: LayerId, plane: Plane) -> HashMap<(i32, i32), Vec<u8>> {
+        let tiles = self.0.get(&(layer, plane)).into_iter().flatten();
+        tiles.map(|(at, samples)| (*at, encode(depth, samples.iter().copied()))).collect()
+    }
+
     /// Drops the tiles of planes `graph` does not have.
     pub fn prune(&mut self, graph: &Graph) {
         self.0.retain(|&(layer, plane), _| graph.has_plane(layer, plane));

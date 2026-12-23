@@ -84,6 +84,14 @@ impl Layer {
         }
     }
 
+    /// The value of a painted mask where it has no tile. `None` for pixels, and if there is no such mask.
+    pub fn outside(&self, plane: Plane) -> Option<f32> {
+        match plane {
+            Plane::Pixels => None,
+            Plane::Mask(id) => self.mask.as_ref()?.painted().find(|p| p.id == id).map(|p| p.outside),
+        }
+    }
+
     /// The planes the layer has.
     pub fn planes(&self) -> impl Iterator<Item = Plane> {
         let pixels = matches!(self.content, Content::Pixels { .. }).then_some(Plane::Pixels);

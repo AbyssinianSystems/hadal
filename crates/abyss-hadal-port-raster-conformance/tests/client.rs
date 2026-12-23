@@ -8,6 +8,7 @@ mod common;
 use abyss_hadal_port_raster::{
     BlendMode, ColorSpace, Content, DebugOp, Depth, DocSpec, Graph, GraphDelta, Layer, LayerId, Plane, RasterClient, RasterDoc, Request,
 };
+use brush_model::{Brush, Point, Setting, Setup, Stroke};
 use port_harness::PortError;
 use port_harness::conformance::Transport;
 use port_harness::device::DeviceChoice;
@@ -139,4 +140,55 @@ async fn an_abandoned_choice_leaves_the_old_device_in_use() {
     assert_eq!(rc.device().unwrap().device, cpu);
     let on_a_cpu = rc.client.call(Request::Debug(DebugOp::LoseDevice), CallOptions::default()).await;
     assert!(matches!(on_a_cpu, Err(PortError::Unsupported(_))), "the adapter runs on the GPU: {on_a_cpu:?}");
+}
+
+fn stroke(points: usize) -> (Setup, Vec<Point>) {
+    let brush = Brush { color: [1.0, 0.0, 0.0], ..Brush::default().with(Setting::Flow, 0.3) };
+    (Setup { brush, ..Setup::default() }, (0..points).map(|i| Point::new(i as f32, 4.0, i as f32 * 8.0)).collect())
+}
+
+/// What `doc` has on its layer once a whole stroke is painted.
+async fn painted(rc: &RasterClient, doc: &mut RasterDoc) -> Arc<[u8]> {
+    let (setup, points) = stroke(8);
+    rc.paint(doc, ID, Plane::Pixels, &Stroke { setup, points }, [None, None, None]).await.unwrap();
+    doc.tiles(ID, Plane::Pixels).unwrap()[&(0, 0)].clone()
+}
+
+#[tokio::test]
+async fn points_whose_call_was_abandoned_count_once() {
+    let rc = RasterClient::start(common::in_process(None, false)).await.unwrap();
+    let want = painted(&rc, &mut open(&rc, 200).await).await;
+    let mut doc = open(&rc, 200).await;
+    let (setup, points) = stroke(8);
+    rc.begin_stroke(&mut doc, ID, Plane::Pixels, setup, [None, None, None]).await.unwrap();
+    {
+        let mut add = std::pin::pin!(rc.add_points(&mut doc, &points[..5]));
+        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(add.as_mut().poll(cx))).await;
+        assert!(first.is_pending());
+    }
+    rc.add_points(&mut doc, &points[5..]).await.unwrap();
+    rc.end_stroke(&mut doc).await.unwrap();
+    assert!(!doc.is_painting());
+    assert!(doc.tiles(ID, Plane::Pixels).unwrap()[&(0, 0)] == want);
+}
+
+#[tokio::test]
+async fn an_open_stroke_moves_with_its_clone_and_keeps_edits_out() {
+    let rc = RasterClient::start(common::in_process(None, false)).await.unwrap();
+    let mut doc = open(&rc, 200).await;
+    let mut before = doc.clone();
+    let (setup, points) = stroke(8);
+    rc.begin_stroke(&mut doc, ID, Plane::Pixels, setup.clone(), [None, None, None]).await.unwrap();
+    rc.add_points(&mut doc, &points).await.unwrap();
+    let invalid = |r: Result<_, PortError>| assert!(matches!(r, Err(PortError::InvalidRequest(_))), "{r:?}");
+    invalid(rc.apply(&mut doc, vec![]).await);
+    invalid(rc.write_tiles(&mut doc, ID, Plane::Pixels, vec![]).await);
+    invalid(rc.begin_stroke(&mut doc, ID, Plane::Pixels, setup, [None, None, None]).await.map(|()| vec![]));
+    for _ in 0..2 {
+        assert_eq!(first_pixel(&rc, &mut before).await.unwrap(), [200, 200, 200, 255]);
+        assert_ne!(first_pixel(&rc, &mut doc).await.unwrap(), [200, 200, 200, 255]);
+    }
+    rc.cancel_stroke(&mut doc).await.unwrap();
+    assert_eq!(first_pixel(&rc, &mut doc).await.unwrap(), [200, 200, 200, 255]);
+    invalid(rc.end_stroke(&mut doc).await);
 }

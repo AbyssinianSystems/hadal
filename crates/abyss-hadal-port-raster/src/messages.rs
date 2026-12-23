@@ -6,6 +6,7 @@
 //! adapter binaries refuse to connect, which is the point.
 
 use crate::graph::{Graph, GraphDelta, LayerId};
+use brush_model::{Point, Setup};
 use port_harness::PortError;
 use port_harness::device::{DeviceReply, DeviceRequest};
 use port_harness::pool::Lease;
@@ -136,6 +137,18 @@ impl Plane {
     }
 }
 
+/// What the adapter must declare to take strokes.
+pub const BRUSH: &str = "raster.brush";
+
+/// An image a brush uses: 8-bit grey, row by row from the start of the slot, at most
+/// [`MAX_IMAGE_EDGE`](brush_model::MAX_IMAGE_EDGE) pixels each way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
+pub struct ImageLease {
+    pub width: u32,
+    pub height: u32,
+    pub px: Lease,
+}
+
 /// Test-only operations. The adapter answers `Unsupported` unless started with `--debug-ops`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum DebugOp {
@@ -198,6 +211,51 @@ pub enum Request {
         ty: u32,
         out: Lease,
     },
+    /// Starts a stroke on one plane of a layer. The host makes up its id, `stroke`, and never uses one
+    /// twice for a document: a late request of a stroke given up must not touch the next one. `images` are those
+    /// [`Brush::images`](brush_model::Brush::images) names, in its order. The adapter copies them out
+    /// of their read leases before it answers. Answers `Done`.
+    ///
+    /// The stroke shows as it is painted: `RenderTile` has all of it so far. While it is open, edits of
+    /// the document are `InvalidRequest`.
+    StrokeBegin {
+        doc: u64,
+        stroke: u64,
+        layer: LayerId,
+        plane: Plane,
+        setup: Box<Setup>,
+        images: [Option<ImageLease>; 3],
+    },
+    /// Paints on through `points`. The result depends on all points in order, never on how they were
+    /// split into requests, so the host waits for each answer. Answers `Applied`.
+    ///
+    /// `ResourceLimit` ends the stroke and leaves the layer as it was before.
+    StrokeAdd {
+        doc: u64,
+        stroke: u64,
+        points: Vec<Point>,
+    },
+    /// Ends the stroke. Answers `Painted`; the tiles are then the layer's own.
+    StrokeEnd {
+        doc: u64,
+        stroke: u64,
+    },
+    /// Ends the stroke and leaves the layer as it was before. Answers `Applied`.
+    StrokeCancel {
+        doc: u64,
+        stroke: u64,
+    },
+    /// Copies one of a layer's tiles, as the adapter has it, into the write lease `out`: the host
+    /// fetches what a stroke painted. Answers `Rendered`, or `Done` if there is no such tile, as after a
+    /// stroke that erased all of it.
+    ReadTile {
+        doc: u64,
+        layer: LayerId,
+        plane: Plane,
+        tx: i32,
+        ty: i32,
+        out: Lease,
+    },
     /// Drops the document. Closing one the adapter does not have is fine.
     Close {
         doc: u64,
@@ -218,5 +276,11 @@ pub enum Reply {
     },
     Rendered {
         out: Lease,
+    },
+    /// Answers `StrokeEnd`: the canvas pixels it can have changed since the last answer, as in
+    /// `Applied`, and every tile of the plane that the whole stroke changed.
+    Painted {
+        dirty: Vec<Rect>,
+        tiles: Vec<(i32, i32)>,
     },
 }

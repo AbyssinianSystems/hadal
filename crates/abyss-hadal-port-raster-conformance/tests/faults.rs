@@ -33,6 +33,11 @@ fn caught_by(fault: Fault) -> (&'static str, &'static str) {
         Fault::MaskBackwards => ("combined masks", "Add: tile"),
         Fault::DirtyWithoutMaskReach => ("edits under masks that spread", "a tile below: tile"),
         Fault::OwnNoise => ("blend Dissolve", "full opacity: tile"),
+        Fault::StrokesByRequest => ("strokes do not depend on how their points come", "soft and driven by pressure: in pieces"),
+        Fault::KeepsACancelledStroke => ("strokes can be taken back", "cancelled: tile"),
+        Fault::HidesPaintedTiles => ("strokes report what they change", "after the end: tile"),
+        Fault::DirtyWithoutTheStroke => ("strokes report what they change", "after 6 points: old pixels stay"),
+        Fault::EditsWhilePainting => ("an open stroke keeps edits out", "an edit while painting returned Ok"),
         Fault::HidesALostDevice => ("a lost GPU is reported and the CPU takes over", "expected Lost"),
     }
 }

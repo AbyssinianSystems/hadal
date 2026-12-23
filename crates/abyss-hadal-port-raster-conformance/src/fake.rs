@@ -10,15 +10,18 @@
 
 use crate::reference::{self, Image, Tiles};
 use abyss_hadal_port_raster::{
-    BLEND_IF, BlendMode, Composite, Content, DebugOp, DocSpec, Graph, GraphDelta, LIVE_MASK, Layer, LayerId, MASK_FILTER, MaskSource,
-    MaskStep, Op, Painted, Plane, RasterPort, Rect, Reply, Request, Shape, TILE, check_canvas_tile, check_tile_position, tile_rect,
+    BLEND_IF, BRUSH, BlendMode, Composite, Content, DebugOp, Depth, DocSpec, Graph, GraphDelta, ImageLease, LIVE_MASK, Layer, LayerId,
+    MASK_FILTER, MaskSource, MaskStep, Op, Painted, Plane, RasterPort, Rect, Reply, Request, Shape, TILE, check_canvas_tile, check_stroke,
+    check_tile_position, tile_rect,
 };
+use brush_engine::{Device as BrushDevice, Error, Image as BrushImage, Stroke, Target};
+use brush_model::{Point, Setup};
 use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
 use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceReply, DeviceRequest};
 use port_harness::pool::{Access, AdapterPool, Lease};
 use port_harness::wire::Hello;
 use port_harness::{PortDescriptor, PortError, Version, fnv1a64};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -74,10 +77,20 @@ pub enum Fault {
     OwnNoise,
     /// Carries on after losing its GPU and tells no one.
     HidesALostDevice,
+    /// Every request with points starts a new stroke.
+    StrokesByRequest,
+    /// What a cancelled stroke painted stays.
+    KeepsACancelledStroke,
+    /// The end of a stroke lists only the first tile it changed.
+    HidesPaintedTiles,
+    /// A stroke reports only the first tile it changed.
+    DirtyWithoutTheStroke,
+    /// Takes edits in the middle of a stroke.
+    EditsWhilePainting,
 }
 
 impl Fault {
-    pub const ALL: [Fault; 21] = [
+    pub const ALL: [Fault; 26] = [
         Fault::SwappedOverlay,
         Fault::IgnoresClip,
         Fault::IsolatesEveryGroup,
@@ -99,6 +112,11 @@ impl Fault {
         Fault::DirtyWithoutMaskReach,
         Fault::OwnNoise,
         Fault::HidesALostDevice,
+        Fault::StrokesByRequest,
+        Fault::KeepsACancelledStroke,
+        Fault::HidesPaintedTiles,
+        Fault::DirtyWithoutTheStroke,
+        Fault::EditsWhilePainting,
     ];
 }
 
@@ -108,6 +126,19 @@ struct Doc {
     tiles: Tiles,
     /// The composite of this state, once someone asked for it.
     image: Option<Arc<Image>>,
+    stroke: Option<OpenStroke>,
+}
+
+struct OpenStroke {
+    id: u64,
+    stroke: Stroke,
+    layer: LayerId,
+    plane: Plane,
+    setup: Setup,
+    images: [Option<BrushImage>; 3],
+    /// The plane before the stroke.
+    was: HashMap<(i32, i32), Vec<u8>>,
+    painted: BTreeSet<(i32, i32)>,
 }
 
 /// The device in use.
@@ -174,7 +205,7 @@ impl FakeEngine {
         let blends = BlendMode::ALL.iter().filter(|m| **m != BlendMode::Divide).filter_map(|m| m.capability());
         let blends = blends.chain(Composite::ALL.iter().filter_map(|c| c.capability()));
         let ops = ["raster.op.invert", "raster.op.levels", "raster.op.box-blur", "raster.op.slope-offset-power", "raster.op.clamp-alpha"];
-        let rest = [BLEND_IF, LIVE_MASK, MASK_FILTER, "raster.depth.u16", "raster.depth.f32", "debug.ops"];
+        let rest = [BLEND_IF, BRUSH, LIVE_MASK, MASK_FILTER, "raster.depth.u16", "raster.depth.f32", "debug.ops"];
         blends.chain(ops).chain(rest).map(String::from).collect()
     }
 
@@ -237,6 +268,97 @@ impl FakeEngine {
         };
         let reach = if self.has(Fault::DirtyWithoutReach) { 0 } else { doc.graph.layers.iter().map(reach).sum() };
         Ok(tile_rect((doc.spec.width, doc.spec.height), offset, at, reach).into_iter().collect())
+    }
+
+    fn check_not_painting(&self, doc: &Doc) -> Result<(), PortError> {
+        if doc.stroke.is_some() && !self.has(Fault::EditsWhilePainting) {
+            return Err(PortError::InvalidRequest("a stroke is open".into()));
+        }
+        Ok(())
+    }
+
+    fn begin_stroke(
+        &self,
+        doc: &mut Doc,
+        id: u64,
+        layer: LayerId,
+        plane: Plane,
+        setup: Setup,
+        images: [Option<BrushImage>; 3],
+    ) -> Result<(), PortError> {
+        if doc.stroke.is_some() {
+            return Err(PortError::InvalidRequest("a stroke is open".into()));
+        }
+        check_stroke(&doc.graph, layer, plane, &setup, images.each_ref().map(|i| i.as_ref().map(BrushImage::size)))?;
+        let on = doc.graph.layer(layer).ok_or_else(no_stroke)?;
+        let target = Target {
+            size: (doc.spec.width, doc.spec.height),
+            offset: on.offset(plane).unwrap_or_default(),
+            depth: match doc.spec.depth {
+                Depth::U8 => raster_engine::Depth::U8,
+                Depth::U16 => raster_engine::Depth::U16,
+                Depth::F32 => raster_engine::Depth::F32,
+            },
+            outside: on.outside(plane),
+        };
+        let stroke = Stroke::new(&BrushDevice::Cpu { threads: 1 }, target, &setup, images.clone()).map_err(refused)?;
+        let was = doc.tiles.encoded(doc.spec.depth, layer, plane);
+        doc.stroke = Some(OpenStroke { id, stroke, layer, plane, setup, images, was, painted: BTreeSet::new() });
+        Ok(())
+    }
+
+    /// Through `points`, or to the end.
+    fn paint(&self, doc: &mut Doc, id: u64, points: Option<&[Point]>) -> Result<Vec<Rect>, PortError> {
+        let mut open = doc.stroke.take_if(|s| s.id == id).ok_or_else(no_stroke)?;
+        let was = |at| open.was.get(&at).map(|t| &t[..]);
+        let done = match points {
+            Some(points) => open.stroke.add(points, was),
+            None => open.stroke.finish(was),
+        };
+        let tiles = match done {
+            Ok(tiles) => tiles,
+            Err(e) => {
+                if matches!(e, Error::Invalid(_)) {
+                    doc.stroke = Some(open);
+                } else {
+                    self.take_back(doc, open)?;
+                }
+                return Err(refused(e));
+            }
+        };
+        let mut dirty = vec![];
+        for (at, px) in tiles {
+            dirty.extend(self.write_tile(doc, open.layer, open.plane, at, Some(&px))?);
+            open.painted.insert(at);
+        }
+        if self.has(Fault::DirtyWithoutTheStroke) {
+            dirty.truncate(1);
+        }
+        let (layer, plane, painted) = (open.layer, open.plane, open.painted.clone());
+        if self.has(Fault::StrokesByRequest) && points.is_some() {
+            self.begin_stroke(doc, open.id, layer, plane, open.setup, open.images)?;
+            doc.stroke.iter_mut().for_each(|s| s.painted = painted.clone());
+        } else {
+            doc.stroke = Some(open);
+        }
+        Ok(dirty)
+    }
+
+    fn end_stroke(&self, doc: &mut Doc, id: u64) -> Result<Reply, PortError> {
+        let dirty = self.paint(doc, id, None)?;
+        let painted = doc.stroke.take().ok_or_else(no_stroke)?.painted;
+        let some = if self.has(Fault::HidesPaintedTiles) { 1 } else { painted.len() };
+        Ok(Reply::Painted { dirty, tiles: painted.into_iter().take(some).collect() })
+    }
+
+    fn take_back(&self, doc: &mut Doc, open: OpenStroke) -> Result<Vec<Rect>, PortError> {
+        let mut dirty = vec![];
+        for (at, before) in open.stroke.before().filter(|(at, _)| open.painted.contains(at)) {
+            if !self.has(Fault::KeepsACancelledStroke) {
+                dirty.extend(self.write_tile(doc, open.layer, open.plane, at, before.as_deref())?);
+            }
+        }
+        Ok(dirty)
     }
 
     /// The graph a faulty engine composites instead of the one it was given.
@@ -320,6 +442,25 @@ impl FakeEngine {
     }
 }
 
+fn no_stroke() -> PortError {
+    PortError::InvalidRequest("no such stroke is open".into())
+}
+
+fn refused(e: Error) -> PortError {
+    match e {
+        Error::Invalid(why) => PortError::InvalidRequest(why),
+        Error::TooLong => PortError::ResourceLimit(e.to_string()),
+        Error::Lost(lost) => PortError::EngineError(lost.to_string()),
+    }
+}
+
+fn brush_image(image: ImageLease, ctx: &RequestCtx<'_, RasterPort>) -> Result<BrushImage, PortError> {
+    let slot = pool(ctx)?.read(want(image.px, Access::Read)?)?;
+    let bytes = slot.get(..image.width as usize * image.height as usize);
+    let bytes = bytes.ok_or_else(|| PortError::InvalidRequest("the lease is too small for the image".into()))?;
+    BrushImage::new(image.width, image.height, bytes.to_vec()).map_err(PortError::InvalidRequest)
+}
+
 fn painted(layer: &mut Layer) -> impl Iterator<Item = &mut Painted> {
     layer.mask.iter_mut().flat_map(|m| &mut m.steps).filter_map(|s| match s {
         MaskStep::Shape(Shape { source: MaskSource::Painted(p), .. }) => Some(p),
@@ -401,24 +542,62 @@ impl Handler<RasterPort> for FakeEngine {
                 spec.validate()?;
                 graph.validate()?;
                 self.check_declared(&graph)?;
-                self.docs().insert(doc, Doc { spec, graph, tiles: Tiles::default(), image: None });
+                self.docs().insert(doc, Doc { spec, graph, tiles: Tiles::default(), image: None, stroke: None });
                 Ok(Reply::Done)
             }
             Request::ApplyDelta { doc, deltas } => {
                 let mut docs = self.docs();
-                let dirty = self.apply(docs.get_mut(&doc).ok_or_else(|| unknown(doc))?, &deltas)?;
+                let doc = docs.get_mut(&doc).ok_or_else(|| unknown(doc))?;
+                self.check_not_painting(doc)?;
+                let dirty = self.apply(doc, &deltas)?;
                 Ok(Reply::Applied { dirty })
             }
             Request::WriteTile { doc, layer, plane, tx, ty, tile } => {
                 let bytes = tile.map(|t| pool(ctx)?.read(want(t, Access::Read)?)).transpose()?;
                 let mut docs = self.docs();
-                let dirty = self.write_tile(docs.get_mut(&doc).ok_or_else(|| unknown(doc))?, layer, plane, (tx, ty), bytes)?;
+                let doc = docs.get_mut(&doc).ok_or_else(|| unknown(doc))?;
+                self.check_not_painting(doc)?;
+                let dirty = self.write_tile(doc, layer, plane, (tx, ty), bytes)?;
                 Ok(Reply::Applied { dirty })
             }
             Request::RenderTile { doc, level, tx, ty, out } => {
                 let buf = pool(ctx)?.write(want(out, Access::Write)?)?;
                 let mut docs = self.docs();
                 self.render(docs.get_mut(&doc).ok_or_else(|| unknown(doc))?, level, (tx, ty), buf)?;
+                Ok(Reply::Rendered { out })
+            }
+            Request::StrokeBegin { doc, stroke, layer, plane, setup, images } => {
+                let mut read = [None, None, None];
+                for (to, image) in read.iter_mut().zip(images) {
+                    *to = image.map(|i| brush_image(i, ctx)).transpose()?;
+                }
+                let mut docs = self.docs();
+                self.begin_stroke(docs.get_mut(&doc).ok_or_else(|| unknown(doc))?, stroke, layer, plane, *setup, read)?;
+                Ok(Reply::Done)
+            }
+            Request::StrokeAdd { doc, stroke, points } => {
+                let mut docs = self.docs();
+                let dirty = self.paint(docs.get_mut(&doc).ok_or_else(|| unknown(doc))?, stroke, Some(&points))?;
+                Ok(Reply::Applied { dirty })
+            }
+            Request::StrokeEnd { doc, stroke } => self.end_stroke(self.docs().get_mut(&doc).ok_or_else(|| unknown(doc))?, stroke),
+            Request::StrokeCancel { doc, stroke } => {
+                let mut docs = self.docs();
+                let doc = docs.get_mut(&doc).ok_or_else(|| unknown(doc))?;
+                let open = doc.stroke.take_if(|s| s.id == stroke).ok_or_else(no_stroke)?;
+                Ok(Reply::Applied { dirty: self.take_back(doc, open)? })
+            }
+            Request::ReadTile { doc, layer, plane, tx, ty, out } => {
+                let buf = pool(ctx)?.write(want(out, Access::Write)?)?;
+                let docs = self.docs();
+                let doc = docs.get(&doc).ok_or_else(|| unknown(doc))?;
+                if !doc.graph.has_plane(layer, plane) {
+                    return Err(PortError::InvalidRequest(format!("{layer:?} has no {plane:?} plane")));
+                }
+                let tiles = doc.tiles.encoded(doc.spec.depth, layer, plane);
+                let Some(tile) = tiles.get(&(tx, ty)) else { return Ok(Reply::Done) };
+                let buf = buf.get_mut(..tile.len()).ok_or_else(|| PortError::InvalidRequest("the lease is too small for a tile".into()))?;
+                buf.copy_from_slice(tile);
                 Ok(Reply::Rendered { out })
             }
             Request::Close { doc } => {
