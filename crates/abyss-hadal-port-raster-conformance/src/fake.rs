@@ -10,8 +10,8 @@
 
 use crate::reference::{self, Image, Tiles};
 use abyss_hadal_port_raster::{
-    BlendMode, Content, DebugOp, DocSpec, Graph, GraphDelta, Layer, LayerId, Op, Plane, RasterPort, Rect, Reply, Request, TILE,
-    check_canvas_tile, check_tile_position, tile_rect,
+    BLEND_IF, BlendMode, Composite, Content, DebugOp, DocSpec, Graph, GraphDelta, LIVE_MASK, Layer, LayerId, MASK_FILTER, MaskSource,
+    MaskStep, Op, Painted, Plane, RasterPort, Rect, Reply, Request, Shape, TILE, check_canvas_tile, check_tile_position, tile_rect,
 };
 use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
 use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceReply, DeviceRequest};
@@ -62,12 +62,22 @@ pub enum Fault {
     GpuDrifts,
     /// Says it runs on the CPU, whatever was chosen.
     IgnoresTheChoice,
+    /// "Blend If" ranges do nothing.
+    IgnoresBlendIf,
+    /// Every layer goes on top.
+    AlwaysOver,
+    /// The steps of a mask run last to first.
+    MaskBackwards,
+    /// What a mask reads past a pixel is missing from the changed area.
+    DirtyWithoutMaskReach,
+    /// Dissolves with noise of its own.
+    OwnNoise,
     /// Carries on after losing its GPU and tells no one.
     HidesALostDevice,
 }
 
 impl Fault {
-    pub const ALL: [Fault; 16] = [
+    pub const ALL: [Fault; 21] = [
         Fault::SwappedOverlay,
         Fault::IgnoresClip,
         Fault::IsolatesEveryGroup,
@@ -83,6 +93,11 @@ impl Fault {
         Fault::KeepsRemovedTiles,
         Fault::GpuDrifts,
         Fault::IgnoresTheChoice,
+        Fault::IgnoresBlendIf,
+        Fault::AlwaysOver,
+        Fault::MaskBackwards,
+        Fault::DirtyWithoutMaskReach,
+        Fault::OwnNoise,
         Fault::HidesALostDevice,
     ];
 }
@@ -157,8 +172,9 @@ impl FakeEngine {
     /// Everything except `Divide`, in order to have something to refuse.
     fn capabilities(&self) -> Vec<String> {
         let blends = BlendMode::ALL.iter().filter(|m| **m != BlendMode::Divide).filter_map(|m| m.capability());
-        let ops = ["raster.op.invert", "raster.op.levels", "raster.op.box-blur"];
-        let rest = ["raster.depth.u16", "raster.depth.f32", "debug.ops"];
+        let blends = blends.chain(Composite::ALL.iter().filter_map(|c| c.capability()));
+        let ops = ["raster.op.invert", "raster.op.levels", "raster.op.box-blur", "raster.op.slope-offset-power", "raster.op.clamp-alpha"];
+        let rest = [BLEND_IF, LIVE_MASK, MASK_FILTER, "raster.depth.u16", "raster.depth.f32", "debug.ops"];
         blends.chain(ops).chain(rest).map(String::from).collect()
     }
 
@@ -211,9 +227,13 @@ impl FakeEngine {
         doc.tiles.write(doc.spec.depth, layer, plane, at, tile.transpose()?);
         doc.image = None;
         // Every operation in the document may spread the change: their reaches add up.
-        let reach = |l: &Layer| match &l.content {
-            Content::Adjustment(op) => op.reach(),
-            _ => 0,
+        let reach = |l: &Layer| {
+            let mask: u32 = l.mask.iter().flat_map(|m| &m.steps).map(MaskStep::reach).sum();
+            let mask = if self.has(Fault::DirtyWithoutMaskReach) { 0 } else { mask };
+            match &l.content {
+                Content::Adjustment(op) => op.reach() + mask,
+                _ => mask,
+            }
         };
         let reach = if self.has(Fault::DirtyWithoutReach) { 0 } else { doc.graph.layers.iter().map(reach).sum() };
         Ok(tile_rect((doc.spec.width, doc.spec.height), offset, at, reach).into_iter().collect())
@@ -230,11 +250,12 @@ impl FakeEngine {
                 Some(Fault::IsolatesEveryGroup) if l.content == (Content::Group { isolated: false }) => {
                     l.content = Content::Group { isolated: true };
                 }
-                Some(Fault::IgnoresMaskOutside) => {
-                    if let Some(m) = &mut l.mask {
-                        m.outside = 1.0;
-                    }
-                }
+                Some(Fault::IgnoresMaskOutside) => painted(l).for_each(|p| p.outside = 1.0),
+                Some(Fault::IgnoresBlendIf) => l.blend_if.clear(),
+                Some(Fault::AlwaysOver) => l.composite = Composite::Over,
+                Some(Fault::MaskBackwards) => l.mask.iter_mut().for_each(|m| m.steps.reverse()),
+                // Noise depends on the id, and nothing hangs on this one: the case has no groups.
+                Some(Fault::OwnNoise) if l.blend == BlendMode::Dissolve => l.id = LayerId(l.id.0 ^ 1 << 40),
                 _ => {}
             }
         }
@@ -251,9 +272,7 @@ impl FakeEngine {
             if let Content::Pixels { offset } = &mut l.content {
                 shift(offset);
             }
-            if let Some(m) = &mut l.mask {
-                shift(&mut m.offset);
-            }
+            painted(l).for_each(|p| shift(&mut p.offset));
         }
         reference::composite(&spec, &graph, &doc.tiles)
     }
@@ -299,6 +318,13 @@ impl FakeEngine {
         }
         Ok(())
     }
+}
+
+fn painted(layer: &mut Layer) -> impl Iterator<Item = &mut Painted> {
+    layer.mask.iter_mut().flat_map(|m| &mut m.steps).filter_map(|s| match s {
+        MaskStep::Shape(Shape { source: MaskSource::Painted(p), .. }) => Some(p),
+        _ => None,
+    })
 }
 
 fn pool<'a>(ctx: &RequestCtx<'a, RasterPort>) -> Result<&'a AdapterPool, PortError> {

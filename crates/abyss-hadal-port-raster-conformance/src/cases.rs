@@ -5,8 +5,9 @@
 
 use crate::pictures::{COVER, SIZE, Shown, all_tiles, err, flat, mask_tile, noise, pixel_tile, pixels, smooth};
 use abyss_hadal_port_raster::{
-    BlendMode, ColorSpace, Content, DebugOp, Depth, DocSpec, Graph, GraphDelta, Layer, LayerId, MAX_LEVEL, MAX_PIXELS, Mask, Op, Plane,
-    RasterClient, RasterPort, Reply, Request,
+    BLEND_IF, Band, BlendMode, BlendRange, Channel, ColorSpace, Combine, Composite, Content, DebugOp, Depth, DocSpec, Graph, GraphDelta,
+    LIVE_MASK, Layer, LayerId, MASK_FILTER, MAX_LEVEL, MAX_PIXELS, Mask, MaskInput, MaskSource, MaskStep, Op, Painted, Plane, RasterClient,
+    RasterPort, Reply, Request, Shape,
 };
 use port_harness::conformance::{CASE_TIMEOUT, Case, CaseKind, Env, Outcome, SHUTDOWN_GRACE};
 use port_harness::device::{Device, DeviceChoice, DeviceReply, DeviceRequest};
@@ -100,6 +101,8 @@ const MULTIPLY: &str = "raster.blend.multiply";
 const INVERT: &str = "raster.op.invert";
 const LEVELS: &str = "raster.op.levels";
 const BLUR: &str = "raster.op.box-blur";
+const SLOPE: &str = "raster.op.slope-offset-power";
+const CLAMP_ALPHA: &str = "raster.op.clamp-alpha";
 
 pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
     let mut cases: Vec<Functional> = vec![];
@@ -109,6 +112,10 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
     for mode in BlendMode::ALL {
         let requires: Vec<_> = mode.capability().into_iter().collect();
         add(&format!("blend {mode:?}"), &requires, Box::new(move |rc| Box::pin(blend(rc, mode))));
+    }
+    for op in Composite::ALL {
+        let requires: Vec<_> = op.capability().into_iter().chain([MULTIPLY]).collect();
+        add(&format!("composite {op:?}"), &requires, Box::new(move |rc| Box::pin(composite(rc, op))));
     }
     add("one layer comes back as written", &[], Box::new(|rc| Box::pin(one_layer(rc, Depth::U8))));
     add("U16 documents", &["raster.depth.u16"], Box::new(|rc| Box::pin(one_layer(rc, Depth::U16))));
@@ -121,6 +128,14 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
     add("clipping", &[MULTIPLY, INVERT], Box::new(|rc| Box::pin(clipping(rc))));
     add("invert adjustment", &[INVERT, MULTIPLY], Box::new(|rc| Box::pin(invert(rc))));
     add("levels adjustment", &[LEVELS], Box::new(|rc| Box::pin(levels(rc))));
+    add("slope, offset and power", &[SLOPE, "raster.depth.f32"], Box::new(|rc| Box::pin(slope_offset_power(rc))));
+    add("alpha is clamped", &[CLAMP_ALPHA], Box::new(|rc| Box::pin(clamp_alpha(rc))));
+    add("fill layers", &["raster.depth.f32"], Box::new(|rc| Box::pin(fills(rc))));
+    add("blend if", &[BLEND_IF, INVERT], Box::new(|rc| Box::pin(blend_if(rc))));
+    add("combined masks", &[], Box::new(|rc| Box::pin(combined_masks(rc))));
+    add("live masks", &[LIVE_MASK, INVERT], Box::new(|rc| Box::pin(live_masks(rc))));
+    add("filters on masks", &[MASK_FILTER, INVERT, BLUR, LEVELS], Box::new(|rc| Box::pin(filtered_masks(rc))));
+    add("edits under masks that spread", &[LIVE_MASK, MASK_FILTER, BLUR], Box::new(|rc| Box::pin(edits_under_masks(rc))));
     add("a blur crosses tiles and stops at its group", &[BLUR], Box::new(|rc| Box::pin(blur(rc))));
     add("edits report what they change", &[], Box::new(|rc| Box::pin(edits(rc))));
     add("edits under blurs report the spread", &[BLUR], Box::new(|rc| Box::pin(edits_under_blur(rc))));
@@ -171,7 +186,19 @@ fn adjust(id: u64, op: Op) -> Layer {
 }
 
 fn mask(outside: f32) -> Option<Mask> {
-    Some(Mask { offset: [0, 0], outside, enabled: true })
+    Some(Mask::plain([0, 0], outside))
+}
+
+fn steps(steps: Vec<MaskStep>) -> Option<Mask> {
+    Some(Mask { enabled: true, steps })
+}
+
+fn shape(combine: Combine, source: MaskSource) -> MaskStep {
+    MaskStep::Shape(Shape { source, invert: false, combine })
+}
+
+fn painted(combine: Combine, id: u32, outside: f32) -> MaskStep {
+    shape(combine, MaskSource::Painted(Painted { id, offset: [0, 0], outside }))
 }
 
 /// A mask with every value in it, changing fast.
@@ -199,6 +226,26 @@ async fn blend(rc: &RasterClient, mode: BlendMode) -> Result<(), String> {
     s.check("full opacity").await?;
     s.set(2, |l| l.opacity = 0.6).await?;
     s.check("opacity 0.6").await
+}
+
+async fn composite(rc: &RasterClient, op: Composite) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), Layer { composite: op, ..pixels(2) }]).await?;
+    s.paint(1, noise(80)).await?;
+    // Only half the canvas: some operators also change what is below where the layer has nothing.
+    s.paint_at(2, &[(0, 0), (1, 1)], noise(81)).await?;
+    s.check("full opacity").await?;
+    s.set(2, |l| {
+        l.opacity = 0.6;
+        l.mask = mask(0.5);
+        l.blend = BlendMode::Multiply;
+    })
+    .await?;
+    s.paint_mask(2, &[(0, 0)], stripes).await?;
+    s.check("with opacity, a mask and a blend mode").await?;
+    s.set(2, |l| l.content = Content::Pixels { offset: [100, 60] }).await?;
+    s.check("moved").await?;
+    s.apply(vec![GraphDelta::Remove(LayerId(2))]).await?;
+    s.check("removed").await
 }
 
 async fn one_layer(rc: &RasterClient, depth: Depth) -> Result<(), String> {
@@ -266,13 +313,13 @@ async fn masks(rc: &RasterClient) -> Result<(), String> {
     s.set(2, |l| l.mask = mask(0.25)).await?;
     s.paint_mask(2, &[(0, 0)], stripes).await?;
     s.check("one tile, the rest from outside").await?;
-    s.set(2, |l| l.mask.as_mut().unwrap().offset = [33, -70]).await?;
+    s.set(2, |l| l.mask = Some(Mask::plain([33, -70], 0.25))).await?;
     s.check("a mask moves on its own").await?;
     s.set(2, |l| l.mask.as_mut().unwrap().enabled = false).await?;
     s.check("switched off").await?;
     s.set(2, |l| l.mask.as_mut().unwrap().enabled = true).await?;
     s.check("switched on again, with its tiles").await?;
-    s.write(2, Plane::Mask, vec![((0, 0), None)]).await?;
+    s.write(2, Plane::Mask(0), vec![((0, 0), None)]).await?;
     s.check("its tile cleared").await?;
     s.paint_mask(2, &[(0, 0)], stripes).await?;
     s.set(2, |l| l.mask = None).await?;
@@ -391,6 +438,167 @@ async fn levels(rc: &RasterClient) -> Result<(), String> {
     Ok(())
 }
 
+async fn slope_offset_power(rc: &RasterClient) -> Result<(), String> {
+    let op = |slope, offset, power| Op::SlopeOffsetPower { slope, offset, power };
+    let twist = op([1.4, 0.3, 1.0], [-0.1, 0.2, 0.0], [1.0, 0.5, 2.4]);
+    for depth in [Depth::U8, Depth::F32] {
+        let mut s = Shown::open(rc, spec(depth), vec![pixels(1), adjust(2, twist)]).await?;
+        s.paint(1, noise(82)).await?;
+        s.check(&format!("{depth:?}: a value per channel")).await?;
+        // Leaves the range and comes back: only F32 has kept what was outside.
+        s.set(2, |l| l.content = Content::Adjustment(op([2.0; 3], [-0.5; 3], [1.0; 3]))).await?;
+        s.apply(vec![GraphDelta::Place { layer: adjust(3, op([0.5; 3], [0.25; 3], [1.0; 3])), before: None }]).await?;
+        s.check(&format!("{depth:?}: out of range and back")).await?;
+    }
+    Ok(())
+}
+
+async fn clamp_alpha(rc: &RasterClient) -> Result<(), String> {
+    let layers = vec![pixels(1), group(9, true), within(9, pixels(2)), within(9, adjust(3, Op::ClampAlpha { low: 0.2, high: 0.7 }))];
+    let mut s = Shown::open(rc, spec(Depth::U8), layers).await?;
+    s.paint(1, noise(83)).await?;
+    s.paint_at(2, &[(0, 0)], noise(84)).await?;
+    s.check("a filter on a group changes its alpha").await?;
+    s.set(3, |l| *l = Layer { clip: true, ..l.clone() }).await?;
+    s.check("clipped, it changes nothing").await
+}
+
+async fn fills(rc: &RasterClient) -> Result<(), String> {
+    let fill = |id, c| Layer::new(LayerId(id), Content::Fill(c));
+    for depth in [Depth::U8, Depth::F32] {
+        let mut s = Shown::open(rc, spec(depth), vec![pixels(1), fill(2, [0.2, 1.5, 0.6, 0.5])]).await?;
+        s.paint(1, noise(85)).await?;
+        s.check(&format!("{depth:?}: over a picture")).await?;
+        s.set(2, |l| l.mask = mask(0.0)).await?;
+        s.paint_mask(2, &[(1, 0)], stripes).await?;
+        s.apply(vec![GraphDelta::Place { layer: Layer { clip: true, ..pixels(3) }, before: None }]).await?;
+        s.paint(3, noise(86)).await?;
+        s.check(&format!("{depth:?}: masked, with a layer clipped to it")).await?;
+    }
+    Ok(())
+}
+
+const SOFT: Band = Band { rise: [0.2, 0.45], fall: [0.6, 0.9] };
+/// Hard ends that no `U8` value sits on.
+const HARD: Band = Band { rise: [0.301, 0.301], fall: [0.799, 0.799] };
+
+async fn blend_if(rc: &RasterClient) -> Result<(), String> {
+    let range = |of, channel, band| BlendRange { of, channel, band };
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), pixels(2)]).await?;
+    s.paint(1, noise(87)).await?;
+    s.paint(2, noise(88)).await?;
+    for (what, ranges) in [
+        ("the layer's brightness", vec![range(MaskInput::Own, Channel::Brightness, SOFT)]),
+        ("brightness below", vec![range(MaskInput::Below, Channel::Brightness, SOFT)]),
+        ("hard ends", vec![range(MaskInput::Below, Channel::Green, HARD)]),
+        ("ends on a value", vec![range(MaskInput::Own, Channel::Red, Band { rise: [51.0 / 255.0; 2], fall: [204.0 / 255.0; 2] })]),
+        ("two at once", vec![range(MaskInput::Own, Channel::Red, SOFT), range(MaskInput::Below, Channel::Blue, SOFT)]),
+    ] {
+        s.set(2, |l| l.blend_if = ranges).await?;
+        s.check(what).await?;
+    }
+    let both = vec![range(MaskInput::Own, Channel::Brightness, SOFT), range(MaskInput::Below, Channel::Green, SOFT)];
+    s.set(2, |l| (l.clip, l.blend_if) = (true, both.clone())).await?;
+    s.check("on a clipped layer").await?;
+    s.set(2, |l| *l = Layer { blend_if: both.clone(), ..adjust(2, Op::Invert) }).await?;
+    s.check("on an adjustment").await?;
+    s.set(2, |l| l.clip = true).await?;
+    s.check("on a clipped adjustment").await
+}
+
+async fn combined_masks(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), pixels(2)]).await?;
+    s.paint(1, noise(89)).await?;
+    s.paint(2, noise(90)).await?;
+    s.set(2, |l| l.mask = steps(vec![])).await?;
+    s.check("no steps: it shows everywhere").await?;
+    let (first, second) = (painted(Combine::Intersect, 4, 0.2), |c| painted(c, 7, 0.6));
+    s.set(2, |l| l.mask = steps(vec![first, second(Combine::Intersect)])).await?;
+    s.paint_shape(2, 4, &[(0, 0), (1, 1)], stripes).await?;
+    s.paint_shape(2, 7, &[(0, 0), (1, 0)], |x, y| stripes(y, x + 40)).await?;
+    for combine in [Combine::Intersect, Combine::Add, Combine::Subtract, Combine::Exclude] {
+        s.set(2, |l| l.mask = steps(vec![first, second(combine)])).await?;
+        s.check(&format!("{combine:?}")).await?;
+    }
+    let MaskStep::Shape(last) = second(Combine::Add) else { unreachable!("a shape") };
+    s.set(2, |l| l.mask = steps(vec![first, MaskStep::Shape(Shape { invert: true, ..last })])).await?;
+    s.check("inverted").await?;
+    s.set(2, |l| l.mask = steps(vec![second(Combine::Subtract), first])).await?;
+    s.check("the other way round, each with its tiles").await?;
+    s.set(2, |l| l.mask = steps(vec![first])).await?;
+    s.set(2, |l| l.mask = steps(vec![first, second(Combine::Intersect)])).await?;
+    s.check("one taken out and put back starts empty").await
+}
+
+async fn live_masks(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), pixels(2)]).await?;
+    s.paint(1, noise(91)).await?;
+    s.paint(2, noise(92)).await?;
+    let edges = Band { rise: [0.05, 0.3], fall: [1.0; 2] };
+    for of in [MaskInput::Below, MaskInput::Own] {
+        for source in [
+            MaskSource::Brightness { of, band: SOFT },
+            MaskSource::Hue { of, center: 0.95, width: 0.2, softness: 0.1 },
+            MaskSource::Detail { of, radius: 3, band: edges },
+            MaskSource::Detail { of, radius: 270, band: edges },
+        ] {
+            s.set(2, |l| l.mask = steps(vec![shape(Combine::Intersect, source)])).await?;
+            s.check(&format!("{source:?}")).await?;
+        }
+    }
+    let bright = |of| shape(Combine::Intersect, MaskSource::Brightness { of, band: SOFT });
+    let hue = |of| shape(Combine::Subtract, MaskSource::Hue { of, center: 0.3, width: 0.3, softness: 0.05 });
+    let both = steps(vec![bright(MaskInput::Below), hue(MaskInput::Own)]);
+    s.apply(vec![GraphDelta::Place { layer: Layer { clip: true, mask: both.clone(), ..pixels(3) }, before: None }]).await?;
+    s.paint(3, noise(93)).await?;
+    s.check("on a clipped layer and on its base").await?;
+    s.set(3, |l| *l = Layer { mask: both.clone(), ..adjust(3, Op::Invert) }).await?;
+    s.check("on an adjustment").await?;
+    s.set(3, |l| l.clip = true).await?;
+    s.check("on a clipped adjustment").await?;
+    let pass = Layer { mask: steps(vec![bright(MaskInput::Below)]), ..group(9, false) };
+    s.apply(vec![GraphDelta::Place { layer: pass, before: None }]).await?;
+    s.apply(vec![GraphDelta::Place { layer: within(9, pixels(4)), before: None }]).await?;
+    s.paint(4, noise(94)).await?;
+    s.check("on a pass through group").await
+}
+
+async fn filtered_masks(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), Layer { mask: mask(0.8), ..pixels(2) }]).await?;
+    s.paint(1, noise(95)).await?;
+    s.paint(2, noise(96)).await?;
+    s.paint_mask(2, &[(0, 0)], |x, y| f64::from(u8::from((x / 40 + y / 30) % 2 == 0))).await?;
+    let first = painted(Combine::Intersect, 0, 0.8);
+    let levels = Op::Levels { in_black: 0.3, in_white: 0.6, gamma: 1.0, out_black: 0.1, out_white: 0.9 };
+    for (what, filters) in [
+        ("inverted", vec![Op::Invert]),
+        ("blurred", vec![Op::BoxBlur { radius: 11 }]),
+        ("blurred twice, then tightened", vec![Op::BoxBlur { radius: 11 }, Op::BoxBlur { radius: 200 }, levels]),
+    ] {
+        let all = [first].into_iter().chain(filters.into_iter().map(MaskStep::Filter)).collect();
+        s.set(2, |l| l.mask = steps(all)).await?;
+        s.check(what).await?;
+    }
+    Ok(())
+}
+
+async fn edits_under_masks(rc: &RasterClient) -> Result<(), String> {
+    let edges = |of| shape(Combine::Add, MaskSource::Detail { of, radius: 6, band: Band { rise: [0.0, 0.2], fall: [1.0; 2] } });
+    let soft = MaskStep::Filter(Op::BoxBlur { radius: 9 });
+    let live = steps(vec![painted(Combine::Intersect, 0, 0.0), edges(MaskInput::Below), soft]);
+    let layers = vec![pixels(1), Layer { mask: live, ..pixels(2) }];
+    let mut s = Shown::open(rc, spec(Depth::U8), layers).await?;
+    s.paint(1, flat([0.2, 0.2, 0.2, 1.0])).await?;
+    s.paint(2, flat([0.9, 0.5, 0.1, 1.0])).await?;
+    s.check("before").await?;
+    s.paint_at(1, &[(0, 0)], flat([1.0, 0.9, 0.8, 1.0])).await?;
+    s.check("a tile below").await?;
+    s.paint_mask(2, &[(1, 1)], |_, _| 1.0).await?;
+    s.check("a tile of the mask").await?;
+    s.set(1, |l| l.content = Content::Pixels { offset: [0, -250] }).await?;
+    s.check("a layer moved below").await
+}
+
 async fn blur(rc: &RasterClient) -> Result<(), String> {
     let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), adjust(2, Op::BoxBlur { radius: 9 })]).await?;
     s.paint(1, noise(34)).await?;
@@ -503,7 +711,7 @@ async fn bad_requests(rc: &RasterClient) -> Result<(), String> {
     let clear = |doc, layer, plane, tx| Request::WriteTile { doc, layer: LayerId(layer), plane, tx, ty: 0, tile: None };
     expect_invalid("a tile for no document", raw(rc, clear(u64::MAX, 1, Plane::Pixels, 0)).await)?;
     expect_invalid("a tile for no layer", raw(rc, clear(doc, 77, Plane::Pixels, 0)).await)?;
-    expect_invalid("a tile for no mask", raw(rc, clear(doc, 1, Plane::Mask, 0)).await)?;
+    expect_invalid("a tile for no mask", raw(rc, clear(doc, 1, Plane::Mask(0), 0)).await)?;
     expect_invalid("a tile too far out", raw(rc, clear(doc, 1, Plane::Pixels, i32::MIN)).await)?;
     let deltas = vec![];
     expect_invalid("an edit of no document", raw(rc, Request::ApplyDelta { doc: u64::MAX, deltas }).await)?;
@@ -535,9 +743,29 @@ async fn undeclared(rc: &RasterClient) -> Result<(), String> {
             refused.push((format!("{mode:?}"), Depth::U8, Layer { blend: mode, ..pixels(1) }));
         }
     }
-    for op in
-        [Op::Invert, Op::Levels { in_black: 0.0, in_white: 1.0, gamma: 1.0, out_black: 0.0, out_white: 1.0 }, Op::BoxBlur { radius: 1 }]
-    {
+    for composite in Composite::ALL {
+        if composite.capability().is_some_and(lacks) {
+            refused.push((format!("{composite:?}"), Depth::U8, Layer { composite, ..pixels(1) }));
+        }
+    }
+    let ranged = vec![BlendRange { of: MaskInput::Own, channel: Channel::Red, band: Band::ALL }];
+    let live = shape(Combine::Add, MaskSource::Brightness { of: MaskInput::Own, band: Band::ALL });
+    for (capability, layer) in [
+        (BLEND_IF, Layer { blend_if: ranged, ..pixels(1) }),
+        (LIVE_MASK, Layer { mask: steps(vec![live]), ..pixels(1) }),
+        (MASK_FILTER, Layer { mask: steps(vec![MaskStep::Filter(Op::Invert)]), ..pixels(1) }),
+    ] {
+        if lacks(capability) {
+            refused.push((capability.into(), Depth::U8, layer));
+        }
+    }
+    for op in [
+        Op::Invert,
+        Op::Levels { in_black: 0.0, in_white: 1.0, gamma: 1.0, out_black: 0.0, out_white: 1.0 },
+        Op::BoxBlur { radius: 1 },
+        Op::SlopeOffsetPower { slope: [1.0; 3], offset: [0.0; 3], power: [1.0; 3] },
+        Op::ClampAlpha { low: 0.0, high: 1.0 },
+    ] {
         if lacks(op.capability()) {
             refused.push((format!("{op:?}"), Depth::U8, adjust(1, op)));
         }
@@ -627,7 +855,7 @@ async fn crash(rc: &RasterClient) -> Result<(), String> {
     s.paint(1, noise(64)).await?;
     s.paint(2, noise(65)).await?;
     let half = mask_tile(Depth::U8, (0, 0), &stripes);
-    s.write(2, Plane::Mask, vec![((0, 0), Some(half))]).await?;
+    s.write(2, Plane::Mask(0), vec![((0, 0), Some(half))]).await?;
     crash().await?;
     s.check("rendered by the new adapter").await?;
     crash().await?;

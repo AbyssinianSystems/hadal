@@ -112,20 +112,21 @@ impl DocSpec {
     }
 }
 
-/// The two kinds of pixels a layer can own.
+/// The kinds of pixels a layer can own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schema)]
 pub enum Plane {
     /// RGBA, straight alpha. Missing tiles are transparent.
     Pixels,
-    /// One sample per pixel: 0 hides, full scale shows. Missing tiles have the mask's `outside`.
-    Mask,
+    /// One sample per pixel: 0 hides, full scale shows. The number is the id of a `Painted` shape in
+    /// the layer's mask, whose `outside` stands where a tile is missing.
+    Mask(u32),
 }
 
 impl Plane {
     pub const fn channels(self) -> usize {
         match self {
             Plane::Pixels => 4,
-            Plane::Mask => 1,
+            Plane::Mask(_) => 1,
         }
     }
 

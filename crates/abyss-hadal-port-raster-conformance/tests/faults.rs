@@ -28,6 +28,11 @@ fn caught_by(fault: Fault) -> (&'static str, &'static str) {
         Fault::KeepsRemovedTiles => ("edits report what they change", "added again: it starts empty: tile"),
         Fault::GpuDrifts => ("blend Normal", "on Pretend GPU: full opacity: tile"),
         Fault::IgnoresTheChoice => ("devices are listed and chosen", "it uses Device { id: \"cpu:0\""),
+        Fault::IgnoresBlendIf => ("blend if", "the layer's brightness: tile"),
+        Fault::AlwaysOver => ("composite BelowIn", "full opacity: tile"),
+        Fault::MaskBackwards => ("combined masks", "Add: tile"),
+        Fault::DirtyWithoutMaskReach => ("edits under masks that spread", "a tile below: tile"),
+        Fault::OwnNoise => ("blend Dissolve", "full opacity: tile"),
         Fault::HidesALostDevice => ("a lost GPU is reported and the CPU takes over", "expected Lost"),
     }
 }

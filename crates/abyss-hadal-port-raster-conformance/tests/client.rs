@@ -82,7 +82,7 @@ async fn an_edit_the_port_forbids_never_leaves_the_host() {
     let mut doc = open(&rc, 200).await;
     let invalid = |r: Result<_, PortError>| assert!(matches!(r, Err(PortError::InvalidRequest(_))), "{r:?}");
     invalid(rc.apply(&mut doc, set(Layer { opacity: 2.0, ..layer() })).await);
-    invalid(rc.write_tiles(&mut doc, ID, Plane::Mask, vec![]).await);
+    invalid(rc.write_tiles(&mut doc, ID, Plane::Mask(0), vec![]).await);
     invalid(rc.write_tiles(&mut doc, ID, Plane::Pixels, vec![((0, 0), Some(vec![0; 3].into()))]).await);
     assert_eq!(doc.graph().layers[0], layer());
     assert_eq!(first_pixel(&rc, &mut doc).await.unwrap(), [200, 200, 200, 255]);

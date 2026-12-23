@@ -35,6 +35,10 @@ impl PortDescriptor for RasterPort {
         MAX_NESTING as u64,
         MAX_OFFSET as u64,
         MAX_BLUR_RADIUS as u64,
+        MAX_MASK_STEPS as u64,
+        MAX_BLEND_RANGES as u64,
+        MAX_SPREADING as u64,
+        TIP.to_bits() as u64,
     ];
 
     type Request = Request;
