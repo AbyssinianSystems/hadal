@@ -20,6 +20,8 @@ dock-layout.workspace = true
 hcl-rs.workspace = true
 # The user's font library (`font.*` commands).
 font-library.workspace = true
+# The device types every port shares (ADR-049). A harness, not a port.
+port-harness.workspace = true
 # The export queue store (`queue.rs`).
 serde.workspace = true
 toml.workspace = true

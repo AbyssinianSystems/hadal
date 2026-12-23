@@ -26,3 +26,6 @@ tracing.workspace = true
 abyss-hadal-adapter-stub.workspace = true
 # The CPU reference renderer, for whole-image compares (issue #57).
 abyss-hadal-port-stub-conformance.workspace = true
+# A second port with a choice of device: both follow one setting (ADR-049).
+abyss-hadal-port-raster.workspace = true
+abyss-hadal-port-raster-conformance = { path = "../abyss-hadal-port-raster-conformance" }

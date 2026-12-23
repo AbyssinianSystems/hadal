@@ -758,7 +758,7 @@ fn a_file_that_does_not_pin_what_it_uses_runs_nothing() {
     let (mut s, _) = new_shell(Config::default());
     let before = s.layout().clone();
     let e = s.run_text("command \"layout.move_tab\" {\n  panel = \"layers\"\n  group = 1\n}\n", None).unwrap_err();
-    assert!(e.contains("add `hadal = 1` to `hadal { required_commands { ... } }` at the top of the file"), "{e}");
+    assert!(e.contains("add `hadal = 2` to `hadal { required_commands { ... } }` at the top of the file"), "{e}");
     assert_eq!(s.layout(), &before);
 }
 

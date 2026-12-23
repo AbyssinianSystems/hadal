@@ -5,7 +5,7 @@
 //!
 //! | Root | Default | Override | Holds |
 //! | --- | --- | --- | --- |
-//! | config | OS config folder + `Hadal` | `HADAL_CONFIG_DIR` | `layout.toml` |
+//! | config | OS config folder + `Hadal` | `HADAL_CONFIG_DIR` | `layout.toml`, `settings.toml` |
 //! | state | XDG state folder on Linux, else OS local data folder, + `Hadal` | `HADAL_STATE_DIR` | `logs/`, `crashes/`, `queue/`, `fonts/` |
 //! | cache | OS cache folder + `Hadal` | `HADAL_CACHE_DIR` | `adapters/` (adapter scratch) |
 //!
@@ -47,6 +47,11 @@ impl Paths {
         self.config.as_ref().map(|d| d.join("layout.toml"))
     }
 
+    /// The user's settings, the same for every app (ADR-051).
+    pub fn settings_file(&self) -> Option<PathBuf> {
+        self.config.as_ref().map(|d| d.join("settings.toml"))
+    }
+
     /// Rolling log files, one set per binary (`hadal.YYYY-MM-DD.log`, `tide.YYYY-MM-DD.log`).
     pub fn log_dir(&self) -> Option<PathBuf> {
         self.state.as_ref().map(|d| d.join("logs"))
@@ -77,6 +82,7 @@ impl Paths {
         let rows = [
             ("config", self.config.clone()),
             ("layout", self.layout_file()),
+            ("settings", self.settings_file()),
             ("state", self.state.clone()),
             ("logs", self.log_dir()),
             ("crashes", self.crash_dir()),
@@ -157,6 +163,6 @@ mod tests {
         let p = Paths::resolve(env(&[]), OsDirs::default());
         assert_eq!(p, Paths { config: None, state: None, cache: None });
         assert!(p.report().lines().all(|l| l.ends_with("(none)")), "{}", p.report());
-        assert_eq!(p.report().lines().count(), 9);
+        assert_eq!(p.report().lines().count(), 10);
     }
 }

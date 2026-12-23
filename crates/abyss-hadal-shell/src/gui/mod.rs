@@ -13,6 +13,7 @@ mod harbor;
 mod loads;
 mod palette;
 mod queue;
+mod settings;
 mod sheet;
 pub mod steps;
 mod style;
@@ -127,6 +128,8 @@ pub enum Message {
     Palette(palette::Msg),
     Harbor(harbor::Msg),
     TintDraft(String),
+    /// The settings page's thread count, as typed.
+    ThreadsDraft(String),
     /// The pointer on the tint picker.
     TintPick(colour_widgets::Input),
     Frame(std::time::Instant),
@@ -158,6 +161,8 @@ struct App {
     status: String,
     status_error: bool,
     tint_draft: String,
+    /// The thread count typed on the settings page, until a device command runs.
+    threads_draft: Option<String>,
     /// The Properties panel's tint picker. It and `tint_draft` show the same colour.
     tint_picker: colour_widgets::Picker,
     /// The active document's tint when last looked at ([`App::follow_tint`]).
@@ -215,6 +220,7 @@ impl App {
             status: "Ready".into(),
             status_error: false,
             tint_draft: "#FF8800".into(),
+            threads_draft: None,
             tint_picker: colour_widgets::Picker::new(colour_widgets::Space::srgb(), [1.0, 136.0 / 255.0, 0.0]),
             tint_seen: None,
             menu_open: None,
@@ -311,6 +317,9 @@ impl App {
         }
         self.sync_layout();
         self.follow_tint();
+        if inv.id == "device.use" {
+            self.threads_draft = None;
+        }
         if inv.id.starts_with("queue.") {
             self.queue.nudge += 1;
         }
@@ -495,7 +504,11 @@ impl App {
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 let Some(sc) = shortcut(&key, modifiers) else { return Task::none() };
                 // Navigation keys arrive through `NavKey` instead, captured or not.
-                if self.shell.palette_open() || self.menu_open.is_some() || NAV_KEYS.contains(&sc.key.as_str()) {
+                if self.shell.palette_open()
+                    || self.shell.settings_open()
+                    || self.menu_open.is_some()
+                    || NAV_KEYS.contains(&sc.key.as_str())
+                {
                     return Task::none();
                 }
                 match self.shell.registry().by_shortcut(&sc) {
@@ -514,7 +527,8 @@ impl App {
                     return Task::none();
                 }
                 if !self.shell.palette_open() {
-                    return Task::none();
+                    let close = k == "escape" && self.shell.settings_open();
+                    return if close { self.run(Invocation::new("settings.close")) } else { Task::none() };
                 }
                 match k {
                     "arrowdown" => self.update(Message::Palette(palette::Msg::Move(1))),
@@ -532,6 +546,10 @@ impl App {
                     self.tint_picker.set_rgb8([c.r, c.g, c.b]);
                 }
                 self.tint_draft = s;
+                Task::none()
+            }
+            Message::ThreadsDraft(s) => {
+                self.threads_draft = Some(s);
                 Task::none()
             }
             Message::TintPick(input) => self.tint_pick(input),
@@ -763,16 +781,21 @@ impl App {
             let catcher = mouse_area(container(dropdown).width(Length::Fill).height(Length::Fill)).on_press(Message::MenuClose);
             return stack![base, catcher].into();
         }
-        if self.shell.palette_open() {
+        let page = if self.shell.palette_open() {
+            Some((palette::view(self), "palette.close"))
+        } else {
+            self.shell.settings_open().then(|| (settings::view(self), "settings.close"))
+        };
+        if let Some((page, close)) = page {
             let scrim = mouse_area(
-                container(palette::view(self))
+                container(page)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .center_x(Length::Fill)
                     .padding(l.t.space.s8 * 2.0)
                     .style(l.fill(l.scrim)),
             )
-            .on_press(Message::Run(Invocation::new("palette.close")));
+            .on_press(Message::Run(Invocation::new(close)));
             stack![base, scrim].into()
         } else {
             base.into()
@@ -918,6 +941,9 @@ impl App {
                 n => format!(" (+{} more)", n - 1),
             };
             bar = bar.push(self.label(format!("{first}{more}"), &ty.ui).color(l.text_secondary));
+        }
+        for cell in settings::status_cells(self) {
+            bar = bar.push(cell);
         }
         // Engine health (issue #52), as each engine last reported it: down, or how often it has
         // restarted. `app.engine_status` gives the reason. Stand-in cells, not on the component board.

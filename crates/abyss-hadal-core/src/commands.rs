@@ -13,9 +13,11 @@ use crate::frames;
 use crate::jobs::{Export, Job, snapshot};
 use crate::queue::{self, Queue};
 use crate::recipe;
-use crate::ui::{GROUPS, PANELS, SIDES, default_layout};
+use crate::shell::on_device;
+use crate::ui::{DEVICES, GROUPS, PANELS, SIDES, default_layout};
 use command_registry::{Args, CommandError, CommandSet, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Value};
 use dock_layout::Layout;
+use port_harness::device::DeviceChoice;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -362,6 +364,85 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
         Ok(Effect::Done)
     });
 
+    // Settings: the device every engine runs on (ADR-049, ADR-051).
+    r.register(
+        CommandSpec::new("settings.open", "Settings", App)
+            .menu("Edit")
+            .shortcut("Mod+,")
+            .help("Opens the settings page and asks the engines for their devices"),
+        |ctx, _| {
+            ctx.ui.settings_open = true;
+            ctx.engines.values_mut().for_each(|e| e.list_devices = e.has_devices);
+            Ok(Effect::Done)
+        },
+    );
+    r.register(CommandSpec::new("settings.close", "Close settings", App), |ctx, _| {
+        ctx.ui.settings_open = false;
+        Ok(Effect::Done)
+    });
+    r.register(
+        CommandSpec::new("device.list", "List devices", App)
+            .help("Lists the GPUs and CPUs the engines can run on, with the ids device.use takes. Starts the engines"),
+        |ctx, _| {
+            ctx.engines.values_mut().for_each(|e| e.list_devices = e.has_devices);
+            ctx.say("Listing devices");
+            ctx.status_after = Some(|ctx| {
+                let s = &ctx.ui.device;
+                let devices = s.devices().into_iter().map(|d| {
+                    let more = if d.kind.is_gpu() { format!("driver {}", d.driver) } else { format!("{} threads", d.threads) };
+                    format!("{}: {}, {more}", d.id, d.name)
+                });
+                let lines: Vec<String> = devices.chain(s.list_errors().map(|(port, e)| format!("{port}: {e}"))).collect();
+                if lines.is_empty() { "No engine has a choice of device".into() } else { lines.join(" | ") }
+            });
+            Ok(Effect::Done)
+        },
+    );
+    r.register(
+        CommandSpec::new("device.use", "Use device", App)
+            .param(
+                ParamSpec::required(
+                    "device",
+                    ParamKind::Text,
+                    "auto, cpu, an id from device.list, or saved to go back to the saved setting",
+                )
+                .choices(DEVICES),
+            )
+            .param(ParamSpec::optional(
+                "threads",
+                ParamKind::Int { min: Some(0), max: Some(u32::MAX.into()) },
+                Value::Int(0),
+                "Most CPU threads to use; 0: the engine decides",
+            ))
+            .param(ParamSpec::optional("save", ParamKind::Bool, Value::Bool(false), "Keep it as the setting for every app"))
+            .help("Chooses the GPU or CPU every engine runs on: for this run, or for good with save"),
+        |ctx, a| {
+            let threads = Some(a.int("threads") as u32).filter(|&n| n > 0);
+            let save = a.bool("save");
+            match a.text("device") {
+                "saved" if save || threads.is_some() => return Err("`saved` takes no other parameter".into()),
+                "saved" => drop(ctx.ui.device.set_run(None)),
+                id => {
+                    let choice = DeviceChoice::parse(id, threads)?;
+                    if save {
+                        ctx.ui.device.save(choice)?;
+                    } else {
+                        ctx.ui.device.set_run(Some(choice));
+                    }
+                }
+            }
+            let line = device_line(ctx);
+            ctx.say(line);
+            // Headless runs then say what each running engine made of it.
+            ctx.status_after = Some(|ctx| {
+                let engines = ctx.engine_statuses().into_iter();
+                let used = engines.filter_map(|e| Some(format!("; {} on {}", e.port, on_device(e.health.device.as_ref()?))));
+                device_line(ctx) + &used.collect::<String>()
+            });
+            Ok(Effect::Done)
+        },
+    );
+
     // Window: layout
     r.register(
         CommandSpec::new("layout.save", "Save panel layout", App).menu("Window").param(ParamSpec::optional(
@@ -538,6 +619,13 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
     );
 }
 
+/// `Device: cpu, 4 threads (this run)`.
+fn device_line(ctx: &Context) -> String {
+    let s = &ctx.ui.device;
+    let threads = s.choice().threads().map(|n| format!(", {n} threads")).unwrap_or_default();
+    format!("Device: {}{threads}{}", s.choice().id(), if s.for_this_run() { " (this run)" } else { "" })
+}
+
 /// The user's font library, where the shell was told to keep it.
 fn the_fonts(ctx: &Context) -> Result<font_library::Library, String> {
     ctx.fonts_dir.as_ref().map(font_library::Library::at).ok_or_else(|| "no font library: the shell has no state folder".to_string())
@@ -579,7 +667,7 @@ mod tests {
 
     #[test]
     fn layout_pickers_name_panels_and_groups() {
-        let ui = Ui::new(default_layout(), None);
+        let ui = Ui::new(default_layout(), None, Default::default());
         let panels: Vec<_> = ui.choices(PANELS).into_iter().map(|c| (c.value, c.label)).collect();
         assert_eq!(panels[3], (Value::Text("layers".into()), "Layers".into()));
         let groups: Vec<_> = ui.choices(GROUPS).into_iter().map(|c| (c.value, c.label)).collect();

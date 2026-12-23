@@ -431,7 +431,7 @@ build "b" {
 fn the_key_covers_the_shell_build_and_the_engines_an_input_uses() {
     let (_d, f) = setup("shell-key", WF);
     let app = |id: &str, ext: &str, port: &str| AppSchema { id: id.into(), file_types: vec![ext.into()], ports: vec![port.into()] };
-    let engine = |port: &str, version: &str| EngineSchema { port: port.into(), version: Some(version.into()), error: None };
+    let engine = |port: &str, version: &str| EngineSchema { port: port.into(), version: Some(version.into()), device: None, error: None };
     let shell = Schema {
         build: "0.1.0+aaa".into(),
         // `stub` runs the steps, `viewer` only opens the input, `other` has nothing to do with it.
@@ -449,6 +449,10 @@ fn the_key_covers_the_shell_build_and_the_engines_an_input_uses() {
     };
     assert_ne!(with(&|s| s.build = "0.1.0+bbb".into()), before, "another build");
     assert_ne!(with(&|s| s.engines[2] = engine("stub", "s 2")), before, "the steps' engine");
+    // Issue #203: devices may give slightly different pixels (ADR-048).
+    let on_gpu = with(&|s| s.engines[2].device = Some("gpu:10de:2684:0 580.1".into()));
+    assert_ne!(on_gpu, before, "another device");
+    assert_ne!(with(&|s| s.engines[2].device = Some("gpu:10de:2684:0 581.0".into())), on_gpu, "another driver");
     assert_ne!(with(&|s| s.engines[0] = engine("decode", "d 2")), before, "the engine that opens the file");
     assert_ne!(with(&|s| s.engines[2].version = None), before, "an engine that cannot say");
     assert_eq!(with(&|s| s.engines[1] = engine("other", "o 2")), before, "an engine the input does not use");

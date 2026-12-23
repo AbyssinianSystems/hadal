@@ -165,6 +165,7 @@ impl Engine {
             restarts: self.restarts_before + c.restarts(),
             last_loss: ended.or_else(|| self.last_loss.clone()),
             version: c.hello().map(|h| format!("{} {} (engine {} {})", h.adapter, h.adapter_version, h.engine, h.engine_version)),
+            device: None,
         }
     }
 }

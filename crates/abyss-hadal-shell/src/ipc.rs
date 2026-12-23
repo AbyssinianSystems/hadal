@@ -18,7 +18,7 @@
 
 use abyss_hadal_core::ipc::{self, Client};
 use abyss_hadal_core::reply::Reply;
-use abyss_hadal_core::{Config, Shell};
+use abyss_hadal_core::{Config, DeviceChoice, Shell};
 use interprocess::local_socket::{Stream, prelude::*};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -50,11 +50,15 @@ struct Job {
     base: Option<PathBuf>,
     text: String,
     peer: Peer,
+    /// The device chosen earlier on this connection, if any.
+    device: Option<DeviceChoice>,
     reply: mpsc::Sender<Answer>,
 }
 
 struct Answer {
     reply: Reply,
+    /// The connection's device after the request, for its next one.
+    device: Option<DeviceChoice>,
     /// Set when the server is quitting: dropped once the response is written.
     written: Option<mpsc::Sender<()>>,
 }
@@ -105,7 +109,7 @@ pub fn serve(config: Config, socket: &str, exit_on_stdin_eof: bool) -> ExitCode 
     tracing::info!(socket, pid = std::process::id(), "serving");
     for (n, job) in (1u64..).zip(queue) {
         let started = Instant::now();
-        let reply = shell.run_reply(&job.text, job.base.as_deref());
+        let (reply, device) = answer(&mut shell, &job);
         let elapsed = started.elapsed();
         if reply.ok {
             tracing::info!(request = n, client = %job.peer, commands = reply.results.len(), elapsed = ?elapsed, "request ok");
@@ -114,11 +118,11 @@ pub fn serve(config: Config, socket: &str, exit_on_stdin_eof: bool) -> ExitCode 
             tracing::info!(request = n, client = %job.peer, elapsed = ?elapsed, error = ?reply.lines().join("\n"), "request failed");
         }
         if !shell.quit_requested() {
-            let _ = job.reply.send(Answer { reply, written: None });
+            let _ = job.reply.send(Answer { reply, device, written: None });
             continue;
         }
         let (written, done) = mpsc::channel();
-        if job.reply.send(Answer { reply, written: Some(written) }).is_ok() {
+        if job.reply.send(Answer { reply, device, written: Some(written) }).is_ok() {
             let _ = done.recv_timeout(Duration::from_secs(5));
         }
         // Only `app.quit` sets the flag today; name the request so the log shows which one.
@@ -132,6 +136,14 @@ pub fn serve(config: Config, socket: &str, exit_on_stdin_eof: bool) -> ExitCode 
         let _ = std::fs::remove_file(p);
     }
     ExitCode::SUCCESS
+}
+
+/// Runs one request. A device it chooses lasts as long as its connection, which is one run, so it
+/// is handed back for the connection to keep.
+fn answer(shell: &mut Shell, job: &Job) -> (Reply, Option<DeviceChoice>) {
+    shell.swap_run_device(job.device.clone());
+    let reply = shell.run_reply(&job.text, job.base.as_deref());
+    (reply, shell.swap_run_device(None))
 }
 
 /// Reads requests from one client, hands each to the shell thread and writes the response.
@@ -150,6 +162,7 @@ fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
             return;
         }
     }
+    let mut device = None;
     loop {
         let request = match ipc::read_message(&mut reader) {
             Ok(Some(r)) => r,
@@ -166,10 +179,11 @@ fn connection(conn: Stream, jobs: mpsc::Sender<Job>) {
         };
         let (base, text) = ipc::split_request(request);
         let (reply, answer) = mpsc::channel();
-        if jobs.send(Job { base, text, peer, reply }).is_err() {
+        if jobs.send(Job { base, text, peer, device: device.take(), reply }).is_err() {
             return;
         }
-        let Ok(Answer { reply, written }) = answer.recv() else { return };
+        let Ok(Answer { reply, device: chosen, written }) = answer.recv() else { return };
+        device = chosen;
         let result = ipc::write_message(&mut &conn, &[reply.to_json()]);
         drop(written);
         if let Err(e) = result {
@@ -215,5 +229,28 @@ pub fn send(socket: &str, file: &str) -> ExitCode {
             eprintln!("{socket}: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_lasts_as_long_as_the_connection_that_chose_it() {
+        let (mut shell, _) = Shell::new(Config::default(), vec![]);
+        let mut ask = |device: Option<DeviceChoice>, command: &str| {
+            let text = format!("hadal {{\n  required_commands {{\n    hadal = 2\n  }}\n}}\n{command}\n");
+            let (reply, device) = answer(&mut shell, &Job { base: None, text, peer: Peer(None), device, reply: mpsc::channel().0 });
+            assert!(reply.ok, "{reply:?}");
+            assert!(!shell.device().for_this_run(), "nothing is left for the next connection");
+            device
+        };
+        let new = "command \"doc.new_test\" {}";
+        let a = ask(None, "command \"device.use\" {\n  device  = \"cpu\"\n  threads = 3\n}");
+        assert_eq!(a.as_ref().and_then(DeviceChoice::threads), Some(3));
+        assert_eq!(ask(None, new), None, "another connection");
+        assert_eq!(ask(a.clone(), new), a, "a later request on the same one");
+        assert_eq!(ask(a, "command \"device.use\" {\n  device = \"saved\"\n}"), None);
     }
 }
