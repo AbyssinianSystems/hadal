@@ -68,4 +68,5 @@ Rules:
 | [ADR-055](ADR-055-new-app-names.md) | Ten apps and the asset browser get new names | Approved |
 | [ADR-056](ADR-056-document-container-and-crash-journal.md) | A Hadal document is a zip of its source and its recipe, and edits are journalled in the state folder | Approved |
 | [ADR-057](ADR-057-keep-what-is-below-a-changing-layer.md) | The layer engine keeps what is below a layer that keeps changing | Approved |
+| [ADR-058](ADR-058-transforms-belong-to-the-layer.md) | A transform is part of a layer's place, not a filter | Approved |
 | [ADR-059](ADR-059-brush-engine.md) | Strokes are stored as points and settings, and painted by our own brush engine | Approved |
