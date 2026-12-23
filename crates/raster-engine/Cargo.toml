@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "raster-engine"
+description = "Composites layered raster documents tile by tile: groups, masks, blend modes, adjustments, previews"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
