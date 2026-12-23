@@ -189,3 +189,18 @@ Second looks:
 - Nothing detects a changed command that should have bumped its set. That is on review, with the rules in ADR-007.
 - A file pinned at an old version may use a command added later: only the ids and arguments after the upgrade are checked.
 - A step's `recipe` file is still not checked until it is applied, its pins included.
+
+## Document history (issue #67, ADR-045, ADR-056, 2026-12-23)
+
+Built: documents save with their undo history, unsaved edits survive a crash, and the window asks before edits are lost.
+
+- Code: `History::restore`, `position` and `changes` in `command-registry`; `saved.rs` (the container), `journal.rs` (working folders, journals) and `saving.rs` (the commands) in `abyss-hadal-core`; `gui/unsaved.rs` in the shell.
+- Commands: `file.save`, `file.save_as`, `doc.recover`, `doc.discard_recovery`. `file.open` opens Hadal documents. An app opts in with `App::document_type`.
+- Tests: `crates/abyss-hadal-stub/tests/saving.rs` kills a process with unsaved edits and recovers every one, and saves, closes and reopens a document with undo and redo intact. `gui/unsaved.rs` clicks through both questions. A journal cut at any byte still reads.
+- Tried by hand in the real window on Linux (Xvfb): the window's close button asks, and a start after `kill -9` offers the edits.
+
+Second looks:
+- Autosave (ADR-045) is not built.
+- Edits that carry pixels need a place in the container and the journal before the first app makes any.
+- The native file dialog of Save as was not driven by a test, and nothing was tried by hand on Windows or macOS.
+- Only documents of an app with `document_type` can be saved. That is the stub for now, since images open as shell documents that no app edits.

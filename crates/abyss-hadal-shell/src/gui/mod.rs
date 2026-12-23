@@ -18,6 +18,7 @@ mod sheet;
 pub mod steps;
 mod style;
 mod tabdrag;
+mod unsaved;
 mod viewport;
 
 use abyss_hadal_core::frames::Frames;
@@ -83,6 +84,8 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
         .theme(move |_: &App| theme.clone())
         .scale_factor(|app: &App| app.steps.as_ref().map_or(1.0, |s| s.scale))
         .window_size(WINDOW)
+        // Closing the window quits, which may ask first.
+        .exit_on_close_request(false)
         .run()
         .map_err(|e| e.to_string())?;
     if gallery { reported.take() } else { Ok(()) }
@@ -92,7 +95,7 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
 const WINDOW: (f32, f32) = (1600.0, 1000.0);
 
 /// Commands whose path parameter names a file to write, so the GUI shows a save dialog.
-const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export", "app.save_frame_times"];
+const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export", "file.save_as", "app.save_frame_times"];
 
 const MENUS: &[&str] = &["File", "Edit", "Image", "View", "Window"];
 
@@ -138,6 +141,10 @@ pub enum Message {
     Shot(window::Screenshot),
     Gallery(gallery::Msg),
     Steps(steps::Msg),
+    /// An answer about unsaved edits.
+    Unsaved(unsaved::Msg),
+    /// The window's close button, or the system asking.
+    CloseRequested,
     /// The canvas widget's size in logical pixels (window state, not a command).
     CanvasSize([f32; 2]),
     /// A job a command started (a load or an engine call) has finished (`Shell::submit`).
@@ -175,6 +182,7 @@ struct App {
     /// Jobs still running, oldest first: id and status label.
     jobs: Vec<(u64, String)>,
     next_job: u64,
+    asks: unsaved::Asks,
     loads: loads::Loads,
     /// `--components`: draw the component sheet instead of the shell.
     components: bool,
@@ -230,6 +238,7 @@ impl App {
             bench: None,
             jobs: vec![],
             next_job: 0,
+            asks: Default::default(),
             loads: loads::Loads::default(),
             components: opts.components,
             gallery: None,
@@ -277,6 +286,7 @@ impl App {
             }
             app.sync_layout();
         }
+        app.asks.offer = !app.capturing() && !app.shell.recoveries().is_empty();
         app.menu_open = opts.menu.and_then(|m| MENUS.iter().position(|n| n.eq_ignore_ascii_case(&m)));
         if let Some(q) = opts.palette {
             tasks.push(app.run(Invocation::new("palette.open")));
@@ -301,9 +311,24 @@ impl App {
         self.status_error = error;
     }
 
+    /// Runs a command, after asking about any edits it would lose.
+    fn run(&mut self, inv: Invocation) -> Task<Message> {
+        // A capture run is scripted: nobody is there to answer.
+        let goal = match (inv.id.as_str(), self.shell.docs().active_id()) {
+            _ if self.capturing() => None,
+            ("file.close", Some(id)) => Some(unsaved::Goal::Close(id)),
+            ("app.quit", _) => Some(unsaved::Goal::Quit(vec![])),
+            _ => None,
+        };
+        match goal {
+            Some(goal) => unsaved::leave(self, goal),
+            None => self.run_now(inv),
+        }
+    }
+
     /// The one path to the shell. Everything the GUI does that changes state passes here.
     /// Nothing here waits on an engine: the work a command starts runs off this thread.
-    fn run(&mut self, inv: Invocation) -> Task<Message> {
+    fn run_now(&mut self, inv: Invocation) -> Task<Message> {
         self.frame_times.command(&inv.id);
         let was_open = self.shell.palette_open();
         let (r, jobs) = self.shell.submit(&inv);
@@ -327,6 +352,10 @@ impl App {
             return iced::exit();
         }
         let mut tasks = vec![self.spawn_jobs(jobs)];
+        if inv.id.starts_with("file.save") {
+            // A save that did not start: what waited for it is off.
+            self.asks.waiting = None;
+        }
         if self.shell.palette_open() && !was_open {
             self.palette = Palette::default();
             tasks.push(iced::widget::operation::focus(palette::INPUT_ID));
@@ -373,6 +402,9 @@ impl App {
             let id = self.next_job;
             self.next_job += 1;
             self.jobs.push((id, job.label.clone()));
+            if job.is_save() {
+                self.asks.job = self.asks.waiting.take().map(|goal| (id, goal));
+            }
             let (tx, rx) = iced::futures::channel::oneshot::channel();
             let label = job.label.clone();
             let load = job.is_load();
@@ -409,6 +441,10 @@ impl App {
 
     /// Runs `id` with defaults, or collects its parameters first.
     fn command(&mut self, id: &'static str) -> Task<Message> {
+        let id = match self.shell.active_doc() {
+            Some(d) if id == "file.save" && d.file().is_none() => "file.save_as",
+            _ => id,
+        };
         let Some(spec) = self.shell.registry().spec(id) else { return Task::none() };
         // Refuse before any dialog or form. Menus and the palette show these disabled; this
         // catches shortcuts and anything else that asks by id.
@@ -425,13 +461,31 @@ impl App {
                     Task::none()
                 }
             },
-            [p] if p.kind == ParamKind::Path && spec.params.len() == 1 => file_dialog(id, SAVE_DIALOG.contains(&id)),
+            [p] if p.kind == ParamKind::Path && spec.params.len() == 1 => self.file_dialog(id),
             _ => {
                 let form = palette::Form::new(spec, &self.shell);
                 let t = self.run(Invocation::new("palette.open"));
                 self.palette.form = Some(form);
                 t.chain(iced::widget::operation::focus(palette::field_id(0)))
             }
+        }
+    }
+
+    /// Asks for the file `id` reads or writes.
+    fn file_dialog(&self, id: &'static str) -> Task<Message> {
+        let ext = self.shell.active_doc().and_then(|d| Some((d, self.shell.document_type(d.id())?)));
+        match ext {
+            // Beside the file it came from, under the same name.
+            Some((d, ext)) if id == "file.save_as" => {
+                let to = d.path().with_extension(ext);
+                let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .add_filter("Hadal document", &[ext])
+                    .set_directory(to.parent().unwrap_or(&to))
+                    .set_file_name(name);
+                Task::perform(dialog.save_file(), move |h| Message::PathChosen(id, h.map(|h| h.path().to_path_buf())))
+            }
+            _ => file_dialog(id, SAVE_DIALOG.contains(&id)),
         }
     }
 
@@ -470,7 +524,12 @@ impl App {
                 self.menu_open = None;
                 self.command(id)
             }
-            Message::PathChosen(_, None) => Task::none(),
+            Message::PathChosen(_, None) => {
+                self.asks.waiting = None;
+                Task::none()
+            }
+            Message::Unsaved(m) => unsaved::update(self, m),
+            Message::CloseRequested => self.run(Invocation::new("app.quit")),
             Message::PathChosen(id, Some(p)) => self.run(Invocation::new(id).arg("path", Value::Text(p.display().to_string()))),
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
                 self.panes.drop(pane, target);
@@ -504,7 +563,8 @@ impl App {
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 let Some(sc) = shortcut(&key, modifiers) else { return Task::none() };
                 // Navigation keys arrive through `NavKey` instead, captured or not.
-                if self.shell.palette_open()
+                if self.asks.open()
+                    || self.shell.palette_open()
                     || self.shell.settings_open()
                     || self.menu_open.is_some()
                     || NAV_KEYS.contains(&sc.key.as_str())
@@ -520,6 +580,9 @@ impl App {
                 }
             }
             Message::NavKey(k) => {
+                if self.asks.open() {
+                    return if k == "escape" { unsaved::update(self, unsaved::dismiss(self)) } else { Task::none() };
+                }
                 if self.menu_open.is_some() {
                     if k == "escape" {
                         self.menu_open = None;
@@ -560,16 +623,23 @@ impl App {
             Message::Done(id, done) => {
                 self.jobs.retain(|(j, _)| *j != id);
                 let (r, more) = self.shell.finish(done);
+                let goal = self.asks.job.take_if(|(j, _)| *j == id).filter(|_| r.is_ok());
                 match r {
                     Ok(Some(msg)) => self.set_status(msg, false),
                     Ok(None) => {}
                     Err(e) => self.set_status(e.to_string(), true),
                 }
                 self.follow_tint();
-                self.spawn_jobs(more)
+                let more = self.spawn_jobs(more);
+                match goal {
+                    // Asks again if there were edits during the save.
+                    Some((_, goal)) => more.chain(unsaved::leave(self, goal)),
+                    None => more,
+                }
             }
             Message::JobLost(id, msg) => {
                 self.jobs.retain(|(j, _)| *j != id);
+                self.asks.job.take_if(|(j, _)| *j == id);
                 self.set_status(msg, true);
                 Task::none()
             }
@@ -745,13 +815,16 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        let close = window::close_requests().map(|_| Message::CloseRequested);
         if self.capturing() {
+            let frames = window::frames().map(Message::Frame);
             if self.bench.is_some() {
-                return Subscription::batch([window::frames().map(Message::Frame), iced::event::listen_with(focus_change)]);
+                return Subscription::batch([close, frames, iced::event::listen_with(focus_change)]);
             }
-            return window::frames().map(Message::Frame);
+            return Subscription::batch([close, frames]);
         }
         Subscription::batch([
+            close,
             keyboard::listen().map(Message::Key),
             iced::event::listen_with(nav_key),
             iced::event::listen_with(left_button),
@@ -781,10 +854,13 @@ impl App {
             let catcher = mouse_area(container(dropdown).width(Length::Fill).height(Length::Fill)).on_press(Message::MenuClose);
             return stack![base, catcher].into();
         }
-        let page = if self.shell.palette_open() {
-            Some((palette::view(self), "palette.close"))
+        let run = |id: &str| Message::Run(Invocation::new(id));
+        let page = if self.asks.open() {
+            Some((unsaved::view(self), Message::Unsaved(unsaved::dismiss(self))))
+        } else if self.shell.palette_open() {
+            Some((palette::view(self), run("palette.close")))
         } else {
-            self.shell.settings_open().then(|| (settings::view(self), "settings.close"))
+            self.shell.settings_open().then(|| (settings::view(self), run("settings.close")))
         };
         if let Some((page, close)) = page {
             let scrim = mouse_area(
@@ -795,7 +871,7 @@ impl App {
                     .padding(l.t.space.s8 * 2.0)
                     .style(l.fill(l.scrim)),
             )
-            .on_press(Message::Run(Invocation::new(close)));
+            .on_press(close);
             stack![base, scrim].into()
         } else {
             base.into()
@@ -1075,9 +1151,14 @@ impl App {
         let docs = self.shell.docs();
         let tabs = self.tab_bar(docs.iter().enumerate().map(|(i, d)| {
             (
-                // A stand-in mark, not on the component board: the engine refused this
-                // document's last change (ADR-016).
-                if self.shell.out_of_sync(d.id()) { format!("{} (out of sync)", d.name()) } else { d.name().to_string() },
+                // Stand-in marks, not on the component board: unsaved edits, and an engine that
+                // refused this document's last change (ADR-016).
+                format!(
+                    "{}{}{}",
+                    d.name(),
+                    if self.shell.unsaved(d.id()) { " •" } else { "" },
+                    if self.shell.out_of_sync(d.id()) { " (out of sync)" } else { "" }
+                ),
                 Some(d.id()) == docs.active_id(),
                 Message::Run(Invocation::new("doc.select").arg("index", Value::Int(i as i64))),
                 None,
@@ -1154,7 +1235,7 @@ impl App {
         let Some(d) = self.shell.active_doc() else { return self.note("No document.") };
         let title = column![
             self.label(d.name().to_string(), &ty.heading).color(l.text),
-            self.label(d.source().display().to_string(), &ty.mono).color(l.text_muted),
+            self.label(d.path().display().to_string(), &ty.mono).color(l.text_muted),
         ]
         .spacing(l.t.space.s3);
         // App panels: only the stub's for now. A toolkit-neutral way for an app to describe its
@@ -1436,6 +1517,7 @@ mod tests {
         ("sheet.rs", include_str!("sheet.rs")),
         ("steps.rs", include_str!("steps.rs")),
         ("style.rs", include_str!("style.rs")),
+        ("unsaved.rs", include_str!("unsaved.rs")),
     ];
 
     /// Dotted string literals in the GUI source that are not command ids.
