@@ -4,7 +4,7 @@ Status: the port (step 2) is built, without brush messages. The layer engine (st
 
 ## What replaces what
 
-GEGL 0.4.72, built with the options in Cuttle's `spikes/engine`, lists 241 operations.
+GEGL 0.4.72, built with the options in the `cuttle` repo's `spikes/engine`, lists 241 operations.
 
 | Group | Count | What happens |
 | --- | --- | --- |
@@ -16,12 +16,12 @@ An operation counts as done when a user can reach the same result, not when a fu
 
 ## Build order
 
-All of it is Cuttle 0.1.
+All of it is Tyrian 0.1.
 
 | Step | Contents |
 | --- | --- |
 | 1. GPU check | Done, also on an NVIDIA card in Windows: the GPU works inside the sandbox, and how kernels are written is settled (`gpu-sandbox.md`, ADR-050, ADR-054) |
-| 2. Port | Built (Cuttle issue #3): messages, limits, device list and choice, conformance suite; brush messages come with step 4 |
+| 2. Port | Built (`cuttle` issue #3): messages, limits, device list and choice, conformance suite; brush messages come with step 4 |
 | 3. Layer engine | Built for CPU and GPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | See "Brushes" |
 | 5. Selections and filters | Selections, then batches 2 to 10, in order |
@@ -85,7 +85,7 @@ How each operation is reached:
 | `piecewise-blend` | Layers with masks that follow brightness. By our reading of its name; not compared |
 | `weighted-blend` | Not built: no public definition checked yet |
 
-These are port features. Commands for them come with the editor (Cuttle issue #4). Results are compared with the W3C formulas through the port's reference, not yet with GEGL's reference images.
+These are port features. Commands for them come with the editor (`cuttle` issue #4). Results are compared with the W3C formulas through the port's reference, not yet with GEGL's reference images.
 
 ### Speed
 
@@ -126,7 +126,7 @@ Exceptions agreed with Rihoj: none.
 
 ## Devices
 
-The setting belongs to the shell and applies to every app (ADR-049). Cuttle has no control of its own for it. With nothing saved, headless runs use the CPU and the window uses Automatic (ADR-051).
+The setting belongs to the shell and applies to every app (ADR-049). Tyrian has no control of its own for it. With nothing saved, headless runs use the CPU and the window uses Automatic (ADR-051).
 
 | Setting | Meaning |
 | --- | --- |

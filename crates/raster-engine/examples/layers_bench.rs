@@ -7,7 +7,7 @@
 //! cargo run --release -p raster-engine --example layers_bench -- [--runs N] [--threads N] [--gpu N]
 //! ```
 //!
-//! The documents are those of Cuttle's engine spike: an opaque layer, then layers with soft alpha
+//! The documents are those of Tyrian's engine spike: an opaque layer, then layers with soft alpha
 //! that take turns at Normal, Screen and Overlay, then a tone adjustment (Levels with a gamma). Each
 //! run changes one layer's opacity and renders every tile in view, so nothing is reused but the
 //! layers' smaller copies, which exist after the first run. That one is timed apart: it is what

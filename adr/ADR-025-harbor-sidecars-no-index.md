@@ -4,6 +4,7 @@ Status: Approved
 Date: 2026-12-21
 Owners: Rihoj
 Approvers: Rihoj
+Amended by: ADR-055 (new names: Harbor is now Remora, `harbor` is now `remora`)
 
 ## Context
 

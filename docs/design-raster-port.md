@@ -1,8 +1,8 @@
 # Design: raster port
 
-Status: built, 2026-12-22 (Cuttle issue #3), extended 2026-12-23 with the layer engine (issue #188). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
+Status: built, 2026-12-22 (`cuttle` issue #3), extended 2026-12-23 with the layer engine (issue #188). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
 
-One port composites layered documents for Cuttle. Out of scope: files (the image codec port), colour conversion (the host, ADR-043), brushes (their messages come with our own brush engine, `raster-engine.md` step 4) and selections.
+One port composites layered documents for Tyrian. Out of scope: files (the image codec port), colour conversion (the host, ADR-043), brushes (their messages come with our own brush engine, `raster-engine.md` step 4) and selections.
 
 | Crate | Holds |
 | --- | --- |
@@ -129,7 +129,7 @@ An adapter's test calls `all_cases` with its launchers, as `tests/conformance.rs
 - Darker and Lighter Color compare brightness (0.3, 0.59, 0.11). Adobe's documentation speaks of the sum of the channels.
 - A range on what is below allows a transparent backdrop, while a mask that follows it is 0 there.
 - Dissolve noise depends on the layer's id, so a copied layer dissolves differently.
-- `raster-engine.md` puts more in Cuttle 0.1 than this version carries. Paint simulation (issue #202) changes tiles without an edit, so the adapter must report them itself: the harness has events for that, and this port's `Event` type is still empty. Adding any of these changes the message types, which is fine while host and adapter are built together (ADR-048).
+- `raster-engine.md` puts more in Tyrian 0.1 than this version carries. Paint simulation (issue #202) changes tiles without an edit, so the adapter must report them itself: the harness has events for that, and this port's `Event` type is still empty. Adding any of these changes the message types, which is fine while host and adapter are built together (ADR-048).
 - The suite has run on software GPUs only, not on a real one.
 - `n` in a GPU's id follows PCI addresses. An engine whose graphics API does not report them could swap two identical cards.
 - One tolerance serves all devices. Real GPUs may need a wider one for some filters.
