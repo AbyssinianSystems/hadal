@@ -19,6 +19,7 @@
 //! type.
 
 mod blend;
+mod buffer;
 mod cache;
 mod cpu;
 mod dirty;

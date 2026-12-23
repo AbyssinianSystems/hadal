@@ -4,6 +4,7 @@
 //! Rectangles of canvas pixels, and the pixels in them.
 
 use crate::TILE;
+use crate::buffer::Buffer;
 
 /// A premultiplied pixel.
 pub(crate) type Px = [f32; 4];
@@ -66,25 +67,25 @@ impl Rect {
     }
 }
 
-/// A value for each pixel of a rectangle, row by row.
+/// A number for each pixel of a rectangle, row by row.
 #[derive(Clone, Debug)]
-pub struct Region<T> {
+pub struct Region {
     pub rect: Rect,
-    pub px: Vec<T>,
+    pub px: Buffer,
 }
 
-impl<T: Copy> Region<T> {
-    pub fn filled(rect: Rect, value: T) -> Region<T> {
-        Region { rect, px: vec![value; rect.area()] }
+impl Region {
+    pub fn filled(rect: Rect, value: f32) -> Region {
+        Region { rect, px: Buffer::filled(rect.area(), value) }
     }
 
     /// The pixels of canvas row `y` that `rect` covers.
-    pub fn row(&self, rect: Rect, y: u32) -> &[T] {
+    pub fn row(&self, rect: Rect, y: u32) -> &[f32] {
         let start = (y - self.rect.y0) as usize * self.rect.width() + (rect.x0 - self.rect.x0) as usize;
         &self.px[start..start + rect.width()]
     }
 
-    pub fn row_mut(&mut self, rect: Rect, y: u32) -> &mut [T] {
+    pub fn row_mut(&mut self, rect: Rect, y: u32) -> &mut [f32] {
         let start = (y - self.rect.y0) as usize * self.rect.width() + (rect.x0 - self.rect.x0) as usize;
         &mut self.px[start..start + rect.width()]
     }
@@ -94,12 +95,17 @@ impl<T: Copy> Region<T> {
 #[derive(Clone, Debug)]
 pub struct Picture {
     pub rect: Rect,
-    pub channels: [Vec<f32>; 4],
+    pub channels: [Buffer; 4],
 }
 
 impl Picture {
     pub fn filled(rect: Rect, value: Px) -> Picture {
-        Picture { rect, channels: value.map(|v| vec![v; rect.area()]) }
+        Picture { rect, channels: value.map(|v| Buffer::filled(rect.area(), v)) }
+    }
+
+    /// Pixels of any value, for a caller that writes them all.
+    pub fn of_any(rect: Rect) -> Picture {
+        Picture { rect, channels: [(); 4].map(|()| Buffer::of_any(rect.area())) }
     }
 
     /// Where the pixels of canvas row `y` that `rect` covers are in each channel.

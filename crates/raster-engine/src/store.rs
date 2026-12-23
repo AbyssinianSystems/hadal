@@ -10,6 +10,7 @@ use crate::maths::{from_whole, to_whole};
 use crate::model::Placed;
 use crate::region::Rect;
 use crate::{Depth, PlaneId, TILE};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -86,7 +87,12 @@ pub struct Reader<'a, K: Kernels> {
     pub depth: Depth,
     pub size: (u32, u32),
     pub level: u8,
+    pub seen: &'a Seen<K>,
 }
+
+/// What a tile has read from the cache already. Its next strip then finds it without the lock that
+/// all threads share.
+pub type Seen<K> = RefCell<Vec<(Key, Value<K>)>>;
 
 impl<K: Kernels> Reader<'_, K> {
     /// The canvas at this level.
@@ -94,20 +100,32 @@ impl<K: Kernels> Reader<'_, K> {
         Rect::new(0, 0, self.size.0.div_ceil(1 << self.level), self.size.1.div_ceil(1 << self.level))
     }
 
+    /// The value for `key`, from `make` if no tile has made it yet.
+    pub fn kept(&self, key: Key, make: impl FnOnce() -> Value<K>) -> Value<K> {
+        let seen = self.seen.borrow().iter().find(|(k, _)| *k == key).map(|(_, value)| value.clone());
+        seen.unwrap_or_else(|| {
+            let value = self.cache.get(key, make);
+            self.seen.borrow_mut().push((key, value.clone()));
+            value
+        })
+    }
+
     /// The layer's pixels in `rect`, premultiplied. `None` if nothing was painted there.
     pub fn pixels(&self, k: &K, layer: u64, rect: Rect) -> Option<K::Picture> {
         let id = PlaneId::Pixels(layer);
         let mut out = None;
-        let empty = || k.filled(rect, [0.0; 4]);
+        // One tile often has all of it, and then nothing needs clearing first.
+        let empty = |all: bool| if all { k.unwritten(rect) } else { k.filled(rect, [0.0; 4]) };
         if self.level == 0 {
             for tile in self.planes.get(&id)?.tiles_in(id, self.depth, rect) {
-                k.decode(self.cache, out.get_or_insert_with(empty), tile);
+                k.decode(self.cache, out.get_or_insert_with(|| empty(tile.covers(rect))), tile);
             }
             return out;
         }
         for at in rect.tiles() {
             if let Some(view) = self.view(k, id, at) {
-                k.read(out.get_or_insert_with(empty), &view);
+                // A view has all of its tile that is on the canvas, and `rect` is on it.
+                k.read(out.get_or_insert_with(|| empty(Rect::of_tile(at).and(rect) == rect)), &view);
             }
         }
         out
@@ -152,7 +170,7 @@ impl<K: Kernels> Reader<'_, K> {
                 PlaneId::Mask(layer, shape) => k.shrink_mask(&larger.mask(k, layer, shape, from), rect, shares, self.depth),
             }))
         };
-        match self.cache.get(Key::View { plane: id, level: self.level, at }, || Value::View(k.apart(make))) {
+        match self.kept(Key::View { plane: id, level: self.level, at }, || Value::View(k.apart(make))) {
             Value::View(view) => view,
             _ => unreachable!("a view's key holds a view"),
         }

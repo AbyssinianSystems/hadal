@@ -5,6 +5,7 @@
 //!
 //! With no GPU the tests record SKIPPED and pass, unless `HADAL_REQUIRE_GPU=1` (CI sets it).
 
+use crate::buffer::Buffer;
 use crate::cache::Cache;
 use crate::cpu::Cpu;
 use crate::gpu::{Gpu, Recorder, adapters};
@@ -56,16 +57,16 @@ trait Open: Kernels {
 
 impl Open for Cpu {
     fn put(&self, rect: Rect, px: &[Px]) -> Picture {
-        Picture { rect, channels: std::array::from_fn(|c| px.iter().map(|p| p[c]).collect()) }
+        Picture { rect, channels: std::array::from_fn(|c| Buffer::copy_of(&px.iter().map(|p| p[c]).collect::<Vec<_>>())) }
     }
-    fn put_mask(&self, rect: Rect, values: &[f32]) -> Region<f32> {
-        Region { rect, px: values.to_vec() }
+    fn put_mask(&self, rect: Rect, values: &[f32]) -> Region {
+        Region { rect, px: Buffer::copy_of(values) }
     }
     fn get(&self, picture: &Picture) -> Vec<f32> {
         (0..picture.rect.area()).flat_map(|i| [0, 1, 2, 3].map(|c| picture.channels[c][i])).collect()
     }
-    fn get_mask(&self, mask: &Region<f32>) -> Vec<f32> {
-        mask.px.clone()
+    fn get_mask(&self, mask: &Region) -> Vec<f32> {
+        mask.px.to_vec()
     }
 }
 

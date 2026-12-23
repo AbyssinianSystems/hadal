@@ -4,11 +4,12 @@
 //! Operations on a region. What a region lacks around its edges makes its outer pixels wrong as far
 //! as the operation reads; the caller asks for that much more than it uses.
 
+use crate::buffer::Buffer;
 use crate::formulas::{clamp_alpha, even_levels, invert, levels, slope_offset, slope_offset_power};
 use crate::maths::{max, min};
 use crate::model::Op;
 use crate::region::{Picture, Rect};
-use crate::simd::{Block, N, map_blocks, pixel, set_pixel, widest};
+use crate::simd::{Block, N, lanes, map_blocks, pixel, set_pixel, widest};
 
 impl Op {
     /// Runs on premultiplied pixels at `level`. `float`: keep colours outside 0 to 1.
@@ -64,7 +65,7 @@ impl Op {
                 #[inline(always)]
                 |block| {
                     for i in 0..N {
-                        let clamped = clamp_alpha(pixel(block, i), low, high);
+                        let clamped = clamp_alpha(pixel(lanes(block), i), low, high);
                         set_pixel(block, i, clamped);
                     }
                 },
@@ -73,11 +74,11 @@ impl Op {
     }
 
     /// Runs on a mask that fills `rect`, as on an opaque grey picture.
-    pub(crate) fn run_on_mask(&self, rect: Rect, mask: &[f32], level: u8) -> Vec<f32> {
+    pub(crate) fn run_on_mask(&self, rect: Rect, mask: &[f32], level: u8) -> Buffer {
         if let Op::BoxBlur { radius } = self {
             return box_blur(rect, mask, *radius, level);
         }
-        let grey = Picture { rect, channels: [mask.to_vec(), mask.to_vec(), mask.to_vec(), vec![1.0; mask.len()]] };
+        let grey = Picture { rect, channels: [mask, mask, mask, &vec![1.0; mask.len()]].map(Buffer::copy_of) };
         let [red, ..] = self.run(&grey, level, false).channels;
         red
     }
@@ -103,11 +104,16 @@ fn each_colour(input: &Picture, float: bool, f: impl Fn(f32, usize) -> f32) -> P
         #[inline(always)]
         |[r, g, b, a]| {
             // A loop for each channel: with a power in it, the compiler gives up on all three in one.
+            let mut by = [0.0; N];
+            for (by, a) in by.iter_mut().zip(&*a) {
+                *by = if *a > 0.0 { 1.0 / *a } else { 0.0 };
+            }
             for (k, channel) in [r, g, b].into_iter().enumerate() {
-                for (v, a) in channel.iter_mut().zip(&*a) {
-                    let by = if *a > 0.0 { 1.0 / *a } else { 0.0 };
-                    *v = min(max(f(*v * by, k), low), high) * *a;
+                let mut done = [0.0; N];
+                for i in 0..N {
+                    done[i] = min(max(f(channel[i] * by[i], k), low), high) * a[i];
                 }
+                *channel = done;
             }
         },
     )
@@ -163,7 +169,7 @@ fn exact(v: f32) -> f64 {
 ///
 /// The running sums add up [`exact`] numbers, so they are exact too: otherwise what leaves the window
 /// would leave a rest behind, and pixels would depend on where the region starts.
-pub fn box_blur(rect: Rect, input: &[f32], radius: u32, level: u8) -> Vec<f32> {
+pub fn box_blur(rect: Rect, input: &[f32], radius: u32, level: u8) -> Buffer {
     let w = window(radius, level);
     let (width, height) = (rect.width(), rect.height());
     let by = w.share();
@@ -171,7 +177,7 @@ pub fn box_blur(rect: Rect, input: &[f32], radius: u32, level: u8) -> Vec<f32> {
     let clamp = |i: isize, len: usize| i.clamp(0, len as isize - 1) as usize;
     let whole = w.whole as isize;
 
-    let mut across = Vec::with_capacity(input.len());
+    let mut across = Buffer::with_room(input.len());
     // A row with its ends repeated as far as the window reaches.
     let pad = w.whole + 1;
     let mut padded = vec![0.0f64; width + 2 * pad];
@@ -194,7 +200,7 @@ pub fn box_blur(rect: Rect, input: &[f32], radius: u32, level: u8) -> Vec<f32> {
     for i in -whole..=whole {
         sums.iter_mut().zip(row(i)).for_each(|(s, v)| *s += exact(*v));
     }
-    let mut out = vec![0.0; input.len()];
+    let mut out = Buffer::filled(input.len(), 0.0);
     widest(
         #[inline(always)]
         || {
