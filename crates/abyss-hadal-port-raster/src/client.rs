@@ -7,8 +7,7 @@
 //!   copy is a cache (design 2.1).
 //! - A document whose adapter copy is gone or in doubt (a restart, a failed or abandoned edit) is
 //!   sent again whole before its next call. A call that loses the adapter is repeated once.
-//! - It moves from a GPU to the CPU when the GPU is lost, or the adapter goes down on it twice, and
-//!   says so in [`RasterClient::device`].
+//! - The device, and when to leave a GPU for the CPU, are the harness's: [`DeviceClient`].
 //! - Shared memory only carries tiles across (ADR-029): a slot is free again as soon as its
 //!   tile has been copied out.
 
@@ -16,9 +15,10 @@ use crate::{
     DocSpec, Graph, GraphDelta, LayerId, MAX_TILE_BYTES, Plane, RasterPort, Rect, Reply, Request, check_canvas_tile, check_tile_position,
 };
 use port_harness::device::{Device, DeviceChoice, DeviceReply, DeviceRequest, DeviceStatus};
+use port_harness::device_client::{DeviceClient, DevicePort, Epoch, PendingReply};
 use port_harness::pool::{HostPool, Lease};
-use port_harness::supervisor::{AdapterState, CallOptions, Client, HealthConfig, Launch, RestartPolicy, Supervisor};
-use port_harness::{BoxFuture, PortDescriptor, PortError, Revision};
+use port_harness::supervisor::{CallOptions, Client, HealthConfig, Launch, RestartPolicy, Supervisor};
+use port_harness::{PortDescriptor, PortError, Revision};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -60,41 +60,17 @@ struct Link {
     held: Option<(u64, Epoch)>,
 }
 
-/// A stretch of time in which the adapter forgets no document.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Epoch {
-    restarts: u32,
-    /// Counts `DeviceRequest::Use` requests.
-    device: u32,
-}
+impl DevicePort for RasterPort {
+    fn device_request(req: DeviceRequest) -> Request {
+        Request::Device(req)
+    }
 
-/// The adapter's device, as far as the client knows.
-#[derive(Debug)]
-struct Selection {
-    /// What the user asked for.
-    choice: DeviceChoice,
-    /// Counts `DeviceRequest::Use` requests.
-    generation: u32,
-    /// The device in use, and the adapter's restart count when it was set.
-    using: Option<(Device, u32)>,
-    /// A `DeviceRequest::Use` was sent and its answer is not in, or never came: the adapter may run on
-    /// either device.
-    in_doubt: bool,
-    /// Why the device in use no longer works.
-    lost: Option<String>,
-    /// How often the adapter went down on this GPU since it was chosen.
-    crashes: u32,
-    fell_back: Option<String>,
-}
-
-type SharedSelection = Arc<Mutex<Selection>>;
-
-/// Crashes on one GPU before the client stops trusting it.
-const MAX_GPU_CRASHES: u32 = 2;
-
-fn lock(s: &SharedSelection) -> MutexGuard<'_, Selection> {
-    // Fields are assigned whole, so a poisoned lock is still usable.
-    s.lock().unwrap_or_else(|e| e.into_inner())
+    fn device_reply(reply: &Reply) -> Option<&DeviceReply> {
+        match reply {
+            Reply::Device(r) => Some(r),
+            _ => None,
+        }
+    }
 }
 
 impl RasterDoc {
@@ -157,14 +133,10 @@ impl RasterDoc {
 /// A tile to write: its layer, plane and position, and its bytes (`None` clears it).
 type TileWrite = (LayerId, Plane, (i32, i32), Option<Arc<[u8]>>);
 
-type PendingReply = BoxFuture<'static, Result<Reply, PortError>>;
-
 pub struct RasterClient {
     pub client: Client<RasterPort>,
     pub pool: Arc<HostPool>,
-    selection: SharedSelection,
-    /// Held while a device is being set, so documents wait for it.
-    selecting: tokio::sync::Mutex<()>,
+    device: DeviceClient<RasterPort>,
 }
 
 impl RasterClient {
@@ -177,37 +149,31 @@ impl RasterClient {
 
     /// Wraps a client someone else started with a pool from [`RasterClient::new_pool`].
     pub fn attach(client: Client<RasterPort>, pool: Arc<HostPool>) -> RasterClient {
-        let selection =
-            Selection { choice: DeviceChoice::CPU, generation: 0, using: None, in_doubt: false, lost: None, crashes: 0, fell_back: None };
-        RasterClient { client, pool, selection: Arc::new(Mutex::new(selection)), selecting: tokio::sync::Mutex::default() }
+        RasterClient { device: DeviceClient::new(client.clone()), client, pool }
     }
 
     pub fn new_pool() -> Result<Arc<HostPool>, PortError> {
         HostPool::create(RasterPort::RESOURCE_PREFIX, POOL_SLOTS, MAX_TILE_BYTES).map(Arc::new)
     }
 
-    /// What the engine can run on, for the user to choose from.
+    /// [`DeviceClient::devices`].
     pub async fn devices(&self) -> Result<Vec<Device>, PortError> {
-        match self.start_call(Request::Device(DeviceRequest::List), CallOptions::default()).await? {
-            Reply::Device(DeviceReply::Devices { devices }) => Ok(devices),
-            other => Err(unexpected(&other)),
-        }
+        self.device.devices().await
     }
 
-    /// Runs on another device and returns it. Open documents follow on their next call. If the
-    /// choice is refused, the old one stays.
+    /// [`DeviceClient::use_device`]. Open documents follow on their next call.
     pub async fn use_device(&self, choice: DeviceChoice) -> Result<Device, PortError> {
-        let _selecting = self.selecting.lock().await;
-        let device = self.select(choice.clone()).await?;
-        let mut s = lock(&self.selection);
-        (s.choice, s.crashes, s.fell_back) = (choice, 0, None);
-        Ok(device)
+        self.device.use_device(choice).await
+    }
+
+    /// [`DeviceClient::follow`]. Open documents follow on their next call.
+    pub async fn follow_device(&self, choice: &DeviceChoice) -> Result<Device, PortError> {
+        self.device.follow(choice).await
     }
 
     /// The device in use. `None` before the first document or choice.
     pub fn device(&self) -> Option<DeviceStatus> {
-        let s = lock(&self.selection);
-        s.using.as_ref().map(|(device, _)| DeviceStatus { device: device.clone(), fell_back: s.fell_back.clone() })
+        self.device.status()
     }
 
     /// Opens a document. Its layers have no tiles yet: see [`RasterClient::write_tiles`].
@@ -233,7 +199,7 @@ impl RasterClient {
         let RasterDoc { graph, tiles, .. } = doc;
         tiles.retain(|&(layer, plane), _| graph.has_plane(layer, plane));
         let Some(epoch) = self.begin_edit(doc) else { return self.resend(doc).await };
-        let reply = self.start_call(Request::ApplyDelta { doc: doc.id, deltas }, doc.options()).await;
+        let reply = self.device.start_call(Request::ApplyDelta { doc: doc.id, deltas }, doc.options()).await;
         self.end_edit(doc, epoch, reply.and_then(expect_applied)).await
     }
 
@@ -278,7 +244,7 @@ impl RasterClient {
         loop {
             let epoch = self.sync(doc).await?;
             match self.render_once(doc, level, tiles).await {
-                Err(e) if self.lost(epoch, &e) && self.may_repeat(&mut losses) => {}
+                Err(e) if self.device.lost(epoch, &e) && self.device.may_repeat(&mut losses) => {}
                 other => return other,
             }
         }
@@ -309,119 +275,13 @@ impl RasterClient {
 
     /// Drops the adapter's copy.
     pub async fn close(&self, doc: RasterDoc) -> Result<(), PortError> {
-        expect_done(self.start_call(Request::Close { doc: doc.id }, CallOptions::default()).await?)
-    }
-
-    /// Sends a request. Every one goes through here, so that a lost device is noted.
-    fn start_call(&self, req: Request, opts: CallOptions<RasterPort>) -> PendingReply {
-        let selection = self.selection.clone();
-        let generation = lock(&selection).generation;
-        let reply = self.client.start_call(req, opts).1;
-        Box::pin(async move {
-            match reply.await? {
-                Reply::Device(DeviceReply::Lost { reason }) => {
-                    let mut s = lock(&selection);
-                    // Not if another device has been set meanwhile.
-                    if s.generation == generation {
-                        s.lost = Some(reason.clone());
-                    }
-                    Err(PortError::EngineError(format!("the device was lost: {reason}")))
-                }
-                other => Ok(other),
-            }
-        })
-    }
-
-    /// The restart count, once no restart is under way. A loss is reported to its calls before it
-    /// is counted, and one restart can take several attempts, each counted.
-    async fn restarts(&self) -> u32 {
-        let mut state = self.client.state();
-        // Fails only once the supervisor has ended; calls then say why.
-        let _ = state
-            .wait_for(|s| matches!(s, AdapterState::Ready | AdapterState::Busy | AdapterState::Unavailable | AdapterState::Stopped))
-            .await;
-        self.client.restarts()
-    }
-
-    /// Sends `DeviceRequest::Use`. The caller holds `selecting`.
-    async fn select(&self, choice: DeviceChoice) -> Result<Device, PortError> {
-        let restarts = self.restarts().await;
-        // Counted before it is sent: from here on, a document may be gone.
-        {
-            let mut s = lock(&self.selection);
-            s.generation += 1;
-            s.in_doubt = true;
-        }
-        let reply = self.start_call(Request::Device(DeviceRequest::Use { choice }), CallOptions::default()).await;
-        let mut s = lock(&self.selection);
-        // A refusal keeps the old device. After any other error `ready` sets it again.
-        s.in_doubt = !matches!(reply, Ok(_) | Err(PortError::InvalidRequest(_) | PortError::EngineError(_) | PortError::Unsupported(_)));
-        match reply? {
-            Reply::Device(DeviceReply::Using { device }) => {
-                s.using = Some((device.clone(), restarts));
-                s.lost = None;
-                Ok(device)
-            }
-            other => Err(unexpected(&other)),
-        }
-    }
-
-    /// Makes sure the adapter runs on a device that works: the chosen one, or the CPU if that is a
-    /// GPU that failed.
-    async fn ready(&self) -> Result<Epoch, PortError> {
-        let _selecting = self.selecting.lock().await;
-        let restarts = self.restarts().await;
-        let choice = {
-            let mut s = lock(&self.selection);
-            let restarted = match &s.using {
-                Some((_, at)) if *at == restarts && s.lost.is_none() && !s.in_doubt => return Ok(Epoch { restarts, device: s.generation }),
-                Some((device, at)) => *at != restarts && device.kind.is_gpu(),
-                None => false,
-            };
-            if restarted {
-                s.crashes += 1;
-            }
-            if s.crashes >= MAX_GPU_CRASHES && s.fell_back.is_none() {
-                s.fell_back = Some(format!("the engine went down {} times on it", s.crashes));
-            }
-            if let Some(reason) = s.lost.clone() {
-                s.fell_back = Some(reason);
-            }
-            if s.fell_back.is_some() { DeviceChoice::CPU } else { s.choice.clone() }
-        };
-        match self.select(choice.clone()).await {
-            Ok(_) => {}
-            // The GPU did not come back after a restart.
-            Err(e) if !matches!(choice, DeviceChoice::Cpu { .. }) && !matches!(e, PortError::AdapterLost(_)) => {
-                lock(&self.selection).fell_back = Some(e.to_string());
-                self.select(DeviceChoice::CPU).await?;
-            }
-            Err(e) => return Err(e),
-        }
-        Ok(Epoch { restarts, device: lock(&self.selection).generation })
-    }
-
-    /// Whether `e` can come from the adapter having forgotten the document since `epoch`.
-    fn lost(&self, epoch: Epoch, e: &PortError) -> bool {
-        matches!(e, PortError::AdapterLost(_)) || !self.still(epoch)
-    }
-
-    fn still(&self, epoch: Epoch) -> bool {
-        let s = lock(&self.selection);
-        s.lost.is_none() && epoch == Epoch { restarts: self.client.restarts(), device: s.generation }
-    }
-
-    /// Counts a loss. One is forgiven, and a second on a GPU, because the CPU comes next.
-    fn may_repeat(&self, losses: &mut u32) -> bool {
-        *losses += 1;
-        let on_gpu = lock(&self.selection).using.as_ref().is_some_and(|(d, _)| d.kind.is_gpu());
-        *losses <= if on_gpu { MAX_GPU_CRASHES } else { 1 }
+        expect_done(self.device.start_call(Request::Close { doc: doc.id }, CallOptions::default()).await?)
     }
 
     /// Marks the adapter's copy as in doubt until the edit is confirmed, so an edit whose future is
     /// dropped halfway is repaired too. `None` if the adapter needs the whole document anyway.
     fn begin_edit(&self, doc: &mut RasterDoc) -> Option<Epoch> {
-        doc.renew().filter(|&epoch| self.still(epoch))
+        doc.renew().filter(|&epoch| self.device.still(epoch))
     }
 
     async fn end_edit(&self, doc: &mut RasterDoc, epoch: Epoch, edit: Result<Vec<Rect>, PortError>) -> Result<Vec<Rect>, PortError> {
@@ -430,7 +290,7 @@ impl RasterClient {
                 doc.set_held(epoch);
                 Ok(dirty)
             }
-            Err(e) if self.lost(epoch, &e) => self.resend(doc).await,
+            Err(e) if self.device.lost(epoch, &e) => self.resend(doc).await,
             Err(e) => Err(e),
         }
     }
@@ -445,9 +305,9 @@ impl RasterClient {
     async fn sync(&self, doc: &mut RasterDoc) -> Result<Epoch, PortError> {
         let mut losses = 0;
         loop {
-            let epoch = match self.ready().await {
+            let epoch = match self.device.ready().await {
                 Ok(epoch) => epoch,
-                Err(PortError::AdapterLost(_)) if self.may_repeat(&mut losses) => continue,
+                Err(PortError::AdapterLost(_)) if self.device.may_repeat(&mut losses) => continue,
                 Err(e) => return Err(e),
             };
             if doc.link().held == Some((doc.rev, epoch)) {
@@ -456,7 +316,7 @@ impl RasterClient {
             doc.renew();
             match self.send_document(doc).await {
                 Ok(()) => doc.set_held(epoch),
-                Err(e) if self.lost(epoch, &e) && self.may_repeat(&mut losses) => {}
+                Err(e) if self.device.lost(epoch, &e) && self.device.may_repeat(&mut losses) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -464,7 +324,7 @@ impl RasterClient {
 
     async fn send_document(&self, doc: &RasterDoc) -> Result<(), PortError> {
         let set = Request::SetDocument { doc: doc.id, spec: doc.spec.clone(), graph: doc.graph.clone() };
-        expect_done(self.start_call(set, doc.options()).await?)?;
+        expect_done(self.device.start_call(set, doc.options()).await?)?;
         let tiles =
             doc.tiles.iter().flat_map(|(&(layer, plane), tiles)| tiles.iter().map(move |(&at, t)| (layer, plane, at, Some(t.clone()))));
         self.send_tiles(doc, tiles.collect()).await.map(|_| ())
@@ -478,7 +338,7 @@ impl RasterClient {
                 |(layer, plane, (tx, ty), bytes)| {
                     let tile = bytes.as_ref().map(|b| self.filled(b)).transpose()?;
                     let req = Request::WriteTile { doc: doc.id, layer: *layer, plane: *plane, tx: *tx, ty: *ty, tile };
-                    Ok((tile, self.start_call(req, doc.options())))
+                    Ok((tile, self.device.start_call(req, doc.options())))
                 },
                 |_, tile, reply| {
                     if let Some(t) = tile {
@@ -497,7 +357,7 @@ impl RasterClient {
     async fn pipeline<K, L, R>(
         &self,
         items: Vec<K>,
-        start: impl Fn(&K) -> Result<(L, PendingReply), PortError>,
+        start: impl Fn(&K) -> Result<(L, PendingReply<RasterPort>), PortError>,
         end: impl Fn(K, L, Result<Reply, PortError>) -> Result<R, PortError>,
     ) -> Result<Vec<R>, PortError> {
         // Two per worker: one running, one queued behind it.
@@ -524,10 +384,10 @@ impl RasterClient {
         failed.map_or(Ok(done), Err)
     }
 
-    fn request_render(&self, doc: &RasterDoc, level: u8, (tx, ty): (u32, u32)) -> Result<(Lease, PendingReply), PortError> {
+    fn request_render(&self, doc: &RasterDoc, level: u8, (tx, ty): (u32, u32)) -> Result<(Lease, PendingReply<RasterPort>), PortError> {
         let out = self.pool.alloc_write()?;
         let req = Request::RenderTile { doc: doc.id, level, tx, ty, out };
-        Ok((out, self.start_call(req, doc.options())))
+        Ok((out, self.device.start_call(req, doc.options())))
     }
 
     /// Commits a rendered slot, or frees it if the render failed.

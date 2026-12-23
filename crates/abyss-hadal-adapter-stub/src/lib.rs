@@ -7,6 +7,8 @@
 //! - Pixels: stub files (`HSTB` header); a malformed file is `EngineError`.
 //! - Render: invert, then multiply by the tint in linear light, per tile into the write lease.
 //! - Debug ops only with `--debug-ops`; `--fake-major N` reports port major N (rejection test).
+//! - Devices: the CPU, with a limit on threads. `--pretend-gpu` adds a GPU that is the CPU under
+//!   another name, so the device setting can be tested on a machine without one (ADR-049).
 //! - The decoded pixels and state per document are a rebuildable cache (design 2.1): after a
 //!   restart the host's `SetState` re-reads the source.
 //! - Files only through handles the host grants (`RequestCtx::file`): the adapter opens no
@@ -23,6 +25,7 @@ mod tests;
 
 use abyss_hadal_port_stub::{DebugOp, Reply, Request, Stub, StubState, TILE_BYTES, apply_delta, tile_grid};
 use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
+use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceReply, DeviceRequest};
 use port_harness::fnv1a64;
 use port_harness::grant::FileRef;
 use port_harness::pool::{Access, Lease};
@@ -38,7 +41,7 @@ use std::time::Duration;
 /// manifest path), so the supervisor's comparison with the file it read holds byte for byte.
 const MANIFESTS: &[(&[&str], &[u8])] = &[
     (&[], include_bytes!("../stub.toml")),
-    (&["--debug-ops"], include_bytes!("../stub-debug.toml")),
+    (&["--debug-ops", "--pretend-gpu"], include_bytes!("../stub-debug.toml")),
     (&["--fake-major", "2"], include_bytes!("../stub-fake-major.toml")),
 ];
 
@@ -86,9 +89,26 @@ struct Pixels {
     luts: Arc<render::Luts>,
 }
 
+/// Renders a worker may run beside each other.
+const WORKERS: u32 = 2;
+
+/// The device in use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Active {
+    #[default]
+    Cpu,
+    /// One thread: renders take turns.
+    OneThread,
+    Gpu,
+    LostGpu,
+}
+
 pub struct StubEngine {
     pub debug_ops: bool,
     pub fake_major: Option<u32>,
+    pretend_gpu: bool,
+    active: Mutex<Active>,
+    turn: Mutex<()>,
     manifest_hash: u64,
     docs: Mutex<HashMap<u64, Doc>>,
     next_doc: AtomicU64,
@@ -97,20 +117,36 @@ pub struct StubEngine {
 impl StubEngine {
     /// For in-process use and tests. `manifest_hash` is the plain `stub.toml`'s.
     pub fn new(debug_ops: bool, fake_major: Option<u32>) -> StubEngine {
-        StubEngine { debug_ops, fake_major, manifest_hash: manifest_hash_for(&[]), docs: Mutex::default(), next_doc: AtomicU64::new(1) }
+        StubEngine {
+            debug_ops,
+            fake_major,
+            pretend_gpu: false,
+            active: Mutex::default(),
+            turn: Mutex::default(),
+            manifest_hash: manifest_hash_for(&[]),
+            docs: Mutex::default(),
+            next_doc: AtomicU64::new(1),
+        }
     }
 
-    /// Reads `--debug-ops` and `--fake-major N` from the manifest's extra arguments. An unknown
+    /// With a GPU in its device list, which renders like the CPU.
+    pub fn with_pretend_gpu(self) -> StubEngine {
+        StubEngine { pretend_gpu: true, ..self }
+    }
+
+    /// Reads `--debug-ops`, `--pretend-gpu` and `--fake-major N` from the manifest's extra arguments. An unknown
     /// or malformed argument is an error, so a manifest typo stops the adapter (usage exit)
     /// instead of running it with defaults.
     pub fn from_args(args: &AdapterArgs) -> Result<StubEngine, String> {
-        const USAGE: &str = "arguments: [--debug-ops] [--fake-major N]";
+        const USAGE: &str = "arguments: [--debug-ops] [--pretend-gpu] [--fake-major N]";
         let mut debug_ops = false;
+        let mut pretend_gpu = false;
         let mut fake_major = None;
         let mut it = args.extra.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--debug-ops" => debug_ops = true,
+                "--pretend-gpu" => pretend_gpu = true,
                 "--fake-major" => match it.next().map(|n| n.parse::<u32>()) {
                     Some(Ok(n)) => fake_major = Some(n),
                     _ => return Err(format!("--fake-major needs a number; {USAGE}")),
@@ -118,13 +154,43 @@ impl StubEngine {
                 other => return Err(format!("unknown argument {other:?}; {USAGE}")),
             }
         }
-        Ok(StubEngine { manifest_hash: manifest_hash_for(&args.extra), ..StubEngine::new(debug_ops, fake_major) })
+        Ok(StubEngine { manifest_hash: manifest_hash_for(&args.extra), pretend_gpu, ..StubEngine::new(debug_ops, fake_major) })
     }
 
     fn docs(&self) -> MutexGuard<'_, HashMap<u64, Doc>> {
         // A panic in another worker cannot leave a half-written entry (inserts are whole), so a
         // poisoned lock is still usable.
         self.docs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn active(&self) -> MutexGuard<'_, Active> {
+        self.active.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The fastest first.
+    fn devices(&self) -> Vec<Device> {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        let cpu = Device { id: Device::cpu_id(0), name: "CPU".into(), kind: DeviceKind::Cpu, driver: String::new(), threads };
+        let gpu = || Device {
+            id: Device::gpu_id(0, 0, 0),
+            name: "Pretend GPU".into(),
+            kind: DeviceKind::OtherGpu,
+            driver: "none".into(),
+            threads: 0,
+        };
+        self.pretend_gpu.then(gpu).into_iter().chain([cpu]).collect()
+    }
+
+    fn use_device(&self, choice: &DeviceChoice) -> Result<Device, PortError> {
+        let devices = self.devices();
+        let device = choice.find(&devices)?.unwrap_or(&devices[0]).clone();
+        *self.active() = match choice.threads() {
+            _ if device.kind.is_gpu() => Active::Gpu,
+            Some(1) => Active::OneThread,
+            _ => Active::Cpu,
+        };
+        self.docs().clear();
+        Ok(device)
     }
 
     /// Decodes the granted file `r`; `path` names it in messages only.
@@ -152,7 +218,15 @@ impl StubEngine {
 
     /// The request logic, against [`Ctx`] so tests can drive it without the harness runtime.
     fn run(&self, req: Request, ctx: &dyn Ctx) -> Result<Reply, PortError> {
+        let active = *self.active();
+        if active == Active::LostGpu && !matches!(req, Request::Device(_) | Request::Debug(_)) {
+            return Ok(Reply::Device(DeviceReply::Lost { reason: "it was told to act lost".into() }));
+        }
+        let _turn = (active == Active::OneThread && matches!(req, Request::RenderTile { .. }))
+            .then(|| self.turn.lock().unwrap_or_else(|e| e.into_inner()));
         match req {
+            Request::Device(DeviceRequest::List) => Ok(Reply::Device(DeviceReply::Devices { devices: self.devices() })),
+            Request::Device(DeviceRequest::Use { choice }) => Ok(Reply::Device(DeviceReply::Using { device: self.use_device(&choice)? })),
             Request::Open { source, file } => {
                 let image = Self::load(ctx, file, &source)?;
                 let (width, height) = (image.width, image.height);
@@ -247,6 +321,14 @@ impl StubEngine {
                         sleep_in_chunks(ctx, ms)?;
                         Ok(Reply::Done)
                     }
+                    DebugOp::LoseDevice => {
+                        let mut active = self.active();
+                        if *active != Active::Gpu {
+                            return Err(PortError::Unsupported("no GPU is in use".into()));
+                        }
+                        *active = Active::LostGpu;
+                        Ok(Reply::Done)
+                    }
                     DebugOp::Probe { path, port } => Ok(Reply::Probe { results: probe(&path, port) }),
                 }
             }
@@ -276,7 +358,7 @@ impl Handler<Stub> for StubEngine {
             engine_version: version,
             engine_licence: "GPL-3.0-or-later".into(),
             capabilities,
-            max_concurrency: 2,
+            max_concurrency: WORKERS,
             manifest_id: MANIFEST_ID.into(),
             manifest_hash: self.manifest_hash,
             // Filled in by the runtime.

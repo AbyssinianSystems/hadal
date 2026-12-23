@@ -5,7 +5,7 @@
 //! user's fits every engine (ADR-049).
 //!
 //! A port whose engines can use more than one device carries [`DeviceRequest`] and [`DeviceReply`]
-//! in its own messages.
+//! in its own messages. Its host side goes through [`crate::device_client::DeviceClient`].
 
 use crate::PortError;
 use postcard_schema::Schema;
@@ -55,17 +55,19 @@ impl Device {
 
     /// Whether the id has the form its kind asks for.
     pub fn has_valid_id(&self) -> bool {
-        let parts: Vec<&str> = self.id.split(':').collect();
-        let hex = |s: &str| u32::from_str_radix(s, 16).ok();
-        match (self.kind.is_gpu(), parts.as_slice()) {
-            (false, ["cpu", nth]) => nth.parse().is_ok_and(|nth| self.id == Device::cpu_id(nth)),
-            (true, ["gpu", vendor, device, nth]) => match (hex(vendor), hex(device), nth.parse()) {
-                (Some(vendor), Some(device), Ok(nth)) => self.id == Device::gpu_id(vendor, device, nth),
-                _ => false,
-            },
-            _ => false,
-        }
+        id_is_gpu(&self.id) == Some(self.kind.is_gpu())
     }
+}
+
+/// Whether `id` names a GPU or a CPU. `None` if it has neither form.
+fn id_is_gpu(id: &str) -> Option<bool> {
+    let hex = |s: &str| u32::from_str_radix(s, 16).ok();
+    let (gpu, canonical) = match id.split(':').collect::<Vec<_>>().as_slice() {
+        ["cpu", nth] => (false, Device::cpu_id(nth.parse().ok()?)),
+        ["gpu", vendor, device, nth] => (true, Device::gpu_id(hex(vendor)?, hex(device)?, nth.parse().ok()?)),
+        _ => return None,
+    };
+    (id == canonical).then_some(gpu)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
@@ -87,6 +89,39 @@ impl DeviceChoice {
     /// The whole CPU: what an adapter uses until it is told otherwise.
     pub const CPU: DeviceChoice = DeviceChoice::Cpu { id: None, threads: None };
 
+    /// Reads a choice as commands and the settings file write it: `auto`, `cpu`, or a device's id.
+    /// The inverse of [`DeviceChoice::id`] and [`DeviceChoice::threads`].
+    pub fn parse(id: &str, threads: Option<u32>) -> Result<DeviceChoice, String> {
+        let choice = match (id, id_is_gpu(id)) {
+            ("auto", _) => DeviceChoice::Auto,
+            ("cpu", _) => DeviceChoice::Cpu { id: None, threads },
+            (_, Some(false)) => DeviceChoice::Cpu { id: Some(id.into()), threads },
+            (_, Some(true)) => DeviceChoice::Gpu { id: id.into() },
+            _ => return Err(format!("`{id}` is no device: use auto, cpu, or an id such as cpu:0 or gpu:10de:2684:0")),
+        };
+        match threads {
+            Some(0) => Err("a CPU needs at least one thread".into()),
+            Some(_) if choice.threads().is_none() => Err(format!("a thread count needs a CPU, not {id}")),
+            _ => Ok(choice),
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            DeviceChoice::Auto => "auto",
+            DeviceChoice::Gpu { id } | DeviceChoice::Cpu { id: Some(id), .. } => id,
+            DeviceChoice::Cpu { id: None, .. } => "cpu",
+        }
+    }
+
+    /// The limit on CPU threads, if there is one.
+    pub fn threads(&self) -> Option<u32> {
+        match self {
+            DeviceChoice::Cpu { threads, .. } => *threads,
+            _ => None,
+        }
+    }
+
     /// Finds the device a choice names, or the first CPU if it names none. `None` for `Auto`,
     /// which only the adapter can answer.
     pub fn find<'a>(&self, devices: &'a [Device]) -> Result<Option<&'a Device>, PortError> {
@@ -98,6 +133,12 @@ impl DeviceChoice {
         };
         let found = devices.iter().find(|d| d.kind.is_gpu() == gpu && id.is_none_or(|id| *id == d.id));
         found.map(Some).ok_or_else(|| PortError::InvalidRequest(format!("no device fits {self:?}")))
+    }
+}
+
+impl Default for DeviceChoice {
+    fn default() -> DeviceChoice {
+        DeviceChoice::CPU
     }
 }
 
@@ -135,7 +176,7 @@ pub enum DeviceReply {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceStatus {
     pub device: Device,
-    /// Why the client left the chosen GPU for the CPU, if it did.
+    /// Why this is not the chosen device, if it is not.
     pub fell_back: Option<String>,
 }
 
@@ -172,5 +213,16 @@ mod tests {
         assert!(find(cpu("g")).is_err(), "a GPU is no CPU");
         assert!(find(DeviceChoice::Gpu { id: "c0".into() }).is_err());
         assert!(find(DeviceChoice::Cpu { id: None, threads: Some(0) }).is_err());
+    }
+
+    #[test]
+    fn choices_read_back_as_written() {
+        for (id, threads) in [("auto", None), ("cpu", None), ("cpu", Some(4)), ("cpu:1", Some(1)), ("gpu:10de:2684:0", None)] {
+            let c = DeviceChoice::parse(id, threads).unwrap();
+            assert_eq!((c.id(), c.threads()), (id, threads));
+        }
+        for (id, threads) in [("", None), ("gpu", None), ("CPU", None), ("cpu", Some(0)), ("auto", Some(2)), ("gpu:10de:2684:0", Some(2))] {
+            assert!(DeviceChoice::parse(id, threads).is_err(), "{id} {threads:?}");
+        }
     }
 }

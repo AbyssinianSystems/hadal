@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Test manifest for the stub adapter: debug ops on (robustness cases). Never ship this one.
+# Test manifest for the stub adapter: debug ops on (robustness cases) and a pretend GPU. Never ship this one.
 format = 1
 id = "hadal.adapter.stub"
 adapter = "hadal-adapter-stub"
@@ -9,7 +9,7 @@ port_version = "1.0.0"
 engine = "stub"
 engine_licence = "GPL-3.0-or-later"
 program = "hadal-adapter-stub"
-args = ["--debug-ops"]
+args = ["--debug-ops", "--pretend-gpu"]
 
 [limits]
 memory_mb = 512

@@ -88,7 +88,8 @@ Operations so far: Invert, Levels, Box Blur. They exist to pin down adjustment l
 
 - After a restart, a failed edit or an edit whose future was dropped, the next call sends the whole document first. A call that loses the adapter is repeated once.
 - `use_device` works with documents open: each is sent again when it is next used.
-- The client moves to the CPU when the GPU is lost, does not come back after a restart, or takes the adapter down twice. `device()` says which device is in use, and why the client left the GPU. It stays on the CPU until the next `use_device`.
+- The client moves to the CPU when the GPU is lost, does not come back after a restart, or takes the adapter down twice. `device()` says which device is in use, and why the client left the GPU. It stays on the CPU until the next `use_device`. These rules are `port_harness::device_client`, shared by every port.
+- `follow_device` is `use_device` for the user's setting: a device this machine lacks becomes Automatic, and one that does not work becomes the CPU. `device()` says why.
 - A clone of a `RasterDoc` is a snapshot to go back to, and shares its tiles.
 - If the engine refuses an edit the port allows, `RasterDoc` keeps it. The caller keeps it too or goes back to a clone, so both answers to refused edits work: commands roll back, the GUI keeps the edit.
 
@@ -114,7 +115,6 @@ An adapter's test calls `all_cases` with its launchers, as `tests/conformance.rs
 - The four modes beyond W3C and the clamping rule are Claude's picks.
 - `raster-engine.md` puts more in Cuttle 0.1 than this version carries. Photoshop's other blend modes, Blend If, and masks made from the picture or combined come with issue #188. Paint simulation (issue #202) changes tiles without an edit, so the adapter must report them itself: the harness has events for that, and this port's `Event` type is still empty. Adding any of these changes the message types, which is fine while host and adapter are built together (ADR-048).
 - Nothing has run on a real GPU. The pretend GPU is the reference plus a small error, and whether a GPU can be reached from the sandbox is issue #198.
-- The rules for moving to the CPU live in `RasterClient`. The second port that needs them should move them to the harness (issue #203).
 - `n` in a GPU's id follows PCI addresses. An engine whose graphics API does not report them could swap two identical cards.
 - One tolerance serves all devices. Real GPUs may need a wider one for some filters.
 - A refused ICC header is `EngineError` here, while ADR-043 has the host open such files as untagged. The host must check before it gets here.
