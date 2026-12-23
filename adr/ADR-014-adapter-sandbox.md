@@ -44,7 +44,7 @@ Supersedes: `docs/decisions.md` row of 2026-12-18 ("Adapter sandbox for 0.1"), i
 ## Open Questions
 
 - When to make `require` the default (before any public build at the latest).
-- Whether GPU-using adapters (Octo, Trench) can run under these profiles, or need device rules per OS.
+- Whether GPU-using adapters (Octo, Trench) can run under these profiles, or need device rules per OS. Settled by ADR-050.
 
 ## Related
 

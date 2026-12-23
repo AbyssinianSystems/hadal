@@ -48,7 +48,7 @@ The full contract is `docs/design-raster-port.md`.
 ## Open Questions
 
 - Whether the doubled memory needs a way for the adapter to drop cold tiles and ask for them again. Measure with the real engine.
-- Whether an adapter can reach a GPU from inside the sandbox (issue #198). If not, the device messages stand, but the sandbox has to change.
+- Whether an adapter can reach a GPU from inside the sandbox (issue #198). If not, the device messages stand, but the sandbox has to change. Settled by ADR-050: it can, when its manifest says so.
 - How strokes appear in recipes (`docs/design-engine-ports.md`, section 8, decision 5), which the brush messages depend on.
 
 ## Related

@@ -16,6 +16,9 @@
 //! | macOS | `sandbox_init` profile: deny by default; system libraries and `read` paths readable; the private temp dir writable | denied unless declared | no fork or exec; signals to self only |
 //! | Windows | AppContainer (the adapter relaunches itself into one): no access to user files beyond explicit grants; `read` paths get a read ACE for the container, the private temp dir a modify ACE and a low label | no `internetClient` capability unless declared | Low integrity; the job object from the spawn still applies |
 //!
+//! `declared.gpu` opens what a graphics driver needs (ADR-050): device files, system libraries and
+//! hardware details on Linux, the GPU service and shader compiler on macOS. Windows needs nothing.
+//!
 //! Enforcement level: the host passes `require` when `HADAL_SANDBOX=require`, else
 //! `best-effort`. Best effort applies every layer the OS has and reports the missing ones in
 //! the adapter's log line; require fails the adapter instead. `HADAL_SANDBOX=off` passes no
@@ -46,6 +49,8 @@ pub struct Policy {
     pub require: bool,
     /// Outbound network (manifest `declared.network`).
     pub network: bool,
+    /// What a graphics driver needs (manifest `declared.gpu`).
+    pub gpu: bool,
     /// Folders the adapter may read (manifest `declared.folders`), absolute.
     pub read: Vec<PathBuf>,
     /// Windows: the AppContainer profile name (from the manifest id). Ignored elsewhere.
@@ -78,20 +83,22 @@ impl Policy {
         Some(Policy {
             require: mode == "require",
             network: m.manifest.declared.network,
+            gpu: m.manifest.declared.gpu,
             read,
             container: container_name(prefix, &m.manifest.id),
             scratch: None,
         })
     }
 
-    /// One command-line argument: `v1;req=0;net=0;ctr=<hex>;read=<hex>,<hex>`. Paths and the
+    /// One command-line argument: `v1;req=0;net=0;gpu=0;ctr=<hex>;read=<hex>,<hex>`. Paths and the
     /// container name are hex-encoded UTF-8 (or raw bytes on Unix) so no separator can clash.
     pub fn encode(&self) -> String {
         let read: Vec<String> = self.read.iter().map(|p| hex(&path_bytes(p))).collect();
         format!(
-            "{VERSION};req={};net={};ctr={};read={}",
+            "{VERSION};req={};net={};gpu={};ctr={};read={}",
             u8::from(self.require),
             u8::from(self.network),
+            u8::from(self.gpu),
             hex(self.container.as_bytes()),
             read.join(",")
         )
@@ -102,7 +109,7 @@ impl Policy {
         if parts.next() != Some(VERSION) {
             return Err(format!("sandbox policy {s:?} is not version {VERSION}"));
         }
-        let mut p = Policy { require: true, network: false, read: Vec::new(), container: String::new(), scratch: None };
+        let mut p = Policy { require: true, network: false, gpu: false, read: Vec::new(), container: String::new(), scratch: None };
         let flag = |v: &str| match v {
             "0" => Ok(false),
             "1" => Ok(true),
@@ -113,6 +120,7 @@ impl Policy {
             match k {
                 "req" => p.require = flag(v)?,
                 "net" => p.network = flag(v)?,
+                "gpu" => p.gpu = flag(v)?,
                 "ctr" => p.container = String::from_utf8(unhex(v)?).map_err(|e| e.to_string())?,
                 "read" => {
                     p.read = v.split(',').filter(|x| !x.is_empty()).map(|x| unhex(x).map(bytes_path)).collect::<Result<_, _>>()?;
@@ -241,6 +249,7 @@ mod tests {
         let p = Policy {
             require: true,
             network: false,
+            gpu: true,
             read: vec![PathBuf::from("/a b/c;d,e"), PathBuf::from("/x")],
             container: "hadal.hadal.adapter.stub".into(),
             scratch: None,
@@ -260,7 +269,7 @@ mod tests {
         assert!(Policy::decode("v1;read=zz").is_err());
         // Missing fields default to the strict side.
         let p = Policy::decode("v1").unwrap();
-        assert!(p.require && !p.network && p.read.is_empty());
+        assert!(p.require && !p.network && !p.gpu && p.read.is_empty());
     }
 
     #[test]

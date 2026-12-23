@@ -21,6 +21,14 @@ unsafe extern "C" {
     fn sandbox_free_error(errorbuf: *mut libc::c_char);
 }
 
+/// Metal: the GPU's kernel service, the surfaces it shares, and the system's shader compiler,
+/// which is a service of its own.
+const GPU_RULES: &str = "\
+(allow iokit-open (iokit-connection \"IOAccelerator\") (iokit-user-client-class \"IOSurfaceRootUserClient\"))
+(allow mach-lookup (xpc-service-name \"com.apple.MTLCompilerService\"))
+(allow file-read* (subpath \"/Library/GPUBundles\"))
+";
+
 /// SBPL string literal: backslash and double quote escaped.
 fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -52,6 +60,9 @@ pub(crate) fn profile(policy: &Policy) -> String {
     if let Some(dir) = &policy.scratch {
         p.push_str(&format!("(allow file-read* file-write* (subpath {}))\n", quote(&dir.to_string_lossy())));
     }
+    if policy.gpu {
+        p.push_str(GPU_RULES);
+    }
     if policy.network {
         p.push_str("(allow network-outbound)\n(allow system-socket)\n");
     }
@@ -77,9 +88,10 @@ pub(super) fn lockdown(policy: &Policy) -> Result<Report, String> {
     }
     let mut report = Report::default();
     report.applied.push(format!(
-        "sandbox_init (deny default, read-only: {}, scratch: {}, network: {})",
+        "sandbox_init (deny default, read-only: {}, scratch: {}, gpu: {}, network: {})",
         policy.read.len(),
         policy.scratch.is_some(),
+        policy.gpu,
         if policy.network { "outbound" } else { "denied" }
     ));
     Ok(report)
@@ -91,9 +103,12 @@ mod tests {
 
     #[test]
     fn profile_quotes_paths() {
-        let p = Policy { require: true, network: false, read: vec!["/a \"b\"\\c".into()], container: String::new(), scratch: None };
+        let p =
+            Policy { require: true, network: false, gpu: false, read: vec!["/a \"b\"\\c".into()], container: String::new(), scratch: None };
         let text = profile(&p);
         assert!(text.contains(r#"(subpath "/a \"b\"\\c")"#), "{text}");
         assert!(!text.contains("network-outbound"));
+        assert!(!text.contains("iokit-open"));
+        assert!(profile(&Policy { gpu: true, ..p }).contains("iokit-open"));
     }
 }
