@@ -152,6 +152,7 @@ pub enum BlendMode {
     Darken,
     Lighten,
     ColorDodge,
+    /// 1 where `b >= 1 - TIP`, whatever `s` is.
     ColorBurn,
     HardLight,
     SoftLight,

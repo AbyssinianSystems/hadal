@@ -468,6 +468,23 @@ fn an_edit_keeps_what_it_does_not_reach() {
 }
 
 #[test]
+fn burning_black_into_white_leaves_it_white() {
+    let mut doc = Document::new((256, 1), Depth::U8, CACHE);
+    let tile = |px: fn(u8) -> [u8; 4]| (0..256 * 256).flat_map(|i| px((i % 256) as u8)).collect::<Vec<u8>>();
+    for blend in [BlendMode::ColorBurn, BlendMode::VividLight] {
+        let pixels = |id| layer(id, Content::Pixels { offset: [0, 0] });
+        // Clipped, so that all that shows is the blend.
+        let base = Layer { clipped: vec![Layer { blend, ..pixels(2) }], ..pixels(1) };
+        doc.set_layers(vec![base], &[]);
+        doc.write_tile(PlaneId::Pixels(1), (0, 0), Some(&tile(|alpha| [255, 255, 255, alpha])));
+        doc.write_tile(PlaneId::Pixels(2), (0, 0), Some(&tile(|_| [0, 0, 0, 255])));
+        for (alpha, px) in tiles(&doc, 0).as_chunks::<4>().0[..256].iter().enumerate().skip(1) {
+            assert_eq!(*px, [255, 255, 255, alpha as u8], "{blend:?}");
+        }
+    }
+}
+
+#[test]
 fn previews_of_an_opaque_picture_are_opaque_up_to_the_edge() {
     for size in [(257, 3), (300, 511), (1, 1)] {
         let mut doc = Document::new(size, Depth::U8, CACHE);
