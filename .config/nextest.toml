@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The raster suites keep several cores busy for minutes. All four at once starve the tests beside
+# them on a CI runner, down to an adapter that misses its 1 s watchdog (Windows, PR 219).
+[test-groups]
+raster-suites = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = "binary_id(abyss-hadal-adapter-raster::conformance) | binary_id(abyss-hadal-port-raster-conformance::conformance)"
+test-group = "raster-suites"
