@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Harbor, the Hadal asset browser (ADR-025): list a folder's files, filter them, and rate and
+//! Remora, the Hadal asset browser (ADR-025): list a folder's files, filter them, and rate and
 //! tag them.
 //!
 //! There is no index or database. A folder is read each time, and ratings and tags live in an
 //! XMP sidecar beside each file, so they move with it and other tools can read them. The shell's
-//! `harbor.*` commands, the `harbor` command line and Tide's `source "harbor"` all call this.
+//! `remora.*` commands, the `remora` command line and Tide's `source "remora"` all call this.
 
 pub mod xmp;
 

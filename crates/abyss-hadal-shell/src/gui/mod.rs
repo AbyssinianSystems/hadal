@@ -9,10 +9,10 @@ mod colour;
 mod dock;
 pub mod frames;
 mod gallery;
-mod harbor;
 mod loads;
 mod palette;
 mod queue;
+mod remora;
 mod settings;
 mod sheet;
 pub mod steps;
@@ -126,7 +126,7 @@ pub enum Message {
     /// Escape, an arrow key, Tab or Shift+Tab, seen even when a focused text field captured it.
     NavKey(&'static str),
     Palette(palette::Msg),
-    Harbor(harbor::Msg),
+    Remora(remora::Msg),
     TintDraft(String),
     /// The settings page's thread count, as typed.
     ThreadsDraft(String),
@@ -157,7 +157,7 @@ struct App {
     /// The layout `panes` was built from or last reported.
     synced: Layout,
     palette: Palette,
-    harbor: harbor::Harbor,
+    remora: remora::Remora,
     status: String,
     status_error: bool,
     tint_draft: String,
@@ -216,7 +216,7 @@ impl App {
             shell,
             look,
             palette: Palette::default(),
-            harbor: Default::default(),
+            remora: Default::default(),
             status: "Ready".into(),
             status_error: false,
             tint_draft: "#FF8800".into(),
@@ -540,7 +540,7 @@ impl App {
             }
             Message::Key(_) => Task::none(),
             Message::Palette(pm) => palette::update(self, pm),
-            Message::Harbor(m) => harbor::update(self, m),
+            Message::Remora(m) => remora::update(self, m),
             Message::TintDraft(s) => {
                 if let Some(c) = Rgba::parse(&s) {
                     self.tint_picker.set_rgb8([c.r, c.g, c.b]);
@@ -1041,7 +1041,7 @@ impl App {
             "canvas" => self.canvas_panel(),
             "properties" => self.properties_panel(),
             "history" => self.history_panel(),
-            "harbor" => harbor::view(self),
+            "remora" => remora::view(self),
             "layers" => self.note("Layers arrive with the raster app."),
             "queue" => queue::panel(self),
             other => self.note(format!("Unknown panel `{other}`")),
@@ -1393,7 +1393,7 @@ fn file_dialog(id: &'static str, save: bool) -> Task<Message> {
         d = d.add_filter("Stub file", &[abyss_hadal_stub::STUB_EXT]);
     }
     let chosen = move |h: Option<rfd::FileHandle>| Message::PathChosen(id, h.map(|h| h.path().to_path_buf()));
-    if id == "harbor.browse" {
+    if id == "remora.browse" {
         return Task::perform(d.pick_folder(), chosen);
     }
     let name = if id == "file.export" { "export.hstb" } else { "history.recipe.hcl" };
@@ -1424,7 +1424,7 @@ mod tests {
     /// The GUI's source, for the static check below. Add a file here when the GUI gains one.
     const SOURCES: &[(&str, &str)] = &[
         ("mod.rs", include_str!("mod.rs")),
-        ("harbor.rs", include_str!("harbor.rs")),
+        ("remora.rs", include_str!("remora.rs")),
         ("palette.rs", include_str!("palette.rs")),
         ("viewport.rs", include_str!("viewport.rs")),
         ("colour.rs", include_str!("colour.rs")),
@@ -1646,43 +1646,43 @@ mod tests {
         app.sync_layout();
     }
 
-    /// The Harbor panel filters, selects, rates, tags and opens through commands, and shows what
+    /// The Remora panel filters, selects, rates, tags and opens through commands, and shows what
     /// they did.
     #[test]
-    fn harbor_panel_drives_the_commands() {
+    fn remora_panel_drives_the_commands() {
         let mut app = app();
-        let dir = std::env::temp_dir().join(format!("hadal-gui-harbor-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hadal-gui-remora-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("more")).unwrap();
         for f in ["one.hstb", "two.hstb"] {
             std::fs::write(dir.join(f), b"not read here").unwrap();
         }
-        let _ = app.update(Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text("harbor".into()))));
+        let _ = app.update(Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text("remora".into()))));
         assert!(shows(&app, "No folder open."));
-        run_waiting(&mut app, Invocation::new("harbor.browse").arg("path", Value::Text(dir.display().to_string())));
+        run_waiting(&mut app, Invocation::new("remora.browse").arg("path", Value::Text(dir.display().to_string())));
         assert!(shows(&app, "more/") && shows(&app, "one.hstb"));
 
         assert_eq!(click(&mut app, "one.hstb"), 1);
         assert_eq!(click(&mut app, "Add"), 0, "nothing typed yet");
-        let _ = app.update(Message::Harbor(harbor::Msg::TagDraft("final".into())));
+        let _ = app.update(Message::Remora(remora::Msg::TagDraft("final".into())));
         assert_eq!(click(&mut app, "Add"), 1);
         assert!(shows(&app, "final ×"), "{}", app.status);
-        assert!(app.harbor.tag_draft.is_empty());
+        assert!(app.remora.tag_draft.is_empty());
         let on_disk = std::fs::read_to_string(dir.join("one.hstb.xmp")).unwrap();
         assert!(on_disk.contains("final"));
 
-        let _ = app.update(Message::Harbor(harbor::Msg::TagFilter("final".into())));
+        let _ = app.update(Message::Remora(remora::Msg::TagFilter("final".into())));
         assert!(!shows(&app, "two.hstb"));
         // A pattern being typed stays in the field; the last good filter stays on.
-        let _ = app.update(Message::Harbor(harbor::Msg::Name("[".into())));
-        assert_eq!(app.harbor.refused_name.as_deref(), Some("["));
+        let _ = app.update(Message::Remora(remora::Msg::Name("[".into())));
+        assert_eq!(app.remora.refused_name.as_deref(), Some("["));
         assert!(shows(&app, "one.hstb"));
-        let _ = app.update(Message::Harbor(harbor::Msg::Name(String::new())));
-        assert!(app.harbor.refused_name.is_none());
+        let _ = app.update(Message::Remora(remora::Msg::Name(String::new())));
+        assert!(app.remora.refused_name.is_none());
 
         assert_eq!(click(&mut app, "final ×"), 1);
         assert!(shows(&app, "No file matches the filter."));
-        let _ = app.update(Message::Harbor(harbor::Msg::TagFilter(String::new())));
+        let _ = app.update(Message::Remora(remora::Msg::TagFilter(String::new())));
         assert_eq!(click(&mut app, "Open"), 1);
         assert_eq!(app.shell.active_doc().unwrap().name(), "one.hstb");
         let _ = std::fs::remove_dir_all(dir);

@@ -11,7 +11,7 @@ Met, for stub files. The plan names no owner check for this gate.
 - Linux and Windows run it before a merge into `release/next`; macOS runs it after, and again before `main` (ADR-034).
 
 Second looks:
-- The gate covers the queue, watch folders and policies. It uses neither Harbor nor the font library.
+- The gate covers the queue, watch folders and policies. It uses neither Remora nor the font library.
 - The gate test is headless. In the GUI, a watch is registered from the palette (`queue.watch`) and its runs show in the Queue panel, but the runner is started from a terminal.
 
 ## Export queue (issue #14, ADR-020, 2026-12-20)
@@ -91,21 +91,21 @@ Second looks:
 - Opening the page starts every engine that has devices, to ask for its list.
 - The CPU row shows a processor's threads, but the stub engine does not use the limit: it renders on one thread.
 
-## Harbor (issue #13, ADR-025, 2026-12-21)
+## Remora (issue #13, ADR-025, 2026-12-21)
 
-Built: library, `harbor` command line, shell commands, Tide source and a list-style GUI panel. Thumbnails are not built; the image codec port they waited for is (#72).
+Built: library, `remora` command line, shell commands, Tide source and a list-style GUI panel. Thumbnails are not built; the image codec port they waited for is (#72).
 
 ```sh
-harbor find shots -min-rating 4 -tag final     # RATING TAGS PATH; -r, -name, -type, -paths
-harbor show shots/a.jpg
-harbor rate 5 shots/a.jpg shots/b.jpg
-harbor tag final shots/a.jpg                   # harbor untag final shots/a.jpg
+remora find shots -min-rating 4 -tag final     # RATING TAGS PATH; -r, -name, -type, -paths
+remora show shots/a.jpg
+remora rate 5 shots/a.jpg shots/b.jpg
+remora tag final shots/a.jpg                   # remora untag final shots/a.jpg
 ```
 
 - Ratings and tags are in an XMP sidecar, `a.jpg.xmp` (or an existing, unambiguous `a.xmp`). Other tools' fields stay as they are.
-- Shell commands: `harbor.browse`, `harbor.refresh`, `harbor.filter`, `harbor.rate`, `harbor.tag`, `harbor.untag`. Tide: `source "harbor"` (`workflow-language.md`).
-- Panel: a Harbor tab beside History, Layers and Queue. Lists the folder, filters it, rates, tags and opens files. A layout saved before the panel existed keeps its arrangement and gains the tab.
-- Tests: `crates/abyss-hadal-harbor` (XMP edits, folders), `crates/abyss-hadal-harbor-cli` (command line), `shell/tests.rs` (commands, stale reads, old layouts), Tide's `plan.rs` (source), the GUI's `harbor_panel_drives_the_commands`.
+- Shell commands: `remora.browse`, `remora.refresh`, `remora.filter`, `remora.rate`, `remora.tag`, `remora.untag`. Tide: `source "remora"` (`workflow-language.md`).
+- Panel: a Remora tab beside History, Layers and Queue. Lists the folder, filters it, rates, tags and opens files. A layout saved before the panel existed keeps its arrangement and gains the tab.
+- Tests: `crates/abyss-hadal-remora` (XMP edits, folders), `crates/abyss-hadal-remora-cli` (command line), `shell/tests.rs` (commands, stale reads, old layouts), Tide's `plan.rs` (source), the GUI's `remora_panel_drives_the_commands`.
 
 For Claude Design (nothing on the board covers these; the panel uses existing tokens and the layer-row states):
 - The panel's layout, the star control, removable tag chips, and the "sidecar unreadable" row state.

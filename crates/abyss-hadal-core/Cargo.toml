@@ -14,8 +14,8 @@ workspace = true
 [dependencies]
 command-registry.workspace = true
 atomic-file.workspace = true
-# The asset browser behind the `harbor.*` commands (ADR-025).
-abyss-hadal-harbor.workspace = true
+# The asset browser behind the `remora.*` commands (ADR-025).
+abyss-hadal-remora.workspace = true
 dock-layout.workspace = true
 hcl-rs.workspace = true
 # The user's font library (`font.*` commands).

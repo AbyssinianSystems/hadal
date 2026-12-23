@@ -45,7 +45,7 @@ abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
 abyss-hadal-port-raster-conformance = { path = "crates/abyss-hadal-port-raster-conformance" }
 raster-engine = { path = "crates/raster-engine" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
-abyss-hadal-harbor = { path = "crates/abyss-hadal-harbor" }
+abyss-hadal-remora = { path = "crates/abyss-hadal-remora" }
 atomic-file = { path = "crates/atomic-file" }
 media-policy = { path = "crates/media-policy" }
 font-library = { path = "crates/font-library" }

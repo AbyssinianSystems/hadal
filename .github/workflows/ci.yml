@@ -264,7 +264,7 @@ jobs:
       # about 10x larger. Windows writes a .pdb and macOS a .dSYM (`packed`); Linux embeds the
       # DWARF (`off`) and the next step splits it out.
       # HADAL_COMMIT is compiled in: `--version`, the log's start line and crash reports show it.
-      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-tide -p abyss-hadal-harbor-cli
+      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-tide -p abyss-hadal-remora-cli
         env:
           HADAL_COMMIT: ${{ github.sha }}
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
@@ -274,7 +274,7 @@ jobs:
         run: |
           mkdir -p dist symbols
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
-          for b in hadal hadal-adapter-stub hadal-adapter-image tide harbor; do
+          for b in hadal hadal-adapter-stub hadal-adapter-image tide remora; do
             case "$RUNNER_OS" in
               Linux)
                 objcopy --only-keep-debug "target/release/$b" "symbols/$b.debug"
@@ -291,7 +291,7 @@ jobs:
           done
           # No Linux binary may need a newer glibc than the floor (ADR-041, issue #165).
           if [ "$RUNNER_OS" = Linux ]; then
-            for b in hadal hadal-adapter-stub hadal-adapter-image tide harbor; do
+            for b in hadal hadal-adapter-stub hadal-adapter-image tide remora; do
               need=$(objdump -T "dist/$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
               echo "$b needs glibc ${need:-none}"
               [ -z "$need" ] || [ "$(printf '%s\n%s\n' "$need" "$GLIBC_FLOOR" | sort -V | tail -n 1)" = "$GLIBC_FLOOR" ] \
@@ -299,7 +299,7 @@ jobs:
             done
           fi
           # The build must name its own commit.
-          for b in hadal hadal-adapter-stub hadal-adapter-image tide harbor; do
+          for b in hadal hadal-adapter-stub hadal-adapter-image tide remora; do
             line=$("dist/$b$ext" --version)
             echo "$line"
             grep -q "(commit $GITHUB_SHA, " <<<"$line"

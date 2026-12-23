@@ -1,33 +1,33 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `harbor`: the asset browser on the command line.
+//! `remora`: the asset browser on the command line.
 //!
 //! ```text
-//! harbor find DIR [-r] [-name PATTERN] [-type EXT]... [-min-rating N] [-tag TAG]... [-paths]
-//! harbor show FILE
-//! harbor rate N FILE...
-//! harbor tag TAG FILE...
-//! harbor untag TAG FILE...
-//! harbor --version
+//! remora find DIR [-r] [-name PATTERN] [-type EXT]... [-min-rating N] [-tag TAG]... [-paths]
+//! remora show FILE
+//! remora rate N FILE...
+//! remora tag TAG FILE...
+//! remora untag TAG FILE...
+//! remora --version
 //! ```
 //!
 //! `find` lists a folder's files with their ratings and tags; `-r` goes into subfolders and
 //! `-paths` prints paths only. A sidecar that cannot be read is reported on stderr and its file
 //! counts as unrated and untagged; the exit code is then 1. Exit codes: 0 done, 1 error, 2 usage.
 
-use abyss_hadal_harbor::{Asset, Query, rate, scan, tag, untag};
+use abyss_hadal_remora::{Asset, Query, rate, scan, tag, untag};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  harbor find DIR [-r] [-name PATTERN] [-type EXT]... [-min-rating N] [-tag TAG]... [-paths]
-  harbor show FILE
-  harbor rate N FILE...
-  harbor tag TAG FILE...
-  harbor untag TAG FILE...
-  harbor --version";
+  remora find DIR [-r] [-name PATTERN] [-type EXT]... [-min-rating N] [-tag TAG]... [-paths]
+  remora show FILE
+  remora rate N FILE...
+  remora tag TAG FILE...
+  remora untag TAG FILE...
+  remora --version";
 
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
@@ -39,7 +39,7 @@ fn fail(e: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Prints to stdout. A reader that went away (`harbor find | head`) is not an error.
+/// Prints to stdout. A reader that went away (`remora find | head`) is not an error.
 fn say(text: &str, code: ExitCode) -> ExitCode {
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
@@ -52,7 +52,7 @@ fn say(text: &str, code: ExitCode) -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if abyss_hadal_log::wants_version(&args) {
-        return say(&format!("{}\n", abyss_hadal_log::build_line("harbor")), ExitCode::SUCCESS);
+        return say(&format!("{}\n", abyss_hadal_log::build_line("remora")), ExitCode::SUCCESS);
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {

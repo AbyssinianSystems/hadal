@@ -176,7 +176,7 @@ mod tests {
 
         grab(&mut d, "history", 2);
         assert_eq!(d.release(&l), Some(("history".into(), Drop::Reorder(3))), "empty end of its own bar");
-        grab(&mut d, "harbor", 2);
+        grab(&mut d, "remora", 2);
         assert_eq!(d.release(&l), None, "already last");
     }
 

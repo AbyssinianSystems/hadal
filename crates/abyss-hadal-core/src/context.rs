@@ -154,7 +154,7 @@ impl Context {
                 }))
             }
             Finished::Scan { wanted, result } => {
-                let b = &mut self.ui.harbor;
+                let b = &mut self.ui.remora;
                 if wanted != b.wanted {
                     return Ok(None);
                 }

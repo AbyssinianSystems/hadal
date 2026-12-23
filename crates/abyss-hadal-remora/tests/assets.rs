@@ -3,14 +3,14 @@
 
 //! Folder scans, filters and sidecar files on a real folder.
 
-use abyss_hadal_harbor::{Asset, Query, rate, scan, tag, untag};
+use abyss_hadal_remora::{Asset, Query, rate, scan, tag, untag};
 use std::path::{Path, PathBuf};
 
 struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str, files: &[&str]) -> Dir {
-        let d = std::env::temp_dir().join(format!("harbor-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("remora-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         for f in files {
             let p = d.join(f);
@@ -68,7 +68,7 @@ fn an_unchanged_value_writes_nothing() {
     assert!(!d.p("a.jpg.xmp").exists());
 }
 
-/// Adobe names a sidecar `a.xmp`. Harbor uses it in place while only one file could own it.
+/// Adobe names a sidecar `a.xmp`. Remora uses it in place while only one file could own it.
 #[test]
 fn uses_an_adobe_sidecar_only_when_it_is_unambiguous() {
     let d = Dir::new("adobe", &["a.jpg"]);
