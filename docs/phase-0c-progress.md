@@ -87,7 +87,7 @@ Second looks:
 Not on the design board, for Claude Design to confirm or replace: the whole settings page (a palette-style panel with list rows) and the status bar cells.
 
 Second looks:
-- The layer engine (#188) runs on a GPU, tested on software ones only. The other engine with devices is a fake.
+- The layer engine (#188) runs on a GPU, tested on an RTX 5060 Ti in Windows, on software ones and on the virtual one of the macOS CI machine. The other engine with devices is a fake.
 - Opening the page starts every engine that has devices, to ask for its list.
 - The CPU row shows a processor's threads, but the stub engine does not use the limit: it renders on one thread.
 

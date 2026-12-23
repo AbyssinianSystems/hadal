@@ -89,24 +89,27 @@ These are port features. Commands for them come with the editor (Cuttle issue #4
 
 ### Speed
 
-**No graphics card has run this engine yet.** The figures are for the CPU. `--gpu 0` measures a GPU.
+`cargo run --release -p raster-engine --example layers_bench`, engine only, 2026-12-23, on a Windows 11 desktop: Core Ultra 7 265F (20 cores), RTX 5060 Ti on Vulkan. Milliseconds after a slider moved on the second layer from the bottom, the worst place for it, over 20 runs:
 
-`cargo run --release -p raster-engine --example layers_bench`, engine only, 2026-12-23. The machine has 4 virtual CPUs (Xeon, 2.8 GHz, shared), so expect a desktop to be faster and these to vary by about 20%. Milliseconds after a slider moved on the second layer from the bottom, the worst place for it:
-
-| Document | p50 | Worst |
+| Document | CPU, p50 / worst | GPU, p50 / worst |
 | --- | --- | --- |
-| 5 layers and Levels, 3840 x 2160 | 122 | 129 |
-| 20 layers and Levels, 3840 x 2160 | 397 | 424 |
-| 5 layers and Levels, 33 MP, previewed at 3840 x 2160 | 125 | 140 |
-| The same, previewed at 1920 x 1080 | 31 | 38 |
-| The same, previewed at 960 x 540 | 8 | 10 |
-| 5 layers under a 20 px blur, 3840 x 2160 | 325 | 377 |
+| 5 layers and Levels, 3840 x 2160 | 60 / 61 | 20 / 21 |
+| 20 layers and Levels, 3840 x 2160 | 256 / 264 | 37 / 42 |
+| 5 layers and Levels, 33 MP, previewed at 3840 x 2160 | 229 / 234 | 21 / 23 |
+| The same, previewed at 1920 x 1080 | 56 / 67 | 6 / 7 |
+| The same, previewed at 960 x 540 | 13 / 14 | 2 / 3 |
+| 5 layers under a 20 px blur, 3840 x 2160 | 136 / 158 | 28 / 30 |
+| 5 layers, Levels masked by brightness, 3840 x 2160 | 110 / 112 | 21 / 23 |
 
-The budget for a preview is 50 ms (`design-engine-ports.md`, 3.6). The CPU keeps it up to a 1080p view here, and misses it at 4K. The first preview of a 33 MP document also makes the smaller copies: 0.7 s for a 4K view.
+- The budget for a preview is 50 ms (`design-engine-ports.md`, 3.6). The GPU keeps it at 4K. The CPU misses it at 1080p.
+- The first preview of the 33 MP document also makes the smaller copies: 133 ms on the GPU for a 4K view, 439 ms on the CPU.
+- Asking for 4 tiles at once is as fast on the GPU as 20. One at a time takes about 1.5 times as long. The whole card's memory use peaked at 2.4 GB, about 1 GB of it in use before the run.
+- **The CPU figures look wrong for that machine.** Four virtual CPUs (Xeon, 2.8 GHz, Linux) take 70 to 76 ms for the 4K preview and about 20 ms for the 1080p one, a third of the desktop's times. The cause is not known.
 
 ### Left to do
 
-- Measure on a real graphics card, and compare with the CPU there. ADR-050's spike drew five plain layers at 4K in 18 ms, but it did much less per layer.
+- Find out why 20 cores in Windows are slower than 4 in Linux on previews.
+- Measure on AMD, Intel and Apple cards, and on a real card in Linux.
 - Send several tiles to the GPU at once. Now each tile waits for its own answer.
 - Keep what is below the layer being changed, so a slider near the top costs only the layers above it.
 - `weighted-blend`, and comparing with GEGL's reference images.
