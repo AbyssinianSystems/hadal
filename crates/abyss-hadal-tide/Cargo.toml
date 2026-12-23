@@ -18,7 +18,7 @@ path = "src/main.rs"
 [dependencies]
 # IPC client and command-file encoding only; commands run in the `hadal serve` process.
 abyss-hadal-core.workspace = true
-abyss-hadal-harbor.workspace = true
+abyss-hadal-remora.workspace = true
 abyss-hadal-log.workspace = true
 atomic-file.workspace = true
 tracing.workspace = true

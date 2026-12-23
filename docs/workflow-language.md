@@ -160,10 +160,10 @@ source "watch" "drop" {
 }
 ```
 
-A `harbor` source (ADR-025) picks a folder's files by the ratings and tags in their XMP sidecars. `glob`, `min_rating` and `tags` are optional; a file must match all of them:
+A `remora` source (ADR-025) picks a folder's files by the ratings and tags in their XMP sidecars. `glob`, `min_rating` and `tags` are optional; a file must match all of them:
 
 ```hcl
-source "harbor" "picks" {
+source "remora" "picks" {
   path       = "shots"
   glob       = "*.hstb"
   min_rating = 4

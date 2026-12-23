@@ -333,8 +333,8 @@ impl Shell {
     }
 
     /// The asset browser: the open folder, its files and the filter.
-    pub fn harbor(&self) -> &crate::Browser {
-        &self.ctx.ui.harbor
+    pub fn remora(&self) -> &crate::Browser {
+        &self.ctx.ui.remora
     }
 
     pub fn palette_open(&self) -> bool {

@@ -9,7 +9,7 @@ use crate::model::*;
 use crate::state::State;
 use abyss_hadal_core::recipe::{encode_commands, shell_pins};
 use abyss_hadal_core::schema::Schema;
-use abyss_hadal_harbor::Query;
+use abyss_hadal_remora::Query;
 use command_registry::{Invocation, Pins, Value as Arg};
 use media_policy::Policy;
 use sha2::{Digest, Sha256};
@@ -20,7 +20,7 @@ use std::sync::Arc;
 /// Apps that can run steps. Shell 0.1 has the stub app only; later this comes from each app's
 /// command registry.
 pub const KNOWN_APPS: &[&str] = &["stub"];
-pub const KNOWN_SOURCES: &[&str] = &["folder", "watch", "harbor"];
+pub const KNOWN_SOURCES: &[&str] = &["folder", "watch", "remora"];
 pub const KNOWN_POST: &[&str] = &["export", "checksum"];
 
 /// Bumped when the meaning of a key changes, so old state never counts as cached.
@@ -65,7 +65,9 @@ pub fn validate(wf: &Workflow) -> Vec<String> {
         if !seen.insert(s.address()) {
             errs.push(format!("{} declared twice", s.address()));
         }
-        if !KNOWN_SOURCES.contains(&s.kind.as_str()) {
+        if s.kind == "harbor" {
+            errs.push(format!("{}: the source type `harbor` is now called `remora`", s.address()));
+        } else if !KNOWN_SOURCES.contains(&s.kind.as_str()) {
             errs.push(format!("{}: unknown source type `{}`", s.address(), s.kind));
         }
     }
@@ -290,8 +292,8 @@ fn eval_str(e: &Expr, scope: &LoadScope, ctx: &str) -> Result<String, String> {
 }
 
 fn list_source(src: &Source, scope: &LoadScope, errs: &mut Vec<String>) -> Vec<PathBuf> {
-    if src.kind == "harbor" {
-        return harbor_source(src, scope).unwrap_or_else(|e| {
+    if src.kind == "remora" {
+        return remora_source(src, scope).unwrap_or_else(|e| {
             errs.extend(e);
             vec![]
         });
@@ -363,10 +365,10 @@ fn watch_sources(wf: &Workflow) -> impl Iterator<Item = &Source> {
     wf.sources.iter().filter(|s| s.kind == "watch" && wf.builds.iter().any(|b| b.sources.contains(&s.address())))
 }
 
-/// The files of a `source "harbor"` (ADR-025): `path`, and optionally `glob`, `min_rating` and
+/// The files of a `source "remora"` (ADR-025): `path`, and optionally `glob`, `min_rating` and
 /// `tags`, which must all be set. A sidecar that cannot be read is an error when the source asks
 /// about ratings or tags, rather than a file silently left out.
-fn harbor_source(src: &Source, scope: &LoadScope) -> Result<Vec<PathBuf>, Vec<String>> {
+fn remora_source(src: &Source, scope: &LoadScope) -> Result<Vec<PathBuf>, Vec<String>> {
     let ctx = src.address();
     let mut errs = vec![];
     let (mut path, mut q) = (None, Query::default());
@@ -399,7 +401,7 @@ fn harbor_source(src: &Source, scope: &LoadScope) -> Result<Vec<PathBuf>, Vec<St
         errs.push(format!("{ctx}: needs `path`"));
     }
     let Some(path) = path.filter(|_| errs.is_empty()) else { return Err(errs) };
-    let listing = abyss_hadal_harbor::scan(&absolute_in(&scope.base_dir, &path), false).map_err(|e| vec![format!("{ctx}: {e}")])?;
+    let listing = abyss_hadal_remora::scan(&absolute_in(&scope.base_dir, &path), false).map_err(|e| vec![format!("{ctx}: {e}")])?;
     if q.uses_meta() {
         errs.extend(
             listing.assets.iter().filter(|a| q.matches_file(&a.path)).filter_map(|a| a.problem.as_ref()).map(|p| format!("{ctx}: {p}")),
@@ -814,27 +816,29 @@ impl Plan {
 mod tests {
     use super::*;
 
-    /// A `harbor` source picks files by rating, tag and glob, and says what is wrong with one
+    /// A `remora` source picks files by rating, tag and glob, and says what is wrong with one
     /// that is written badly or meets a broken sidecar.
     #[test]
-    fn harbor_source_selects_by_sidecar() {
-        let dir = std::env::temp_dir().join(format!("tide-harbor-{}", std::process::id()));
+    fn remora_source_selects_by_sidecar() {
+        let dir = std::env::temp_dir().join(format!("tide-remora-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("shots")).unwrap();
         for f in ["a.jpg", "b.jpg", "c.png"] {
             std::fs::write(dir.join("shots").join(f), b"x").unwrap();
-            abyss_hadal_harbor::rate(&dir.join("shots").join(f), 4).unwrap();
+            abyss_hadal_remora::rate(&dir.join("shots").join(f), 4).unwrap();
         }
-        abyss_hadal_harbor::tag(&dir.join("shots/a.jpg"), "final").unwrap();
-        abyss_hadal_harbor::tag(&dir.join("shots/c.png"), "final").unwrap();
+        abyss_hadal_remora::tag(&dir.join("shots/a.jpg"), "final").unwrap();
+        abyss_hadal_remora::tag(&dir.join("shots/c.png"), "final").unwrap();
         let list = |attrs: &str| {
-            let wf = crate::parse::parse_workflow(&format!("source \"harbor\" \"s\" {{\n{attrs}\n}}\n")).unwrap();
+            let wf = crate::parse::parse_workflow(&format!("source \"remora\" \"s\" {{\n{attrs}\n}}\n")).unwrap();
             assert!(validate(&wf).iter().all(|e| !e.contains("unknown source")));
             let scope = LoadScope { vars: BTreeMap::new(), base_dir: dir.clone(), input: None };
             let mut errs = vec![];
             let files = list_source(&wf.sources[0], &scope, &mut errs);
             (files.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>(), errs.join("; "))
         };
+        let old = crate::parse::parse_workflow("source \"harbor\" \"s\" {\n  path = \"shots\"\n}\n").unwrap();
+        assert!(validate(&old).iter().any(|e| e.contains("now called `remora`")));
         let ok = |names: &[&str]| (names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), String::new());
         assert_eq!(list("path = \"shots\""), ok(&["a.jpg", "b.jpg", "c.png"]));
         assert_eq!(list("path = \"shots\"\nglob = \"*.jpg\"\nmin_rating = 4\ntags = [\"final\"]"), ok(&["a.jpg"]));

@@ -515,7 +515,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
         },
     );
 
-    crate::harbor::register(r);
+    crate::remora::register(r);
 
     // Queue: the export queue's store (ADR-020). These change the store only; the runner
     // (`tide queue run`) is a separate process that picks the change up.
@@ -658,7 +658,7 @@ mod tests {
     #[test]
     fn shell_commands_stay_in_shell_groups() {
         let mut r = command_registry::Registry::default();
-        register(&mut r.command_set("hadal", 1));
+        register(&mut r.command_set("hadal", crate::SHELL_SET_VERSION));
         for s in r.specs() {
             let group = s.id.split_once('.').map(|(g, _)| g).unwrap_or("");
             assert!(SHELL_GROUPS.contains(&group), "{}", s.id);
@@ -676,13 +676,13 @@ mod tests {
             [
                 (Value::Int(0), "Left: Canvas".into()),
                 (Value::Int(1), "Right, top: Properties".into()),
-                (Value::Int(2), "Right, bottom: History, Layers, Queue, Harbor".into()),
+                (Value::Int(2), "Right, bottom: History, Layers, Queue, Remora".into()),
             ]
         );
         assert!(ui.choices("nope").is_empty());
         // Every source a command names is one the UI state fills.
         let mut r = command_registry::Registry::default();
-        register(&mut r.command_set("hadal", 1));
+        register(&mut r.command_set("hadal", crate::SHELL_SET_VERSION));
         for p in r.specs().flat_map(|s| &s.params) {
             if let Some(src) = p.choices {
                 assert!(!ui.choices(src).is_empty(), "{src}");

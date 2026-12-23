@@ -13,7 +13,7 @@
 
 use crate::app::{EngineDocs, EngineHealth, NewPixels, OpenedImage, PortEngine};
 use crate::docs::{DocId, DocState, Documents};
-use abyss_hadal_harbor::Listing;
+use abyss_hadal_remora::Listing;
 use port_harness::device::{Device, DeviceChoice};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -206,7 +206,7 @@ impl Job {
             }
             JobKind::Engine { port, reply } => reply.recv().unwrap_or_else(|_| stopped(port, None)),
             JobKind::Scan { folder, wanted } => {
-                Done(Finished::Scan { wanted, result: abyss_hadal_harbor::scan(&folder, false).map(Arc::new) })
+                Done(Finished::Scan { wanted, result: abyss_hadal_remora::scan(&folder, false).map(Arc::new) })
             }
             JobKind::Ready(d) => d,
         }

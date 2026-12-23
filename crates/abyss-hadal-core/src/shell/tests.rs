@@ -408,9 +408,9 @@ command "layout.move_tab" {
         assert_eq!(dock_layout::Layout::parse(&l.to_text()).unwrap(), l, "step {step} round-trips");
         seen.push(l);
     }
-    assert_eq!(seen[0].groups()[2].tabs, ["layers", "history", "queue", "harbor"]);
+    assert_eq!(seen[0].groups()[2].tabs, ["layers", "history", "queue", "remora"]);
     // Properties joined the new group under the canvas; its old group closed.
-    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "layers", "queue", "harbor"]);
+    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "layers", "queue", "remora"]);
     assert_eq!(s.layout().groups().len(), 3);
 
     // The whole file replays to the same layout, and it survives a save and reload.
@@ -758,7 +758,7 @@ fn a_file_that_does_not_pin_what_it_uses_runs_nothing() {
     let (mut s, _) = new_shell(Config::default());
     let before = s.layout().clone();
     let e = s.run_text("command \"layout.move_tab\" {\n  panel = \"layers\"\n  group = 1\n}\n", None).unwrap_err();
-    assert!(e.contains("add `hadal = 2` to `hadal { required_commands { ... } }` at the top of the file"), "{e}");
+    assert!(e.contains("add `hadal = 3` to `hadal { required_commands { ... } }` at the top of the file"), "{e}");
     assert_eq!(s.layout(), &before);
 }
 
@@ -768,60 +768,87 @@ fn an_app_id_is_linked_once() {
     let _ = Shell::new(Config::default(), vec![Box::new(TestApp), Box::new(TestApp)]);
 }
 
-// ---- Harbor ----
+// ---- Remora ----
 
 fn shown(s: &Shell) -> Vec<String> {
-    s.harbor().shown().map(|a| a.name()).collect()
+    s.remora().shown().map(|a| a.name()).collect()
 }
 
 #[test]
-fn harbor_browses_filters_rates_and_tags() {
-    let d = TempDir::new("harbor");
+fn remora_browses_filters_rates_and_tags() {
+    let d = TempDir::new("remora");
     for f in ["a.tdoc", "b.tdoc"] {
         std::fs::write(d.0.join(f), b"x").unwrap();
     }
     std::fs::create_dir(d.0.join("sub")).unwrap();
     let (mut s, _) = new_shell(Config::default());
-    assert!(s.run(&inv("harbor.refresh")).is_err(), "nothing to refresh yet");
+    assert!(s.run(&inv("remora.refresh")).is_err(), "nothing to refresh yet");
     let dir = d.0.to_str().unwrap();
-    assert!(s.run(&with("harbor.browse", "path", dir)).unwrap().starts_with("2 of 2 files in "));
-    assert_eq!(s.harbor().listing().unwrap().unwrap().folders, [d.0.join("sub")]);
-    assert_eq!(s.layout().groups()[2].active_tab(), "harbor", "browsing shows the panel");
+    assert!(s.run(&with("remora.browse", "path", dir)).unwrap().starts_with("2 of 2 files in "));
+    assert_eq!(s.remora().listing().unwrap().unwrap().folders, [d.0.join("sub")]);
+    assert_eq!(s.layout().groups()[2].active_tab(), "remora", "browsing shows the panel");
 
     // The same commands from a file, with a path relative to it.
-    let file = "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand \"harbor.rate\" {\n  path   = \"a.tdoc\"\n  rating = 4\n}\ncommand \"harbor.tag\" {\n  path = \"a.tdoc\"\n  tag  = \"final\"\n}\n";
+    let file = "hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand \"remora.rate\" {\n  path   = \"a.tdoc\"\n  rating = 4\n}\ncommand \"remora.tag\" {\n  path = \"a.tdoc\"\n  tag  = \"final\"\n}\n";
     s.run_text(file, Some(&d.0)).unwrap();
-    s.run(&inv("harbor.filter").arg("min_rating", Value::Int(4)).arg("tag", Value::Text("Final".into()))).unwrap();
+    s.run(&inv("remora.filter").arg("min_rating", Value::Int(4)).arg("tag", Value::Text("Final".into()))).unwrap();
     assert_eq!(shown(&s), ["a.tdoc"], "the listing follows the change");
-    assert!(s.run(&with("harbor.filter", "name", "[")).is_err());
+    assert!(s.run(&with("remora.filter", "name", "[")).is_err());
     assert_eq!(shown(&s), ["a.tdoc"], "a refused filter changes nothing");
-    s.run(&inv("harbor.filter")).unwrap();
+    s.run(&inv("remora.filter")).unwrap();
     assert_eq!(shown(&s).len(), 2);
-    let untag = with("harbor.untag", "tag", "final").arg("path", Value::Text(d.0.join("a.tdoc").display().to_string()));
+    let untag = with("remora.untag", "tag", "final").arg("path", Value::Text(d.0.join("a.tdoc").display().to_string()));
     s.run(&untag).unwrap();
-    assert!(s.harbor().shown().all(|a| a.meta.tags.is_empty()));
-    assert!(s.run(&with("harbor.browse", "path", d.0.join("nope").to_str().unwrap())).is_err());
+    assert!(s.remora().shown().all(|a| a.meta.tags.is_empty()));
+    assert!(s.run(&with("remora.browse", "path", d.0.join("nope").to_str().unwrap())).is_err());
+}
+
+/// Files and layouts from before the asset browser was called Remora still work (ADR-055).
+#[test]
+fn the_old_asset_browser_names_still_load() {
+    let d = TempDir::new("old-browser-names");
+    std::fs::write(d.0.join("a.tdoc"), "").unwrap();
+    let path = d.0.join("layout.toml");
+    let (mut s, _) = new_shell(Config { layout_path: Some(path.clone()), ..Config::default() });
+    let file = "hadal {\n  required_commands {\n    hadal = 2\n  }\n}\ncommand \"harbor.rate\" {\n  path   = \"a.tdoc\"\n  rating = 3\n}\ncommand \"layout.move_tab\" {\n  panel = \"harbor\"\n  group = 1\n}\n";
+    s.run_text(file, Some(&d.0)).unwrap();
+    assert_eq!(s.layout().groups()[1].tabs, ["properties", "remora"]);
+    s.run(&with("remora.browse", "path", d.0.to_str().unwrap())).unwrap();
+    assert_eq!(s.remora().shown().find(|a| a.name() == "a.tdoc").unwrap().meta.rating, 3);
+
+    s.run(&inv("layout.save")).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"remora\""), "{text}");
+    let old = text.replace("\"remora\"", "\"harbor\"");
+    let set = format!("hadal {{\n  required_commands {{\n    hadal = 2\n  }}\n}}\ncommand \"layout.set\" {{\n  layout = {old:?}\n}}\n");
+    s.run(&inv("layout.reset")).unwrap();
+    s.run_text(&set, None).unwrap();
+    assert_eq!(s.layout().groups()[1].tabs, ["properties", "remora"]);
+    std::fs::write(&path, old).unwrap();
+    let (s2, warn) = new_shell(Config { layout_path: Some(path), ..Config::default() });
+    assert!(warn.is_none(), "{warn:?}");
+    assert_eq!(s2.layout().groups()[1].tabs, ["properties", "remora"]);
 }
 
 /// A slow read that started before a newer one, or before a rating, never shows old details.
 #[test]
-fn harbor_drops_a_stale_read() {
-    let d = TempDir::new("harbor-stale");
+fn remora_drops_a_stale_read() {
+    let d = TempDir::new("remora-stale");
     let a = d.0.join("a.tdoc");
     std::fs::write(&a, b"x").unwrap();
     let (mut s, _) = new_shell(Config::default());
-    let (r, first) = s.submit(&with("harbor.browse", "path", d.0.to_str().unwrap()));
+    let (r, first) = s.submit(&with("remora.browse", "path", d.0.to_str().unwrap()));
     assert!(r.unwrap().starts_with("Reading "));
     let first = first.into_iter().next().unwrap().run();
-    let rate = with("harbor.rate", "path", a.to_str().unwrap()).arg("rating", Value::Int(5));
+    let rate = with("remora.rate", "path", a.to_str().unwrap()).arg("rating", Value::Int(5));
     let (r, second) = s.submit(&rate);
     r.unwrap();
     assert!(s.finish(first).0.unwrap().is_none());
-    assert!(s.harbor().listing().is_none(), "the old read is dropped");
+    assert!(s.remora().listing().is_none(), "the old read is dropped");
     for j in second {
         s.finish(j.run()).0.unwrap();
     }
-    assert_eq!(s.harbor().shown().next().unwrap().meta.rating, 5);
+    assert_eq!(s.remora().shown().next().unwrap().meta.rating, 5);
 }
 
 /// A layout saved before a panel existed keeps its arrangement and gains the panel.
@@ -833,13 +860,13 @@ fn an_older_saved_layout_gains_new_panels() {
     s.run(&with("layout.move_tab", "panel", "layers").arg("group", Value::Int(1))).unwrap();
     s.run(&inv("layout.save")).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
-    let old = text.replace(", \"harbor\"", "");
+    let old = text.replace(", \"remora\"", "");
     assert_ne!(old, text);
     std::fs::write(&path, old.replace("active = 1", "active = 0")).unwrap();
     let (s2, warn) = new_shell(Config { layout_path: Some(path), ..Config::default() });
     assert!(warn.is_none(), "{warn:?}");
     assert_eq!(s2.layout().groups()[1].tabs, ["properties", "layers"]);
-    assert_eq!(s2.layout().groups()[2].tabs, ["history", "queue", "harbor"]);
+    assert_eq!(s2.layout().groups()[2].tabs, ["history", "queue", "remora"]);
 }
 
 #[test]
