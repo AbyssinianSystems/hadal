@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+format = 1
+id = "hadal.spike.nogpu"
+adapter = "gpu-probe-adapter"
+port = "gpu-probe"
+port_version = "1.0.0"
+engine = "wgpu"
+engine_licence = "GPL-3.0-or-later"
+program = "gpu-probe-adapter"
+args = ["nogpu"]
+
+[limits]
+memory_mb = 0
+processes = 1
+
+[declared]
+network = false
+folders = []
+gpu = false

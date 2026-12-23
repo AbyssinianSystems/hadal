@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["hcl-workflow", "ipc-latency", "toolkit/canvas-core", "toolkit/slice-baseline", "toolkit/tokens", "toolkit/cmd-registry", "toolkit/slice-iced", "toolkit/slice-slint"]
-exclude = ["toolkit/slice-gpui"]
+exclude = ["toolkit/slice-gpui", "gpu-sandbox"]
 
 [workspace.package]
 edition = "2024"
