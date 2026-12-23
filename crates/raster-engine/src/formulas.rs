@@ -119,8 +119,10 @@ formulas! {
         return select(select(b / (1.0 - s), 1.0, (s >= 1.0)), 0.0, (b == 0.0));
     }
 
+    /// White stays white under black, and white in a see-through pixel comes back from `straight` a
+    /// little under 1.
     fn color_burn(b: f32, s: f32) -> f32 {
-        return select(select(1.0 - (1.0 - b) / s, 0.0, (s <= 0.0)), 1.0, (b >= 1.0));
+        return select(select(1.0 - (1.0 - b) / s, 0.0, (s <= 0.0)), 1.0, (b >= 1.0 - TIP));
     }
 
     fn exclusion(b: f32, s: f32) -> f32 {
