@@ -62,9 +62,10 @@ Rules:
 | [ADR-049](ADR-049-device-choice-in-the-shell.md) | The GPU or CPU choice is one setting in the shell | Approved |
 | [ADR-050](ADR-050-gpu-in-the-sandbox.md) | Adapters declare GPU use, and kernels are written twice, in WGSL and Rust | Approved (kernels clause amended by ADR-054) |
 | [ADR-051](ADR-051-settings-file-and-device-scope.md) | Settings live in one file, and a workflow's device lasts for its run | Approved |
-| [ADR-052](ADR-052-layer-engine-on-the-cpu.md) | The layer engine renders tile by tile on the CPU, with the same pixels on every processor | Approved (open question on shared formulas settled by ADR-054) |
+| [ADR-052](ADR-052-layer-engine-on-the-cpu.md) | The layer engine renders tile by tile on the CPU, with the same pixels on every processor | Approved (open questions settled by ADR-054 and ADR-057) |
 | [ADR-053](ADR-053-hdr-png-clipped.md) | HDR PNGs open clipped to sRGB in 0.1 | Approved |
 | [ADR-054](ADR-054-one-text-for-pixel-formulas.md) | Pixel formulas are written once for CPU and GPU, other kernels twice, behind one interface | Approved |
 | [ADR-055](ADR-055-new-app-names.md) | Ten apps and the asset browser get new names | Approved |
 | [ADR-056](ADR-056-document-container-and-crash-journal.md) | A Hadal document is a zip of its source and its recipe, and edits are journalled in the state folder | Approved |
+| [ADR-057](ADR-057-keep-what-is-below-a-changing-layer.md) | The layer engine keeps what is below a layer that keeps changing | Approved |
 | [ADR-059](ADR-059-brush-engine.md) | Strokes are stored as points and settings, and painted by our own brush engine | Approved |
