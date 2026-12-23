@@ -32,6 +32,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "abyss-hadal-adapter-raster"
+version = "0.2.0"
+dependencies = [
+ "abyss-hadal-log",
+ "abyss-hadal-port-raster",
+ "abyss-hadal-port-raster-conformance",
+ "atomic-file",
+ "port-harness",
+ "raster-engine",
+ "tokio",
+]
+
+[[package]]
 name = "abyss-hadal-adapter-stub"
 version = "0.2.0"
 dependencies = [

@@ -42,6 +42,8 @@ abyss-hadal-port-image-host = { path = "crates/abyss-hadal-port-image-host" }
 abyss-hadal-port-image-conformance = { path = "crates/abyss-hadal-port-image-conformance" }
 abyss-hadal-adapter-image = { path = "crates/abyss-hadal-adapter-image" }
 abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
+abyss-hadal-port-raster-conformance = { path = "crates/abyss-hadal-port-raster-conformance" }
+raster-engine = { path = "crates/raster-engine" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
 abyss-hadal-harbor = { path = "crates/abyss-hadal-harbor" }
 atomic-file = { path = "crates/atomic-file" }

@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-adapter-raster"
+description = "Raster adapter: raster-engine behind the raster port, out of process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "hadal-adapter-raster"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+port-harness.workspace = true
+abyss-hadal-port-raster.workspace = true
+raster-engine.workspace = true
+# Build identity only (`--version`, the panic line); the adapter never starts file logging.
+abyss-hadal-log.workspace = true
+
+[dev-dependencies]
+abyss-hadal-port-raster-conformance.workspace = true
+atomic-file.workspace = true
+tokio.workspace = true
