@@ -1,6 +1,6 @@
 # Design: raster port
 
-Status: built, 2026-12-22 (`cuttle` issue #3), extended 2026-12-23 with the layer engine (issue #188), strokes (issue #199) and transforms (issue #189). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension), ADR-058 (transforms), ADR-059 (strokes). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
+Status: built, 2026-12-22 (`tyrian` issue #3), extended 2026-12-23 with the layer engine (issue #188), strokes (issue #199) and transforms (issue #189). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension), ADR-058 (transforms), ADR-059 (strokes). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
 
 One port composites layered documents for Tyrian. Out of scope: files (the image codec port), colour conversion (the host, ADR-043) and selections.
 
