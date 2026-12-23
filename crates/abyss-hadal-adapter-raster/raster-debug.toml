@@ -13,10 +13,12 @@ args = ["--debug-ops"]
 
 [limits]
 # 8 GiB of layer tiles (MAX_TILE_BYTES in documents.rs), 2 GiB of what the engine keeps to work faster
-# (CACHE_BYTES), and room for the tiles being worked on.
-memory_mb = 12288
+# (CACHE_BYTES), and room for the tiles being worked on. A graphics driver reserves some 3 GiB more.
+memory_mb = 16384
 processes = 1
 
 [declared]
 network = false
 folders = []
+# Layers are composited on the GPU the user chose (ADR-049, ADR-050).
+gpu = true
