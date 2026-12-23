@@ -3,18 +3,19 @@
 
 //! What a document has worked out and may need again, within a limit.
 
-use crate::region::{Picture, Rect};
-use crate::store::View;
+use crate::kernels::{Bytes, Kernels};
+use crate::region::Rect;
 use crate::{PlaneId, TILE};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-/// Always one canvas tile at some level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
-    /// A plane shrunk to `level`, at least 1, as it lies on the canvas.
+    /// A copy of a written tile where the kernels can use it. The tile's position in the plane.
+    Tile { plane: PlaneId, at: (i32, i32) },
+    /// On one canvas tile: a plane shrunk to `level`, at least 1, as it lies on the canvas.
     View { plane: PlaneId, level: u8, at: (u32, u32) },
-    /// What the steps before `step` of a scope make.
+    /// On one canvas tile: what the steps before `step` of a scope make.
     Below { scope: usize, step: usize, level: u8, at: (u32, u32) },
 }
 
@@ -23,25 +24,42 @@ impl Key {
         matches!(self, Key::View { plane, .. } if *plane == id)
     }
 
-    /// Whether it shows any of `rect`, given at full size.
+    /// Whether it holds anything of a plane by itself.
+    pub fn is_of(&self, id: PlaneId) -> bool {
+        matches!(self, Key::View { plane, .. } | Key::Tile { plane, .. } if *plane == id)
+    }
+
+    /// Whether it is a canvas tile that shows any of `rect`, given at full size.
     pub fn touches(&self, rect: Rect) -> bool {
-        let (Key::View { level, at, .. } | Key::Below { level, at, .. }) = *self;
+        let (Key::View { level, at, .. } | Key::Below { level, at, .. }) = *self else { return false };
         let edge = u64::from(TILE) << level;
         let meets = |t: u32, a: u32, b: u32| u64::from(a) < (u64::from(t) + 1) * edge && u64::from(t) * edge < u64::from(b);
         meets(at.0, rect.x0, rect.x1) && meets(at.1, rect.y0, rect.y1)
     }
 }
 
-#[derive(Clone)]
-pub enum Value {
+pub enum Value<K: Kernels> {
+    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))] // The CPU's kernels need none.
+    Tile(Arc<K::Tile>),
     /// `None`: nothing was painted there.
-    View(Option<Arc<View>>),
-    Below(Arc<Picture>),
+    View(Option<Arc<K::View>>),
+    Below(Arc<K::Picture>),
 }
 
-impl Value {
+impl<K: Kernels> Clone for Value<K> {
+    fn clone(&self) -> Self {
+        match self {
+            Value::Tile(tile) => Value::Tile(tile.clone()),
+            Value::View(view) => Value::View(view.clone()),
+            Value::Below(picture) => Value::Below(picture.clone()),
+        }
+    }
+}
+
+impl<K: Kernels> Value<K> {
     fn bytes(&self) -> usize {
         match self {
+            Value::Tile(t) => t.bytes(),
             Value::View(None) => 0,
             Value::View(Some(v)) => v.bytes(),
             Value::Below(p) => p.bytes(),
@@ -50,10 +68,10 @@ impl Value {
 }
 
 /// Oldest out first. Threads that want the same thing at once wait for the one that makes it.
-pub struct Cache(Mutex<State>);
+pub struct Cache<K: Kernels>(Mutex<State<K>>);
 
-struct State {
-    entries: HashMap<Key, Entry>,
+struct State<K: Kernels> {
+    entries: HashMap<Key, Entry<K>>,
     /// The finished entries, oldest first. One whose stamp no longer fits has been dropped.
     order: VecDeque<(Key, u64)>,
     stamp: u64,
@@ -61,17 +79,17 @@ struct State {
     limit: usize,
 }
 
-struct Entry {
-    cell: Arc<OnceLock<Value>>,
+struct Entry<K: Kernels> {
+    cell: Arc<OnceLock<Value<K>>>,
     stamp: u64,
 }
 
-impl Cache {
-    pub fn new(limit: usize) -> Cache {
+impl<K: Kernels> Cache<K> {
+    pub fn new(limit: usize) -> Cache<K> {
         Cache(Mutex::new(State { entries: HashMap::new(), order: VecDeque::new(), stamp: 0, bytes: 0, limit }))
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
+    fn lock(&self) -> MutexGuard<'_, State<K>> {
         // Nothing in here panics halfway through a change.
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -84,7 +102,7 @@ impl Cache {
 
     /// The value for `key`, from `make` if it is not there. `make` may ask for other keys, but never
     /// for one that depends on this one.
-    pub fn get(&self, key: Key, make: impl FnOnce() -> Value) -> Value {
+    pub fn get(&self, key: Key, make: impl FnOnce() -> Value<K>) -> Value<K> {
         let (cell, stamp) = {
             let mut state = self.lock();
             state.stamp += 1;
@@ -131,7 +149,7 @@ impl Cache {
     }
 }
 
-impl State {
+impl<K: Kernels> State<K> {
     fn evict(&mut self) {
         while self.bytes > self.limit {
             let Some((key, stamp)) = self.order.pop_front() else { return };

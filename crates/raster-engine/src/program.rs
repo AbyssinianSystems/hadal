@@ -7,7 +7,7 @@
 //! with others clipped to it. Its steps change that picture one after another, so "what is below a
 //! layer" is always "what the steps before it make", also inside pass-through groups.
 
-use crate::maths::unit;
+use crate::formulas::unit;
 use crate::model::{BlendMode, BlendRange, Composite, Content, Input, Layer, MaskSource, MaskStep, Op};
 use crate::op::blur_reach;
 use crate::region::Px;

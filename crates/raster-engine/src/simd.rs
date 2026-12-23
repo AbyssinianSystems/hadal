@@ -9,7 +9,7 @@
 
 #![allow(unsafe_code)]
 
-use crate::region::Px;
+use crate::vector::vec4f;
 use std::ops::Range;
 
 #[cfg(test)]
@@ -72,13 +72,13 @@ pub fn load_block(from: [&[f32]; 4], at: Range<usize>) -> Block {
 }
 
 #[inline(always)]
-pub fn pixel(block: &Block, i: usize) -> Px {
-    [block[0][i], block[1][i], block[2][i], block[3][i]]
+pub fn pixel(block: &Block, i: usize) -> vec4f {
+    vec4f(block[0][i], block[1][i], block[2][i], block[3][i])
 }
 
 #[inline(always)]
-pub fn set_pixel(block: &mut Block, i: usize, p: Px) {
-    [block[0][i], block[1][i], block[2][i], block[3][i]] = p;
+pub fn set_pixel(block: &mut Block, i: usize, p: vec4f) {
+    [block[0][i], block[1][i], block[2][i], block[3][i]] = [p.x, p.y, p.z, p.w];
 }
 
 /// `f(a, b)` of every pair, into `a`.

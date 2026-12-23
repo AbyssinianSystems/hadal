@@ -1,29 +1,54 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The loops that put one picture onto another, row by row.
+//! How a layer joins what is below it, for both sides, and the CPU's loops that do it row by row.
 
-use crate::blend::{self, WithFormula, channel, dissolve_threshold, in_band};
-use crate::maths::min;
-use crate::model::{BlendMode, BlendRange, Composite, Input};
+use crate::blend::{self, WithFormula, dissolve_threshold};
+use crate::formulas::*;
+use crate::model::{BlendMode, BlendRange, Channel, Composite, Input};
 use crate::program::How;
-use crate::region::Px;
-use crate::simd::{Block, Lane, N, four, load, load_block, pixel, set_pixel, widest};
+use crate::simd::{Block, Lane, N, load, load_block, pixel, set_pixel, widest};
+use crate::vector::{rgb, vec3f, vec4f};
 
-/// One row of a layer and where it goes.
-pub struct Row<'a> {
-    /// What is below, and the result.
-    pub onto: [&'a mut [f32]; 4],
-    /// The layer, or for an adjustment what it made of `onto`.
-    pub own: [&'a [f32]; 4],
-    pub mask: Option<&'a [f32]>,
-    /// The canvas pixel the row starts at.
-    pub at: (u32, u32),
+/// What a step joins to the picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// A layer. What is below may have holes.
+    Layer,
+    /// What an adjustment made of what is below.
+    Adjustment,
+    /// The same two for clipped ones, which take what is below as solid.
+    ClippedLayer,
+    ClippedAdjustment,
+    /// The end of a pass-through group: the picture with the group on it.
+    Leave,
 }
 
-/// What stays the same for all rows of a layer.
+/// Which formula puts a pixel onto the one below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    /// The straight colour, where the strength is 1: a layer that dissolves.
+    Show,
+    /// `cover`
+    Cover,
+    /// `blended`
+    Blend,
+    /// `combined`, with these factors.
+    Combine(vec4f),
+    /// `lerp`
+    Fade,
+    /// `adjusted`
+    Adjust,
+    /// `tinted`, as strong as the layer's alpha.
+    TintByAlpha,
+    /// `tinted`
+    Tint,
+}
+
+/// What stays the same for all pixels of a layer.
 #[derive(Clone, Copy)]
 pub struct Style<'a> {
+    pub kind: Kind,
     pub how: &'a How,
     /// Colours outside 0 to 1 are kept.
     pub float: bool,
@@ -31,54 +56,120 @@ pub struct Style<'a> {
     pub full_size: bool,
 }
 
-/// What a layer's strength at a pixel is made of, besides its mask and opacity.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    /// Its own alpha. What is below may have holes.
-    Layer,
-    /// Nothing.
-    Adjustment,
-    /// The same two for clipped ones, which take what is below as solid.
-    ClippedLayer,
-    ClippedAdjustment,
+/// One row of a layer and where it goes.
+pub struct Row<'a> {
+    /// What is below, and the result.
+    pub onto: [&'a mut [f32]; 4],
+    pub own: [&'a [f32]; 4],
+    pub mask: Option<&'a [f32]>,
+    /// The canvas pixel the row starts at.
+    pub at: (u32, u32),
 }
 
-#[inline(always)]
-fn straight([r, g, b, a]: Px) -> Px {
-    let by = if a > 0.0 { 1.0 / a } else { 0.0 };
-    [r * by, g * by, b * by, a]
+/// The W3C operators as `combined` takes them.
+fn factors(composite: Composite) -> vec4f {
+    match composite {
+        Composite::Over => vec4f(1.0, 0.0, 1.0, -1.0),
+        Composite::Behind => vec4f(1.0, -1.0, 1.0, 0.0),
+        Composite::Copy => vec4f(1.0, 0.0, 0.0, 0.0),
+        Composite::In => vec4f(0.0, 1.0, 0.0, 0.0),
+        Composite::BelowIn => vec4f(0.0, 0.0, 0.0, 1.0),
+        Composite::Out => vec4f(1.0, -1.0, 0.0, 0.0),
+        Composite::BelowOut => vec4f(0.0, 0.0, 1.0, -1.0),
+        Composite::Atop => vec4f(0.0, 1.0, 1.0, -1.0),
+        Composite::BelowAtop => vec4f(1.0, -1.0, 0.0, 1.0),
+        Composite::Xor => vec4f(1.0, -1.0, 1.0, -1.0),
+        Composite::Lighter => vec4f(1.0, 0.0, 1.0, 0.0),
+    }
 }
 
-#[inline(always)]
-fn lerp(a: Px, b: Px, t: f32) -> Px {
-    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
-}
-
-/// `own * strength` over `b`, for a mixed colour `c` and the layer's alpha `a` with all that lowers
-/// it.
-#[inline(always)]
-fn over(b: Px, c: Px, a: f32) -> Px {
-    let keep = 1.0 - a;
-    [c[0] * a + b[0] * keep, c[1] * a + b[1] * keep, c[2] * a + b[2] * keep, a + b[3] * keep]
-}
-
-/// The colour where layer and backdrop meet: blended only as far as there is a backdrop.
-#[inline(always)]
-fn meet(cb: Px, cs: Px, mixed: Px) -> Px {
-    std::array::from_fn(|k| cs[k] + (mixed[k] - cs[k]) * cb[3])
+/// How much of each channel a range looks at.
+pub fn weights(channel: Channel) -> vec3f {
+    match channel {
+        Channel::Brightness => vec3f(0.3, 0.59, 0.11),
+        Channel::Red => vec3f(1.0, 0.0, 0.0),
+        Channel::Green => vec3f(0.0, 1.0, 0.0),
+        Channel::Blue => vec3f(0.0, 0.0, 1.0),
+    }
 }
 
 impl Style<'_> {
-    fn dissolves(&self) -> bool {
+    /// Whether the strength is everything together, alpha and mask included, and then 0 or 1 by a
+    /// random number.
+    pub fn dissolves(&self) -> bool {
         // Of a smaller copy, the plain alpha is the average.
-        self.how.blend == BlendMode::Dissolve && self.full_size
+        self.kind != Kind::Leave && self.how.blend == BlendMode::Dissolve && self.full_size
+    }
+
+    /// Whether the layer's own alpha is part of its strength.
+    pub fn has_alpha(&self) -> bool {
+        matches!(self.kind, Kind::Layer | Kind::ClippedLayer)
+    }
+
+    /// Whether a range that looks at what is below takes it as solid.
+    pub fn on_solid(&self) -> bool {
+        matches!(self.kind, Kind::ClippedLayer | Kind::ClippedAdjustment)
+    }
+
+    pub fn way(&self) -> Way {
+        let plain = matches!(self.how.blend, BlendMode::Normal | BlendMode::Dissolve);
+        match (self.kind, self.how.composite) {
+            (Kind::Layer, _) if self.dissolves() => Way::Show,
+            (Kind::Layer, Composite::Over) => {
+                if plain {
+                    Way::Cover
+                } else {
+                    Way::Blend
+                }
+            }
+            (Kind::Layer, composite) => Way::Combine(factors(composite)),
+            (Kind::Leave, _) => Way::Fade,
+            (Kind::Adjustment, _) => {
+                if plain {
+                    Way::Fade
+                } else {
+                    Way::Adjust
+                }
+            }
+            // A layer that dissolves has its alpha in the strength already.
+            (Kind::ClippedLayer, _) if !self.dissolves() => Way::TintByAlpha,
+            (Kind::ClippedLayer | Kind::ClippedAdjustment, _) => Way::Tint,
+        }
+    }
+
+    /// The most `combined` lets a pixel be: only `Lighter` can go past what the document holds.
+    pub fn most(&self) -> vec4f {
+        let (colour, alpha) = if self.how.composite == Composite::Lighter { (blend::most(self.float), 1.0) } else { (f32::MAX, f32::MAX) };
+        vec4f(colour, colour, colour, alpha)
+    }
+
+    /// Joins the rows of a layer to what is below them.
+    pub fn join<'r>(&self, rows: impl Iterator<Item = Row<'r>>) {
+        match self.way() {
+            Way::Show => self.each(
+                rows,
+                #[inline(always)]
+                |b, s, _, t| over(b, rgb(straight(s)), t),
+            ),
+            Way::Cover => self.each(
+                rows,
+                #[inline(always)]
+                |b, s, m, t| cover(b, s, m * t),
+            ),
+            Way::Fade => self.each(
+                rows,
+                #[inline(always)]
+                |b, s, m, t| lerp(b, s, m * t),
+            ),
+            way => blend::with(self.how.blend, self.float, Mixed(self, way, rows)),
+        }
     }
 
     /// Replaces each pixel below with `f(below, own, mask, strength)`. The strength is the opacity
     /// and what the layer's ranges allow. If the layer dissolves it is everything together, 0 or 1,
     /// and the mask is 1.
     #[inline(always)]
-    fn each<'r>(&self, kind: Kind, rows: impl Iterator<Item = Row<'r>>, f: impl Fn(Px, Px, f32, f32) -> Px) {
+    fn each<'r>(&self, rows: impl Iterator<Item = Row<'r>>, f: impl Fn(vec4f, vec4f, f32, f32) -> vec4f) {
         widest(
             #[inline(always)]
             || {
@@ -91,10 +182,10 @@ impl Style<'_> {
                         let mut mask = row.mask.map_or([1.0; N], |m| load(&m[start..end]));
                         let mut strength = [self.how.opacity; N];
                         for range in &self.how.blend_if {
-                            self.allow(range, kind, &below, &own, &mut strength);
+                            self.allow(range, &below, &own, &mut strength);
                         }
                         if self.dissolves() {
-                            let alpha = if matches!(kind, Kind::Layer | Kind::ClippedLayer) { own[3] } else { [1.0; N] };
+                            let alpha = if self.has_alpha() { own[3] } else { [1.0; N] };
                             for i in 0..N {
                                 let threshold = dissolve_threshold(self.how.id, row.at.0 + start as u32 + i as u32, row.at.1);
                                 strength[i] = if alpha[i] * mask[i] * strength[i] > threshold { 1.0 } else { 0.0 };
@@ -114,174 +205,58 @@ impl Style<'_> {
 
     /// Lowers `strength` as far as a range asks for.
     #[inline(always)]
-    fn allow(&self, range: &BlendRange, kind: Kind, below: &Block, own: &Block, strength: &mut Lane) {
-        let solid = matches!(kind, Kind::ClippedLayer | Kind::ClippedAdjustment);
+    fn allow(&self, range: &BlendRange, below: &Block, own: &Block, strength: &mut Lane) {
+        let (weights, band) = (weights(range.channel), range.band.numbers());
+        let solid = self.on_solid();
         for (i, strength) in strength.iter_mut().enumerate() {
             let looked = if range.of == Input::Own { pixel(own, i) } else { pixel(below, i) };
-            let fits = in_band(&range.band, channel(straight(looked), range.channel));
-            let counts = if range.of == Input::Own || solid { 1.0 } else { looked[3] };
-            *strength *= 1.0 - counts * (1.0 - fits);
+            let counts = if range.of == Input::Own || solid { 1.0 } else { looked.w };
+            *strength = allowed(*strength, looked, counts, weights, band);
         }
-    }
-
-    /// A layer onto what is below.
-    pub fn paint<'r>(&self, rows: impl Iterator<Item = Row<'r>>) {
-        match (self.how.blend, self.how.composite) {
-            (BlendMode::Dissolve, _) if self.full_size => {
-                self.each(
-                    Kind::Layer,
-                    rows,
-                    #[inline(always)]
-                    |b, s, _, shows| over(b, straight(s), shows),
-                );
-            }
-            (BlendMode::Normal | BlendMode::Dissolve, Composite::Over) => {
-                self.each(
-                    Kind::Layer,
-                    rows,
-                    #[inline(always)]
-                    |b, s, m, t| {
-                        let keep = 1.0 - s[3] * (m * t);
-                        std::array::from_fn(|k| s[k] * (m * t) + b[k] * keep)
-                    },
-                );
-            }
-            _ => blend::with(self.how.blend, self.float, Paint(self, rows)),
-        }
-    }
-
-    /// An adjustment's result onto what it was made from.
-    pub fn adjust<'r>(&self, rows: impl Iterator<Item = Row<'r>>) {
-        match self.how.blend {
-            BlendMode::Normal | BlendMode::Dissolve => {
-                self.each(
-                    Kind::Adjustment,
-                    rows,
-                    #[inline(always)]
-                    |b, s, m, t| lerp(b, s, m * t),
-                );
-            }
-            mode => blend::with(mode, self.float, Adjust(self, rows)),
-        }
-    }
-
-    /// A clipped layer or adjustment (`adjusts`) onto what it is clipped to: colour changes, alpha
-    /// does not.
-    pub fn clip<'r>(&self, adjusts: bool, rows: impl Iterator<Item = Row<'r>>) {
-        let kind = if adjusts { Kind::ClippedAdjustment } else { Kind::ClippedLayer };
-        blend::with(self.how.blend, self.float, Clip(self, kind, rows));
-    }
-
-    /// The end of a pass-through group: `own` is the picture with the group on it.
-    pub fn leave<'r>(&self, rows: impl Iterator<Item = Row<'r>>) {
-        self.each(
-            Kind::Adjustment,
-            rows,
-            #[inline(always)]
-            |b, s, m, t| lerp(b, s, m * t),
-        );
     }
 }
 
-struct Paint<'a, R>(&'a Style<'a>, R);
+/// What a blend mode makes of two premultiplied pixels.
+#[inline(always)]
+fn mix(blend: impl Fn(vec3f, vec3f) -> vec3f, b: vec4f, s: vec4f) -> vec3f {
+    blend(rgb(straight(b)), rgb(straight(s)))
+}
 
-impl<'r, R: Iterator<Item = Row<'r>>> WithFormula for Paint<'_, R> {
-    fn run(self, blend: impl Fn(Px, Px) -> Px + Copy) {
-        let Paint(style, rows) = self;
-        let composite = style.how.composite;
-        if composite == Composite::Over {
-            style.each(
-                Kind::Layer,
+struct Mixed<'a, R>(&'a Style<'a>, Way, R);
+
+impl<'r, R: Iterator<Item = Row<'r>>> WithFormula for Mixed<'_, R> {
+    fn run(self, blend: impl Fn(vec3f, vec3f) -> vec3f + Copy) {
+        let Mixed(style, way, rows) = self;
+        match way {
+            Way::Blend => style.each(
                 rows,
                 #[inline(always)]
-                |b, s, m, t| {
-                    let (cb, cs) = (straight(b), straight(s));
-                    over(b, meet(cb, cs, blend(cb, cs)), s[3] * m * t)
-                },
-            );
-            return;
-        }
-        let float = style.float;
-        style.each(
-            Kind::Layer,
-            rows,
-            #[inline(always)]
-            |b, s, m, t| {
-                let (cb, cs) = (straight(b), straight(s));
-                let (c, a) = (meet(cb, cs, blend(cb, cs)), s[3] * m);
-                lerp(b, combine(composite, [c[0] * a, c[1] * a, c[2] * a, a], b, float), t)
-            },
-        );
-    }
-}
-
-struct Adjust<'a, R>(&'a Style<'a>, R);
-
-impl<'r, R: Iterator<Item = Row<'r>>> WithFormula for Adjust<'_, R> {
-    fn run(self, blend: impl Fn(Px, Px) -> Px + Copy) {
-        let Adjust(style, rows) = self;
-        style.each(
-            Kind::Adjustment,
-            rows,
-            #[inline(always)]
-            |b, s, m, t| {
-                let (cb, cs) = (straight(b), straight(s));
-                let c = meet(cb, cs, blend(cb, cs));
-                lerp(b, [c[0] * s[3], c[1] * s[3], c[2] * s[3], s[3]], m * t)
-            },
-        );
-    }
-}
-
-struct Clip<'a, R>(&'a Style<'a>, Kind, R);
-
-impl<'r, R: Iterator<Item = Row<'r>>> WithFormula for Clip<'_, R> {
-    fn run(self, blend: impl Fn(Px, Px) -> Px + Copy) {
-        let Clip(style, kind, rows) = self;
-        // A layer that dissolves has its alpha in the strength already.
-        let own_alpha = kind == Kind::ClippedLayer && !style.dissolves();
-        style.each(
-            kind,
-            rows,
-            #[inline(always)]
-            |b, s, m, t| {
-                let (cb, cs) = (straight(b), straight(s));
-                let mixed = blend(cb, cs);
-                let t = if own_alpha { s[3] } else { 1.0 } * m * t;
-                // Leaves the pixel exactly as it is for t = 0: where nothing is painted, nothing runs.
-                lerp(b, [mixed[0] * b[3], mixed[1] * b[3], mixed[2] * b[3], b[3]], t)
-            },
-        );
-    }
-}
-
-/// The W3C operators on premultiplied pixels: `s * Fa + b * Fb`.
-#[inline(always)]
-fn combine(composite: Composite, s: Px, b: Px, float: bool) -> Px {
-    let (a, ab) = (s[3], b[3]);
-    let (fa, fb) = match composite {
-        Composite::Over => (1.0, 1.0 - a),
-        Composite::Behind => (1.0 - ab, 1.0),
-        Composite::Copy => (1.0, 0.0),
-        Composite::In => (ab, 0.0),
-        Composite::BelowIn => (0.0, a),
-        Composite::Out => (1.0 - ab, 0.0),
-        Composite::BelowOut => (0.0, 1.0 - a),
-        Composite::Atop => (ab, 1.0 - a),
-        Composite::BelowAtop => (1.0 - ab, a),
-        Composite::Xor => (1.0 - ab, 1.0 - a),
-        Composite::Lighter => (1.0, 1.0),
-    };
-    let mut out: Px = std::array::from_fn(|k| s[k] * fa + b[k] * fb);
-    if composite == Composite::Lighter {
-        out[3] = min(out[3], 1.0);
-        if !float {
-            out = four(
-                out,
+                |b, s, m, t| blended(b, s, mix(blend, b, s), m, t),
+            ),
+            Way::Combine(f) => {
+                let most = style.most();
+                style.each(
+                    rows,
+                    #[inline(always)]
+                    |b, s, m, t| combined(b, s, mix(blend, b, s), m, t, f, most),
+                );
+            }
+            Way::Adjust => style.each(
+                rows,
                 #[inline(always)]
-                |v| min(v, 1.0),
-            );
+                |b, s, m, t| adjusted(b, s, mix(blend, b, s), m * t),
+            ),
+            Way::TintByAlpha => style.each(
+                rows,
+                #[inline(always)]
+                |b, s, m, t| tinted(b, mix(blend, b, s), s.w * m * t),
+            ),
+            Way::Tint => style.each(
+                rows,
+                #[inline(always)]
+                |b, s, m, t| tinted(b, mix(blend, b, s), m * t),
+            ),
+            Way::Show | Way::Cover | Way::Fade => unreachable!("these mix no colours"),
         }
     }
-    out
 }

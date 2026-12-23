@@ -4,7 +4,7 @@
 //! How long a layered document takes to redraw, in process, on every core.
 //!
 //! ```text
-//! cargo run --release -p raster-engine --example layers_bench -- [--runs N] [--threads N]
+//! cargo run --release -p raster-engine --example layers_bench -- [--runs N] [--threads N] [--gpu N]
 //! ```
 //!
 //! The documents are those of Cuttle's engine spike: an opaque layer, then layers with soft alpha
@@ -13,10 +13,15 @@
 //! layers' smaller copies, which exist after the first run. That one is timed apart: it is what
 //! opening a document costs.
 //!
+//! `--gpu 0` runs on the first GPU, and lists them all. `--threads` is then how many tiles are asked for at
+//! once.
+//!
 //! Times are for the engine alone. An app adds the port: about a copy per tile, and its own upload.
 
+use raster_engine::gpu::{Gpu, adapters};
 use raster_engine::{Band, Combine, Input};
 use raster_engine::{BlendMode, Composite, Content, Depth, Document, Layer, MaskSource, MaskStep, Op, PlaneId, TILE};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -42,24 +47,33 @@ fn layer(id: u64, content: Content) -> Layer {
     }
 }
 
+#[derive(Clone)]
+struct Setup {
+    threads: usize,
+    runs: usize,
+    gpu: Option<Arc<Gpu>>,
+}
+
 struct Bench {
     doc: Document,
     layers: Vec<Layer>,
     size: (u32, u32),
-    threads: usize,
-    runs: usize,
+    setup: Setup,
 }
 
 impl Bench {
     /// `count` pixel layers, numbered from 1, with `more` on top.
-    fn new(size: (u32, u32), count: u64, more: Vec<Layer>, threads: usize, runs: usize) -> Bench {
+    fn new(size: (u32, u32), count: u64, more: Vec<Layer>, setup: &Setup) -> Bench {
         let modes = [BlendMode::Normal, BlendMode::Screen, BlendMode::Overlay];
         let mut layers: Vec<Layer> = (0..count).map(|n| layer(n + 1, Content::Pixels { offset: [0, 0] })).collect();
         for (n, l) in layers.iter_mut().skip(1).enumerate() {
             l.blend = modes[n % 3];
         }
         layers.extend(more);
-        let mut doc = Document::new(size, Depth::U8, CACHE);
+        let mut doc = match &setup.gpu {
+            Some(gpu) => Document::on_gpu(gpu.clone(), size, Depth::U8, CACHE),
+            None => Document::new(size, Depth::U8, CACHE),
+        };
         doc.set_layers(layers.clone(), &[]);
         for n in 0..count as u32 {
             for ty in 0..size.1.div_ceil(TILE) {
@@ -68,7 +82,7 @@ impl Bench {
                 }
             }
         }
-        Bench { doc, layers, size, threads, runs }
+        Bench { doc, layers, size, setup: setup.clone() }
     }
 
     /// Renders every tile at `level`.
@@ -76,7 +90,7 @@ impl Bench {
         let (cols, rows) = (self.size.0.div_ceil(TILE << level), self.size.1.div_ceil(TILE << level));
         let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
-            for _ in 0..self.threads {
+            for _ in 0..self.setup.threads {
                 s.spawn(|| {
                     let mut out = vec![0; PlaneId::Pixels(0).tile_bytes(Depth::U8)];
                     loop {
@@ -84,7 +98,7 @@ impl Bench {
                         if i >= cols * rows {
                             return;
                         }
-                        self.doc.render_tile(level, (i % cols, i / cols), &mut out);
+                        self.doc.render_tile(level, (i % cols, i / cols), &mut out).unwrap_or_else(|e| panic!("{e}"));
                         std::hint::black_box(&out);
                     }
                 });
@@ -100,9 +114,9 @@ impl Bench {
             start.elapsed().as_secs_f64() * 1e3
         };
         let first = time(self);
-        let mut times: Vec<f64> = (0..self.runs)
+        let mut times: Vec<f64> = (0..self.setup.runs)
             .map(|i| {
-                self.layers[1].opacity = 0.3 + 0.5 * i as f32 / self.runs as f32;
+                self.layers[1].opacity = 0.3 + 0.5 * i as f32 / self.setup.runs as f32;
                 let layers = self.layers.clone();
                 let start = Instant::now();
                 self.doc.set_layers(layers, &[2]);
@@ -134,37 +148,43 @@ fn picture(n: u32, tx: u32, ty: u32) -> Vec<u8> {
 }
 
 fn main() {
-    let (mut runs, mut threads) = (10, std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let mut setup = Setup { runs: 10, threads: std::thread::available_parallelism().map_or(1, |n| n.get()), gpu: None };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        let value = args.next().and_then(|v| v.parse().ok()).filter(|v| *v > 0);
+        let value = args.next().and_then(|v| v.parse::<usize>().ok());
         match (arg.as_str(), value) {
-            ("--runs", Some(n)) => runs = n,
-            ("--threads", Some(n)) => threads = n,
+            ("--runs", Some(n)) if n > 0 => setup.runs = n,
+            ("--threads", Some(n)) if n > 0 => setup.threads = n,
+            ("--gpu", Some(n)) => {
+                let all = adapters();
+                all.iter().enumerate().for_each(|(i, a)| println!("GPU {i}: {} ({:?}, {})", a.name, a.kind, a.driver));
+                let adapter = all.get(n).unwrap_or_else(|| panic!("there is no GPU {n}"));
+                setup.gpu = Some(Gpu::open(adapter).unwrap_or_else(|e| panic!("GPU {n}: {e}")));
+            }
             _ => {
-                eprintln!("usage: layers_bench [--runs N] [--threads N]");
+                eprintln!("usage: layers_bench [--runs N] [--threads N] [--gpu N]");
                 std::process::exit(2);
             }
         }
     }
     let tone = || layer(100, Content::Adjustment(Op::Levels { in_black: 0.0, in_white: 1.0, gamma: 1.1, out_black: 0.0, out_white: 1.0 }));
-    println!("{threads} threads, {runs} runs, ms\n");
+    println!("{} threads, {} runs, ms\n", setup.threads, setup.runs);
     println!("| What | First render | After an edit, p50 / worst | Budget |\n| --- | --- | --- | --- |");
     for count in [5, 20] {
-        let mut bench = Bench::new(UHD, count, vec![tone()], threads, runs);
+        let mut bench = Bench::new(UHD, count, vec![tone()], &setup);
         bench.report(&format!("{count} layers, 3840 x 2160, full size"), 0, None);
     }
-    let mut bench = Bench::new(LARGE, 5, vec![tone()], threads, runs);
+    let mut bench = Bench::new(LARGE, 5, vec![tone()], &setup);
     for (level, view) in [(1, "3840 x 2160"), (2, "1920 x 1080"), (3, "960 x 540")] {
         bench.report(&format!("5 layers, 33 MP, previewed at {view}"), level, Some(PREVIEW_BUDGET_MS));
     }
     drop(bench);
     let blur = layer(101, Content::Adjustment(Op::BoxBlur { radius: 20 }));
-    let mut bench = Bench::new(UHD, 5, vec![blur], threads, runs);
+    let mut bench = Bench::new(UHD, 5, vec![blur], &setup);
     bench.report("5 layers under a 20 px blur, 3840 x 2160", 0, None);
     drop(bench);
     let bright = MaskSource::Brightness { of: Input::Below, band: Band { rise: [0.2, 0.4], fall: [0.8, 1.0] } };
     let mask = vec![MaskStep::Shape { source: bright, invert: false, combine: Combine::Intersect }];
-    let mut bench = Bench::new(UHD, 5, vec![Layer { mask, ..tone() }], threads, runs);
+    let mut bench = Bench::new(UHD, 5, vec![Layer { mask, ..tone() }], &setup);
     bench.report("5 layers, the adjustment masked by brightness, 3840 x 2160", 0, None);
 }

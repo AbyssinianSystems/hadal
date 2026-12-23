@@ -5,6 +5,7 @@
 
 use crate::op::blur_spread;
 use crate::region::Rect;
+use crate::vector::vec4f;
 use crate::{PlaneId, TILE};
 
 /// Steps where a rounding error could tip a pixel to the other side give way by this much: half a
@@ -116,6 +117,12 @@ pub enum Input {
 pub struct Band {
     pub rise: [f32; 2],
     pub fall: [f32; 2],
+}
+
+impl Band {
+    pub(crate) fn numbers(&self) -> vec4f {
+        vec4f(self.rise[0], self.rise[1], self.fall[0], self.fall[1])
+    }
 }
 
 /// `band(channel)`; for `Below` under a layer that is not clipped, `1 - a * (1 - band(channel))`.
