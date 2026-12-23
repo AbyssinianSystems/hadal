@@ -172,6 +172,15 @@ impl Gpu {
         Ok(gpu)
     }
 
+    /// For kernels of others, on the same device as the documents.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
     fn pipeline(&self, kernel: Kernel) -> &wgpu::ComputePipeline {
         self.pipelines[kernel as usize].get_or_init(|| {
             self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
