@@ -5,6 +5,7 @@ Date: 2026-12-22
 Owners: Rihoj
 Approvers: Rihoj
 Amends: ADR-014 (adds a GPU rule to the sandbox and answers its open question on GPU adapters)
+Amended by: ADR-054 (formulas for a single pixel are written once; the other kernels stay written twice)
 
 ## Context
 

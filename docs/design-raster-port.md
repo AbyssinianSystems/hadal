@@ -7,7 +7,7 @@ One port composites layered documents for Cuttle. Out of scope: files (the image
 | Crate | Holds |
 | --- | --- |
 | `abyss-hadal-port-raster` | Layer graph, messages, descriptor, limits, host client (`RasterClient`) |
-| `abyss-hadal-adapter-raster` | The adapter on our own engine, `raster-engine` (binary `hadal-adapter-raster`), CPU only so far |
+| `abyss-hadal-adapter-raster` | The adapter on our own engine, `raster-engine` (binary `hadal-adapter-raster`), on CPU and GPU |
 | `abyss-hadal-port-raster-conformance` | The suite any adapter must pass, the reference compositor, a fake adapter (`hadal-raster-fake`, tests only) |
 
 Exact types and value ranges are in the code: `graph.rs` and `messages.rs`, and `device.rs` in `port-harness`.
@@ -130,7 +130,7 @@ An adapter's test calls `all_cases` with its launchers, as `tests/conformance.rs
 - A range on what is below allows a transparent backdrop, while a mask that follows it is 0 there.
 - Dissolve noise depends on the layer's id, so a copied layer dissolves differently.
 - `raster-engine.md` puts more in Cuttle 0.1 than this version carries. Paint simulation (issue #202) changes tiles without an edit, so the adapter must report them itself: the harness has events for that, and this port's `Event` type is still empty. Adding any of these changes the message types, which is fine while host and adapter are built together (ADR-048).
-- Nothing has run on a real GPU. The pretend GPU is the reference plus a small error, and whether a GPU can be reached from the sandbox is issue #198.
+- The suite has run on software GPUs only, not on a real one.
 - `n` in a GPU's id follows PCI addresses. An engine whose graphics API does not report them could swap two identical cards.
 - One tolerance serves all devices. Real GPUs may need a wider one for some filters.
 - A refused ICC header is `EngineError` here, while ADR-043 has the host open such files as untagged. The host must check before it gets here.

@@ -1,6 +1,6 @@
 # Raster and brush engine: scope and build order
 
-Status: the port (step 2) is built, without brush messages. The layer engine (step 3) runs on the CPU; its GPU half is left (issue #188). Decision: `adr/ADR-047-own-raster-engine.md`. Port contract: `design-raster-port.md`.
+Status: the port (step 2) is built, without brush messages. The layer engine (step 3) runs on the CPU and on the GPU; what is left of issue #188 is under "Left to do". Decision: `adr/ADR-047-own-raster-engine.md`. Port contract: `design-raster-port.md`.
 
 ## What replaces what
 
@@ -20,9 +20,9 @@ All of it is Cuttle 0.1.
 
 | Step | Contents |
 | --- | --- |
-| 1. GPU check | Done, also on an NVIDIA card in Windows: the GPU works inside the sandbox, and kernels are written twice (`gpu-sandbox.md`, ADR-050) |
+| 1. GPU check | Done, also on an NVIDIA card in Windows: the GPU works inside the sandbox, and how kernels are written is settled (`gpu-sandbox.md`, ADR-050, ADR-054) |
 | 2. Port | Built (Cuttle issue #3): messages, limits, device list and choice, conformance suite; brush messages come with step 4 |
-| 3. Layer engine | Built for the CPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
+| 3. Layer engine | Built for CPU and GPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | See "Brushes" |
 | 5. Selections and filters | Selections, then batches 2 to 10, in order |
 | 6. Paint simulation | See "Paint simulation" |
@@ -31,13 +31,42 @@ Batch 1 also holds what GEGL lacks or gets wrong: multiply, linear burn, hue, sa
 
 ## The layer engine
 
-Crate `raster-engine`, without dependencies. `abyss-hadal-adapter-raster` puts it behind the port. Decision: `adr/ADR-052-layer-engine-on-the-cpu.md`.
+Crate `raster-engine`, whose only dependencies are for the GPU (feature `wgpu`, on by default). `abyss-hadal-adapter-raster` puts it behind the port. Decision: `adr/ADR-052-layer-engine-on-the-cpu.md`.
 
 - A document is a tree of layers and the tiles painted on them. The tree becomes a list of steps, and each 256 px canvas tile runs the list on its own.
 - The engine starts no threads. The adapter renders as many tiles at once as the user allows.
 - Pixels are premultiplied `f32` while it works. The loops run on blocks of 64 pixels, channel by channel, with AVX2 where the processor has it and the same results where it does not.
 - An operation that reads past its pixel takes what is below from a cache of whole tiles, so neighbours do not work it out twice.
 - Previews use smaller copies of each layer, made when first needed. Copies and cache share a limit: 2 GiB for all documents of an adapter.
+
+### Kernels
+
+Decision: `adr/ADR-054-one-text-for-pixel-formulas.md`.
+
+| Where | What |
+| --- | --- |
+| `kernels.rs` | The interface: one function per operation |
+| `formulas.rs` | Formulas for a single pixel, written once. A macro makes both the Rust and the WGSL |
+| `blend.rs` | The table of blend modes and the formula each runs |
+| `cpu.rs`, `paint.rs`, `op.rs` | The CPU's loops |
+| `gpu/kernels.wgsl`, `gpu/blur.wgsl` | The GPU's loops |
+| `compare.rs` | Tests: every operation on both, then random documents on both |
+
+To add an operation:
+
+1. If it needs only its own pixel, write it in `formulas.rs`. Otherwise write it in WGSL and in Rust.
+2. Add it to `Kernels`, or to the operations it already runs, on both sides.
+3. Add it to `operations` in `compare.rs`, and to the port's conformance suite. The suite is what finds a wrong formula, since both sides share it.
+
+### On the GPU
+
+- The same steps run in the same order as on the CPU. A tile's kernels go to the GPU together, and the finished tile comes back to main memory.
+- Written tiles stay in main memory. The GPU keeps copies of those in use, the smaller copies and what lies under blurs, up to 1 GiB for all documents of an adapter. A document that needs more is slower.
+- It gives the same pixels tile by tile as in one pass, bit for bit on one device. Against the CPU it keeps the port's tolerances.
+- A blur adds up 16 pixels at a time where it can, so a window 1,001 pixels wide takes about 100 reads each way, not 1,001.
+- Before use, a GPU has to composite a small document as the CPU does. One that fails is not used.
+- Anything that goes wrong on the GPU, running out of its memory included, counts as losing it. The host then goes on with the CPU and says so.
+- Graphics drivers that only compute on the CPU are not offered to users: here one took 14 times as long as our own CPU code. The tests use them.
 
 ### Batch 1
 
@@ -60,6 +89,8 @@ These are port features. Commands for them come with the editor (Cuttle issue #4
 
 ### Speed
 
+**No graphics card has run this engine yet.** The figures are for the CPU. `--gpu 0` measures a GPU.
+
 `cargo run --release -p raster-engine --example layers_bench`, engine only, 2026-12-23. The machine has 4 virtual CPUs (Xeon, 2.8 GHz, shared), so expect a desktop to be faster and these to vary by about 20%. Milliseconds after a slider moved on the second layer from the bottom, the worst place for it:
 
 | Document | p50 | Worst |
@@ -73,7 +104,12 @@ These are port features. Commands for them come with the editor (Cuttle issue #4
 
 The budget for a preview is 50 ms (`design-engine-ports.md`, 3.6). The CPU keeps it up to a 1080p view here, and misses it at 4K. The first preview of a 33 MP document also makes the smaller copies: 0.7 s for a 4K view.
 
-Left to try: keep what is below the layer being changed, so a slider near the top costs only the layers above it.
+### Left to do
+
+- Measure on a real graphics card, and compare with the CPU there. ADR-050's spike drew five plain layers at 4K in 18 ms, but it did much less per layer.
+- Send several tiles to the GPU at once. Now each tile waits for its own answer.
+- Keep what is below the layer being changed, so a slider near the top costs only the layers above it.
+- `weighted-blend`, and comparing with GEGL's reference images.
 
 ## Rules for every operation
 

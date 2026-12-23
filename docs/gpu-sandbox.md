@@ -78,6 +78,8 @@ CubeCL 0.11.4 does what it says: one source ran on both. **On the graphics card 
 - The first multiply took 30 to 40 s to compile on the Windows software device, on the desktop and in CI. On the card it took about 0.1 s.
 - It calls itself alpha and says to expect breaking changes between minor versions.
 
+What was chosen: two sources, with formulas for a single pixel written once (`adr/ADR-054-one-text-for-pixel-formulas.md`).
+
 ## Not tested
 
 - An AMD or Intel card, on any system, and any real card on Linux.
