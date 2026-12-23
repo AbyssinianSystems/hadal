@@ -591,6 +591,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "brush-model"
+version = "0.2.0"
+dependencies = [
+ "brush-model",
+ "command-registry",
+ "postcard-schema",
+ "serde",
+]
+
+[[package]]
 name = "bstr"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
