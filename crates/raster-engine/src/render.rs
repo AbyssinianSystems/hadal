@@ -66,8 +66,11 @@ impl<K: Kernels> Eval<'_, K> {
     /// What the first `upto` steps of a scope make, in `rect`.
     fn run(&self, k: &K, scope: usize, upto: usize, rect: Rect) -> K::Picture {
         let steps = &self.program.scopes[scope].steps[..upto];
-        // Everything under the last step that reads further comes from the cache.
-        let from = steps.iter().rposition(|s| s.reach(self.reader.level) > 0).unwrap_or(0);
+        // Everything under the last step that reads further comes from the cache, and so does what is
+        // below a layer that is being changed.
+        let spreads = steps.iter().rposition(|s| s.reach(self.reader.level) > 0).unwrap_or(0);
+        let kept = self.program.kept_step(scope).filter(|step| *step < upto).unwrap_or(0);
+        let from = spreads.max(kept);
         let mut open = vec![];
         for (i, step) in steps[..from].iter().enumerate() {
             match step {
@@ -152,7 +155,7 @@ impl<K: Kernels> Eval<'_, K> {
     /// A layer's own picture. `None` if it is empty. `shared`: other tiles will want the same pixels.
     fn source(&self, k: &K, source: &Source, layer: u64, rect: Rect, shared: bool) -> Option<K::Picture> {
         match source {
-            Source::Pixels => self.reader.pixels(k, layer, rect),
+            Source::Pixels(_) => self.reader.pixels(k, layer, rect),
             Source::Fill(c) => Some(k.filled(rect, *c)),
             Source::Scope(scope) => {
                 let steps = self.program.scopes[*scope].steps.len();
