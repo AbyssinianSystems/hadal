@@ -1,6 +1,6 @@
 # Design: raster port
 
-Status: built, 2026-12-22 (`cuttle` issue #3), extended 2026-12-23 with the layer engine (issue #188) and strokes (issue #199). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension), ADR-059 (strokes). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
+Status: built, 2026-12-22 (`cuttle` issue #3), extended 2026-12-23 with the layer engine (issue #188), strokes (issue #199) and transforms (issue #189). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension), ADR-058 (transforms), ADR-059 (strokes). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
 
 One port composites layered documents for Tyrian. Out of scope: files (the image codec port), colour conversion (the host, ADR-043) and selections.
 
@@ -63,6 +63,7 @@ Brushes and points are the types of `brush-model`. Capability: `raster.brush`.
 - A document has one stroke at a time, and takes no edits until it ends.
 - The result depends on the points in order, not on how they were split into requests. The same stroke gives the same pixels on the same device.
 - A stroke has an id, so that a late request of one given up cannot reach the next.
+- A layer or mask that is transformed or repeats takes no strokes (`InvalidRequest`): the points are canvas positions, and dabs are only moved from there. The app applies the transform first.
 - `StrokeAdd` and `StrokeEnd` have 120 seconds: a request can hold hundreds of large dabs.
 
 ### Limits
@@ -76,7 +77,8 @@ Brushes and points are the types of `brush-model`. Capability: `raster.brush`.
 | Steps in a mask | 32 | `InvalidRequest` |
 | Blend ranges on a layer | 8 | `InvalidRequest` |
 | Operations in a document that read past a pixel | 256 | `ResourceLimit` |
-| Offsets, and tiles from their origin | 2^23 pixels | `InvalidRequest` |
+| Offsets, tiles from their origin, and the sides of a `repeat` | 2^23 pixels | `InvalidRequest` |
+| Numbers in a transform | 10^9, and the matrix needs an inverse | `InvalidRequest` |
 | Preview level | 10 (1/1024) | `InvalidRequest` |
 | Image of a brush | 1024 pixels each way | `InvalidRequest` |
 | Length of a stroke | The engine's (`raster-engine.md`, "The brush engine") | `ResourceLimit`, and the stroke is gone |
@@ -85,7 +87,7 @@ An adapter that runs out of memory for tiles answers `ResourceLimit`. An ICC pro
 
 ### Capabilities
 
-`Normal`, `U8`, groups, masks, clipping and previews always work. Everything else has a name the adapter declares (`raster.blend.multiply`, `raster.op.invert`, `raster.depth.f32`, `raster.blend_if`). Using something undeclared is `Unsupported`.
+`Normal`, `U8`, groups, masks, clipping and previews always work. Everything else has a name the adapter declares (`raster.blend.multiply`, `raster.op.invert`, `raster.depth.f32`, `raster.blend_if`, `raster.transform`, `raster.repeat`). Using something undeclared is `Unsupported`.
 
 ## Compositing
 
@@ -112,6 +114,15 @@ Colours outside 0 to 1 exist only in `F32`. Normal, Multiply, Darken, Lighten, D
 
 Operations so far: Invert, Levels, Box Blur, Slope/Offset/Power, Clamp Alpha. Any of them works as a layer and in groups, and all but Clamp Alpha on masks. The rest arrive with the batches in `raster-engine.md`.
 
+## Transforms
+
+A pixel layer and a painted mask can have a `transform`: a 3 x 3 matrix that takes a position in the plane to one on the canvas, before `offset` is added, and a sampling. Exact definitions are on `Transform` and `Sampling` in `graph.rs`.
+
+- The tiles stay as painted. Changing a transform sends a matrix, not pixels.
+- Nearest, Linear and Cubic, on premultiplied colour. The filter widens when the picture shrinks. Where it shrinks to half or less, adapters may use smaller copies and are held to the preview tolerance.
+- A layer's transform does not move its mask: each has its own.
+- `repeat` shows the layer's pixels from its origin to a width and height side by side everywhere, before the transform.
+
 ## Host client
 
 `RasterClient` hides the sync rules. A `RasterDoc` holds the graph and all tiles.
@@ -130,7 +141,7 @@ Operations so far: Invert, Levels, Box Blur, Slope/Offset/Power, Clamp Alpha. An
 An adapter's test calls `all_cases` with its launchers, as `tests/conformance.rs` does for the fake.
 
 - Every picture case runs once per listed device, on a fresh adapter. It fails if the client had to leave the device. A device the machine lacks is not tested, so a GPU needs a machine with one.
-- Pictures are compared premultiplied with the reference: one 8-bit step in `U8`, 4 of 65,535 in `U16`, 0.0001 in `F32`, 0.03 in previews.
+- Pictures are compared premultiplied with the reference: one 8-bit step in `U8`, 4 of 65,535 in `U16`, 0.0001 in `F32`, 0.03 in previews and for layers that shrink to half or less.
 - Every edit case keeps old tiles outside the reported area, so a report that is too small fails.
 - Strokes are checked for what the host relies on, and one plain dab against a circle. How brushes look is tested in `brush-engine`. The fake paints with that engine too, on the CPU.
 - `tests/faults.rs` breaks the fake in one way at a time (`Fault`) and checks that the case meant for each one fails, at the expected step.
@@ -148,6 +159,7 @@ An adapter's test calls `all_cases` with its launchers, as `tests/conformance.rs
 - The four modes beyond W3C and the clamping rule are Claude's picks.
 - Darker and Lighter Color compare brightness (0.3, 0.59, 0.11). Adobe's documentation speaks of the sum of the channels.
 - A range on what is below allows a transparent backdrop, while a mask that follows it is 0 there.
+- Cubic (Catmull-Rom) and averaging in Linear when shrinking are Claude's picks. GEGL does neither (`raster-engine.md`, "Batch 2").
 - Dissolve noise depends on the layer's id, so a copied layer dissolves differently.
 - `raster-engine.md` puts more in Tyrian 0.1 than this version carries. Paint simulation (issue #202) changes tiles without an edit, so the adapter must report them itself: the harness has events for that, and this port's `Event` type is still empty. Adding any of these changes the message types, which is fine while host and adapter are built together (ADR-048).
 - The suite has run on software GPUs only, not on a real one.

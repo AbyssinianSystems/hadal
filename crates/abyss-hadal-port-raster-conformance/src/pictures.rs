@@ -82,7 +82,7 @@ fn positions(tx: i32, ty: i32) -> impl Iterator<Item = (i32, i32)> {
 pub const COVER: [(i32, i32); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
 
 pub fn pixels(id: u64) -> Layer {
-    Layer::new(LayerId(id), Content::Pixels { offset: [0, 0] })
+    Layer::new(LayerId(id), Content::pixels([0, 0]))
 }
 
 pub fn all_tiles(size: (u32, u32), level: u8) -> Vec<(u32, u32)> {
@@ -194,6 +194,11 @@ impl<'a> Shown<'a> {
             Some(reference::premultiply(([r, g, b], a)))
         };
         (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| pixel(x, y).unwrap_or_default()).collect()
+    }
+
+    /// The same, as far as a preview has to agree.
+    pub async fn check_roughly(&mut self, what: &str) -> Result<(), String> {
+        self.check_preview(0).await.map_err(|e| format!("{what}: {e}"))
     }
 
     pub async fn check_preview(&mut self, level: u8) -> Result<(), String> {

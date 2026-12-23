@@ -197,7 +197,7 @@ mod tests {
         let tile = vec![255; Plane::Pixels.tile_bytes(Depth::U8)];
         let docs = Documents::with_limit(2 * tile.len() as u64);
         let spec = DocSpec { width: 900, height: 900, depth: Depth::U8, color_space: ColorSpace::Srgb };
-        let layer = Layer::new(LayerId(1), Content::Pixels { offset: [0, 0] });
+        let layer = Layer::new(LayerId(1), Content::pixels([0, 0]));
         let graph = Graph { layers: vec![layer] };
         docs.open(1, spec.clone(), graph.clone()).unwrap();
         docs.open(2, spec, graph).unwrap();

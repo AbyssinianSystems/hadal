@@ -24,7 +24,7 @@ All of it is Tyrian 0.1.
 | 2. Port | Built (`cuttle` issue #3): messages, limits, device list and choice, conformance suite, strokes |
 | 3. Layer engine | Built for CPU and GPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | Built for CPU and GPU, see "The brush engine" |
-| 5. Selections and filters | Selections, then batches 2 to 10, in order |
+| 5. Selections and filters | Batch 2 is built in the engine and the port. Next: selections, then batches 3 to 10, in order |
 | 6. Paint simulation | See "Paint simulation" |
 
 Batch 1 also holds what GEGL lacks or gets wrong: multiply, linear burn, hue, saturation, color, luminosity, overlay and soft light. They follow the W3C formulas, and linear burn is base + source - 1. Batch 3 also holds per-channel curves.
@@ -50,6 +50,7 @@ Decision: `adr/ADR-054-one-text-for-pixel-formulas.md`.
 | `kernels.rs` | The interface: one function per operation |
 | `formulas.rs` | Formulas for a single pixel, written once. A macro makes both the Rust and the WGSL |
 | `blend.rs` | The table of blend modes and the formula each runs |
+| `place.rs` | Which pixels of a transformed layer a block of the canvas is made from. Decided once, for both devices |
 | `cpu.rs`, `paint.rs`, `op.rs` | The CPU's loops |
 | `gpu/kernels.wgsl`, `gpu/blur.wgsl` | The GPU's loops |
 | `compare.rs` | Tests: every operation on both, then random documents on both |
@@ -88,6 +89,44 @@ How each operation is reached:
 | `weighted-blend` | Not built: no public definition checked yet |
 
 These are port features. Commands for them come with the editor (`cuttle` issue #4). Results are compared with the W3C formulas through the port's reference, not yet with GEGL's reference images.
+
+### Batch 2
+
+Decision: `adr/ADR-058-transforms-belong-to-the-layer.md`. A transform is part of where a pixel layer or a painted mask is, so the painted pixels never change.
+
+| Operations | Reached through |
+| --- | --- |
+| `translate` | The layer's `offset`. By parts of a pixel: `transform` |
+| `scale-ratio`, `scale-size`, `scale-size-keepaspect`, `rotate`, `rotate-on-center`, `reflect`, `shear`, `transform` | `transform`: one matrix, perspective included |
+| `tile` | `repeat` |
+| `border-align`, `pack`, `reset-origin` | `offset`. The app works it out from the sizes of the layers |
+
+As with batch 1, these are port features. Their commands come with the editor (`cuttle` issue #4).
+
+- Canvas pixels are worked out from the pixels of the layer around them, in blocks that take one job each. Finished tiles are cached, so a slider elsewhere does not transform the layer again.
+- Up to half size it reads the layer itself, with a filter as wide as the picture shrinks. Below that it reads smaller copies.
+- In perspective, each block of 32 pixels picks its own copy.
+
+Compared with GEGL 0.4.48, output only, on random pixels in linear light. The test `gegl.rs` keeps nine of the results that match; the rest was compared once, on 2026-12-23.
+
+| | Result |
+| --- | --- |
+| Nearest and Linear: translate, scale, rotate, shear, perspective; tile | The same within 0.0001, edges included |
+| Cubic | Differs by up to 0.26. GEGL's softens even a picture that is only mirrored, ours does not |
+| Linear, when shrinking to between half and full size, and when slanting | Differs, by 0.38 at most in a scale to 0.7: ours averages, GEGL's does not |
+| Nearest, half a pixel exactly between two | We take the later one, GEGL the earlier |
+| `rotate-on-center` | The same, but GEGL also moves the result so that it starts at 0, 0 |
+
+`border-align`, `pack` and `reset-origin` were not compared: they only move whole pixels.
+
+Limits:
+
+- A brush cannot paint on a transformed or repeated layer. The transform has to be applied to the pixels first.
+- A small pattern repeated up to a horizon looks coarse close to it.
+- Squashing one way by more than 8 to 1 softens the other way too.
+- A repeated layer shows up to 2^23 pixels from its origin.
+
+Turning one of 5 layers in a 33 MP document takes 164 ms at a 3840 x 2160 view (Linear; Cubic 223) and 46 ms at 1920 x 1080 (Cubic 52), on the machine under "Speed". The budget is 50 ms, so at 4K the CPU is too slow for dragging. Moving a slider afterwards is as fast as without a transform. No graphics card has run this yet.
 
 ### Speed
 

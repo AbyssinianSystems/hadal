@@ -27,6 +27,7 @@ Batch 2 of the raster engine (issue #189) is GEGL's 13 transforms: moving, scali
 
 - "Apply transform" (making the pixels the new ones) is a render that the app writes back. The engine does not need to know.
 - Fills, adjustments and masks that follow brightness, hue or detail cannot be transformed. Nothing in batch 2 needs it.
+- Strokes (ADR-059) are refused on a transformed or repeated layer. They would need the brush itself transformed, so the app applies the transform first.
 - Transforming a group with a blur in it transforms the layers but not the blur's radius. The app has to scale the radius, or render the group first.
 - Cubic is sharper than GEGL's `cubic`, which softens even without resizing. Someone comparing the two will see a difference.
 - One filter width per axis of the picture: squashing one way by more than 8 to 1 softens the other way too.

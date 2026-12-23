@@ -31,7 +31,9 @@ fn siblings(children: &Children<'_>, parent: Option<port::LayerId>) -> Vec<engin
 
 fn layer(children: &Children<'_>, l: &port::Layer) -> engine::Layer {
     let content = match &l.content {
-        port::Content::Pixels { offset } => engine::Content::Pixels { offset: *offset },
+        port::Content::Pixels { offset, transform: t, repeat } => {
+            engine::Content::Pixels { offset: *offset, transform: t.map(transform), repeat: *repeat }
+        }
         port::Content::Fill(c) => engine::Content::Fill(*c),
         port::Content::Adjustment(o) => engine::Content::Adjustment(op(o)),
         port::Content::Group { isolated } => engine::Content::Group { isolated: *isolated, layers: siblings(children, Some(l.id)) },
@@ -48,6 +50,10 @@ fn layer(children: &Children<'_>, l: &port::Layer) -> engine::Layer {
         mask_enabled: l.mask.as_ref().is_some_and(|m| m.enabled),
         clipped: vec![],
     }
+}
+
+fn transform(port::Transform { matrix, sampling: s }: port::Transform) -> engine::Transform {
+    engine::Transform { matrix, sampling: sampling(s) }
 }
 
 fn op(o: &port::Op) -> engine::Op {
@@ -79,7 +85,9 @@ fn mask_step(step: &port::MaskStep) -> engine::MaskStep {
 
 fn mask_source(source: &port::MaskSource) -> engine::MaskSource {
     match *source {
-        port::MaskSource::Painted(port::Painted { id, offset, outside }) => engine::MaskSource::Painted { id, offset, outside },
+        port::MaskSource::Painted(port::Painted { id, offset, transform: t, outside }) => {
+            engine::MaskSource::Painted { id, offset, transform: t.map(transform), outside }
+        }
         port::MaskSource::Brightness { of, band: b } => engine::MaskSource::Brightness { of: input(of), band: band(b) },
         port::MaskSource::Hue { of, center, width, softness } => engine::MaskSource::Hue { of: input(of), center, width, softness },
         port::MaskSource::Detail { of, radius, band: b } => engine::MaskSource::Detail { of: input(of), radius, band: band(b) },
@@ -121,6 +129,7 @@ macro_rules! same_names {
 same_names!(blend, BlendMode: Normal Multiply Screen Overlay Darken Lighten ColorDodge ColorBurn HardLight SoftLight
     Difference Exclusion Hue Saturation Color Luminosity LinearDodge LinearBurn Subtract Divide Dissolve DarkerColor
     LighterColor VividLight LinearLight PinLight HardMix);
+same_names!(sampling, Sampling: Nearest Linear Cubic);
 same_names!(composite, Composite: Over Behind Copy In BelowIn Out BelowOut Atop BelowAtop Xor Lighter);
 
 pub fn depth(depth: port::Depth) -> engine::Depth {

@@ -185,7 +185,7 @@ mod tests {
     fn open(limit: u64) -> Documents {
         let docs = Documents::with_limit(limit);
         let spec = DocSpec { width: 1024, height: 256, depth: Depth::U8, color_space: ColorSpace::Srgb };
-        docs.open(1, spec, Graph { layers: vec![Layer::new(LayerId(1), Content::Pixels { offset: [0, 0] })] }).unwrap();
+        docs.open(1, spec, Graph { layers: vec![Layer::new(LayerId(1), Content::pixels([0, 0]))] }).unwrap();
         docs.write_tile(1, LayerId(1), Plane::Pixels, (0, 0), Some(&vec![200; Plane::Pixels.tile_bytes(Depth::U8)])).unwrap();
         let brush = Brush::default().with(Setting::Size, 40.0);
         docs.begin_stroke((1, 7), LayerId(1), Plane::Pixels, &Setup { brush, ..Setup::default() }, [None, None, None]).unwrap().unwrap();

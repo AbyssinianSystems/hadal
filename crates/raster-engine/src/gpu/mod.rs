@@ -233,7 +233,7 @@ fn draw_sample(mut doc: Document) -> Result<Vec<u8>, Lost> {
         clipped: vec![],
     };
     let levels = Op::Levels { in_black: 0.1, in_white: 0.9, gamma: 1.4, out_black: 0.0, out_white: 1.0 };
-    let pixels = || Content::Pixels { offset: [0, 0] };
+    let pixels = || Content::pixels([0, 0]);
     doc.set_layers(
         vec![
             layer(1, BlendMode::Normal, pixels()),
@@ -259,7 +259,8 @@ fn draw_sample(mut doc: Document) -> Result<Vec<u8>, Lost> {
 /// The kernels, then the formulas they use.
 pub(crate) fn source() -> String {
     let blur = |value: &str, ty: &str| include_str!("blur.wgsl").replace("VALUE", value).replace("TYPE", ty);
-    let tip = format!("const TIP: f32 = {:?};\n", crate::TIP);
+    let (tip, most, nearest) = (crate::TIP, crate::place::MOST, crate::place::NEAREST_TIP);
+    let tip = format!("const TIP: f32 = {tip:?};\nconst WIDEST: f32 = {most:?};\nconst NEAREST_TIP: f32 = {nearest:?};\n");
     [include_str!("kernels.wgsl"), &blur("px", "vec4f"), &blur("mask", "f32"), &tip, formulas::WGSL, &blend::wgsl()].concat()
 }
 

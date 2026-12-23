@@ -32,6 +32,7 @@ pub mod maths;
 mod model;
 mod op;
 mod paint;
+mod place;
 mod program;
 mod region;
 mod render;
@@ -212,7 +213,8 @@ impl Document {
             let plane = match self.planes.remove(&id) {
                 Some(plane) if plane.placed == placed => plane,
                 Some(mut plane) => {
-                    self.engine.retain(|k| !k.is_view_of(id));
+                    let same = plane.placed.same_plane(&placed);
+                    self.engine.retain(|k| !k.is_view_of(id) && (same || !k.is_copy_of(id)));
                     plane.placed = placed;
                     plane
                 }
@@ -267,14 +269,15 @@ impl Document {
         let kept = self.program.kept().to_vec();
         self.keep_below_edits(&[layer], &kept);
         let plane = &self.planes[&id];
-        self.engine.retain(|k| *k != Key::Tile { plane: id, at });
-        let on_canvas = plane.placed.tile_rect(self.size, at)?;
+        let (in_plane, repeats) = (place::biased(at), plane.placed.repeat.is_some());
+        self.engine.retain(|k| *k != Key::Tile { plane: id, at } && !(k.is_copy_of(id) && (repeats || k.touches(in_plane))));
+        let on_canvas = plane.placed.shows(self.size, at, at)?;
         self.engine.retain(|k| !k.is_view_of(id) || !k.touches(on_canvas));
         let dirty = on_canvas.grow(dirty::spread(&self.layers, id)?, self.canvas(0));
         let program = &self.program;
         self.engine.retain(|k| match k {
             Key::Below { scope, step, .. } => !k.touches(dirty) || !program.depends(*scope, *step, id),
-            Key::View { .. } | Key::Tile { .. } => true,
+            Key::View { .. } | Key::Copy { .. } | Key::Tile { .. } => true,
         });
         Some(dirty)
     }
@@ -304,5 +307,7 @@ impl Document {
 
 #[cfg(all(test, feature = "wgpu"))]
 mod compare;
+#[cfg(test)]
+mod gegl;
 #[cfg(test)]
 mod tests;

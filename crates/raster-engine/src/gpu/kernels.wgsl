@@ -224,6 +224,113 @@ fn encode(@builtin(global_invocation_id) id: vec3u) {
     pack(at(P.out_at, p), done);
 }
 
+// ---- Transformed planes: `place::Job`. codes: its middle and origin; u, v and w: the rows of its
+// matrix; u.w: its reach. covers: the picture; past it are no pixels, or a mask's value outside.
+
+@compute @workgroup_size(8, 8)
+fn keep(@builtin(global_invocation_id) id: vec3u) {
+    let p = pixel(id);
+    if outside(p) { return; }
+    pack(at(P.out_at, p), a_px[at(P.a_at, p)]);
+}
+
+// The pixels of the picture along one axis that a place is made from, how much each counts, and all of
+// them together.
+struct Taps {
+    first: i32,
+    count: i32,
+    all: f32,
+    weights: array<f32, 34>,
+}
+
+fn taps_at(place: f32, wide: f32) -> Taps {
+    var taps: Taps;
+    if P.u.w == 0.0 {
+        taps.first = i32(floor(place + NEAREST_TIP));
+        taps.count = 1;
+        taps.all = 1.0;
+        taps.weights[0] = 1.0;
+        return taps;
+    }
+    let middle = place - 0.5;
+    let reach = P.u.w * wide;
+    taps.first = i32(floor(middle - reach)) + 1;
+    taps.count = clamp(i32(ceil(middle + reach)) - taps.first, 0, 34);
+    let by = 1.0 / wide;
+    for (var i = 0; i < taps.count; i++) {
+        let t = (f32(taps.first + i) - middle) * by;
+        let weight = select(cubic(t), tent(t), P.u.w == 1.0);
+        taps.weights[i] = weight;
+        taps.all += weight;
+    }
+    return taps;
+}
+
+// Where a canvas pixel is in the picture, counted from the origin, and how far the filter widens. All
+// 0 for one that is behind the viewer.
+fn seen(p: vec2i) -> vec4f {
+    let d = vec2f(p - bitcast<vec2i>(P.codes.xy)) + 0.5;
+    let w = P.w.x * d.x + P.w.y * d.y + P.w.z;
+    if w <= 0.0 { return vec4f(0.0); }
+    let by = 1.0 / w;
+    let u = (P.u.x * d.x + P.u.y * d.y + P.u.z) * by;
+    let v = (P.v.x * d.x + P.v.y * d.y + P.v.z) * by;
+    let across = widened((P.u.x - u * P.w.x) * by, (P.u.y - u * P.w.y) * by, WIDEST);
+    let down = widened((P.v.x - v * P.w.x) * by, (P.v.y - v * P.w.y) * by, WIDEST);
+    return vec4f(u, v, across, down);
+}
+
+// v.w: 1 to keep colours outside 0 to 1.
+@compute @workgroup_size(8, 8)
+fn resample(@builtin(global_invocation_id) id: vec3u) {
+    let p = pixel(id);
+    if outside(p) { return; }
+    let place = seen(p);
+    var sum = vec4f(0.0);
+    if place.z > 0.0 {
+        var across = taps_at(place.x, place.z);
+        var down = taps_at(place.y, place.w);
+        let first = bitcast<vec2i>(P.codes.zw) + vec2i(across.first, down.first);
+        let start = max(P.covers.xy - first, vec2i(0));
+        let stop = min(P.covers.zw - first, vec2i(across.count, down.count));
+        for (var y = start.y; y < stop.y; y++) {
+            var line = vec4f(0.0);
+            for (var x = start.x; x < stop.x; x++) {
+                line += a_px[at(P.a_at, first + vec2i(x, y))] * across.weights[x];
+            }
+            sum += line * down.weights[y];
+        }
+        sum = sum * (1.0 / (across.all * down.all));
+    }
+    let keeps = P.v.w == 1.0;
+    out_px[at(P.out_at, p)] = settled(sum, select(0.0, -MOST, keeps), select(1.0, MOST, keeps));
+}
+
+// v.w: the value outside.
+@compute @workgroup_size(8, 8)
+fn resample_mask(@builtin(global_invocation_id) id: vec3u) {
+    let p = pixel(id);
+    if outside(p) { return; }
+    let place = seen(p);
+    var sum = 0.0;
+    if place.z > 0.0 {
+        var across = taps_at(place.x, place.z);
+        var down = taps_at(place.y, place.w);
+        let first = bitcast<vec2i>(P.codes.zw) + vec2i(across.first, down.first);
+        let start = max(P.covers.xy - first, vec2i(0));
+        let stop = min(P.covers.zw - first, vec2i(across.count, down.count));
+        for (var y = start.y; y < stop.y; y++) {
+            var line = 0.0;
+            for (var x = start.x; x < stop.x; x++) {
+                line += (a_mask[at(P.a_at, first + vec2i(x, y))] - P.v.w) * across.weights[x];
+            }
+            sum += line * down.weights[y];
+        }
+        sum = sum * (1.0 / (across.all * down.all));
+    }
+    out_mask[at(P.out_at, p)] = unit(P.v.w + sum);
+}
+
 // ---- Operations. codes.x: which one, by `op_codes` in `kernels.rs`; codes.y: 1 to keep colours
 // outside 0 to 1; u, v and w: its settings.
 

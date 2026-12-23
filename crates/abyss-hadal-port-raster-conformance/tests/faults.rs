@@ -38,6 +38,8 @@ fn caught_by(fault: Fault) -> (&'static str, &'static str) {
         Fault::HidesPaintedTiles => ("strokes report what they change", "after the end: tile"),
         Fault::DirtyWithoutTheStroke => ("strokes report what they change", "after 6 points: old pixels stay"),
         Fault::EditsWhilePainting => ("an open stroke keeps edits out", "an edit while painting returned Ok"),
+        Fault::IgnoresSampling => ("transformed layers", "twice the size, Linear: tile"),
+        Fault::DirtyWithoutTransform => ("edits of transformed layers", "a tile: tile"),
         Fault::HidesALostDevice => ("a lost GPU is reported and the CPU takes over", "expected Lost"),
     }
 }

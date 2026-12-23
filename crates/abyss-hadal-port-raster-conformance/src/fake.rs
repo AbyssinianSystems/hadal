@@ -11,8 +11,8 @@
 use crate::reference::{self, Image, Tiles};
 use abyss_hadal_port_raster::{
     BLEND_IF, BRUSH, BlendMode, Composite, Content, DebugOp, Depth, DocSpec, Graph, GraphDelta, ImageLease, LIVE_MASK, Layer, LayerId,
-    MASK_FILTER, MaskSource, MaskStep, Op, Painted, Plane, RasterPort, Rect, Reply, Request, Shape, TILE, check_canvas_tile, check_stroke,
-    check_tile_position, tile_rect,
+    MASK_FILTER, MaskSource, MaskStep, Op, Painted, Plane, REPEAT, RasterPort, Rect, Reply, Request, Sampling, Shape, TILE, TRANSFORM,
+    check_canvas_tile, check_stroke, check_tile_position, tile_rect,
 };
 use brush_engine::{Device as BrushDevice, Error, Image as BrushImage, Stroke, Target};
 use brush_model::{Point, Setup};
@@ -87,10 +87,14 @@ pub enum Fault {
     DirtyWithoutTheStroke,
     /// Takes edits in the middle of a stroke.
     EditsWhilePainting,
+    /// Always takes the nearest pixel of a transformed layer.
+    IgnoresSampling,
+    /// The changed area of a transformed layer is where it would be without its transform.
+    DirtyWithoutTransform,
 }
 
 impl Fault {
-    pub const ALL: [Fault; 26] = [
+    pub const ALL: [Fault; 28] = [
         Fault::SwappedOverlay,
         Fault::IgnoresClip,
         Fault::IsolatesEveryGroup,
@@ -117,6 +121,8 @@ impl Fault {
         Fault::HidesPaintedTiles,
         Fault::DirtyWithoutTheStroke,
         Fault::EditsWhilePainting,
+        Fault::IgnoresSampling,
+        Fault::DirtyWithoutTransform,
     ];
 }
 
@@ -205,7 +211,7 @@ impl FakeEngine {
         let blends = BlendMode::ALL.iter().filter(|m| **m != BlendMode::Divide).filter_map(|m| m.capability());
         let blends = blends.chain(Composite::ALL.iter().filter_map(|c| c.capability()));
         let ops = ["raster.op.invert", "raster.op.levels", "raster.op.box-blur", "raster.op.slope-offset-power", "raster.op.clamp-alpha"];
-        let rest = [BLEND_IF, BRUSH, LIVE_MASK, MASK_FILTER, "raster.depth.u16", "raster.depth.f32", "debug.ops"];
+        let rest = [BLEND_IF, BRUSH, LIVE_MASK, MASK_FILTER, TRANSFORM, REPEAT, "raster.depth.u16", "raster.depth.f32", "debug.ops"];
         blends.chain(ops).chain(rest).map(String::from).collect()
     }
 
@@ -241,7 +247,7 @@ impl FakeEngine {
         if self.has(Fault::DirtyWithoutOldPlace)
             && let [GraphDelta::Set(layer)] = deltas
             && old.layer(layer.id).is_some_and(|l| l.content != layer.content)
-            && let Content::Pixels { offset } = layer.content
+            && let Content::Pixels { offset, .. } = layer.content
         {
             return Ok(tile_rect((doc.spec.width, doc.spec.height), offset, (0, 0), 0).into_iter().collect());
         }
@@ -257,6 +263,13 @@ impl FakeEngine {
         let tile = tile.map(|t| t.get(..bytes).ok_or_else(|| PortError::InvalidRequest("the lease is too small for a tile".into())));
         doc.tiles.write(doc.spec.depth, layer, plane, at, tile.transpose()?);
         doc.image = None;
+        let only_moved = |l: &mut Layer| {
+            matches!(l.content, Content::Pixels { transform: None, repeat: None, .. } | Content::Fill(_) | Content::Adjustment(_))
+                && painted(l).all(|p| p.transform.is_none())
+        };
+        if !doc.graph.layer(layer).cloned().is_some_and(|mut l| only_moved(&mut l)) && !self.has(Fault::DirtyWithoutTransform) {
+            return Ok(vec![[0, 0, doc.spec.width, doc.spec.height]]);
+        }
         // Every operation in the document may spread the change: their reaches add up.
         let reach = |l: &Layer| {
             let mask: u32 = l.mask.iter().flat_map(|m| &m.steps).map(MaskStep::reach).sum();
@@ -374,6 +387,11 @@ impl FakeEngine {
                 }
                 Some(Fault::IgnoresMaskOutside) => painted(l).for_each(|p| p.outside = 1.0),
                 Some(Fault::IgnoresBlendIf) => l.blend_if.clear(),
+                Some(Fault::IgnoresSampling) => {
+                    if let Content::Pixels { transform: Some(t), .. } = &mut l.content {
+                        t.sampling = Sampling::Nearest;
+                    }
+                }
                 Some(Fault::AlwaysOver) => l.composite = Composite::Over,
                 Some(Fault::MaskBackwards) => l.mask.iter_mut().for_each(|m| m.steps.reverse()),
                 // Noise depends on the id, and nothing hangs on this one: the case has no groups.
@@ -391,7 +409,7 @@ impl FakeEngine {
         let mut graph = doc.graph.clone();
         for l in &mut graph.layers {
             let shift = |o: &mut [i32; 2]| *o = [o[0] - x as i32, o[1] - y as i32];
-            if let Content::Pixels { offset } = &mut l.content {
+            if let Content::Pixels { offset, .. } = &mut l.content {
                 shift(offset);
             }
             painted(l).for_each(|p| shift(&mut p.offset));
