@@ -60,7 +60,8 @@ Rules:
 | [ADR-047](ADR-047-own-raster-engine.md) | Cuttle runs on our own raster and brush engine, on CPU and GPU | Approved (open question on the headless default settled by ADR-051) |
 | [ADR-048](ADR-048-raster-port-contract.md) | The raster port carries layers, and the host keeps the pixels | Approved |
 | [ADR-049](ADR-049-device-choice-in-the-shell.md) | The GPU or CPU choice is one setting in the shell | Approved |
-| [ADR-050](ADR-050-gpu-in-the-sandbox.md) | Adapters declare GPU use, and kernels are written twice, in WGSL and Rust | Approved |
+| [ADR-050](ADR-050-gpu-in-the-sandbox.md) | Adapters declare GPU use, and kernels are written twice, in WGSL and Rust | Approved (kernels clause amended by ADR-054) |
 | [ADR-051](ADR-051-settings-file-and-device-scope.md) | Settings live in one file, and a workflow's device lasts for its run | Approved |
-| [ADR-052](ADR-052-layer-engine-on-the-cpu.md) | The layer engine renders tile by tile on the CPU, with the same pixels on every processor | Approved |
+| [ADR-052](ADR-052-layer-engine-on-the-cpu.md) | The layer engine renders tile by tile on the CPU, with the same pixels on every processor | Approved (open question on shared formulas settled by ADR-054) |
 | [ADR-053](ADR-053-hdr-png-clipped.md) | HDR PNGs open clipped to sRGB in 0.1 | Approved |
+| [ADR-054](ADR-054-one-text-for-pixel-formulas.md) | Pixel formulas are written once for CPU and GPU, other kernels twice, behind one interface | Approved |
