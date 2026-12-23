@@ -21,7 +21,7 @@ mod set;
 mod shortcut;
 
 pub use filter::filter;
-pub use history::{History, HistoryEntry};
+pub use history::{Change, History, HistoryEntry};
 pub use set::{CommandSet, Pins, SetInfo};
 pub use shortcut::{Key, Shortcut};
 

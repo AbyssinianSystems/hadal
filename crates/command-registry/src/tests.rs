@@ -299,3 +299,39 @@ fn an_upgrade_from_the_current_version_panics() {
 fn an_id_two_sets_register_panics() {
     registry().command_set("more", 1).register(CommandSpec::new("n.add", "Add", Kind::App), |_, _| Ok(Effect::Done));
 }
+
+#[test]
+fn a_history_restores_from_its_edits_and_names_its_position() {
+    let r = registry();
+    let add = |by| Invocation::new("n.add").arg("by", Value::Int(by));
+    let (mut h, mut n) = (History::default(), 0i64);
+    assert_eq!(h.position(), 0);
+    for by in [1, 2, 3, 4] {
+        h.execute(&r, &mut n, &add(by)).unwrap();
+    }
+    let four = h.position();
+    h.undo(&mut n).unwrap();
+    h.undo(&mut n).unwrap();
+    assert_ne!(h.position(), four);
+
+    let list = |i: &mut dyn Iterator<Item = &HistoryEntry>| i.map(|e| e.invocation.clone()).collect::<Vec<_>>();
+    let (done, undone) = (list(&mut h.done()), list(&mut h.undone()));
+    let mut m = 0i64;
+    let mut again = History::restore(&r, &mut m, &done, &undone).unwrap();
+    assert_eq!((m, list(&mut again.done()), list(&mut again.undone())), (n, done, undone));
+    assert!(!again.changed(), "nothing to roll back");
+    let at = again.position();
+    again.redo(&r, &mut m).unwrap();
+    again.redo(&r, &mut m).unwrap();
+    assert_eq!(m, 10);
+    (0..2).for_each(|_| drop(again.undo(&mut m).unwrap()));
+    assert_eq!(again.position(), at, "back to the same edits");
+    again.undo(&mut m).unwrap();
+    again.execute(&r, &mut m, &add(2)).unwrap();
+    assert_ne!(again.position(), at, "the same command again is another edit");
+    use Change::{Ran, Redid, Undid};
+    assert_eq!(again.changes(), [Redid, Redid, Undid, Undid, Undid, Ran(add(2))]);
+
+    assert!(History::restore(&r, &mut m, &[Invocation::new("n.gone")], &[]).is_err());
+    assert!(History::restore(&r, &mut m, &[], &[add(99)]).is_err());
+}
