@@ -26,16 +26,17 @@ mod formulas;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 mod kernels;
-mod maths;
+/// Also for `brush-engine`, like [`simd`], [`vector`] and the macro [`formulas!`].
+pub mod maths;
 mod model;
 mod op;
 mod paint;
 mod program;
 mod region;
 mod render;
-mod simd;
+pub mod simd;
 mod store;
-mod vector;
+pub mod vector;
 
 pub use model::*;
 pub use region::Rect;
@@ -202,6 +203,13 @@ impl Document {
     /// Whether there is such a layer or shape to write tiles to.
     pub fn has_plane(&self, id: PlaneId) -> bool {
         self.planes.contains_key(&id)
+    }
+
+    /// A tile as it was written. `None` where nothing is, which in a mask means its `outside`.
+    ///
+    /// Panics if there is no such plane.
+    pub fn tile(&self, id: PlaneId, at: (i32, i32)) -> Option<&[u8]> {
+        self.planes.get(&id).expect("no such plane").tile(at)
     }
 
     /// Replaces a tile of a plane, or clears it. `at` counts in the plane's own coordinates and may

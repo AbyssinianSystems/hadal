@@ -52,6 +52,10 @@ impl Plane {
         }
     }
 
+    pub fn tile(&self, at: (i32, i32)) -> Option<&[u8]> {
+        self.tiles.get(&at).map(|tile| &tile[..])
+    }
+
     #[cfg(test)]
     pub fn tiles(&self) -> impl Iterator<Item = ((i32, i32), &[u8])> {
         self.tiles.iter().map(|(at, tile)| (*at, &tile[..]))

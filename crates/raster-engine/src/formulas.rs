@@ -20,6 +20,9 @@
 use crate::model::TIP;
 use crate::vector::*;
 
+/// Makes each formula a Rust function and a WGSL one. The names it uses, `vec3f` for one, have to be in
+/// scope: they are in [`vector`](crate::vector).
+#[macro_export]
 macro_rules! formulas {
     ($(
         $(#[$doc:meta])*
