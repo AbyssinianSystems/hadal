@@ -63,6 +63,8 @@ fn config(paths: &Paths) -> Config {
         device: DeviceChoice::CPU,
         queue_dir: paths.queue_dir(),
         fonts_dir: paths.fonts_dir(),
+        documents_dir: paths.documents_dir(),
+        journal: false,
         images: Some(Arc::new(images())),
         frames: None,
     }
@@ -252,7 +254,9 @@ fn main() -> ExitCode {
             };
             // Reports from earlier runs: say once where they are (issue #51).
             opts.crash_reports = abyss_hadal_log::take_unseen_crash_reports(&paths);
-            match gui::run(Config { frames, device: DeviceChoice::Auto, ..config() }, tokens, opts) {
+            // A capture or a bench ends by itself, with edits nobody means to keep.
+            let journal = opts.shot.is_none() && !opts.bench && opts.gallery.is_none();
+            match gui::run(Config { frames, device: DeviceChoice::Auto, journal, ..config() }, tokens, opts) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     tracing::error!("{e}");

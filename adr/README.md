@@ -55,7 +55,7 @@ Rules:
 | [ADR-042](ADR-042-engine-licences.md) | Engines ship without GPL-3.0-only parts | Approved (shipping GEGL superseded by ADR-047) |
 | [ADR-043](ADR-043-colour-pipeline-scope.md) | Cuttle 0.1 honours a file's colour profile; wide-gamut display is 0.2 | Approved (open question on HDR PNGs settled by ADR-053) |
 | [ADR-044](ADR-044-colour-widgets.md) | Colour widgets are plain state that returns shapes, and always know their colour space | Approved |
-| [ADR-045](ADR-045-document-history-and-native-formats.md) | History is saved only in Hadal's own file formats | Approved |
+| [ADR-045](ADR-045-document-history-and-native-formats.md) | History is saved only in Hadal's own file formats | Approved (container and journal settled by ADR-056; autosave not built) |
 | [ADR-046](ADR-046-board-intake-workflow.md) | A workflow adds new issues to the roadmap board, signing in by workload identity | Approved |
 | [ADR-047](ADR-047-own-raster-engine.md) | Cuttle runs on our own raster and brush engine, on CPU and GPU | Approved (open question on the headless default settled by ADR-051) |
 | [ADR-048](ADR-048-raster-port-contract.md) | The raster port carries layers, and the host keeps the pixels | Approved |
@@ -66,3 +66,4 @@ Rules:
 | [ADR-053](ADR-053-hdr-png-clipped.md) | HDR PNGs open clipped to sRGB in 0.1 | Approved |
 | [ADR-054](ADR-054-one-text-for-pixel-formulas.md) | Pixel formulas are written once for CPU and GPU, other kernels twice, behind one interface | Approved |
 | [ADR-055](ADR-055-new-app-names.md) | Ten apps and the asset browser get new names | Approved |
+| [ADR-056](ADR-056-document-container-and-crash-journal.md) | A Hadal document is a zip of its source and its recipe, and edits are journalled in the state folder | Approved |

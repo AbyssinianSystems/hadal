@@ -71,6 +71,9 @@ impl App for TestApp {
     fn file_types(&self) -> &'static [&'static str] {
         &["tdoc"]
     }
+    fn document_type(&self) -> Option<&'static str> {
+        Some("tsaved")
+    }
     fn new_doc(&self, _: &Path) -> Box<dyn crate::DocState> {
         Box::new(T::default())
     }
@@ -758,7 +761,8 @@ fn a_file_that_does_not_pin_what_it_uses_runs_nothing() {
     let (mut s, _) = new_shell(Config::default());
     let before = s.layout().clone();
     let e = s.run_text("command \"layout.move_tab\" {\n  panel = \"layers\"\n  group = 1\n}\n", None).unwrap_err();
-    assert!(e.contains("add `hadal = 3` to `hadal { required_commands { ... } }` at the top of the file"), "{e}");
+    let add = format!("add `hadal = {SHELL_SET_VERSION}` to `hadal {{ required_commands {{ ... }} }}` at the top of the file");
+    assert!(e.contains(&add), "{e}");
     assert_eq!(s.layout(), &before);
 }
 
@@ -884,4 +888,28 @@ fn frame_times_save_as_csv_and_need_a_window() {
     let (mut s, _) = new_shell(Config { frames: Some(frames), ..Config::default() });
     assert!(s.run(&save).unwrap().starts_with("Saved 1 frame times"));
     assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+}
+
+/// Paths in a saved history are relative to the document (ADR-008), so both can move together.
+#[test]
+fn a_saved_document_and_the_files_it_names_move_together() {
+    let d = TempDir::new("saved-paths");
+    let config = || Config { documents_dir: Some(d.0.join("state")), ..Config::default() };
+    let (here, there) = (d.0.join("here"), d.0.join("there"));
+    std::fs::create_dir(&here).unwrap();
+    std::fs::write(here.join("in.tdoc"), b"stub").unwrap();
+    let path = |p: &Path| p.to_str().unwrap().to_string();
+    let (mut s, _) = new_shell(config());
+    s.run(&with("file.open", "path", &path(&here.join("in.tdoc")))).unwrap();
+    s.run(&with("test.link", "path", &path(&here.join("linked.png")))).unwrap();
+    s.run(&with("file.save_as", "path", &path(&here.join("a.tsaved")))).unwrap();
+    std::fs::rename(&here, &there).unwrap();
+    let (mut s, _) = new_shell(config());
+    s.run(&with("file.open", "path", &path(&there.join("a.tsaved")))).unwrap();
+    assert_eq!(state(&s).label, Some(path(&there.join("linked.png"))));
+
+    // A recipe names the document the user knows, not Hadal's working copy.
+    s.run(&with("history.export_recipe", "path", &path(&there.join("r.hcl")))).unwrap();
+    let recipe = std::fs::read_to_string(there.join("r.hcl")).unwrap();
+    assert!(recipe.contains("source = \"a.tsaved\""), "{recipe}");
 }

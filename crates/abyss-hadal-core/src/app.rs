@@ -23,7 +23,7 @@ pub const SHELL_SET: &str = "hadal";
 
 /// The version of [`SHELL_SET`]. A bump is a planned change: ADR-007, "Bumping a version", says what
 /// is one and what its pull request must hold. `docs/commands/hadal.md` lists them.
-pub const SHELL_SET_VERSION: u32 = 3;
+pub const SHELL_SET_VERSION: u32 = 4;
 
 /// The owner of documents the shell opens itself (image files, test images). Not an app id.
 pub const SHELL_DOCS: &str = "shell";
@@ -46,6 +46,13 @@ pub trait App: Send {
 
     /// File extensions the app opens, lowercase, without the dot.
     fn file_types(&self) -> &'static [&'static str];
+
+    /// The extension of the app's own documents, lowercase, without the dot: what `file.save_as`
+    /// writes, with the edits and their undo history in it (ADR-056). `None`: its documents cannot
+    /// be saved, only exported.
+    fn document_type(&self) -> Option<&'static str> {
+        None
+    }
 
     /// The state of a document freshly opened from `source`.
     fn new_doc(&self, source: &Path) -> Box<dyn DocState>;

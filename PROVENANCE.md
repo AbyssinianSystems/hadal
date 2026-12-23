@@ -78,6 +78,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | sha2 | 0.11 | MIT OR Apache-2.0 | abyss-hadal-tide (state content hashes), font-library (font file hashes) |
 | fontdb | 0.24 | MIT | font-library (OS font folders, names, weight, width, style). A second version next to the 0.23 iced brings. |
 | read-fonts | 0.47 | MIT OR Apache-2.0 | font-library (variable axes, embedding permission, licence text). Already in the tree through iced. |
+| zip | 9.10 | MIT | abyss-hadal-core (Hadal documents, ADR-056). No default features: stored entries only, so no compression crates. |
 | iced | 0.14 | MIT | abyss-hadal-shell. Its `selector` feature brings `iced_selector` (MIT). |
 | iced_test | 0.14 | MIT | abyss-hadal-shell, dev-dependency only (headless GUI interaction tests, #62). Brings `nom` (MIT). Not in the shipped binary. |
 | dirs | 7 | MIT OR Apache-2.0 | abyss-hadal-log (directory layout); port-harness (Windows: profile folders for the AppContainer relaunch) |

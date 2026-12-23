@@ -99,6 +99,9 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
         }
         // Absolute in the session; a recipe writes it relative to its own folder (ADR-008).
         let abs = std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if ctx.apps.iter().any(|app| app.document_type.is_some_and(|t| abs.extension().is_some_and(|e| e.eq_ignore_ascii_case(t)))) {
+            return crate::saving::open(ctx, abs);
+        }
         // An app that declares the file type owns the document; its engines give it pixels
         // after this returns.
         if let Some(app) = ctx.app_for(&abs) {
@@ -219,6 +222,8 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
     );
     r.register(CommandSpec::new("app.quit", "Quit", App).menu("File").shortcut("Mod+Q"), |ctx, _| {
         ctx.ui.quit_requested = true;
+        // Closing on purpose lets unsaved edits go; the GUI has asked by now.
+        std::mem::take(&mut ctx.journals).into_values().for_each(|j| j.discard());
         Ok(Effect::Done)
     });
 
@@ -255,7 +260,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             let dir = dir.parent().unwrap_or(Path::new("."));
             let edits: Vec<_> = ctx.histories.get(&doc.id).map(History::applied).unwrap_or_default();
             let edits: Vec<_> = edits.iter().map(|e| ctx.portable_paths(e, dir)).collect();
-            let source = crate::paths::portable(dir, &doc.source);
+            let source = crate::paths::portable(dir, doc.path());
             let text = recipe::encode_recipe(&ctx.registry.pins_for(&edits), Some(Path::new(&source)), &edits);
             create_parent(&path)?;
             atomic_file::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -276,13 +281,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
                 return Err(format!("{}: not a recipe (no `recipe` block)", path.display()));
             }
             // Upgrade and check every command before running any, so a bad recipe never starts.
-            let commands = file.current(&ctx.registry).map_err(|e| format!("{}: {e}", path.display()))?;
-            for c in &commands {
-                let (spec, _) = ctx.registry.validate(c).map_err(|e| format!("{}: {e}", path.display()))?;
-                if spec.kind != Kind::Edit {
-                    return Err(format!("{}: `{}` is not an edit; recipes hold edits only", path.display(), c.id));
-                }
-            }
+            let commands = ctx.edits(&file).map_err(|e| format!("{}: {e}", path.display()))?;
             let dir = path.parent().map(Path::to_path_buf);
             for (i, c) in commands.iter().enumerate() {
                 if let Err(e) = ctx.run(c, dir.as_deref()) {
@@ -516,6 +515,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
     );
 
     crate::remora::register(r);
+    crate::saving::register(r);
 
     // Queue: the export queue's store (ADR-020). These change the store only; the runner
     // (`tide queue run`) is a separate process that picks the change up.
@@ -680,11 +680,11 @@ mod tests {
             ]
         );
         assert!(ui.choices("nope").is_empty());
-        // Every source a command names is one the UI state fills.
+        // Every source a command names is one the UI state fills, or the shell itself.
         let mut r = command_registry::Registry::default();
         register(&mut r.command_set("hadal", crate::SHELL_SET_VERSION));
         for p in r.specs().flat_map(|s| &s.params) {
-            if let Some(src) = p.choices {
+            if let Some(src) = p.choices.filter(|s| *s != crate::ui::RECOVERIES) {
                 assert!(!ui.choices(src).is_empty(), "{src}");
             }
         }

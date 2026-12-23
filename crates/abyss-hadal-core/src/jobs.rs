@@ -13,6 +13,8 @@
 
 use crate::app::{EngineDocs, EngineHealth, NewPixels, OpenedImage, PortEngine};
 use crate::docs::{DocId, DocState, Documents};
+use crate::journal::Folder;
+use crate::saved;
 use abyss_hadal_remora::Listing;
 use port_harness::device::{Device, DeviceChoice};
 use std::collections::VecDeque;
@@ -33,11 +35,20 @@ pub struct EngineDoc {
     pub(crate) name: String,
     pub(crate) app: &'static str,
     pub(crate) state: Box<dyn DocState>,
+    /// Keeps a source Hadal owns on disk until no request needs it.
+    pub(crate) folder: Option<Arc<Folder>>,
 }
 
 impl Clone for EngineDoc {
     fn clone(&self) -> EngineDoc {
-        EngineDoc { id: self.id, source: self.source.clone(), name: self.name.clone(), app: self.app, state: self.state.clone_box() }
+        EngineDoc {
+            id: self.id,
+            source: self.source.clone(),
+            name: self.name.clone(),
+            app: self.app,
+            state: self.state.clone_box(),
+            folder: self.folder.clone(),
+        }
     }
 }
 
@@ -72,7 +83,14 @@ impl EngineDoc {
 
 pub(crate) fn snapshot(docs: &Documents) -> Vec<EngineDoc> {
     docs.iter()
-        .map(|d| EngineDoc { id: d.id, source: d.source.clone(), name: d.name.clone(), app: d.app, state: d.state.clone_box() })
+        .map(|d| EngineDoc {
+            id: d.id,
+            source: d.source.clone(),
+            name: d.name.clone(),
+            app: d.app,
+            state: d.state.clone_box(),
+            folder: d.folder.clone(),
+        })
         .collect()
 }
 
@@ -130,6 +148,16 @@ pub(crate) enum Finished {
         result: Result<OpenedImage, String>,
     },
     Engine(EngineDone),
+    /// A Hadal document read from `path`.
+    Open {
+        path: PathBuf,
+        result: Result<Arc<saved::Opened>, String>,
+    },
+    /// A document written to its Hadal document.
+    Save {
+        save: Arc<saved::Save>,
+        result: Result<(), String>,
+    },
     /// A folder read for the asset browser, and which request it answers.
     Scan {
         wanted: u64,
@@ -154,6 +182,12 @@ impl std::fmt::Debug for Done {
         match &self.0 {
             Finished::Load { source, result, .. } => {
                 write!(f, "Done(load {}: {})", source.display(), if result.is_ok() { "ok" } else { "failed" })
+            }
+            Finished::Open { path, result } => {
+                write!(f, "Done(open {}: {})", path.display(), if result.is_ok() { "ok" } else { "failed" })
+            }
+            Finished::Save { save, result } => {
+                write!(f, "Done(save {}: {})", save.path.display(), if result.is_ok() { "ok" } else { "failed" })
             }
             Finished::Scan { result, .. } => write!(f, "Done(folder: {})", if result.is_ok() { "ok" } else { "failed" }),
             Finished::Engine(e) => write!(
@@ -180,6 +214,8 @@ enum JobKind {
     Load { name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<OpenedImage, String> + Send> },
     Engine { port: &'static str, reply: mpsc::Receiver<Done> },
     Scan { folder: PathBuf, wanted: u64 },
+    Open { path: PathBuf, folder: Arc<Folder> },
+    Save(Arc<saved::Save>),
     Ready(Done),
 }
 
@@ -192,9 +228,22 @@ impl Job {
         Job { label: format!("Reading {}", folder.display()), kind: JobKind::Scan { folder, wanted } }
     }
 
+    pub(crate) fn open(path: PathBuf, folder: Arc<Folder>) -> Job {
+        Job { label: format!("Loading {}", path.display()), kind: JobKind::Open { path, folder } }
+    }
+
+    pub(crate) fn save(save: Arc<saved::Save>) -> Job {
+        Job { label: format!("Saving {}", save.path.display()), kind: JobKind::Save(save) }
+    }
+
     /// Whether this job adds a document when it finishes (a load), rather than waiting on an engine.
     pub fn is_load(&self) -> bool {
-        matches!(self.kind, JobKind::Load { .. })
+        matches!(self.kind, JobKind::Load { .. } | JobKind::Open { .. })
+    }
+
+    /// Whether this job writes a Hadal document.
+    pub fn is_save(&self) -> bool {
+        matches!(self.kind, JobKind::Save(_))
     }
 
     /// Does or waits for the work. Blocks.
@@ -207,6 +256,14 @@ impl Job {
             JobKind::Engine { port, reply } => reply.recv().unwrap_or_else(|_| stopped(port, None)),
             JobKind::Scan { folder, wanted } => {
                 Done(Finished::Scan { wanted, result: abyss_hadal_remora::scan(&folder, false).map(Arc::new) })
+            }
+            JobKind::Open { path, folder } => {
+                let result = saved::read(&path, folder).map(Arc::new);
+                Done(Finished::Open { path, result })
+            }
+            JobKind::Save(save) => {
+                let result = save.write();
+                Done(Finished::Save { save, result })
             }
             JobKind::Ready(d) => d,
         }

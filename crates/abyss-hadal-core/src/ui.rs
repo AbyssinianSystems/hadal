@@ -50,6 +50,8 @@ pub const PANELS: &str = "layout.panels";
 /// `group`.
 pub const GROUPS: &str = "layout.groups";
 /// The four sides of a group. Fills `layout.split_tab` `side`.
+/// `ParamSpec::choices` source: the journals `doc.recover` can bring back.
+pub const RECOVERIES: &str = "recoveries";
 pub const SIDES: &str = "layout.sides";
 /// What an engine can run on, as far as the engines have listed it. Fills `device.use` `device`.
 pub const DEVICES: &str = "device.devices";

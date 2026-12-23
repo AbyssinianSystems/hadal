@@ -12,20 +12,23 @@ use crate::app::{App, ImageOpener};
 use crate::docs::{DocId, DocState, Document, Documents};
 use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Finished, Job, snapshot};
+use crate::journal::{Journal, Recovery, Syncer};
 use crate::recipe;
 use crate::reply::Exported;
+use crate::saved::Save;
 use crate::ui::Ui;
 use command_registry::{CommandError, Effect, History, Invocation, Kind, ParamKind, Registry, Value};
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// An app as the shell keeps it.
 pub(crate) struct AppEntry {
     pub(crate) app: Box<dyn App>,
     pub(crate) id: &'static str,
     pub(crate) file_types: &'static [&'static str],
+    pub(crate) document_type: Option<&'static str>,
     /// The ports the app supplied engines for, in its order.
     pub(crate) ports: Vec<&'static str>,
 }
@@ -47,6 +50,16 @@ pub struct Context {
     /// One engine per port name, each on its own worker thread.
     pub(crate) engines: BTreeMap<&'static str, EngineSlot>,
     pub(crate) histories: BTreeMap<DocId, History<Context>>,
+    /// Where open documents keep their working folders (`journal.rs`).
+    pub(crate) documents_dir: Option<PathBuf>,
+    /// Present when edits are journalled.
+    pub(crate) syncer: Option<Syncer>,
+    /// The crash journals of the documents that have one.
+    pub(crate) journals: BTreeMap<DocId, Journal>,
+    /// The unsaved edits of earlier runs, as last looked at.
+    pub(crate) recoveries: Vec<Recovery>,
+    /// The last save of each document. Alive while it runs; a job that is lost lets go of it too.
+    pub(crate) saving: BTreeMap<DocId, Weak<Save>>,
     /// The status line a handler set (`say`), instead of the command's title.
     pub(crate) status: Option<String>,
     /// Slow work handlers queued while the current command ran (loads). The shell hands these
@@ -123,7 +136,7 @@ impl Context {
         } else {
             reg.execute(self, &inv)?;
         }
-        self.prune_histories();
+        self.prune();
         Ok(self.status.take().unwrap_or_else(|| spec.title.to_string()))
     }
 
@@ -153,6 +166,8 @@ impl Context {
                     None => format!("Opened {name}"),
                 }))
             }
+            Finished::Open { path, result } => self.opened(path, result).map(Some),
+            Finished::Save { save, result } => self.saved(&save, result).map(Some),
             Finished::Scan { wanted, result } => {
                 let b = &mut self.ui.remora;
                 if wanted != b.wanted {
@@ -172,9 +187,11 @@ impl Context {
                 }
                 // A document the engine refused is gone again, with its history.
                 for id in &e.refused {
+                    // Not the user closing it: a journal stays, to be offered again.
+                    self.journals.remove(id);
                     self.docs.remove(*id);
                 }
-                self.prune_histories();
+                self.prune();
                 if let Some(list) = e.devices {
                     self.ui.device.set_list(e.port, list);
                 }
@@ -243,6 +260,12 @@ impl Context {
                 r = Err(e.to_string());
             }
             self.histories.insert(doc, h);
+            // The journal may have what was just taken back.
+            if self.journals.contains_key(&doc)
+                && let Err(e) = self.begin_journal(doc)
+            {
+                tracing::warn!("a crash journal is behind its document: {e}");
+            }
         }
         self.docs.set_active(was_active);
         r
@@ -270,9 +293,13 @@ impl Context {
             .collect()
     }
 
-    fn prune_histories(&mut self) {
+    /// Forgets the histories and journals of documents that are closed.
+    fn prune(&mut self) {
         let docs = &self.docs;
         self.histories.retain(|id, _| docs.get(*id).is_some());
+        self.saving.retain(|_, save| save.strong_count() > 0);
+        let closed = |id: &DocId, _: &mut Journal| docs.get(*id).is_none();
+        self.journals.extract_if(.., closed).for_each(|(_, j)| j.discard());
     }
 
     /// The app that opens files with `path`'s extension.
