@@ -270,6 +270,7 @@ The shell 0.1 gate needs "a stub app opens a file, runs one command, exports". T
 - `render_tile(doc, rev, tile, out: Lease)`: writes one 256 px tile through the data plane. The host keeps several in flight.
 - `export(doc, rev, path)`: writes the result; long enough (configurable sleep) to exercise progress and the watchdog.
 - Debug operations, enabled only in test builds: `crash_now`, `hang_worker`, `hang_process`, `write_to_read_lease`. They drive the robustness cases.
+- `device`: lists and chooses a device, like the raster port (ADR-049). `--pretend-gpu` adds a GPU that renders like the CPU, and `lose_device` loses it.
 
 ### 3.14 Shell 0.1 cut line
 

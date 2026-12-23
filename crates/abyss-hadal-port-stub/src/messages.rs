@@ -5,6 +5,7 @@
 //! constants are listed in `WIRE_CONSTS` (`lib.rs`). Changing either makes old adapter binaries
 //! refuse to connect, which is the point.
 
+use port_harness::device::{DeviceReply, DeviceRequest};
 use port_harness::grant::FileRef;
 use port_harness::pool::Lease;
 use postcard_schema::Schema;
@@ -50,10 +51,14 @@ pub enum DebugOp {
     /// a process. Answers `Probe`
     /// with what worked.
     Probe { path: String, port: u16 },
+    /// Act from now on as if the GPU in use were gone. `Unsupported` on a CPU.
+    LoseDevice,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Request {
+    /// Lists or changes the device. Answers `Device`. Changing it drops every document.
+    Device(DeviceRequest),
     /// Reads a stub file from the granted `file` (opened read-only by the host); the adapter
     /// keeps decoded pixels as its rebuildable cache. `source` is the path, for identity and
     /// messages only: the adapter never opens it.
@@ -104,6 +109,8 @@ pub enum Reply {
         height: u32,
     },
     Done,
+    /// Answers `Request::Device`. `DeviceReply::Lost` can answer any request about a document.
+    Device(DeviceReply),
     /// `dirty`: the document's pixels the delta can change, as `[x0, y0, x1, y1]` rects, end
     /// exclusive; the host renders the tiles under them again and keeps the rest. Work it out
     /// from the delta, never by comparing with the state the adapter holds: the request may be a

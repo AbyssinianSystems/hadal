@@ -175,13 +175,13 @@ mod tests {
     fn all_cases_lists_shared_and_functional() {
         let cases = all_cases();
         let names: Vec<&str> = cases.iter().map(|c| c.name()).collect();
-        assert_eq!(cases.iter().filter(|c| c.kind() == CaseKind::Functional).count(), 8, "{names:?}");
-        assert_eq!(cases.len(), 17, "{names:?}");
+        assert_eq!(cases.iter().filter(|c| c.kind() == CaseKind::Functional).count(), 10, "{names:?}");
+        assert_eq!(cases.len(), 19, "{names:?}");
         let mut unique = names.clone();
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), names.len(), "duplicate case names");
         let gated: Vec<&str> = cases.iter().filter(|c| !c.requires().is_empty()).map(|c| c.name()).collect();
-        assert_eq!(gated, ["debug sleep reports progress"]);
+        assert_eq!(gated, ["debug sleep reports progress", "a lost GPU is reported and the CPU takes over"]);
     }
 }
