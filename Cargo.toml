@@ -107,6 +107,10 @@ opt-level = 2
 [profile.dev.package.moxcms]
 opt-level = 2
 
+# Its loops run over every pixel. Overflow checks stay on.
+[profile.dev.package.raster-engine]
+opt-level = 2
+
 [profile.release]
 # Line tables for backtraces and profiling. CI keeps them out of the artifact and uploads them
 # as a separate symbols artifact (ci.yml, build job).
