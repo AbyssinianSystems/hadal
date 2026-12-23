@@ -130,6 +130,7 @@ dependencies = [
  "abyss-hadal-core",
  "abyss-hadal-port-image",
  "abyss-hadal-port-image-conformance",
+ "colour-convert",
  "cpu-pool",
  "gpu-canvas",
  "png",
@@ -760,6 +761,13 @@ dependencies = [
  "serde",
  "termcolor",
  "unicode-width",
+]
+
+[[package]]
+name = "colour-convert"
+version = "0.2.0"
+dependencies = [
+ "moxcms",
 ]
 
 [[package]]

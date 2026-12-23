@@ -178,6 +178,20 @@ pub struct EngineHealth {
     pub version: Option<String>,
 }
 
+/// An image file as the viewport shows it. Cheap to clone: pixels are shared.
+#[derive(Clone)]
+pub struct OpenedImage {
+    pub pyramid: Arc<Pyramid>,
+    /// What the user should know about how it is shown: a full sentence for the status line.
+    pub notice: Option<String>,
+}
+
+impl From<Pyramid> for OpenedImage {
+    fn from(pyramid: Pyramid) -> OpenedImage {
+        OpenedImage { pyramid: pyramid.into(), notice: None }
+    }
+}
+
 /// Opens image files for the shell: `file.open` uses it for files no app claims (ADR-009). The
 /// image codec port's host side implements it (`abyss-hadal-port-image-host`); the core knows no
 /// port.
@@ -189,7 +203,7 @@ pub trait ImageOpener: std::fmt::Debug + Send + Sync {
     fn file_types(&self) -> &'static [&'static str];
 
     /// Decodes a file to viewport pixels. Runs on a load's own thread, so it may block.
-    fn open(&self, path: &Path) -> Result<Pyramid, String>;
+    fn open(&self, path: &Path) -> Result<OpenedImage, String>;
 
     /// An open is running now. Must not block.
     fn busy(&self) -> bool;

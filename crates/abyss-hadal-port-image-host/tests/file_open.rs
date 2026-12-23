@@ -117,3 +117,26 @@ fn a_tile_that_fails_fails_the_open() {
     assert!(e.contains("no such tile"), "{e}");
     assert!(s.docs().is_empty());
 }
+
+/// A PNG with colour chunks, through the adapter and onto the canvas.
+#[test]
+fn a_file_with_colour_data_opens_in_its_own_colours() {
+    let d = tempfile::tempdir().unwrap();
+    let write = |name: &str, gama: u32| {
+        let p = d.path().join(name);
+        let mut info = png::Info::with_size(1, 1);
+        info.color_type = png::ColorType::Rgb;
+        info.bit_depth = png::BitDepth::Eight;
+        info.source_gamma = Some(png::ScaledFloat::from_scaled(gama));
+        let e = png::Encoder::with_info(std::fs::File::create(&p).unwrap(), info).unwrap();
+        e.write_header().unwrap().write_image_data(&[128, 0, 255]).unwrap();
+        p
+    };
+    let (mut s, _) = shell(in_process());
+    assert_eq!(open(&mut s, &write("linear.png", 100_000)).unwrap(), "Opened linear.png");
+    let shown = |s: &Shell| s.active_doc().unwrap().image().cloned().expect("pixels").pyramid.pixel(0, 0, 0);
+    assert_eq!(shown(&s), [188, 0, 255, 255]);
+    let said = open(&mut s, &write("broken.png", 1)).unwrap();
+    assert!(said.starts_with("Opened broken.png. Its gamma tag cannot be used"), "{said}");
+    assert_eq!(shown(&s), [128, 0, 255, 255]);
+}

@@ -6,6 +6,7 @@
 //! workflow files and recipes: a change to one bumps [`crate::SHELL_SET_VERSION`] and comes with an
 //! upgrade step (ADR-007).
 
+use crate::app::OpenedImage;
 use crate::context::{Context, no_doc, read_command_file};
 use crate::docs::{DocId, Zoom, name_of};
 use crate::frames;
@@ -51,12 +52,7 @@ fn step_zoom(ctx: &mut Context, factor: f64) -> Done {
 /// Queues a shell document whose pixels come from `build`, as a [`Job`]: the GUI runs it off its
 /// thread, headless runs wait for it. The document appears only with its pixels, when the job
 /// finishes, so no command ever sees a half-loaded one.
-fn load(
-    ctx: &mut Context,
-    source: PathBuf,
-    name: String,
-    build: impl FnOnce() -> Result<gpu_canvas::Pyramid, String> + Send + 'static,
-) -> Done {
+fn load(ctx: &mut Context, source: PathBuf, name: String, build: impl FnOnce() -> Result<OpenedImage, String> + Send + 'static) -> Done {
     ctx.jobs.push(Job::load(name, source, Box::new(build)));
     Ok(Effect::Done)
 }
@@ -152,7 +148,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
                 "large" => (gpu_canvas::patterns::large, "Large 100 MP"),
                 other => return Err(format!("unknown pattern {other:?}: use chart or large")),
             };
-            load(ctx, PathBuf::from(format!("test:{}", a.text("pattern"))), name.into(), move || Ok(build()))
+            load(ctx, PathBuf::from(format!("test:{}", a.text("pattern"))), name.into(), move || Ok(build().into()))
         },
     );
     r.register(CommandSpec::new("file.close", "Close document", App).needs_document().menu("File").shortcut("Mod+W"), |ctx, _| {

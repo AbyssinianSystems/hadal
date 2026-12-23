@@ -24,8 +24,13 @@ One port reads and writes flat image files for every app and for the shell's `fi
 ### Colour
 
 - `Colour` carries the file's data unchanged: ICC profile, and PNG's sRGB intent, gAMA, cHRM and cICP.
-- The adapter converts no colour. The colour pipeline will, in the host (ADR-043, not built yet).
-- Until then `ImageHost` treats integer samples as sRGB and float ones as linear light with sRGB primaries, and reduces both to the viewport's 8 bits.
+- The adapter converts no colour. `ImageHost` does, to the viewport's 8-bit sRGB, through the standalone crate `colour-convert` (ADR-043, #172). Colours outside sRGB are clipped on screen only; `ImageInfo::colour` keeps the file's data.
+- The first usable colour data wins, in the PNG order: cICP, ICC, sRGB, gAMA with cHRM. cHRM without gAMA is ignored.
+- Colour data that cannot be used is skipped, and the status line says why and what was used instead. This covers broken profiles, profiles for another kind of image, and cICP with reserved codes or narrow-range levels.
+- With none, integer samples are sRGB and float ones are linear light with sRGB primaries.
+- A grey image may have a grey or an RGB profile.
+- An HDR PNG (cICP with PQ or HLG) opens with everything above SDR white (203 nits, ITU-R BT.2408) clipped, and the status line says so. ADR-043 still lists this as an open question.
+- Profiles with a colour table use their relative colorimetric table, or the perceptual one if they have no other. There is no black point compensation.
 
 ### Encoding
 
@@ -80,6 +85,17 @@ Workarounds in the adapter, to drop when upstream changes:
 | --- | --- |
 | PNG, 2.8 MB | 0.8 s |
 | JPEG quality 90, 5.6 MB | 1.0 s |
+
+Colour conversion, 2026-12-23, 4-core cloud box, release build, `ImageHost::open` with the adapter in process. 10,000 x 10,000 8-bit RGB TIFF, noise. Range of four runs:
+
+| Profile | Time |
+| --- | --- |
+| None | 0.53 to 0.68 s |
+| sRGB (found to need no conversion) | 0.58 to 0.71 s |
+| Adobe RGB (matrix) | 0.73 to 0.95 s |
+| Table | 0.79 to 0.94 s |
+
+Accuracy, against the colour maths done in 64-bit float: within 1 level of 255 for matrix profiles and PNG chunks, 3 for PQ. A 2 x 2 x 2 table profile was up to 11 off in the dark; Little CMS 2.19 was up to 10 off on the same file.
 
 ## Not done
 

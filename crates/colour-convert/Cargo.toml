@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "colour-convert"
+description = "Pixels in a file's colour space (ICC profile, PNG colour chunks) to sRGB for display"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Reads ICC profiles and converts, in process (ADR-043).
+moxcms.workspace = true

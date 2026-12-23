@@ -144,10 +144,13 @@ impl Context {
     pub(crate) fn apply(&mut self, done: Done) -> Result<Option<String>, String> {
         match done.0 {
             Finished::Load { name, source, result } => {
-                let pyramid = result.map_err(|e| format!("{}: {e}", source.display()))?;
+                let image = result.map_err(|e| format!("{}: {e}", source.display()))?;
                 let id = self.open_in(crate::SHELL_DOCS, source, name.clone(), Box::new(()));
-                self.docs.set_image(id, pyramid);
-                Ok(Some(format!("Opened {name}")))
+                self.docs.set_image(id, image.pyramid);
+                Ok(Some(match image.notice {
+                    Some(notice) => format!("Opened {name}. {notice}"),
+                    None => format!("Opened {name}"),
+                }))
             }
             Finished::Scan { wanted, result } => {
                 let b = &mut self.ui.harbor;
