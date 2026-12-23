@@ -4,6 +4,7 @@ Status: Approved
 Date: 2026-12-19
 Owners: Rihoj
 Approvers: Rihoj
+Amended by: ADR-055 (new names: the app repos)
 
 ## Context
 

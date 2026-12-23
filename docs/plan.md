@@ -17,7 +17,7 @@ As of 2026-12-13. Mirrors the plan doc at https://claude.ai/artifact/5dYBjuGfdAU
 
 ## Name, ownership and business
 
-- Suite name: Hadal, after the deepest ocean zone. Apps use deep-sea working names (roster below). Every name needs domain, registry and trademark checks before going public. Sonar, Drift, Current, Reef and Medusa collide with existing software names and may need a "Hadal" prefix or a change.
+- Suite name: Hadal, after the deepest ocean zone. Apps use deep-sea names, listed in `names.md`. Ten apps and the asset browser with crowded names were renamed on 2026-12-22 (ADR-055).
 - "AbyssForge" is an existing, separate Go project (abuse-signal scoring service). Never use it for the suite.
 - Owner: Rihoj personally, under the Abyssinian Systems label. Not a registered business. No entity, bank account or funds until further notice.
 - Business goal: keep the project alive and compete with existing creative tools. No open core, no dual licence.
@@ -104,7 +104,7 @@ Gate: a stub app opens a file, runs one command from the GUI and the same comman
 
 13 apps carry 21 Adobe products: 6 fold in as workspaces, 4 become shell services (asset browser, export queue, font manager, generative). Cut: Web editor (Dreamweaver), Structured docs (FrameMaker). Names are working names.
 
-Working names for apps and services: see `names.md`.
+Names of apps and services: see `names.md`.
 
 | # | App | Replaces | Folded in | Candidate engine | 0.1 feasibility goal | Phase |
 | --- | --- | --- | --- | --- | --- | --- |
