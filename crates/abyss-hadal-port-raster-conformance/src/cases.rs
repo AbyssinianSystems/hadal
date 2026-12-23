@@ -4,11 +4,13 @@
 //! The port's functional cases. Each starts its own adapter through [`RasterClient`].
 
 use crate::pictures::{COVER, SIZE, Shown, all_tiles, err, flat, mask_tile, noise, pixel_tile, pixels, smooth};
+use crate::strokes;
 use abyss_hadal_port_raster::{
-    BLEND_IF, Band, BlendMode, BlendRange, Channel, ColorSpace, Combine, Composite, Content, DebugOp, Depth, DocSpec, Graph, GraphDelta,
-    LIVE_MASK, Layer, LayerId, MASK_FILTER, MAX_LEVEL, MAX_PIXELS, Mask, MaskInput, MaskSource, MaskStep, Op, Painted, Plane, RasterClient,
-    RasterPort, Reply, Request, Shape,
+    BLEND_IF, BRUSH, Band, BlendMode, BlendRange, Channel, ColorSpace, Combine, Composite, Content, DebugOp, Depth, DocSpec, Graph,
+    GraphDelta, LIVE_MASK, Layer, LayerId, MASK_FILTER, MAX_LEVEL, MAX_PIXELS, Mask, MaskInput, MaskSource, MaskStep, Op, Painted, Plane,
+    RasterClient, RasterPort, Reply, Request, Shape,
 };
+use brush_model::Setup;
 use port_harness::conformance::{CASE_TIMEOUT, Case, CaseKind, Env, Outcome, SHUTDOWN_GRACE};
 use port_harness::device::{Device, DeviceChoice, DeviceReply, DeviceRequest};
 use port_harness::pool::Lease;
@@ -145,6 +147,22 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
     add("previews", &[], Box::new(|rc| Box::pin(previews(rc))));
     add("documents are separate", &[], Box::new(|rc| Box::pin(separate_documents(rc))));
     add("colour spaces are taken", &[], Box::new(|rc| Box::pin(color_spaces(rc))));
+    add("a dab lands where it should", &[BRUSH], Box::new(|rc| Box::pin(strokes::a_dab(rc, Depth::U8))));
+    add("a dab in U16", &[BRUSH, "raster.depth.u16"], Box::new(|rc| Box::pin(strokes::a_dab(rc, Depth::U16))));
+    add("a dab in F32", &[BRUSH, "raster.depth.f32"], Box::new(|rc| Box::pin(strokes::a_dab(rc, Depth::F32))));
+    add("strokes do not depend on how their points come", &[BRUSH], Box::new(|rc| Box::pin(strokes::in_pieces(rc))));
+    add("strokes report what they change", &[BRUSH], Box::new(|rc| Box::pin(strokes::changes(rc))));
+    add("strokes can be taken back", &[BRUSH], Box::new(|rc| Box::pin(strokes::taken_back(rc))));
+    add("strokes erase, paint behind, use images and work on masks", &[BRUSH], Box::new(|rc| Box::pin(strokes::ways(rc))));
+    add("strokes in the wet pick up colour", &[BRUSH], Box::new(|rc| Box::pin(strokes::wet(rc))));
+    add("an open stroke keeps edits out", &[BRUSH], Box::new(|rc| Box::pin(strokes::refusals(rc))));
+    cases.push(Functional {
+        name: "strokes survive a crash".into(),
+        requires: vec![BRUSH, "debug.ops"],
+        crashes: 2,
+        each_device: true,
+        body: Box::new(|rc| Box::pin(strokes::crash(rc))),
+    });
     cases.push(Functional {
         name: "documents survive a crash".into(),
         requires: vec!["debug.ops"],
@@ -169,7 +187,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
     cases.into_iter().map(|c| Box::new(c) as Box<dyn Case<_>>).collect()
 }
 
-fn spec(depth: Depth) -> DocSpec {
+pub(crate) fn spec(depth: Depth) -> DocSpec {
     DocSpec { width: SIZE.0, height: SIZE.1, depth, color_space: ColorSpace::Srgb }
 }
 
@@ -185,7 +203,7 @@ fn adjust(id: u64, op: Op) -> Layer {
     Layer::new(LayerId(id), Content::Adjustment(op))
 }
 
-fn mask(outside: f32) -> Option<Mask> {
+pub(crate) fn mask(outside: f32) -> Option<Mask> {
     Some(Mask::plain([0, 0], outside))
 }
 
@@ -670,12 +688,12 @@ fn expect<T: std::fmt::Debug>(what: &str, kind: &str, got: Result<T, PortError>,
     }
 }
 
-fn expect_invalid<T: std::fmt::Debug>(what: &str, got: Result<T, PortError>) -> Result<(), String> {
+pub(crate) fn expect_invalid<T: std::fmt::Debug>(what: &str, got: Result<T, PortError>) -> Result<(), String> {
     expect(what, "InvalidRequest", got, |e| matches!(e, PortError::InvalidRequest(_)))
 }
 
 /// Past [`RasterClient`], which would refuse bad requests itself.
-async fn raw(rc: &RasterClient, req: Request) -> Result<Reply, PortError> {
+pub(crate) async fn raw(rc: &RasterClient, req: Request) -> Result<Reply, PortError> {
     rc.client.call(req, CallOptions::default()).await
 }
 
@@ -776,6 +794,10 @@ async fn undeclared(rc: &RasterClient) -> Result<(), String> {
         }
     }
     let doc = rc.create(spec(Depth::U8), Graph { layers: vec![pixels(1)] }).await.map_err(err("create"))?;
+    if lacks(BRUSH) {
+        let begin = strokes::begin(doc.id(), LayerId(1), Plane::Pixels, Setup::default());
+        expect(BRUSH, "Unsupported", raw(rc, begin).await, |e| matches!(e, PortError::Unsupported(_)))?;
+    }
     let unsupported = |e: &PortError| matches!(e, PortError::Unsupported(_));
     for (what, depth, layer) in refused {
         let graph = Graph { layers: vec![layer.clone()] };
@@ -846,19 +868,22 @@ async fn color_spaces(rc: &RasterClient) -> Result<(), String> {
     Ok(())
 }
 
-async fn crash(rc: &RasterClient) -> Result<(), String> {
-    let crash = async || match raw(rc, Request::Debug(DebugOp::CrashNow)).await {
+pub(crate) async fn crash_now(rc: &RasterClient) -> Result<(), String> {
+    match raw(rc, Request::Debug(DebugOp::CrashNow)).await {
         Err(PortError::AdapterLost(_)) => Ok(()),
         other => Err(format!("a crash returned {other:?}, expected AdapterLost")),
-    };
+    }
+}
+
+async fn crash(rc: &RasterClient) -> Result<(), String> {
     let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), Layer { mask: mask(0.4), ..pixels(2) }]).await?;
     s.paint(1, noise(64)).await?;
     s.paint(2, noise(65)).await?;
     let half = mask_tile(Depth::U8, (0, 0), &stripes);
     s.write(2, Plane::Mask(0), vec![((0, 0), Some(half))]).await?;
-    crash().await?;
+    crash_now(rc).await?;
     s.check("rendered by the new adapter").await?;
-    crash().await?;
+    crash_now(rc).await?;
     s.set(2, |l| l.opacity = 0.5).await?;
     s.check("edited in the new adapter").await
 }

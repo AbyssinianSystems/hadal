@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+brush-model.workspace = true
 port-harness.workspace = true
 serde.workspace = true
 postcard-schema.workspace = true

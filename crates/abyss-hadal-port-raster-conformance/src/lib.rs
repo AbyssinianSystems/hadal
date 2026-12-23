@@ -14,6 +14,7 @@ mod cases;
 pub mod fake;
 mod pictures;
 pub mod reference;
+mod strokes;
 
 use abyss_hadal_port_raster::{ColorSpace, DebugOp, Depth, DocSpec, Graph, RasterClient, RasterPort, Request};
 use port_harness::conformance::{Case, Fixtures, Launcher, Session, Transport, shared_cases};

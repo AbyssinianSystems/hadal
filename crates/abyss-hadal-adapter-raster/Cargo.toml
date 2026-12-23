@@ -22,6 +22,8 @@ path = "src/lib.rs"
 port-harness.workspace = true
 abyss-hadal-port-raster.workspace = true
 raster-engine.workspace = true
+brush-engine.workspace = true
+brush-model.workspace = true
 # Build identity only (`--version`, the panic line); the adapter never starts file logging.
 abyss-hadal-log.workspace = true
 

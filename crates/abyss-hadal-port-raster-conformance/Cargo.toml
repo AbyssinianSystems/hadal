@@ -18,6 +18,10 @@ path = "src/bin/hadal-raster-fake.rs"
 [dependencies]
 port-harness.workspace = true
 abyss-hadal-port-raster.workspace = true
+brush-model.workspace = true
+# Paints for the fake adapter, on the CPU.
+brush-engine = { path = "../brush-engine", default-features = false }
+raster-engine = { path = "../raster-engine", default-features = false }
 
 [dev-dependencies]
 atomic-file.workspace = true

@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tile geometry both sides use, so host and adapter agree on it.
+//! Tile geometry and checks both sides use, so host and adapter agree on them.
 
-use crate::{MAX_LEVEL, MAX_OFFSET, Rect, TILE};
+use crate::{Graph, LayerId, MAX_LEVEL, MAX_OFFSET, Plane, Rect, TILE};
+use brush_model::{Mode, Setup};
 use port_harness::PortError;
 use std::collections::BTreeSet;
 
@@ -49,6 +50,27 @@ pub fn check_tile_position(tx: i32, ty: i32) -> Result<(), PortError> {
     let max = MAX_OFFSET.unsigned_abs() / TILE;
     if tx.unsigned_abs() > max || ty.unsigned_abs() > max {
         return Err(PortError::InvalidRequest(format!("tile ({tx}, {ty}) is more than {max} tiles from the origin")));
+    }
+    Ok(())
+}
+
+/// Refuses a stroke that cannot be: `images` are the sizes of the images that came with it.
+pub fn check_stroke(graph: &Graph, layer: LayerId, plane: Plane, setup: &Setup, images: [Option<(u32, u32)>; 3]) -> Result<(), PortError> {
+    let invalid = |why: String| Err(PortError::InvalidRequest(why));
+    if !graph.has_plane(layer, plane) {
+        return invalid(format!("{layer:?} has no {plane:?} plane"));
+    }
+    setup.validate().or_else(invalid)?;
+    if plane != Plane::Pixels && setup.brush.mode == Mode::Behind {
+        return invalid("a mask has nothing behind it".into());
+    }
+    for (name, size) in setup.brush.images().into_iter().zip(images) {
+        let fits = |v: u32| (1..=brush_model::MAX_IMAGE_EDGE).contains(&v);
+        match (name, size) {
+            (None, None) => {}
+            (Some(_), Some((w, h))) if fits(w) && fits(h) => {}
+            _ => return invalid(format!("the brush's image {name:?} came with the size {size:?}")),
+        }
     }
     Ok(())
 }

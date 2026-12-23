@@ -8,12 +8,16 @@
 //! - A document whose adapter copy is gone or in doubt (a restart, a failed or abandoned edit) is
 //!   sent again whole before its next call. A call that loses the adapter is repeated once.
 //! - The device, and when to leave a GPU for the CPU, are the harness's: [`DeviceClient`].
+//! - A stroke is not in the host's tiles until it ends. Until then the host keeps its points, and paints
+//!   it again after the document was sent again.
 //! - Shared memory only carries tiles across (ADR-029): a slot is free again as soon as its
 //!   tile has been copied out.
 
 use crate::{
-    DocSpec, Graph, GraphDelta, LayerId, MAX_TILE_BYTES, Plane, RasterPort, Rect, Reply, Request, check_canvas_tile, check_tile_position,
+    DocSpec, Graph, GraphDelta, ImageLease, LayerId, MAX_TILE_BYTES, Plane, RasterPort, Rect, Reply, Request, check_canvas_tile,
+    check_stroke, check_tile_position,
 };
+use brush_model::{Point, Setup};
 use port_harness::device::{Device, DeviceChoice, DeviceReply, DeviceRequest, DeviceStatus};
 use port_harness::device_client::{DeviceClient, DevicePort, Epoch, PendingReply};
 use port_harness::pool::{HostPool, Lease};
@@ -38,6 +42,29 @@ pub type TileEdit = ((i32, i32), Option<Arc<[u8]>>);
 /// A composited tile's `(tx, ty)` and its pixels ([`Plane::Pixels`] at the document's depth).
 pub type RenderedTile = ((u32, u32), Arc<[u8]>);
 
+/// Points sent together at most, so that no request takes long.
+const POINTS_AT_ONCE: usize = 256;
+
+/// An image for a brush: 8-bit grey, row by row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrushImage {
+    pub width: u32,
+    pub height: u32,
+    pub px: Arc<[u8]>,
+}
+
+/// A stroke that has not ended.
+#[derive(Clone, Debug)]
+struct OpenStroke {
+    /// Another one each time it is sent.
+    id: u64,
+    layer: LayerId,
+    plane: Plane,
+    setup: Setup,
+    images: [Option<BrushImage>; 3],
+    points: Vec<Point>,
+}
+
 /// An open document as the host has it. A clone is a snapshot to go back to: tiles are shared, not
 /// copied, and the adapter is brought back in line on the next call.
 #[derive(Clone, Debug)]
@@ -46,6 +73,7 @@ pub struct RasterDoc {
     spec: DocSpec,
     graph: Graph,
     tiles: BTreeMap<(LayerId, Plane), LayerTiles>,
+    stroke: Option<OpenStroke>,
     /// Names this exact state among all clones.
     rev: u64,
     link: Arc<Mutex<Link>>,
@@ -90,6 +118,15 @@ impl RasterDoc {
     /// The tiles of one plane. `None` if none was written.
     pub fn tiles(&self, layer: LayerId, plane: Plane) -> Option<&LayerTiles> {
         self.tiles.get(&(layer, plane))
+    }
+
+    /// Whether a stroke is open.
+    pub fn is_painting(&self) -> bool {
+        self.stroke.is_some()
+    }
+
+    fn check_not_painting(&self) -> Result<(), PortError> {
+        if self.is_painting() { Err(PortError::InvalidRequest("a stroke is open".into())) } else { Ok(()) }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -183,7 +220,7 @@ impl RasterClient {
         spec.validate()?;
         graph.validate()?;
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let mut doc = RasterDoc { id, spec, graph, tiles: BTreeMap::new(), rev: 0, link: Arc::default() };
+        let mut doc = RasterDoc { id, spec, graph, tiles: BTreeMap::new(), stroke: None, rev: 0, link: Arc::default() };
         self.sync(&mut doc).await?;
         Ok(doc)
     }
@@ -195,6 +232,7 @@ impl RasterClient {
     /// has the edit and the adapter may not: treat the whole canvas as changed. The caller either
     /// keeps the edit (the next call sends the document again) or goes back to a clone.
     pub async fn apply(&self, doc: &mut RasterDoc, deltas: Vec<GraphDelta>) -> Result<Vec<Rect>, PortError> {
+        doc.check_not_painting()?;
         doc.graph = doc.graph.applied(&deltas)?;
         let RasterDoc { graph, tiles, .. } = doc;
         tiles.retain(|&(layer, plane), _| graph.has_plane(layer, plane));
@@ -212,6 +250,7 @@ impl RasterClient {
         plane: Plane,
         edits: Vec<TileEdit>,
     ) -> Result<Vec<Rect>, PortError> {
+        doc.check_not_painting()?;
         if !doc.graph.has_plane(layer, plane) {
             return Err(PortError::InvalidRequest(format!("{layer:?} has no {plane:?} plane")));
         }
@@ -225,15 +264,177 @@ impl RasterClient {
             }
         }
         let tiles = doc.tiles.entry((layer, plane)).or_default();
-        for (at, tile) in &edits {
-            match tile {
-                Some(t) => drop(tiles.insert(*at, t.clone())),
-                None => drop(tiles.remove(at)),
-            }
-        }
+        write_all(tiles, &edits);
         let Some(epoch) = self.begin_edit(doc) else { return self.resend(doc).await };
         let sent = self.send_tiles(doc, edits.into_iter().map(|(at, tile)| (layer, plane, at, tile)).collect()).await;
         self.end_edit(doc, epoch, sent).await
+    }
+
+    /// Starts a stroke, which [`RasterClient::render`] shows as it grows. Until it ends or is cancelled
+    /// the document takes no other edit.
+    ///
+    /// A stroke the port forbids is refused here and leaves `doc` alone. After any other error, here or
+    /// in the calls below, the stroke is gone and `doc` is as it was before: treat the whole canvas as
+    /// changed. Only `AdapterLost` keeps it, and the next call tries again.
+    pub async fn begin_stroke(
+        &self,
+        doc: &mut RasterDoc,
+        layer: LayerId,
+        plane: Plane,
+        setup: Setup,
+        images: [Option<BrushImage>; 3],
+    ) -> Result<(), PortError> {
+        doc.check_not_painting()?;
+        check_stroke(&doc.graph, layer, plane, &setup, images.each_ref().map(|i| i.as_ref().map(|i| (i.width, i.height))))?;
+        for i in images.iter().flatten() {
+            if i.px.len() as u64 != u64::from(i.width) * u64::from(i.height) {
+                return Err(PortError::InvalidRequest(format!("{} bytes for an image of {} x {}", i.px.len(), i.width, i.height)));
+            }
+        }
+        doc.stroke = Some(OpenStroke { id: 0, layer, plane, setup, images, points: vec![] });
+        let done = match self.begin_edit(doc) {
+            None => self.resend(doc).await,
+            Some(epoch) => {
+                let sent = self.send_stroke(doc).await;
+                self.end_edit(doc, epoch, sent).await
+            }
+        };
+        or_drop_stroke(doc, done).map(|_| ())
+    }
+
+    /// Goes on with the stroke through `points` and returns the canvas pixels to render again.
+    pub async fn add_points(&self, doc: &mut RasterDoc, points: &[Point]) -> Result<Vec<Rect>, PortError> {
+        points.iter().try_for_each(Point::validate).map_err(PortError::InvalidRequest)?;
+        doc.stroke.as_mut().ok_or_else(no_stroke)?.points.extend(points);
+        let done = match self.begin_edit(doc) {
+            None => self.resend(doc).await,
+            Some(epoch) => {
+                let sent = self.send_points(doc, points).await;
+                self.end_edit(doc, epoch, sent).await
+            }
+        };
+        or_drop_stroke(doc, done)
+    }
+
+    /// Ends the stroke: what it painted is now in the document's tiles. Returns the canvas pixels to
+    /// render again.
+    pub async fn end_stroke(&self, doc: &mut RasterDoc) -> Result<Vec<Rect>, PortError> {
+        if !doc.is_painting() {
+            return Err(no_stroke());
+        }
+        let done = self.fetch_stroke(doc).await;
+        or_drop_stroke(doc, done)
+    }
+
+    async fn fetch_stroke(&self, doc: &mut RasterDoc) -> Result<Vec<Rect>, PortError> {
+        let (mut losses, mut resent) = (0, false);
+        loop {
+            // In doubt until the tiles are here: they are nowhere else.
+            let epoch = match self.begin_edit(doc) {
+                Some(epoch) => epoch,
+                None => {
+                    resent = true;
+                    let epoch = self.sync(doc).await?;
+                    doc.renew();
+                    epoch
+                }
+            };
+            match self.fetch_stroke_once(doc).await {
+                Ok((dirty, painted)) => {
+                    let Some(stroke) = doc.stroke.take() else { return Err(no_stroke()) };
+                    write_all(doc.tiles.entry((stroke.layer, stroke.plane)).or_default(), &painted);
+                    doc.set_held(epoch);
+                    return Ok(if resent { doc.whole() } else { dirty });
+                }
+                Err(e) if self.device.lost(epoch, &e) && self.device.may_repeat(&mut losses) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    async fn fetch_stroke_once(&self, doc: &RasterDoc) -> Result<(Vec<Rect>, Vec<TileEdit>), PortError> {
+        let stroke = doc.stroke.as_ref().ok_or_else(no_stroke)?;
+        let (dirty, tiles) = match self.device.start_call(Request::StrokeEnd { doc: doc.id, stroke: stroke.id }, doc.options()).await? {
+            Reply::Painted { dirty, tiles } => (dirty, tiles),
+            other => return Err(unexpected(&other)),
+        };
+        let bytes = stroke.plane.tile_bytes(doc.spec.depth);
+        let start = |&(tx, ty): &(i32, i32)| {
+            let out = self.pool.alloc_write()?;
+            let req = Request::ReadTile { doc: doc.id, layer: stroke.layer, plane: stroke.plane, tx, ty, out };
+            Ok((out, self.device.start_call(req, doc.options())))
+        };
+        let painted = self.pipeline(tiles, start, |at, out, reply| match reply {
+            Ok(Reply::Done) => {
+                self.release(out);
+                Ok((at, None))
+            }
+            reply => Ok((at, Some(self.fetched(out, reply, bytes)?))),
+        });
+        Ok((dirty, painted.await?))
+    }
+
+    /// Ends the stroke and leaves the document as it was before. Returns the canvas pixels to render
+    /// again.
+    pub async fn cancel_stroke(&self, doc: &mut RasterDoc) -> Result<Vec<Rect>, PortError> {
+        let stroke = doc.stroke.take().ok_or_else(no_stroke)?.id;
+        let Some(epoch) = self.begin_edit(doc) else { return self.resend(doc).await };
+        let reply = self.device.start_call(Request::StrokeCancel { doc: doc.id, stroke }, doc.options()).await;
+        self.end_edit(doc, epoch, reply.and_then(expect_applied)).await
+    }
+
+    /// Paints a whole stroke. Returns the canvas pixels to render again.
+    pub async fn paint(
+        &self,
+        doc: &mut RasterDoc,
+        layer: LayerId,
+        plane: Plane,
+        stroke: &brush_model::Stroke,
+        images: [Option<BrushImage>; 3],
+    ) -> Result<Vec<Rect>, PortError> {
+        stroke.points.iter().try_for_each(Point::validate).map_err(PortError::InvalidRequest)?;
+        self.begin_stroke(doc, layer, plane, stroke.setup.clone(), images).await?;
+        let mut dirty = self.add_points(doc, &stroke.points).await?;
+        dirty.extend(self.end_stroke(doc).await?);
+        Ok(dirty)
+    }
+
+    /// The open stroke as far as it is.
+    async fn send_stroke(&self, doc: &mut RasterDoc) -> Result<Vec<Rect>, PortError> {
+        // Edits and resends each make a new revision.
+        doc.stroke.iter_mut().for_each(|s| s.id = doc.rev);
+        let Some(stroke) = &doc.stroke else { return Ok(vec![]) };
+        let mut leases = [None; 3];
+        let mut filled = Ok(());
+        for (to, image) in leases.iter_mut().zip(&stroke.images) {
+            if let Some(i) = image
+                && filled.is_ok()
+            {
+                filled = self.filled(&i.px).map(|px| *to = Some(ImageLease { width: i.width, height: i.height, px }));
+            }
+        }
+        let begun = match filled {
+            Err(e) => Err(e),
+            Ok(()) => {
+                let (layer, plane, setup) = (stroke.layer, stroke.plane, stroke.setup.clone());
+                let begin = Request::StrokeBegin { doc: doc.id, stroke: stroke.id, layer, plane, setup: Box::new(setup), images: leases };
+                self.device.start_call(begin, doc.options()).await.and_then(expect_done)
+            }
+        };
+        leases.into_iter().flatten().for_each(|i| self.release(i.px));
+        begun?;
+        self.send_points(doc, &stroke.points).await
+    }
+
+    /// One request after the other: their order counts.
+    async fn send_points(&self, doc: &RasterDoc, points: &[Point]) -> Result<Vec<Rect>, PortError> {
+        let stroke = doc.stroke.as_ref().ok_or_else(no_stroke)?.id;
+        let mut dirty = vec![];
+        for some in points.chunks(POINTS_AT_ONCE) {
+            let add = Request::StrokeAdd { doc: doc.id, stroke, points: some.to_vec() };
+            dirty.extend(expect_applied(self.device.start_call(add, doc.options()).await?)?);
+        }
+        Ok(dirty)
     }
 
     /// Composites `tiles` (`(tx, ty)` in the grid of `level`), several at a time. All or nothing.
@@ -253,14 +454,16 @@ impl RasterClient {
     async fn render_once(&self, doc: &RasterDoc, level: u8, tiles: &[(u32, u32)]) -> Result<Vec<RenderedTile>, PortError> {
         let bytes = Plane::Pixels.tile_bytes(doc.spec.depth);
         let start = |&at: &_| self.request_render(doc, level, at);
-        let end = |at, out, reply| {
-            let tile = self.sealed(out, reply)?;
-            let mut px: Arc<[u8]> = std::iter::repeat_n(0, bytes).collect();
-            let read = self.pool.read_into(tile, Arc::get_mut(&mut px).expect("not shared yet"));
-            self.release(tile);
-            read.map(|_| (at, px))
-        };
-        self.pipeline(tiles.to_vec(), start, end).await
+        self.pipeline(tiles.to_vec(), start, |at, out, reply| Ok((at, self.fetched(out, reply, bytes)?))).await
+    }
+
+    /// The first `bytes` of a slot the adapter has filled. Frees the slot.
+    fn fetched(&self, out: Lease, reply: Result<Reply, PortError>, bytes: usize) -> Result<Arc<[u8]>, PortError> {
+        let tile = self.sealed(out, reply)?;
+        let mut px: Arc<[u8]> = std::iter::repeat_n(0, bytes).collect();
+        let read = self.pool.read_into(tile, Arc::get_mut(&mut px).expect("not shared yet"));
+        self.release(tile);
+        read.map(|_| px)
     }
 
     /// Composites one tile and leaves it in the pool as a committed read lease, which the caller
@@ -322,12 +525,13 @@ impl RasterClient {
         }
     }
 
-    async fn send_document(&self, doc: &RasterDoc) -> Result<(), PortError> {
+    async fn send_document(&self, doc: &mut RasterDoc) -> Result<(), PortError> {
         let set = Request::SetDocument { doc: doc.id, spec: doc.spec.clone(), graph: doc.graph.clone() };
         expect_done(self.device.start_call(set, doc.options()).await?)?;
         let tiles =
             doc.tiles.iter().flat_map(|(&(layer, plane), tiles)| tiles.iter().map(move |(&at, t)| (layer, plane, at, Some(t.clone()))));
-        self.send_tiles(doc, tiles.collect()).await.map(|_| ())
+        self.send_tiles(doc, tiles.collect()).await?;
+        self.send_stroke(doc).await.map(|_| ())
     }
 
     /// Returns every rect the tiles changed.
@@ -424,8 +628,32 @@ impl RasterClient {
     }
 }
 
+fn write_all(tiles: &mut LayerTiles, edits: &[TileEdit]) {
+    for (at, tile) in edits {
+        match tile {
+            Some(t) => drop(tiles.insert(*at, t.clone())),
+            None => drop(tiles.remove(at)),
+        }
+    }
+}
+
 fn check_tiles(doc: &RasterDoc, level: u8, tiles: &[(u32, u32)]) -> Result<(), PortError> {
     tiles.iter().try_for_each(|&at| check_canvas_tile(doc.size(), level, at))
+}
+
+fn no_stroke() -> PortError {
+    PortError::InvalidRequest("no stroke is open".into())
+}
+
+/// Goes back to before the stroke if the engine will not paint it: it would refuse it every time.
+fn or_drop_stroke<T>(doc: &mut RasterDoc, done: Result<T, PortError>) -> Result<T, PortError> {
+    if let Err(e) = &done
+        && !matches!(e, PortError::AdapterLost(_))
+    {
+        doc.stroke = None;
+        doc.renew();
+    }
+    done
 }
 
 fn unexpected(reply: &Reply) -> PortError {

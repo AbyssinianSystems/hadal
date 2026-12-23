@@ -39,6 +39,8 @@ dependencies = [
  "abyss-hadal-port-raster",
  "abyss-hadal-port-raster-conformance",
  "atomic-file",
+ "brush-engine",
+ "brush-model",
  "port-harness",
  "raster-engine",
  "tokio",
@@ -141,6 +143,7 @@ dependencies = [
 name = "abyss-hadal-port-raster"
 version = "0.2.0"
 dependencies = [
+ "brush-model",
  "port-harness",
  "postcard-schema",
  "serde",
@@ -154,7 +157,10 @@ version = "0.2.0"
 dependencies = [
  "abyss-hadal-port-raster",
  "atomic-file",
+ "brush-engine",
+ "brush-model",
  "port-harness",
+ "raster-engine",
  "tokio",
 ]
 
