@@ -591,6 +591,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "brush-engine"
+version = "0.2.0"
+dependencies = [
+ "brush-model",
+ "bytemuck",
+ "raster-engine",
+ "wgpu",
+]
+
+[[package]]
 name = "brush-model"
 version = "0.2.0"
 dependencies = [

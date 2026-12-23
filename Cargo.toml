@@ -45,6 +45,7 @@ abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
 abyss-hadal-port-raster-conformance = { path = "crates/abyss-hadal-port-raster-conformance" }
 raster-engine = { path = "crates/raster-engine" }
 brush-model = { path = "crates/brush-model" }
+brush-engine = { path = "crates/brush-engine" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
 abyss-hadal-remora = { path = "crates/abyss-hadal-remora" }
 atomic-file = { path = "crates/atomic-file" }
@@ -114,6 +115,10 @@ opt-level = 2
 
 # Its loops run over every pixel. Overflow checks stay on.
 [profile.dev.package.raster-engine]
+opt-level = 2
+
+# The same.
+[profile.dev.package.brush-engine]
 opt-level = 2
 
 [profile.release]
