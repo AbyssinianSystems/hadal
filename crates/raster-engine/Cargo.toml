@@ -10,3 +10,17 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+default = ["wgpu"]
+# The GPU's kernels. Without it the crate has no dependencies.
+wgpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
+
+[dependencies]
+wgpu = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+
+[[example]]
+name = "layers_bench"
+required-features = ["wgpu"]

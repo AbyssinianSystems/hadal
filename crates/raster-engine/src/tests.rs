@@ -9,10 +9,10 @@ use super::*;
 use crate::simd::PLAIN;
 
 /// Repeatable random numbers (xorshift64*).
-struct Rng(u64);
+pub struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Rng {
+    pub fn new(seed: u64) -> Rng {
         Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
 
@@ -27,7 +27,7 @@ impl Rng {
         ((self.next() >> 32) as u32) % n
     }
 
-    fn unit(&mut self) -> f32 {
+    pub fn unit(&mut self) -> f32 {
         self.below(1001) as f32 / 1000.0
     }
 
@@ -35,7 +35,7 @@ impl Rng {
         self.below(n) == 0
     }
 
-    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+    pub fn pick<T: Copy>(&mut self, of: &[T]) -> T {
         of[self.below(of.len() as u32) as usize]
     }
 
@@ -119,7 +119,7 @@ impl Rng {
     }
 
     /// Smooth on whole blocks, and random in between.
-    fn tile(&mut self, id: PlaneId, depth: Depth) -> Vec<u8> {
+    pub fn tile(&mut self, id: PlaneId, depth: Depth) -> Vec<u8> {
         let mut out = Vec::with_capacity(id.tile_bytes(depth));
         while out.len() < id.tile_bytes(depth) {
             let (from, over) = (self.below(200), 1 + self.below(55));
@@ -153,7 +153,7 @@ impl Rng {
     }
 }
 
-const MODES: [BlendMode; 27] = [
+pub const MODES: [BlendMode; 27] = [
     BlendMode::Normal,
     BlendMode::Multiply,
     BlendMode::Screen,
@@ -183,7 +183,7 @@ const MODES: [BlendMode; 27] = [
     BlendMode::HardMix,
 ];
 
-const OPERATORS: [Composite; 11] = [
+pub const OPERATORS: [Composite; 11] = [
     Composite::Over,
     Composite::Behind,
     Composite::Copy,
@@ -197,19 +197,19 @@ const OPERATORS: [Composite; 11] = [
     Composite::Lighter,
 ];
 
-const CHANNELS: [Channel; 4] = [Channel::Brightness, Channel::Red, Channel::Green, Channel::Blue];
+pub const CHANNELS: [Channel; 4] = [Channel::Brightness, Channel::Red, Channel::Green, Channel::Blue];
 
 /// Tiles cut at the right and bottom, by an odd number of pixels.
 const SIZE: (u32, u32) = (601, 387);
-const CACHE: usize = 1 << 30;
+pub const CACHE: usize = 1 << 30;
 
 /// Every tile at `level`, put together as rows of the canvas.
-fn tiles(doc: &Document, level: u8) -> Vec<u8> {
+pub fn tiles(doc: &Document, level: u8) -> Vec<u8> {
     let (canvas, bytes) = (doc.canvas(level), 4 * doc.depth.sample_bytes());
     let mut out = vec![0; canvas.area() * bytes];
     let mut tile = vec![0; PlaneId::Pixels(0).tile_bytes(doc.depth)];
     for at in canvas.tiles() {
-        doc.render_tile(level, at, &mut tile);
+        doc.render_tile(level, at, &mut tile).unwrap();
         let whole = Rect::of_tile(at);
         let rect = whole.and(canvas);
         for y in rect.y0..rect.y1 {
@@ -218,6 +218,22 @@ fn tiles(doc: &Document, level: u8) -> Vec<u8> {
             out[to..to + rect.width() * bytes].copy_from_slice(&tile[from..from + rect.width() * bytes]);
         }
     }
+    out
+}
+
+fn cache(doc: &Document) -> &Cache<Cpu> {
+    match &doc.engine {
+        Engine::Cpu(cache) => cache,
+        #[cfg(feature = "wgpu")]
+        Engine::Gpu(..) => panic!("this document is on a GPU"),
+    }
+}
+
+/// The canvas at `level` without tiles, as [`tiles`] gives it.
+fn one_pass(doc: &Document, level: u8) -> Vec<u8> {
+    let done = render::one_pass(doc, &Cpu, cache(doc), level);
+    let mut out = vec![0; done.rect.area() * 4 * doc.depth.sample_bytes()];
+    cpu::encode_pixels(doc.depth, done.channels.each_ref().map(|c| &c[..]), &mut out);
     out
 }
 
@@ -234,7 +250,7 @@ fn same(what: &str, doc: &Document, level: u8, a: &[u8], b: &[u8]) {
     }
 }
 
-fn random(seed: u64) -> (Rng, u64, Document) {
+pub fn random(seed: u64) -> (Rng, u64, Document) {
     let mut rng = Rng::new(seed);
     let depth = rng.pick(&[Depth::U8, Depth::U16, Depth::F32]);
     let (mut doc, mut last) = (Document::new(SIZE, depth, CACHE), 0);
@@ -245,7 +261,7 @@ fn random(seed: u64) -> (Rng, u64, Document) {
 }
 
 /// Runs `test` with many seeds, on every core.
-fn seeds(count: u64, test: impl Fn(u64) + Sync) {
+pub fn seeds(count: u64, test: impl Fn(u64) + Sync) {
     let next = std::sync::atomic::AtomicU64::new(1);
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
@@ -267,7 +283,7 @@ fn tiles_equal_one_pass_over_the_canvas() {
     seeds(70, |seed| {
         let (_, _, doc) = random(seed);
         for level in 0..3 {
-            same(&format!("seed {seed}"), &doc, level, &tiles(&doc, level), &render::one_pass(&doc, level));
+            same(&format!("seed {seed}"), &doc, level, &tiles(&doc, level), &one_pass(&doc, level));
         }
     });
 }
@@ -278,7 +294,7 @@ fn a_processor_without_avx2_gives_the_same() {
         let (_, _, doc) = random(seed);
         let wide = tiles(&doc, 0);
         PLAIN.set(true);
-        let plain = render::one_pass(&doc, 0);
+        let plain = one_pass(&doc, 0);
         PLAIN.set(false);
         same(&format!("seed {seed}"), &doc, 0, &wide, &plain);
     });
@@ -286,7 +302,11 @@ fn a_processor_without_avx2_gives_the_same() {
 
 /// The same document with nothing kept.
 fn afresh(doc: &Document) -> Document {
-    let mut out = Document::new(doc.size, doc.depth, CACHE);
+    fill(doc, Document::new(doc.size, doc.depth, CACHE))
+}
+
+/// Copies the layers and tiles of `doc` to an empty document.
+pub fn fill(doc: &Document, mut out: Document) -> Document {
     out.set_layers(doc.layers.clone(), &[]);
     for (id, plane) in &doc.planes {
         plane.tiles().for_each(|(at, tile)| {
@@ -330,7 +350,7 @@ fn edits_change_what_they_say_and_nothing_old_stays() {
 }
 
 /// A random edit, and the pixels the document says it can have changed.
-fn edit(rng: &mut Rng, last: &mut u64, doc: &mut Document) -> (String, Vec<Rect>) {
+pub fn edit(rng: &mut Rng, last: &mut u64, doc: &mut Document) -> (String, Vec<Rect>) {
     let mut ids: Vec<PlaneId> = model::planes(&doc.layers).into_iter().map(|(id, _)| id).collect();
     if !ids.is_empty() && rng.one_in(2) {
         let id = ids.swap_remove(rng.below(ids.len() as u32) as usize);
@@ -388,14 +408,14 @@ fn a_small_cache_only_costs_time() {
             doc.set_cache_bytes(limit);
             for level in 0..3 {
                 same(&format!("seed {seed}, {limit} bytes"), &doc, level, &want[level as usize], &tiles(&doc, level));
-                assert!(doc.cache.bytes() <= limit, "seed {seed}: kept {} of {limit} bytes", doc.cache.bytes());
+                assert!(cache(&doc).bytes() <= limit, "seed {seed}: kept {} of {limit} bytes", cache(&doc).bytes());
             }
         }
-        assert_eq!(doc.cache.bytes(), 0);
+        assert_eq!(cache(&doc).bytes(), 0);
     });
 }
 
-fn layer(id: u64, content: Content) -> Layer {
+pub fn layer(id: u64, content: Content) -> Layer {
     Layer {
         id,
         content,
@@ -422,8 +442,8 @@ fn an_edit_keeps_what_it_does_not_reach() {
             doc.write_tile(PlaneId::Pixels(id), (x, 0), Some(&tile));
         }
     }
-    let below = |doc: &Document| doc.cache.count(|k| matches!(k, Key::Below { .. }));
-    let views = |doc: &Document| doc.cache.count(|k| matches!(k, Key::View { .. }));
+    let below = |doc: &Document| cache(doc).count(|k| matches!(k, Key::Below { .. }));
+    let views = |doc: &Document| cache(doc).count(|k| matches!(k, Key::View { .. }));
     tiles(&doc, 0);
     assert_eq!((below(&doc), views(&doc)), (4, 0));
 
@@ -460,7 +480,7 @@ fn previews_of_an_opaque_picture_are_opaque_up_to_the_edge() {
             assert!(tiles(&doc, level).iter().all(|v| *v == 255), "{size:?} at level {level}");
         }
         let mut last = vec![7; tile.len()];
-        doc.render_tile(1, (0, 0), &mut last);
+        doc.render_tile(1, (0, 0), &mut last).unwrap();
         assert_eq!(last[last.len() - 4..], [0; 4], "past the edge of {size:?}");
     }
 }

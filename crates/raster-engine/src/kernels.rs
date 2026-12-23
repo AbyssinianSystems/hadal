@@ -1,0 +1,94 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The one interface to everything that touches pixels, with the CPU's kernels (`cpu.rs`) and the
+//! GPU's (`gpu/`) behind it. What decides which operations run, on which pixels and in which order is
+//! written once, over [`Kernels`], in `render.rs` and `store.rs`.
+//!
+//! The CPU's are the reference: `compare.rs` runs every operation here on both and compares them.
+
+use crate::cache::Cache;
+use crate::model::{Band, Combine, Op};
+use crate::paint::Style;
+use crate::region::{Px, Rect};
+use crate::{Depth, Lost, PlaneId};
+
+/// A tile of a plane as it was written, where it lies on the canvas.
+#[cfg_attr(not(feature = "wgpu"), allow(dead_code))] // The CPU decodes it in place and needs no name for it.
+#[derive(Clone, Copy)]
+pub struct Raw<'a> {
+    pub depth: Depth,
+    pub id: PlaneId,
+    /// Its position in the plane.
+    pub at: (i32, i32),
+    /// The canvas position of its first pixel.
+    pub origin: (i32, i32),
+    pub samples: &'a [u8],
+}
+
+/// How the last column and the last row of a smaller copy are made: the share of the second of the
+/// two pixels under them, 0 where there is only one. Everywhere else it is a half.
+#[derive(Clone, Copy)]
+pub struct Shares {
+    pub across: f32,
+    pub down: f32,
+}
+
+/// Something kept in the cache.
+pub trait Bytes {
+    fn bytes(&self) -> usize;
+}
+
+/// Pixels are premultiplied. "In `rect`" means that the result fills `rect`, and what it is made from
+/// covers at least that. An operation that reads past a pixel gets its outer pixels wrong as far as
+/// it reads; the caller asks for that much more than it uses.
+pub trait Kernels: Sized {
+    type Picture: Bytes;
+    type Mask;
+    /// A plane shrunk to some level, on one canvas tile. `U8` and `U16` documents keep theirs in 16
+    /// bits.
+    type View: Bytes;
+    /// A copy of a written tile that decoding needs.
+    type Tile: Bytes;
+
+    /// Rows worked on at a time when nothing reads past its own pixels.
+    const BAND: u32;
+
+    /// Runs `work` so that others may use its result as soon as it returns.
+    fn apart<R>(&self, work: impl FnOnce(&Self) -> R) -> R;
+
+    fn rect(picture: &Self::Picture) -> Rect;
+    fn filled(&self, rect: Rect, value: Px) -> Self::Picture;
+    fn filled_mask(&self, rect: Rect, value: f32) -> Self::Mask;
+    fn duplicate(&self, picture: &Self::Picture) -> Self::Picture;
+    /// Copies the pixels both have.
+    fn copy(&self, onto: &mut Self::Picture, from: &Self::Picture);
+
+    /// Puts a tile's pixels, or a painted shape's values, where they lie.
+    fn decode(&self, cache: &Cache<Self>, onto: &mut Self::Picture, tile: Raw);
+    fn decode_mask(&self, cache: &Cache<Self>, onto: &mut Self::Mask, tile: Raw);
+    /// Makes a smaller copy in `rect` from the picture under it, one level larger.
+    fn shrink(&self, from: &Self::Picture, rect: Rect, shares: Shares, depth: Depth) -> Self::View;
+    fn shrink_mask(&self, from: &Self::Mask, rect: Rect, shares: Shares, depth: Depth) -> Self::View;
+    /// Copies the pixels both have.
+    fn read(&self, onto: &mut Self::Picture, view: &Self::View);
+    fn read_mask(&self, onto: &mut Self::Mask, view: &Self::View);
+
+    /// `float`: keep colours outside 0 to 1.
+    fn run(&self, op: &Op, input: &Self::Picture, level: u8, float: bool) -> Self::Picture;
+    /// As on an opaque grey picture.
+    fn run_on_mask(&self, op: &Op, mask: &Self::Mask, level: u8) -> Self::Mask;
+
+    fn brightness(&self, of: &Self::Picture, rect: Rect, band: Band) -> Self::Mask;
+    fn hue(&self, of: &Self::Picture, rect: Rect, center: f32, width: f32, softness: f32) -> Self::Mask;
+    fn detail(&self, of: &Self::Picture, rect: Rect, radius: u32, level: u8, band: Band) -> Self::Mask;
+    /// Joins a shape, or with `invert` 1 minus it, to a mask of the same size.
+    fn combine(&self, mask: &mut Self::Mask, shape: &Self::Mask, combine: Combine, invert: bool);
+
+    /// Puts `own` onto what is below it.
+    fn join(&self, style: &Style, onto: &mut Self::Picture, own: &Self::Picture, mask: Option<&Self::Mask>);
+
+    /// Writes a picture as straight samples into the tile `out`, which lies at `tile`. What the
+    /// picture does not cover stays as it is, or becomes 0.
+    fn finish(&self, depth: Depth, done: &Self::Picture, tile: Rect, out: &mut [u8]) -> Result<(), Lost>;
+}

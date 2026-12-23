@@ -4,7 +4,8 @@
 //! Operations on a region. What a region lacks around its edges makes its outer pixels wrong as far
 //! as the operation reads; the caller asks for that much more than it uses.
 
-use crate::maths::{max, min, pow, unit};
+use crate::formulas::{clamp_alpha, even_levels, invert, levels, slope_offset, slope_offset_power};
+use crate::maths::{max, min};
 use crate::model::Op;
 use crate::region::{Picture, Rect};
 use crate::simd::{Block, N, map_blocks, pixel, set_pixel, widest};
@@ -17,23 +18,23 @@ impl Op {
                 input,
                 float,
                 #[inline(always)]
-                |v, _| 1.0 - v,
+                |v, _| invert(v),
             ),
             Op::Levels { in_black, in_white, gamma, out_black, out_white } => {
-                let (scale, power, range) = (1.0 / (in_white - in_black), 1.0 / gamma, out_white - out_black);
+                let (scale, exponent, range) = (1.0 / (in_white - in_black), 1.0 / gamma, out_white - out_black);
                 if gamma == 1.0 {
                     each_colour(
                         input,
                         float,
                         #[inline(always)]
-                        |v, _| out_black + unit((v - in_black) * scale) * range,
+                        |v, _| even_levels(v, in_black, scale, out_black, range),
                     )
                 } else {
                     each_colour(
                         input,
                         float,
                         #[inline(always)]
-                        |v, _| out_black + pow(unit((v - in_black) * scale), power) * range,
+                        |v, _| levels(v, in_black, scale, exponent, out_black, range),
                     )
                 }
             }
@@ -42,26 +43,29 @@ impl Op {
                 Picture { rect: input.rect, channels: std::array::from_fn(|_| channels.next().expect("four channels")) }
             }
             Op::SlopeOffsetPower { slope, offset, power } => {
-                let bends = power != [1.0; 3];
-                each_colour(
-                    input,
-                    float,
-                    #[inline(always)]
-                    |v, k| {
-                        let v = v * slope[k] + offset[k];
-                        if bends && power[k] != 1.0 { pow(max(v, 0.0), power[k]) } else { v }
-                    },
-                )
+                if power == [1.0; 3] {
+                    each_colour(
+                        input,
+                        float,
+                        #[inline(always)]
+                        |v, k| slope_offset(v, slope[k], offset[k]),
+                    )
+                } else {
+                    each_colour(
+                        input,
+                        float,
+                        #[inline(always)]
+                        |v, k| slope_offset_power(v, slope[k], offset[k], power[k]),
+                    )
+                }
             }
             Op::ClampAlpha { low, high } => each_block(
                 input,
                 #[inline(always)]
                 |block| {
                     for i in 0..N {
-                        let [r, g, b, a] = pixel(block, i);
-                        let clamped = min(max(a, low), high);
-                        let by = if a > 0.0 { clamped / a } else { 0.0 };
-                        set_pixel(block, i, [r * by, g * by, b * by, clamped]);
+                        let clamped = clamp_alpha(pixel(block, i), low, high);
+                        set_pixel(block, i, clamped);
                     }
                 },
             ),
@@ -93,7 +97,7 @@ fn each_block(input: &Picture, f: impl Fn(&mut Block)) -> Picture {
 
 /// Replaces every straight colour value `v` of channel `k` with `f(v, k)`.
 fn each_colour(input: &Picture, float: bool, f: impl Fn(f32, usize) -> f32) -> Picture {
-    let (low, high) = if float { (f32::NEG_INFINITY, f32::INFINITY) } else { (0.0, 1.0) };
+    let (low, high) = if float { (f32::MIN, f32::MAX) } else { (0.0, 1.0) };
     each_block(
         input,
         #[inline(always)]
@@ -111,19 +115,24 @@ fn each_colour(input: &Picture, float: bool, f: impl Fn(f32, usize) -> f32) -> P
 
 /// The pixels a box blur averages: `whole` on each side of the middle one, and `part` of one more.
 #[derive(Clone, Copy)]
-struct Window {
-    whole: usize,
-    part: f64,
+pub struct Window {
+    pub whole: usize,
+    pub part: f64,
 }
 
 impl Window {
+    /// What one pixel counts.
+    pub fn share(&self) -> f64 {
+        1.0 / (2.0 * self.whole as f64 + 1.0 + 2.0 * self.part)
+    }
+
     fn reach(&self) -> u32 {
         self.whole as u32 + u32::from(self.part > 0.0)
     }
 }
 
 /// The window of a full-size `radius` at `level`, never narrower than one pixel.
-fn window(radius: u32, level: u8) -> Window {
+pub fn window(radius: u32, level: u8) -> Window {
     let side = (f64::from(2 * radius + 1) / f64::from(1u32 << level) - 1.0).max(0.0) / 2.0;
     Window { whole: side as usize, part: side.fract() }
 }
@@ -157,7 +166,7 @@ fn exact(v: f32) -> f64 {
 pub fn box_blur(rect: Rect, input: &[f32], radius: u32, level: u8) -> Vec<f32> {
     let w = window(radius, level);
     let (width, height) = (rect.width(), rect.height());
-    let by = 1.0 / (2.0 * w.whole as f64 + 1.0 + 2.0 * w.part);
+    let by = w.share();
     // Before the start and past the end: the first and the last.
     let clamp = |i: isize, len: usize| i.clamp(0, len as isize - 1) as usize;
     let whole = w.whole as isize;

@@ -9,7 +9,7 @@ use crate::TILE;
 pub(crate) type Px = [f32; 4];
 
 /// Canvas pixels from (x0, y0) up to, not including, (x1, y1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rect {
     pub x0: u32,
     pub y0: u32,
@@ -68,7 +68,7 @@ impl Rect {
 
 /// A value for each pixel of a rectangle, row by row.
 #[derive(Clone, Debug)]
-pub(crate) struct Region<T> {
+pub struct Region<T> {
     pub rect: Rect,
     pub px: Vec<T>,
 }
@@ -88,19 +88,11 @@ impl<T: Copy> Region<T> {
         let start = (y - self.rect.y0) as usize * self.rect.width() + (rect.x0 - self.rect.x0) as usize;
         &mut self.px[start..start + rect.width()]
     }
-
-    /// The part inside `rect`, which it must cover.
-    pub fn crop(self, rect: Rect) -> Region<T> {
-        if rect == self.rect {
-            return self;
-        }
-        Region { rect, px: (rect.y0..rect.y1).flat_map(|y| self.row(rect, y)).copied().collect() }
-    }
 }
 
 /// Premultiplied pixels of a rectangle, one list per channel.
 #[derive(Clone, Debug)]
-pub(crate) struct Picture {
+pub struct Picture {
     pub rect: Rect,
     pub channels: [Vec<f32>; 4],
 }
@@ -132,9 +124,5 @@ impl Picture {
         for y in both.y0..both.y1 {
             self.row_mut(both, y).into_iter().zip(from.row(both, y)).for_each(|(to, from)| to.copy_from_slice(from));
         }
-    }
-
-    pub fn bytes(&self) -> usize {
-        self.channels.iter().map(|c| size_of_val(&c[..])).sum()
     }
 }

@@ -1,287 +1,123 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The blend formulas, on straight colours. The fourth number of a colour is along for the ride, so
-//! that a pixel stays one group of four; whoever uses the result sets it.
+//! Which formula each blend mode runs, for both sides, and the random numbers of `Dissolve`.
 
-use crate::maths::{max, min, unit};
-use crate::model::{Band, BlendMode, Channel, TIP};
-use crate::region::Px;
-use crate::simd::four;
-
-/// Whether a mode uses colours outside 0 to 1 as they are, where the document holds any.
-pub fn keeps_range(mode: BlendMode) -> bool {
-    matches!(
-        mode,
-        BlendMode::Normal
-            | BlendMode::Multiply
-            | BlendMode::Darken
-            | BlendMode::Lighten
-            | BlendMode::Difference
-            | BlendMode::LinearDodge
-            | BlendMode::Dissolve
-            | BlendMode::DarkerColor
-            | BlendMode::LighterColor
-    )
-}
+use crate::formulas::*;
+use crate::model::BlendMode;
+use crate::vector::{min, vec3f};
 
 /// What to run with a blend formula, compiled once for each so that its loop has no branch on the
 /// mode.
 pub trait WithFormula {
-    fn run(self, blend: impl Fn(Px, Px) -> Px + Copy);
+    fn run(self, blend: impl Fn(vec3f, vec3f) -> vec3f + Copy);
 }
 
-/// Runs `f` with the formula of `mode`: `(b, s)` to the mixed colour. `float`: the document keeps
-/// colours outside 0 to 1.
-pub fn with(mode: BlendMode, float: bool, f: impl WithFormula) {
-    if keeps_range(mode) {
-        // In whole-number documents the inputs are in range already.
-        let top = if float { f32::INFINITY } else { 1.0 };
-        match mode {
-            BlendMode::Multiply => f.run(each(
-                #[inline(always)]
-                |b, s| b * s,
-            )),
-            BlendMode::Darken => f.run(each(min)),
-            BlendMode::Lighten => f.run(each(max)),
-            BlendMode::Difference => f.run(each(
-                #[inline(always)]
-                |b, s| (b - s).abs(),
-            )),
-            BlendMode::LinearDodge => f.run(each(
-                #[inline(always)]
-                move |b, s| min(b + s, top),
-            )),
-            BlendMode::DarkerColor => f.run(
-                #[inline(always)]
-                |b, s| if lum(s) < lum(b) - TIP { s } else { b },
-            ),
-            BlendMode::LighterColor => f.run(
-                #[inline(always)]
-                |b, s| if lum(s) > lum(b) + TIP { s } else { b },
-            ),
-            _ => f.run(
-                #[inline(always)]
-                |_, s| s,
-            ),
+/// The highest colour a document can hold. Not infinity, which WGSL does not have.
+pub fn most(float: bool) -> f32 {
+    if float { f32::MAX } else { 1.0 }
+}
+
+/// Makes `with` and `wgsl` from a table of formulas, grouped by how they are run.
+macro_rules! blends {
+    ($($how:ident { $($mode:ident: $formula:ident,)* })*) => {
+        /// Runs `f` with the formula of `mode`: what is below and the layer, straight, to the mixed
+        /// colour. `float`: the document keeps colours outside 0 to 1.
+        pub fn with(mode: BlendMode, float: bool, f: impl WithFormula) {
+            match mode {
+                $($(BlendMode::$mode => f.run($how($formula, most(float))),)*)*
+            }
         }
-        return;
-    }
-    match mode {
-        BlendMode::Screen => f.run(clamped(each(screen))),
-        BlendMode::Overlay => f.run(clamped(each(
-            #[inline(always)]
-            |b, s| hard_light(s, b),
-        ))),
-        BlendMode::ColorDodge => f.run(clamped(each(dodge))),
-        BlendMode::ColorBurn => f.run(clamped(each(burn))),
-        BlendMode::HardLight => f.run(clamped(each(hard_light))),
-        BlendMode::SoftLight => f.run(clamped(each(soft_light))),
-        BlendMode::Exclusion => f.run(clamped(each(
-            #[inline(always)]
-            |b, s| b + s - 2.0 * b * s,
-        ))),
-        BlendMode::Hue => f.run(clamped(
-            #[inline(always)]
-            |b, s| set_lum(set_sat(s, sat(b)), lum(b)),
-        )),
-        BlendMode::Saturation => f.run(clamped(
-            #[inline(always)]
-            |b, s| set_lum(set_sat(b, sat(s)), lum(b)),
-        )),
-        BlendMode::Color => f.run(clamped(
-            #[inline(always)]
-            |b, s| set_lum(s, lum(b)),
-        )),
-        BlendMode::Luminosity => f.run(clamped(
-            #[inline(always)]
-            |b, s| set_lum(b, lum(s)),
-        )),
-        BlendMode::LinearBurn => f.run(clamped(each(
-            #[inline(always)]
-            |b, s| b + s - 1.0,
-        ))),
-        BlendMode::Subtract => f.run(clamped(each(
-            #[inline(always)]
-            |b, s| b - s,
-        ))),
-        BlendMode::Divide => f.run(clamped(each(divide))),
-        BlendMode::VividLight => f.run(clamped(each(
-            #[inline(always)]
-            |b, s| if s <= 0.5 { burn(b, 2.0 * s) } else { dodge(b, 2.0 * s - 1.0) },
-        ))),
-        BlendMode::LinearLight => f.run(clamped(each(
-            #[inline(always)]
-            |b, s| b + 2.0 * s - 1.0,
-        ))),
-        BlendMode::PinLight => f.run(clamped(each(
-            #[inline(always)]
-            |b, s| if s <= 0.5 { min(b, 2.0 * s) } else { max(b, 2.0 * s - 1.0) },
-        ))),
-        _ => f.run(clamped(each(
-            #[inline(always)]
-            |b, s| if b + s >= 1.0 - TIP { 1.0 } else { 0.0 },
-        ))),
-    }
-}
 
-fn each(f: impl Fn(f32, f32) -> f32 + Copy) -> impl Fn(Px, Px) -> Px + Copy {
-    #[inline(always)]
-    move |b, s| [f(b[0], s[0]), f(b[1], s[1]), f(b[2], s[2]), f(b[3], s[3])]
-}
-
-fn clamped(f: impl Fn(Px, Px) -> Px + Copy) -> impl Fn(Px, Px) -> Px + Copy {
-    #[inline(always)]
-    move |b, s| four(f(four(b, unit), four(s, unit)), unit)
-}
-
-#[inline(always)]
-fn screen(b: f32, s: f32) -> f32 {
-    b + s - b * s
-}
-
-#[inline(always)]
-fn hard_light(b: f32, s: f32) -> f32 {
-    if s <= 0.5 { 2.0 * b * s } else { screen(b, 2.0 * s - 1.0) }
-}
-
-#[inline(always)]
-fn soft_light(b: f32, s: f32) -> f32 {
-    let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
-    if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else { b + (2.0 * s - 1.0) * (d - b) }
-}
-
-/// The caller clamps the result. `s` is at most 1.
-#[inline(always)]
-fn dodge(b: f32, s: f32) -> f32 {
-    let q = b / (1.0 - s);
-    if b == 0.0 {
-        0.0
-    } else if s >= 1.0 {
-        1.0
-    } else {
-        q
-    }
-}
-
-#[inline(always)]
-fn burn(b: f32, s: f32) -> f32 {
-    let q = 1.0 - (1.0 - b) / s;
-    if b >= 1.0 {
-        1.0
-    } else if s <= 0.0 {
-        0.0
-    } else {
-        q
-    }
-}
-
-#[inline(always)]
-fn divide(b: f32, s: f32) -> f32 {
-    let q = b / s;
-    if b == 0.0 {
-        0.0
-    } else if s == 0.0 {
-        1.0
-    } else {
-        q
-    }
-}
-
-/// Brightness: W3C's `Lum`.
-#[inline(always)]
-pub fn lum(c: Px) -> f32 {
-    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
-}
-
-#[inline(always)]
-fn low(c: Px) -> f32 {
-    min(min(c[0], c[1]), c[2])
-}
-
-#[inline(always)]
-fn high(c: Px) -> f32 {
-    max(max(c[0], c[1]), c[2])
-}
-
-#[inline(always)]
-fn sat(c: Px) -> f32 {
-    high(c) - low(c)
-}
-
-#[inline(always)]
-fn set_sat(c: Px, s: f32) -> Px {
-    let (lo, range) = (low(c), sat(c));
-    let by = if range > 0.0 { s / range } else { 0.0 };
-    c.map(|v| (v - lo) * by)
-}
-
-/// W3C's `SetLum` with its `ClipColor`.
-#[inline(always)]
-fn set_lum(c: Px, l: f32) -> Px {
-    let d = l - lum(c);
-    let c = c.map(|v| v + d);
-    let lo = low(c);
-    let by = if lo < 0.0 { l / (l - lo) } else { 1.0 };
-    let hi = high(c);
-    let c = c.map(|v| l + (v - l) * by);
-    let by = if hi > 1.0 { (1.0 - l) / (hi - l) } else { 1.0 };
-    c.map(|v| l + (v - l) * by)
-}
-
-#[inline(always)]
-pub fn in_band(band: &Band, v: f32) -> f32 {
-    let v = unit(v);
-    rise(v, band.rise, true) * (1.0 - rise(v, band.fall, false))
-}
-
-/// From 0 at `from` to 1 at `to`. Where they are one step, `v` on it counts as `on`.
-#[inline(always)]
-pub fn rise(v: f32, [from, to]: [f32; 2], on: bool) -> f32 {
-    if to - from > TIP {
-        unit((v - from) / (to - from))
-    } else if (on && v >= from - TIP) || v > to + TIP {
-        1.0
-    } else {
-        0.0
-    }
-}
-
-#[inline(always)]
-pub fn channel(c: Px, which: Channel) -> f32 {
-    match which {
-        Channel::Brightness => lum(c),
-        Channel::Red => c[0],
-        Channel::Green => c[1],
-        Channel::Blue => c[2],
-    }
-}
-
-/// HSV's, in turns; 0 for a grey.
-#[inline(always)]
-pub fn hue(c: Px) -> f32 {
-    let (hi, d) = (high(c), sat(c));
-    let by = if d > 0.0 { 1.0 / d } else { 0.0 };
-    let (red, green, blue) = ((c[1] - c[2]) * by, 2.0 + (c[2] - c[0]) * by, 4.0 + (c[0] - c[1]) * by);
-    let sixth = if hi == c[0] {
-        red
-    } else if hi == c[1] {
-        green
-    } else {
-        blue
+        /// The same as a WGSL function: `blend(mode, b, s, most)`.
+        #[cfg(feature = "wgpu")]
+        pub fn wgsl() -> String {
+            let cases = [$($((BlendMode::$mode, stringify!($how), stringify!($formula)),)*)*].map(|(mode, how, formula)| {
+                let of = |b: &str, s: &str| match how {
+                    "whole" | "clamped_whole" => format!("{formula}({b}, {s})"),
+                    _ => format!("vec3f({formula}({b}.x, {s}.x), {formula}({b}.y, {s}.y), {formula}({b}.z, {s}.z))"),
+                };
+                let mixed = match how {
+                    "each" | "whole" => of("b", "s"),
+                    "each_up_to" => format!("min({}, vec3f(most))", of("b", "s")),
+                    _ => format!("unit_colour({})", of("ub", "us")),
+                };
+                format!("        case {}u: {{ return {mixed}; }}\n", mode as u32)
+            });
+            format!(
+                "fn blend(mode: u32, b: vec3f, s: vec3f, most: f32) -> vec3f {{\n    let ub = unit_colour(b);\n    let us = \
+                 unit_colour(s);\n    switch mode {{\n{}        default: {{ return s; }}\n    }}\n}}\n",
+                cases.concat()
+            )
+        }
     };
-    if d <= 0.0 {
-        0.0
-    } else if sixth < 0.0 {
-        sixth / 6.0 + 1.0
-    } else {
-        sixth / 6.0
+}
+
+// The first three groups use colours outside 0 to 1 as they are, where the document holds any.
+blends! {
+    each {
+        Normal: normal,
+        Dissolve: normal,
+        Multiply: multiply,
+        Darken: darken,
+        Lighten: lighten,
+        Difference: difference,
+    }
+    each_up_to {
+        LinearDodge: linear_dodge,
+    }
+    whole {
+        DarkerColor: darker_color,
+        LighterColor: lighter_color,
+    }
+    clamped {
+        Screen: screen,
+        Overlay: overlay,
+        ColorDodge: color_dodge,
+        ColorBurn: color_burn,
+        HardLight: hard_light,
+        SoftLight: soft_light,
+        Exclusion: exclusion,
+        LinearBurn: linear_burn,
+        Subtract: subtract,
+        Divide: divide,
+        VividLight: vivid_light,
+        LinearLight: linear_light,
+        PinLight: pin_light,
+        HardMix: hard_mix,
+    }
+    clamped_whole {
+        Hue: hue_of,
+        Saturation: saturation_of,
+        Color: color_of,
+        Luminosity: luminosity_of,
     }
 }
 
-#[inline(always)]
-pub fn chroma(c: Px) -> f32 {
-    sat(c)
+fn each(f: impl Fn(f32, f32) -> f32 + Copy, _: f32) -> impl Fn(vec3f, vec3f) -> vec3f + Copy {
+    #[inline(always)]
+    move |b, s| vec3f(f(b.x, s.x), f(b.y, s.y), f(b.z, s.z))
+}
+
+fn each_up_to(f: impl Fn(f32, f32) -> f32 + Copy, most: f32) -> impl Fn(vec3f, vec3f) -> vec3f + Copy {
+    each(
+        #[inline(always)]
+        move |b, s| min(f(b, s), most),
+        most,
+    )
+}
+
+fn whole(f: impl Fn(vec3f, vec3f) -> vec3f + Copy, _: f32) -> impl Fn(vec3f, vec3f) -> vec3f + Copy {
+    f
+}
+
+fn clamped(f: impl Fn(f32, f32) -> f32 + Copy, most: f32) -> impl Fn(vec3f, vec3f) -> vec3f + Copy {
+    clamped_whole(each(f, most), most)
+}
+
+fn clamped_whole(f: impl Fn(vec3f, vec3f) -> vec3f + Copy, _: f32) -> impl Fn(vec3f, vec3f) -> vec3f + Copy {
+    #[inline(always)]
+    move |b, s| unit_colour(f(unit_colour(b), unit_colour(s)))
 }
 
 /// The alpha a `Dissolve` layer needs to show at a canvas pixel.

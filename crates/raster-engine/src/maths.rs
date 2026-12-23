@@ -16,11 +16,6 @@ pub fn max(a: f32, b: f32) -> f32 {
     if a > b { a } else { b }
 }
 
-#[inline(always)]
-pub fn unit(v: f32) -> f32 {
-    min(max(v, 0.0), 1.0)
-}
-
 /// `x^y` for `x >= 0` and `y > 0`. Relative error under about `1e-6 * max(1, |log2 of the result|)`.
 #[inline(always)]
 pub fn pow(x: f32, y: f32) -> f32 {
@@ -66,6 +61,19 @@ pub fn whole(v: f32) -> u32 {
     // In 2^23..2^24 floats are whole numbers, and their low bits count them.
     const SHIFT: f32 = 8_388_608.0;
     (v + SHIFT).to_bits() & 0xFFFF
+}
+
+/// What 1 is in 16 bits.
+pub const FULL: f32 = 65535.0;
+
+#[inline(always)]
+pub fn to_whole(v: f32) -> u16 {
+    whole(min(max(v, 0.0), 1.0) * FULL) as u16
+}
+
+#[inline(always)]
+pub fn from_whole(v: u16) -> f32 {
+    f32::from(v) * (1.0 / FULL)
 }
 
 #[cfg(test)]

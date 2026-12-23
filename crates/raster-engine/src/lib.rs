@@ -20,7 +20,12 @@
 
 mod blend;
 mod cache;
+mod cpu;
 mod dirty;
+mod formulas;
+#[cfg(feature = "wgpu")]
+pub mod gpu;
+mod kernels;
 mod maths;
 mod model;
 mod op;
@@ -30,11 +35,13 @@ mod region;
 mod render;
 mod simd;
 mod store;
+mod vector;
 
 pub use model::*;
 pub use region::Rect;
 
 use cache::{Cache, Key};
+use cpu::Cpu;
 use program::Program;
 use std::collections::HashMap;
 use store::Plane;
@@ -80,25 +87,74 @@ impl PlaneId {
     }
 }
 
+/// The GPU a document is on does not work any more, and why. Nothing on it will work again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lost(pub String);
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the GPU was lost: {}", self.0)
+    }
+}
+
+impl std::error::Error for Lost {}
+
+/// What a document runs on, with what it keeps there.
+enum Engine {
+    Cpu(Cache<Cpu>),
+    #[cfg(feature = "wgpu")]
+    Gpu(std::sync::Arc<gpu::Gpu>, Cache<gpu::Recorder>),
+}
+
+impl Engine {
+    fn set_limit(&mut self, bytes: usize) {
+        match self {
+            Engine::Cpu(cache) => cache.set_limit(bytes),
+            #[cfg(feature = "wgpu")]
+            Engine::Gpu(_, cache) => cache.set_limit(bytes),
+        }
+    }
+
+    /// Drops what `keep` refuses.
+    fn retain(&mut self, keep: impl Fn(&Key) -> bool) {
+        match self {
+            Engine::Cpu(cache) => cache.retain(keep),
+            #[cfg(feature = "wgpu")]
+            Engine::Gpu(_, cache) => cache.retain(keep),
+        }
+    }
+}
+
 pub struct Document {
     size: (u32, u32),
     depth: Depth,
     layers: Vec<Layer>,
     program: Program,
     planes: HashMap<PlaneId, Plane>,
-    cache: Cache,
+    engine: Engine,
 }
 
 impl Document {
     /// An empty document. `cache_bytes` limits what it keeps besides the tiles it was given: smaller
     /// copies for previews, and what lies under operations that read past a pixel.
     pub fn new(size: (u32, u32), depth: Depth, cache_bytes: usize) -> Document {
+        Document::with(size, depth, Engine::Cpu(Cache::new(cache_bytes)))
+    }
+
+    /// An empty document that renders on a GPU. `cache_bytes` limits what it keeps there, which
+    /// besides the above is a copy of the tiles in use. The tiles it is given stay in main memory.
+    #[cfg(feature = "wgpu")]
+    pub fn on_gpu(gpu: std::sync::Arc<gpu::Gpu>, size: (u32, u32), depth: Depth, cache_bytes: usize) -> Document {
+        Document::with(size, depth, Engine::Gpu(gpu, Cache::new(cache_bytes)))
+    }
+
+    fn with(size: (u32, u32), depth: Depth, engine: Engine) -> Document {
         assert!(size.0 > 0 && size.1 > 0, "a canvas needs pixels");
-        Document { size, depth, layers: vec![], program: Program::default(), planes: HashMap::new(), cache: Cache::new(cache_bytes) }
+        Document { size, depth, layers: vec![], program: Program::default(), planes: HashMap::new(), engine }
     }
 
     pub fn set_cache_bytes(&mut self, bytes: usize) {
-        self.cache.set_limit(bytes);
+        self.engine.set_limit(bytes);
     }
 
     /// Bytes of the tiles it was given.
@@ -118,13 +174,13 @@ impl Document {
         let mut changed = self.extents(&touched);
         self.layers = layers;
         self.program = Program::new(&self.layers, self.depth);
-        self.cache.retain(|k| !matches!(k, Key::Below { .. }));
+        self.engine.retain(|k| !matches!(k, Key::Below { .. }));
         let mut kept = HashMap::new();
         for (id, placed) in model::planes(&self.layers) {
             let plane = match self.planes.remove(&id) {
                 Some(plane) if plane.placed == placed => plane,
                 Some(mut plane) => {
-                    self.cache.retain(|k| !k.is_view_of(id));
+                    self.engine.retain(|k| !k.is_view_of(id));
                     plane.placed = placed;
                     plane
                 }
@@ -133,7 +189,7 @@ impl Document {
             kept.insert(id, plane);
         }
         for gone in std::mem::replace(&mut self.planes, kept).into_keys() {
-            self.cache.retain(|k| !k.is_view_of(gone));
+            self.engine.retain(|k| !k.is_of(gone));
         }
         changed.extend(self.extents(&touched));
         dirty::tidy(changed)
@@ -157,13 +213,14 @@ impl Document {
         assert!(tile.is_none_or(|t| t.len() == id.tile_bytes(self.depth)), "a tile of the wrong size");
         let plane = self.planes.get_mut(&id).expect("no such plane");
         plane.write(self.depth, id, at, tile);
+        self.engine.retain(|k| *k != Key::Tile { plane: id, at });
         let on_canvas = plane.placed.tile_rect(self.size, at)?;
-        self.cache.retain(|k| !k.is_view_of(id) || !k.touches(on_canvas));
+        self.engine.retain(|k| !k.is_view_of(id) || !k.touches(on_canvas));
         let dirty = on_canvas.grow(dirty::spread(&self.layers, id)?, self.canvas(0));
         let program = &self.program;
-        self.cache.retain(|k| match k {
+        self.engine.retain(|k| match k {
             Key::Below { scope, step, .. } => !k.touches(dirty) || !program.depends(*scope, *step, id),
-            Key::View { .. } => true,
+            Key::View { .. } | Key::Tile { .. } => true,
         });
         Some(dirty)
     }
@@ -178,11 +235,19 @@ impl Document {
     ///
     /// Above level 0 the layers are shrunk first and composited after, so the result can differ a
     /// little from a shrunk full-size picture where neighbouring pixels differ a lot.
-    pub fn render_tile(&self, level: u8, (tx, ty): (u32, u32), out: &mut [u8]) {
+    ///
+    /// Fails only on a GPU, and then for good; `out` is undefined.
+    pub fn render_tile(&self, level: u8, (tx, ty): (u32, u32), out: &mut [u8]) -> Result<(), Lost> {
         assert_eq!(out.len(), PlaneId::Pixels(0).tile_bytes(self.depth), "a buffer of the wrong size");
-        render::tile(self, level, (tx, ty), out);
+        match &self.engine {
+            Engine::Cpu(cache) => render::tile(self, &Cpu, cache, level, (tx, ty), out),
+            #[cfg(feature = "wgpu")]
+            Engine::Gpu(gpu, cache) => render::tile(self, &gpu::Recorder::new(gpu), cache, level, (tx, ty), out),
+        }
     }
 }
 
+#[cfg(all(test, feature = "wgpu"))]
+mod compare;
 #[cfg(test)]
 mod tests;
