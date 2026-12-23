@@ -78,7 +78,7 @@ impl Layer {
     /// Where `plane` sits on the canvas. `None` if the layer has no such plane.
     pub fn offset(&self, plane: Plane) -> Option<[i32; 2]> {
         match (plane, &self.content) {
-            (Plane::Pixels, Content::Pixels { offset }) => Some(*offset),
+            (Plane::Pixels, Content::Pixels { offset, .. }) => Some(*offset),
             (Plane::Pixels, _) => None,
             (Plane::Mask(id), _) => self.mask.as_ref()?.painted().find(|p| p.id == id).map(|p| p.offset),
         }
@@ -89,6 +89,15 @@ impl Layer {
         match plane {
             Plane::Pixels => None,
             Plane::Mask(id) => self.mask.as_ref()?.painted().find(|p| p.id == id).map(|p| p.outside),
+        }
+    }
+
+    /// Whether `plane` is transformed or repeats, so that it is not the canvas at another place.
+    pub fn is_resampled(&self, plane: Plane) -> bool {
+        match (plane, &self.content) {
+            (Plane::Pixels, Content::Pixels { transform, repeat, .. }) => transform.is_some() || repeat.is_some(),
+            (Plane::Pixels, _) => false,
+            (Plane::Mask(id), _) => self.mask.iter().flat_map(Mask::painted).any(|p| p.id == id && p.transform.is_some()),
         }
     }
 
@@ -104,13 +113,18 @@ impl Layer {
         if !self.blend_if.is_empty() {
             needs.push(BLEND_IF);
         }
-        if let Content::Adjustment(op) = &self.content {
-            needs.push(op.capability());
+        match &self.content {
+            Content::Adjustment(op) => needs.push(op.capability()),
+            Content::Pixels { transform, repeat, .. } => {
+                needs.extend(transform.map(|_| TRANSFORM));
+                needs.extend(repeat.map(|_| REPEAT));
+            }
+            Content::Fill(_) | Content::Group { .. } => {}
         }
         for step in self.mask.iter().flat_map(|m| &m.steps) {
             match step {
                 MaskStep::Filter(op) => needs.extend([MASK_FILTER, op.capability()]),
-                MaskStep::Shape(Shape { source: MaskSource::Painted(_), .. }) => {}
+                MaskStep::Shape(Shape { source: MaskSource::Painted(p), .. }) => needs.extend(p.transform.map(|_| TRANSFORM)),
                 MaskStep::Shape(_) => needs.push(LIVE_MASK),
             }
         }
@@ -126,8 +140,12 @@ impl Layer {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
 pub enum Content {
-    /// Tiles the host writes with `WriteTile`. `offset` moves them on the canvas.
-    Pixels { offset: [i32; 2] },
+    /// Tiles the host writes with `WriteTile`. `transform` changes where their pixels go, then `offset`
+    /// moves them on the canvas.
+    ///
+    /// With `repeat`, the pixels from the layer's origin to this width and height, 1 to
+    /// [`MAX_OFFSET`], stand side by side everywhere, and the layer's other pixels do not show.
+    Pixels { offset: [i32; 2], transform: Option<Transform>, repeat: Option<[u32; 2]> },
     /// One colour everywhere: straight RGBA, colours finite (past 0 to 1 only `F32` documents keep
     /// them), alpha 0 to 1.
     Fill([f32; 4]),
@@ -139,6 +157,87 @@ pub enum Content {
     Group { isolated: bool },
 }
 
+impl Content {
+    /// Pixels that are only moved.
+    pub const fn pixels(offset: [i32; 2]) -> Content {
+        Content::Pixels { offset, transform: None, repeat: None }
+    }
+}
+
+/// Where the pixels of a layer or a painted mask go: scaled, turned, mirrored, slanted or in
+/// perspective. The tiles stay as they are, so changing it again costs no quality.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Schema)]
+pub struct Transform {
+    /// Rows of a 3 x 3 matrix that takes (x, y, 1) to (x', y', w), and the point to
+    /// (x' / w, y' / w). Positions count from the plane's origin, where pixel (0, 0) covers 0 to 1
+    /// both ways. What gets a `w` of 0 or less does not show.
+    ///
+    /// It needs an inverse, and no number past [`MAX_MATRIX`].
+    pub matrix: [[f64; 3]; 3],
+    pub sampling: Sampling,
+}
+
+/// The largest number in a [`Transform`].
+pub const MAX_MATRIX: f64 = 1e9;
+
+/// How a canvas pixel is made from the pixels around the place it shows, with premultiplied alpha.
+///
+/// With (u, v) the place of the canvas pixel's middle in the plane, `Linear` and `Cubic` give each
+/// pixel the weight `k((x + 0.5 - u) / a) * k((y + 0.5 - v) / b)` and divide by the sum of all. `a` and
+/// `b` say how far a step on the canvas goes in the plane, along x and y: the root of the sum of the
+/// squares of the derivatives of u, or of v, by the canvas's x and y; at least 1. So a picture that
+/// shrinks is averaged, not picked from. Where the smaller of the two is 2 or more, or the larger 8 or
+/// more, an engine may read smaller copies instead, and need only come close.
+///
+/// Where nothing was painted, pixels are transparent, and a mask has its `outside`. Alpha and masks
+/// are clamped to 0..=1 after, and so are straight colours except in `F32`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
+pub enum Sampling {
+    /// The pixel that has (u, v) in it, for hard edges. A place up to 1/1024 under the border of two
+    /// counts as the later one's. It averages only through smaller copies.
+    Nearest,
+    /// `k(t) = max(1 - |t|, 0)`
+    Linear,
+    /// Keys' cubic, a = -1/2: `1.5 |t|^3 - 2.5 |t|^2 + 1` up to 1, then
+    /// `-0.5 |t|^3 + 2.5 |t|^2 - 4 |t| + 2` up to 2. Sharper than `Linear`; can overshoot at edges.
+    Cubic,
+}
+
+impl Sampling {
+    pub const ALL: [Sampling; 3] = [Sampling::Nearest, Sampling::Linear, Sampling::Cubic];
+}
+
+impl Transform {
+    fn check(&self) -> Result<(), String> {
+        let m = self.matrix;
+        if !m.iter().flatten().all(|v| v.abs() <= MAX_MATRIX) {
+            return Err(format!("a transform has a number past {MAX_MATRIX}: {m:?}"));
+        }
+        // By rounding, a matrix without an inverse can still seem to have one, but then it does not undo it.
+        let undone = self.inverse().is_some_and(|n| {
+            let cell = |i: usize, j: usize| (0..3).map(|k| n[i][k] * m[k][j]).sum::<f64>();
+            (0..9).all(|c| (cell(c / 3, c % 3) - f64::from(u8::from(c / 3 == c % 3))).abs() < 1e-6)
+        });
+        if undone { Ok(()) } else { Err(format!("a transform has no inverse: {m:?}")) }
+    }
+
+    /// The matrix that undoes this one.
+    pub fn inverse(&self) -> Option<[[f64; 3]; 3]> {
+        let m = self.matrix;
+        let minor = |i: usize, j: usize| {
+            let ([a, b], [c, d]) = ([(i + 1) % 3, (i + 2) % 3], [(j + 1) % 3, (j + 2) % 3]);
+            m[a][c] * m[b][d] - m[a][d] * m[b][c]
+        };
+        let by = 1.0 / (0..3).map(|j| m[0][j] * minor(0, j)).sum::<f64>();
+        let out: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| minor(j, i) * by));
+        out.iter().flatten().all(|v| v.is_finite()).then_some(out)
+    }
+}
+
+/// The adapter must declare it to take a layer or a mask with a `transform`.
+pub const TRANSFORM: &str = "raster.transform";
+/// The adapter must declare it to take a layer with a `repeat`.
+pub const REPEAT: &str = "raster.repeat";
 /// The adapter must declare it to take a layer with `blend_if`.
 pub const BLEND_IF: &str = "raster.blend-if";
 /// The adapter must declare it to take a mask made from the picture.
@@ -157,7 +256,7 @@ pub struct Mask {
 impl Mask {
     /// The plain mask: one plane of tiles (`Plane::Mask(0)`), and `outside` where it has none.
     pub fn plain(offset: [i32; 2], outside: f32) -> Mask {
-        let source = MaskSource::Painted(Painted { id: 0, offset, outside });
+        let source = MaskSource::Painted(Painted { id: 0, offset, transform: None, outside });
         Mask { enabled: true, steps: vec![MaskStep::Shape(Shape { source, invert: false, combine: Combine::Intersect })] }
     }
 
@@ -247,6 +346,8 @@ pub struct Painted {
     /// Unique in its mask.
     pub id: u32,
     pub offset: [i32; 2],
+    /// As in [`Content::Pixels`].
+    pub transform: Option<Transform>,
     /// The value where it has no tile, 0 to 1.
     pub outside: f32,
 }
@@ -719,7 +820,13 @@ fn check_values(layer: &Layer) -> Result<(), String> {
                 return Err("a fill colour is not a number".into());
             }
         }
-        Content::Pixels { .. } | Content::Group { .. } => {}
+        Content::Pixels { transform, repeat, .. } => {
+            transform.iter().try_for_each(Transform::check)?;
+            if repeat.iter().flatten().any(|len| !(1..=MAX_OFFSET.unsigned_abs()).contains(len)) {
+                return Err(format!("a repeat of {repeat:?} pixels is out of range"));
+            }
+        }
+        Content::Group { .. } => {}
     }
     if layer.blend_if.len() > MAX_BLEND_RANGES {
         return Err(format!("{} blend ranges, the limit is {MAX_BLEND_RANGES}", layer.blend_if.len()));
@@ -752,8 +859,9 @@ fn check_mask(mask: &Mask) -> Result<(), String> {
             MaskStep::Filter(Op::ClampAlpha { .. }) => return Err("a mask has no alpha to clamp".into()),
             MaskStep::Filter(op) => op.check()?,
             MaskStep::Shape(shape) => match shape.source {
-                MaskSource::Painted(Painted { id, outside, .. }) => {
+                MaskSource::Painted(Painted { id, transform, outside, .. }) => {
                     check_unit("mask value", outside)?;
+                    transform.iter().try_for_each(Transform::check)?;
                     if !ids.insert(id) {
                         return Err(format!("two painted masks have the id {id}"));
                     }
@@ -782,7 +890,7 @@ mod tests {
     use super::*;
 
     fn pixels(id: u64) -> Layer {
-        Layer::new(LayerId(id), Content::Pixels { offset: [0, 0] })
+        Layer::new(LayerId(id), Content::pixels([0, 0]))
     }
     fn group(id: u64) -> Layer {
         Layer::new(LayerId(id), Content::Group { isolated: true })
@@ -853,7 +961,7 @@ mod tests {
         for opacity in [-0.1, 1.1, f32::NAN] {
             assert!(refused(vec![Layer { opacity, ..pixels(1) }]).contains("opacity"));
         }
-        assert!(refused(vec![Layer::new(LayerId(1), Content::Pixels { offset: [0, i32::MIN] })]).contains("offset"));
+        assert!(refused(vec![Layer::new(LayerId(1), Content::pixels([0, i32::MIN]))]).contains("offset"));
         for op in [
             Op::BoxBlur { radius: 0 },
             Op::BoxBlur { radius: MAX_BLUR_RADIUS + 1 },
@@ -868,10 +976,33 @@ mod tests {
     }
 
     #[test]
+    fn transforms_need_an_inverse() {
+        let placed = |matrix, repeat| {
+            let transform = Some(Transform { matrix, sampling: Sampling::Linear });
+            vec![Layer::new(LayerId(1), Content::Pixels { offset: [0, 0], transform, repeat })]
+        };
+        let turned = [[0.6, -0.8, 1e6], [0.8, 0.6, -40.5], [1e-4, 0.0, 1.0]];
+        Graph { layers: placed(turned, Some([1, 700])) }.validate().unwrap();
+        // Shrunk to a thousandth, which is small but not nothing.
+        Graph { layers: placed([[1e-3, 0.0, 0.0], [0.0, 1e-3, 0.0], [0.0, 0.0, 1.0]], None) }.validate().unwrap();
+        for flat in
+            [[[1.0, 2.0, 0.0], [2.0, 4.0, 0.0], [0.0, 0.0, 1.0]], [[0.1, 0.3, 5.0], [0.2, 0.6, 7.0], [0.0, 0.0, 1.0]], [[0.0; 3]; 3]]
+        {
+            assert!(refused(placed(flat, None)).contains("no inverse"));
+        }
+        for bad in [f64::NAN, f64::INFINITY, 1e10] {
+            assert!(refused(placed([[bad, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], None)).contains("past"));
+        }
+        for repeat in [[0, 5], [5, u32::MAX]] {
+            assert!(refused(placed(turned, Some(repeat))).contains("repeat"));
+        }
+    }
+
+    #[test]
     fn masks_and_ranges_are_checked() {
         let masked = |steps| Layer { mask: Some(Mask { enabled: true, steps }), ..pixels(1) };
         let shape = |source| MaskStep::Shape(Shape { source, invert: false, combine: Combine::Add });
-        let painted = |id, outside| shape(MaskSource::Painted(Painted { id, offset: [0, 0], outside }));
+        let painted = |id, outside| shape(MaskSource::Painted(Painted { id, offset: [0, 0], transform: None, outside }));
         let own = shape(MaskSource::Brightness { of: MaskInput::Own, band: Band::ALL });
         Graph { layers: vec![masked(vec![painted(0, 1.0), painted(1, 0.0), own, MaskStep::Filter(Op::Invert)])] }.validate().unwrap();
         assert!(refused(vec![masked(vec![painted(3, 1.0), painted(3, 0.0)])]).contains("the id 3"));

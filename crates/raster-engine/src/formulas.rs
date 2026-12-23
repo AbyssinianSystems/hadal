@@ -73,6 +73,34 @@ formulas! {
         return a + (b - a) * t;
     }
 
+    // ---- Resampling. `t`: how far a pixel is from the place shown, in pixels of the filter.
+
+    fn tent(t: f32) -> f32 {
+        return max(1.0 - abs(t), 0.0);
+    }
+
+    /// Keys' cubic convolution with a = -1/2.
+    fn cubic(t: f32) -> f32 {
+        let d = abs(t);
+        let near = (1.5 * d - 2.5) * d * d + 1.0;
+        let far = ((2.5 - 0.5 * d) * d - 4.0) * d + 2.0;
+        return select(select(0.0, far, (d < 2.0)), near, (d < 1.0));
+    }
+
+    /// How far a filter widens where a step on the canvas moves (x, y) in the picture.
+    fn widened(x: f32, y: f32, most: f32) -> f32 {
+        return min(max(sqrt(x * x + y * y), 1.0), most);
+    }
+
+    /// What a cubic made too large or too small, back to a premultiplied pixel with straight colours
+    /// from `low` to `high`.
+    fn settled(p: vec4f, low: f32, high: f32) -> vec4f {
+        let a = unit(p.w);
+        let bottom = low * a;
+        let top = high * a;
+        return vec4f(min(max(p.x, bottom), top), min(max(p.y, bottom), top), min(max(p.z, bottom), top), a);
+    }
+
     // ---- Blend modes that work on each channel: the colour below, the layer's. W3C Compositing and
     // Blending Level 1, and the definitions on `BlendMode`.
 

@@ -101,7 +101,7 @@ async fn main() {
     let modes = [BlendMode::Normal, BlendMode::Screen, BlendMode::Overlay];
     let layer = |n: u32| {
         let blend = if n == 0 { BlendMode::Normal } else { modes[(n as usize - 1) % 3] };
-        Layer { blend, ..Layer::new(LayerId(u64::from(n) + 1), Content::Pixels { offset: [0, 0] }) }
+        Layer { blend, ..Layer::new(LayerId(u64::from(n) + 1), Content::pixels([0, 0])) }
     };
     let spec = DocSpec { width: SIZE.0, height: SIZE.1, depth: Depth::U8, color_space: ColorSpace::Srgb };
     let mut doc = rc.create(spec, Graph { layers: (0..5).map(layer).collect() }).await.expect("a document");

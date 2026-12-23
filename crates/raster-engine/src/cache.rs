@@ -13,8 +13,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 pub enum Key {
     /// A copy of a written tile where the kernels can use it. The tile's position in the plane.
     Tile { plane: PlaneId, at: (i32, i32) },
-    /// On one canvas tile: a plane shrunk to `level`, at least 1, as it lies on the canvas.
+    /// On one canvas tile: a plane as it lies on the canvas at `level`. At level 0 only if it is more
+    /// than moved.
     View { plane: PlaneId, level: u8, at: (u32, u32) },
+    /// On one tile of a plane whose origin is at `place::BIAS`: the plane shrunk to `level`, at least 1.
+    /// If the plane repeats, its origin is at (0, 0), and there are as many as it takes to repeat them.
+    Copy { plane: PlaneId, level: u8, at: (u32, u32) },
     /// On one canvas tile: what the steps before `step` of a scope make.
     Below { scope: usize, step: usize, level: u8, at: (u32, u32) },
 }
@@ -24,14 +28,18 @@ impl Key {
         matches!(self, Key::View { plane, .. } if *plane == id)
     }
 
-    /// Whether it holds anything of a plane by itself.
-    pub fn is_of(&self, id: PlaneId) -> bool {
-        matches!(self, Key::View { plane, .. } | Key::Tile { plane, .. } if *plane == id)
+    pub fn is_copy_of(&self, id: PlaneId) -> bool {
+        matches!(self, Key::Copy { plane, .. } if *plane == id)
     }
 
-    /// Whether it is a canvas tile that shows any of `rect`, given at full size.
+    /// Whether it holds anything of a plane by itself.
+    pub fn is_of(&self, id: PlaneId) -> bool {
+        matches!(self, Key::View { plane, .. } | Key::Copy { plane, .. } | Key::Tile { plane, .. } if *plane == id)
+    }
+
+    /// Whether it is a tile with any of `rect` in it, given at full size where the tile lies.
     pub fn touches(&self, rect: Rect) -> bool {
-        let (Key::View { level, at, .. } | Key::Below { level, at, .. }) = *self else { return false };
+        let (Key::View { level, at, .. } | Key::Copy { level, at, .. } | Key::Below { level, at, .. }) = *self else { return false };
         let edge = u64::from(TILE) << level;
         let meets = |t: u32, a: u32, b: u32| u64::from(a) < (u64::from(t) + 1) * edge && u64::from(t) * edge < u64::from(b);
         meets(at.0, rect.x0, rect.x1) && meets(at.1, rect.y0, rect.y1)

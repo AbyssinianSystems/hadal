@@ -45,6 +45,12 @@ impl Rect {
         Rect::new(x0, y0, self.x1.saturating_add(by), self.y1.saturating_add(by)).and(bounds)
     }
 
+    /// Moved by `by`, without what would get a negative position.
+    pub(crate) fn moved(&self, by: (i32, i32)) -> Rect {
+        let (x, y) = (|v: u32| v.saturating_add_signed(by.0), |v: u32| v.saturating_add_signed(by.1));
+        Rect::new(x(self.x0), y(self.y0), x(self.x1), y(self.y1))
+    }
+
     /// What both cover. May be empty.
     pub(crate) fn and(&self, other: Rect) -> Rect {
         Rect::new(self.x0.max(other.x0), self.y0.max(other.y0), self.x1.min(other.x1), self.y1.min(other.y1))
@@ -124,11 +130,12 @@ impl Picture {
         self.channels.each_mut().map(|c| &mut c[span.clone()])
     }
 
-    /// Copies the pixels both have from `from`.
-    pub fn copy(&mut self, from: &Picture) {
-        let both = self.rect.and(from.rect);
-        for y in both.y0..both.y1 {
-            self.row_mut(both, y).into_iter().zip(from.row(both, y)).for_each(|(to, from)| to.copy_from_slice(from));
+    /// Copies the pixels both have from `from`, once that is moved by `by`.
+    pub fn copy(&mut self, from: &Picture, by: (i32, i32)) {
+        let both = self.rect.and(from.rect.moved(by));
+        let there = both.moved((-by.0, -by.1));
+        for (y, from_y) in (both.y0..both.y1).zip(there.y0..) {
+            self.row_mut(both, y).into_iter().zip(from.row(there, from_y)).for_each(|(to, from)| to.copy_from_slice(from));
         }
     }
 }

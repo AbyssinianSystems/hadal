@@ -10,6 +10,7 @@
 use crate::formulas::unit;
 use crate::model::{BlendMode, BlendRange, Composite, Content, Input, Layer, MaskSource, MaskStep, Op};
 use crate::op::blur_reach;
+use crate::place::Placed;
 use crate::region::Px;
 use crate::{Depth, PlaneId};
 
@@ -44,8 +45,8 @@ pub enum Step {
 
 #[derive(PartialEq)]
 pub enum Source {
-    /// The layer's own, at this offset.
-    Pixels([i32; 2]),
+    /// The layer's own, at this place.
+    Pixels(Placed),
     /// Premultiplied.
     Fill(Px),
     Scope(usize),
@@ -161,7 +162,9 @@ impl Program {
                 self.siblings(layers, depth, &mut scope);
                 Source::Scope(self.add(scope))
             }
-            Content::Pixels { offset } => Source::Pixels(*offset),
+            Content::Pixels { offset, transform, repeat } => {
+                Source::Pixels(Placed { offset: *offset, outside: 0.0, transform: *transform, repeat: *repeat })
+            }
             Content::Adjustment(_) => unreachable!("an adjustment has no picture of its own"),
         }
     }

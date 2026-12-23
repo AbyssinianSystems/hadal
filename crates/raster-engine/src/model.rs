@@ -3,10 +3,10 @@
 
 //! What a document is made of. The caller keeps to the ranges stated here.
 
+use crate::PlaneId;
 use crate::op::blur_spread;
-use crate::region::Rect;
+use crate::place::Placed;
 use crate::vector::vec4f;
-use crate::{PlaneId, TILE};
 
 /// Steps where a rounding error could tip a pixel to the other side give way by this much: half a
 /// `U16` step, far more than `f32` arithmetic is off.
@@ -37,8 +37,10 @@ pub struct Layer {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
-    /// Tiles from [`Document::write_tile`](crate::Document::write_tile), moved by `offset`.
-    Pixels { offset: [i32; 2] },
+    /// Tiles from [`Document::write_tile`](crate::Document::write_tile): transformed, then moved by
+    /// `offset`. With `repeat`, the pixels from the plane's origin to that width and height, at least
+    /// 1, stand side by side everywhere, and the others do not show.
+    Pixels { offset: [i32; 2], transform: Option<Transform>, repeat: Option<[u32; 2]> },
     /// Straight RGBA everywhere.
     Fill([f32; 4]),
     /// Changes what is below, in its own group if that is isolated.
@@ -46,6 +48,38 @@ pub enum Content {
     /// Bottom to top. Isolated: composited on their own, then blended as one layer. Otherwise they go
     /// straight onto what is below, and the group is `Normal`, without `blend_if`.
     Group { isolated: bool, layers: Vec<Layer> },
+}
+
+impl Content {
+    /// Pixels that are only moved.
+    pub fn pixels(offset: [i32; 2]) -> Content {
+        Content::Pixels { offset, transform: None, repeat: None }
+    }
+}
+
+/// Rows of a 3 x 3 matrix that takes (x, y, 1) to (x', y', w), and the point to (x' / w, y' / w).
+pub type Matrix = [[f64; 3]; 3];
+
+/// Where a plane's pixels go: scaled, turned, mirrored, slanted or in perspective.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    /// Positions count from the plane's origin, where pixel (0, 0) covers 0 to 1 both ways. It has an
+    /// inverse. What gets a `w` of 0 or less does not show.
+    pub matrix: Matrix,
+    pub sampling: Sampling,
+}
+
+/// How a canvas pixel is made from the plane's pixels around the place it shows, premultiplied. Where
+/// the picture shrinks, `Linear` and `Cubic` widen with the pixels, and from half size on all three
+/// read a smaller copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sampling {
+    /// The pixel that has the place in it; hard edges.
+    Nearest,
+    /// The two by two nearest, by distance.
+    Linear,
+    /// The four by four nearest, with Keys' cubic (a = -1/2, Catmull-Rom). Sharper; can overshoot.
+    Cubic,
 }
 
 /// Changes a picture. Colours are straight; results are clamped to 0..=1 except in `F32`.
@@ -92,7 +126,8 @@ pub enum Combine {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MaskSource {
     /// Tiles from `PlaneId::Mask(layer, id)`, and `outside` where there is none.
-    Painted { id: u32, offset: [i32; 2], outside: f32 },
+    /// Placed as `Content::Pixels` are.
+    Painted { id: u32, offset: [i32; 2], transform: Option<Transform>, outside: f32 },
     /// `a * band(brightness(c))`
     Brightness { of: Input, band: Band },
     /// `a * near(hue) * min(16 * chroma, 1)`, the hue in turns, on colours clamped to 0..=1. `near`
@@ -244,38 +279,21 @@ impl MaskStep {
     }
 }
 
-/// Where a plane is, and what it has where no tile was written.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Placed {
-    pub offset: [i32; 2],
-    pub outside: f32,
-}
-
-impl Placed {
-    /// The canvas pixels under one of its tiles.
-    pub fn tile_rect(&self, size: (u32, u32), at: (i32, i32)) -> Option<Rect> {
-        let span = |offset: i32, t: i32, size: u32| {
-            let start = i64::from(offset) + i64::from(t) * i64::from(TILE);
-            let clip = |v: i64| v.clamp(0, i64::from(size)) as u32;
-            (clip(start), clip(start + i64::from(TILE)))
-        };
-        let ((x0, x1), (y0, y1)) = (span(self.offset[0], at.0, size.0), span(self.offset[1], at.1, size.1));
-        Some(Rect::new(x0, y0, x1, y1)).filter(|r| !r.is_empty())
-    }
-}
-
 /// Every plane the layers have, those in groups and clipped ones included.
 pub(crate) fn planes(layers: &[Layer]) -> Vec<(PlaneId, Placed)> {
     let mut out = vec![];
     for layer in layers {
         match &layer.content {
-            Content::Pixels { offset } => out.push((PlaneId::Pixels(layer.id), Placed { offset: *offset, outside: 0.0 })),
+            Content::Pixels { offset, transform, repeat } => {
+                let placed = Placed { offset: *offset, outside: 0.0, transform: *transform, repeat: *repeat };
+                out.push((PlaneId::Pixels(layer.id), placed));
+            }
             Content::Group { layers, .. } => out.extend(planes(layers)),
             Content::Fill(_) | Content::Adjustment(_) => {}
         }
         for step in &layer.mask {
-            if let MaskStep::Shape { source: MaskSource::Painted { id, offset, outside }, .. } = *step {
-                out.push((PlaneId::Mask(layer.id, id), Placed { offset, outside }));
+            if let MaskStep::Shape { source: MaskSource::Painted { id, offset, transform, outside }, .. } = *step {
+                out.push((PlaneId::Mask(layer.id, id), Placed { offset, outside, transform, repeat: None }));
             }
         }
         out.extend(planes(&layer.clipped));

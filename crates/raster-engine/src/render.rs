@@ -12,13 +12,13 @@ use crate::model::{Input, MaskSource, MaskStep};
 use crate::paint::{Kind, Style};
 use crate::program::{How, Program, Source, Step};
 use crate::region::Rect;
-use crate::store::{Reader, Seen};
+use crate::store::{Reader, Seen, Space};
 use crate::{Depth, Document, Lost, TILE};
 use std::sync::Arc;
 
 pub fn tile<K: Kernels>(doc: &Document, k: &K, cache: &Cache<K>, level: u8, at: (u32, u32), out: &mut [u8]) -> Result<(), Lost> {
     let seen = Seen::<K>::default();
-    let reader = Reader { planes: &doc.planes, cache, depth: doc.depth, size: doc.size, level, seen: &seen };
+    let reader = Reader { planes: &doc.planes, cache, depth: doc.depth, size: doc.size, level, space: Space::Canvas, seen: &seen };
     let whole = Rect::of_tile(at);
     let rect = whole.and(reader.canvas());
     assert!(!rect.is_empty(), "tile {at:?} is not on the canvas at level {level}");
@@ -48,7 +48,7 @@ pub fn tile<K: Kernels>(doc: &Document, k: &K, cache: &Cache<K>, level: u8, at: 
 #[cfg(test)]
 pub fn one_pass<K: Kernels>(doc: &Document, k: &K, cache: &Cache<K>, level: u8) -> K::Picture {
     let seen = Seen::<K>::default();
-    let reader = Reader { planes: &doc.planes, cache, depth: doc.depth, size: doc.size, level, seen: &seen };
+    let reader = Reader { planes: &doc.planes, cache, depth: doc.depth, size: doc.size, level, space: Space::Canvas, seen: &seen };
     let (rect, root) = (reader.canvas(), doc.program.root.expect("a document with layers"));
     let eval = Eval { reader, program: &doc.program, tiled: false };
     eval.run(k, root, doc.program.scopes[root].steps.len(), rect)
@@ -97,13 +97,13 @@ impl<K: Kernels> Eval<'_, K> {
         let mut out = k.unwritten(rect);
         #[cfg(test)]
         if !self.tiled {
-            k.copy(&mut out, &self.run(k, scope, step, self.reader.canvas()));
+            k.copy(&mut out, &self.run(k, scope, step, self.reader.canvas()), (0, 0));
             return out;
         }
         for at in rect.tiles() {
             let make = || Value::Below(Arc::new(k.apart(|k| self.run(k, scope, step, Rect::of_tile(at).and(self.reader.canvas())))));
             match self.reader.kept(Key::Below { scope, step, level: self.reader.level, at }, make) {
-                Value::Below(tile) => k.copy(&mut out, &tile),
+                Value::Below(tile) => k.copy(&mut out, &tile, (0, 0)),
                 _ => unreachable!("a picture's key holds a picture"),
             }
         }

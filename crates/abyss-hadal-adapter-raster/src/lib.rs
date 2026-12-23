@@ -16,7 +16,8 @@ mod documents;
 mod strokes;
 
 use abyss_hadal_port_raster::{
-    BLEND_IF, BRUSH, BlendMode, Composite, DebugOp, Depth, ImageLease, LIVE_MASK, MASK_FILTER, RasterPort, Reply, Request,
+    BLEND_IF, BRUSH, BlendMode, Composite, DebugOp, Depth, ImageLease, LIVE_MASK, MASK_FILTER, REPEAT, RasterPort, Reply, Request,
+    TRANSFORM,
 };
 use brush_engine::Image;
 use documents::Documents;
@@ -212,7 +213,7 @@ impl Handler<RasterPort> for RasterEngine {
             engine_licence: "GPL-3.0-or-later".into(),
             capabilities: modes
                 .chain(OPS)
-                .chain([BLEND_IF, BRUSH, LIVE_MASK, MASK_FILTER])
+                .chain([BLEND_IF, BRUSH, LIVE_MASK, MASK_FILTER, TRANSFORM, REPEAT])
                 .chain(depths)
                 .chain(debug)
                 .map(String::from)

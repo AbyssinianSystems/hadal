@@ -18,7 +18,7 @@ use std::sync::Arc;
 const ID: LayerId = LayerId(1);
 
 fn layer() -> Layer {
-    Layer::new(ID, Content::Pixels { offset: [0, 0] })
+    Layer::new(ID, Content::pixels([0, 0]))
 }
 
 /// A one-tile document filled with opaque `value`.

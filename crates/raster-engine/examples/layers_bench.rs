@@ -19,7 +19,7 @@
 //! Times are for the engine alone. An app adds the port: about a copy per tile, and its own upload.
 
 use raster_engine::gpu::{Gpu, adapters};
-use raster_engine::{Band, Combine, Input};
+use raster_engine::{Band, Combine, Input, Sampling, Transform};
 use raster_engine::{BlendMode, Composite, Content, Depth, Document, Layer, MaskSource, MaskStep, Op, PlaneId, TILE};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -65,7 +65,7 @@ impl Bench {
     /// `count` pixel layers, numbered from 1, with `more` on top.
     fn new(size: (u32, u32), count: u64, more: Vec<Layer>, setup: &Setup) -> Bench {
         let modes = [BlendMode::Normal, BlendMode::Screen, BlendMode::Overlay];
-        let mut layers: Vec<Layer> = (0..count).map(|n| layer(n + 1, Content::Pixels { offset: [0, 0] })).collect();
+        let mut layers: Vec<Layer> = (0..count).map(|n| layer(n + 1, Content::pixels([0, 0]))).collect();
         for (n, l) in layers.iter_mut().skip(1).enumerate() {
             l.blend = modes[n % 3];
         }
@@ -106,10 +106,15 @@ impl Bench {
         });
     }
 
-    /// Prints a row: the first render, then the median and the worst while layer `edited`, counted from
-    /// the bottom, changes. Not counted are the first two changes: the second one puts by what is
-    /// below the layer.
+    /// Prints a row: the first render, then the median and the worst while the opacity of layer `edited`,
+    /// counted from the bottom, changes.
     fn report(&mut self, what: &str, edited: usize, level: u8, budget: Option<f64>) {
+        self.report_edit(what, edited, level, budget, |layer, part| layer.opacity = 0.3 + 0.5 * part);
+    }
+
+    /// The same for any change: `edit` gets the layer and how far the runs are, 0 to 1. Not counted are
+    /// the first two changes: the second one puts by what is below the layer.
+    fn report_edit(&mut self, what: &str, edited: usize, level: u8, budget: Option<f64>, edit: impl Fn(&mut Layer, f32)) {
         let time = |b: &Bench| {
             let start = Instant::now();
             b.render(level);
@@ -119,7 +124,7 @@ impl Bench {
         let id = self.layers[edited - 1].id;
         let mut times: Vec<f64> = (0..self.setup.runs + 2)
             .map(|i| {
-                self.layers[edited - 1].opacity = 0.3 + 0.5 * i as f32 / self.setup.runs as f32;
+                edit(&mut self.layers[edited - 1], i as f32 / self.setup.runs as f32);
                 let layers = self.layers.clone();
                 let start = Instant::now();
                 self.doc.set_layers(layers, &[id]);
@@ -186,6 +191,23 @@ fn main() {
             bench.report(&format!("5 layers, 33 MP, previewed at {view}, layer {edited}"), edited, level, Some(PREVIEW_BUDGET_MS));
         }
     }
+    for (sampling, what) in [(Sampling::Linear, "Linear"), (Sampling::Cubic, "Cubic")] {
+        for (level, view) in [(1, "3840 x 2160"), (2, "1920 x 1080")] {
+            bench.report_edit(
+                &format!("5 layers, 33 MP, one being turned ({what}), at {view}"),
+                2,
+                level,
+                Some(PREVIEW_BUDGET_MS),
+                |l, part| {
+                    let (sin, cos) = f64::from(0.1 + part).sin_cos();
+                    let matrix = [[cos, -sin, 1500.0], [sin, cos, -700.0], [0.0, 0.0, 1.0]];
+                    l.content = Content::Pixels { offset: [0, 0], transform: Some(Transform { matrix, sampling }), repeat: None };
+                },
+            );
+        }
+    }
+    bench.layers.swap(1, 2);
+    bench.report("5 layers, 33 MP, a slider next to the turned one, at 3840 x 2160", 2, 1, Some(PREVIEW_BUDGET_MS));
     drop(bench);
     let blur = layer(101, Content::Adjustment(Op::BoxBlur { radius: 20 }));
     let mut bench = Bench::new(UHD, 5, vec![blur], &setup);

@@ -78,7 +78,7 @@ pub(crate) async fn a_dab(rc: &RasterClient, depth: Depth) -> Result<(), String>
     const RADIUS: f64 = 50.5;
     const OPACITY: f64 = 0.6;
     let (cx, cy) = (220.25, 190.5);
-    let layer = Layer { content: abyss_hadal_port_raster::Content::Pixels { offset: [-37, 20] }, ..pixels(1) };
+    let layer = Layer { content: abyss_hadal_port_raster::Content::pixels([-37, 20]), ..pixels(1) };
     let mut s = Shown::open(rc, spec(depth), vec![layer]).await?;
     s.paint_at(1, &[(0, 0), (0, 1), (1, 0)], noise(90)).await?;
     s.update("before").await?;
