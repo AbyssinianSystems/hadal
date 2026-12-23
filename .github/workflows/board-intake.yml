@@ -48,21 +48,22 @@ jobs:
           client-id: ${{ vars.DOCS_APP_CLIENT_ID }}
           owner: AbyssinianSystems
           permission-organization-projects: write
-          permission-issues: read
       - name: Add the issue, or sweep all open issues
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The App token only writes to the project; listing issues uses this repo's own token.
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
           EVENT: ${{ github.event_name }}
           ISSUE_NODE_ID: ${{ github.event.issue.node_id }}
         run: |
           set -euo pipefail
-          project_id=$(gh api graphql \
+          project_id=$(GH_TOKEN="$APP_TOKEN" gh api graphql \
             -f query='query($org:String!,$n:Int!){organization(login:$org){projectV2(number:$n){id}}}' \
             -f org="$ORG" -F n="$PROJECT_NUMBER" --jq .data.organization.projectV2.id)
           test -n "$project_id"
 
           add() { # adding an item that is already on the board returns the existing item
-            gh api graphql \
+            GH_TOKEN="$APP_TOKEN" gh api graphql \
               -f query='mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}' \
               -f p="$project_id" -f c="$1" --jq .data.addProjectV2ItemById.item.id
           }

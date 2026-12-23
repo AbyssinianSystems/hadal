@@ -12,7 +12,7 @@ The "Hadal roadmap" board (organization project `AbyssinianSystems` number 2) on
 ## Decision
 
 - `.github/workflows/board-intake.yml` runs on `issues` opened or transferred, and on `workflow_dispatch`. A new issue is added to the board. A manual run adds every open issue that is missing (adding an item twice returns the existing one).
-- This amends ADR-040, which kept the App to contents write on `hadal-docs`. The docs App gets a second workload federation policy and one more permission, organization Projects (write), plus issues read. It signs in as before: repository `AbyssinianSystems/hadal`, workflow file `.github/workflows/board-intake.yml`, branch `main`, events `issues` and `workflow_dispatch`.
+- This amends ADR-040, which kept the App to contents write on `hadal-docs`. The docs App gets a second workload federation policy and one more permission, organization Projects (read and write). Nothing else: the sweep lists issues with the workflow's own `GITHUB_TOKEN`. It signs in as before: repository `AbyssinianSystems/hadal`, workflow file `.github/workflows/board-intake.yml`, branch `main`, events `issues` and `workflow_dispatch`.
 - The App's client id is the existing repository variable `DOCS_APP_CLIENT_ID`. There is no secret, and no second App.
 - The workflow checks out nothing and runs no project code. The only value taken from the issue is its node id, passed through the environment.
 - Phase, Kind and Product stay unset on arrival. The board's own Status default applies. Filling the rest stays a human or session decision.
