@@ -39,9 +39,9 @@ Rules:
 | [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved (no-binaries clause superseded by ADR-032, squash merging by ADR-034) |
 | [ADR-027](ADR-027-watch-folders.md) | The queue runner watches folders and runs each batch on its own | Approved |
 | [ADR-028](ADR-028-serve-handshake-and-engine-keys.md) | hadal serve opens with a versioned handshake, answers in JSON, and its build is in Tide's cache key | Approved (protocol version, result fields and key format amended by ADR-035) |
-| [ADR-029](ADR-029-engine-tile-path.md) | Engine tiles are canvas-sized, cross in a small pool, and edits report what they changed | Approved |
+| [ADR-029](ADR-029-engine-tile-path.md) | Engine tiles are canvas-sized, cross in a small pool, and edits report what they changed | Approved (open question on earlier output settled by ADR-048) |
 | [ADR-030](ADR-030-frame-watchdog.md) | The frame watchdog is always on and times wgpu through its own profiling scopes | Approved |
-| [ADR-031](ADR-031-image-codec-engine.md) | The image codec port uses Rust crates and keeps each file's pixel depth | Approved |
+| [ADR-031](ADR-031-image-codec-engine.md) | The image codec port uses Rust crates and keeps each file's pixel depth | Approved (open question on untagged float files settled by ADR-043) |
 | [ADR-032](ADR-032-unsigned-builds-on-releases.md) | Releases carry the unsigned CI builds | Approved |
 | [ADR-033](ADR-033-export-policies.md) | An export reaches its path only after its policies pass | Approved |
 | [ADR-034](ADR-034-release-branch-and-merge-queue.md) | Work merges through a queue into release/next; macOS gates only the merge into main | Approved |
@@ -51,3 +51,17 @@ Rules:
 | [ADR-038](ADR-038-guides-and-docs-site.md) | User guides are Markdown whose steps run, built into a site with mdBook | Approved |
 | [ADR-039](ADR-039-docs-site-repo.md) | The docs site is published from its own repo, hadal-docs, by a GitHub App | Approved (private key and environment superseded by ADR-040) |
 | [ADR-040](ADR-040-docs-app-workload-federation.md) | The docs App trusts the workflow's identity instead of a stored key | Approved |
+| [ADR-041](ADR-041-linux-glibc-floor.md) | Linux binaries are built on ubuntu-24.04 and CI enforces glibc 2.39 as the floor | Approved |
+| [ADR-042](ADR-042-engine-licences.md) | Engines ship without GPL-3.0-only parts | Approved (shipping GEGL superseded by ADR-047) |
+| [ADR-043](ADR-043-colour-pipeline-scope.md) | Cuttle 0.1 honours a file's colour profile; wide-gamut display is 0.2 | Approved (open question on HDR PNGs settled by ADR-053) |
+| [ADR-044](ADR-044-colour-widgets.md) | Colour widgets are plain state that returns shapes, and always know their colour space | Approved |
+| [ADR-045](ADR-045-document-history-and-native-formats.md) | History is saved only in Hadal's own file formats | Approved |
+| [ADR-046](ADR-046-board-intake-workflow.md) | A workflow adds new issues to the roadmap board, signing in by workload identity | Approved |
+| [ADR-047](ADR-047-own-raster-engine.md) | Cuttle runs on our own raster and brush engine, on CPU and GPU | Approved (open question on the headless default settled by ADR-051) |
+| [ADR-048](ADR-048-raster-port-contract.md) | The raster port carries layers, and the host keeps the pixels | Approved |
+| [ADR-049](ADR-049-device-choice-in-the-shell.md) | The GPU or CPU choice is one setting in the shell | Approved |
+| [ADR-050](ADR-050-gpu-in-the-sandbox.md) | Adapters declare GPU use, and kernels are written twice, in WGSL and Rust | Approved (kernels clause amended by ADR-054) |
+| [ADR-051](ADR-051-settings-file-and-device-scope.md) | Settings live in one file, and a workflow's device lasts for its run | Approved |
+| [ADR-052](ADR-052-layer-engine-on-the-cpu.md) | The layer engine renders tile by tile on the CPU, with the same pixels on every processor | Approved (open question on shared formulas settled by ADR-054) |
+| [ADR-053](ADR-053-hdr-png-clipped.md) | HDR PNGs open clipped to sRGB in 0.1 | Approved |
+| [ADR-054](ADR-054-one-text-for-pixel-formulas.md) | Pixel formulas are written once for CPU and GPU, other kernels twice, behind one interface | Approved |

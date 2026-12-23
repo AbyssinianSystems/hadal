@@ -411,7 +411,7 @@ fn from_args_and_hello() {
     assert_eq!(h.max_concurrency, 2);
     assert_eq!(h.manifest_id, MANIFEST_ID);
 
-    let debug = StubEngine::from_args(&args(&["--debug-ops"])).unwrap();
+    let debug = StubEngine::from_args(&args(&["--debug-ops", "--pretend-gpu"])).unwrap();
     assert!(debug.debug_ops);
     assert_eq!(debug.hello().capabilities, vec!["stub.render", "stub.export", "debug.ops"]);
 
@@ -421,23 +421,25 @@ fn from_args_and_hello() {
 
     for bad in [&["--fake-major", "x"][..], &["--fake-major"][..], &["--what"][..], &["--debug-ops", "--debgu-ops"][..]] {
         let Err(e) = StubEngine::from_args(&args(bad)) else { panic!("{bad:?} accepted") };
-        assert!(e.contains("arguments: [--debug-ops] [--fake-major N]"), "{bad:?}: {e}");
+        assert!(e.contains("arguments: [--debug-ops] [--pretend-gpu] [--fake-major N]"), "{bad:?}: {e}");
     }
 }
 
 #[test]
 fn manifest_hash_matches_the_file_on_disk() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    for (file, extra) in
-        [("stub.toml", &[][..]), ("stub-debug.toml", &["--debug-ops"][..]), ("stub-fake-major.toml", &["--fake-major", "2"][..])]
-    {
+    for (file, extra) in [
+        ("stub.toml", &[][..]),
+        ("stub-debug.toml", &["--debug-ops", "--pretend-gpu"][..]),
+        ("stub-fake-major.toml", &["--fake-major", "2"][..]),
+    ] {
         let bytes = std::fs::read(dir.join(file)).unwrap();
         assert_eq!(StubEngine::from_args(&args(extra)).unwrap().hello().manifest_hash, fnv1a64(&bytes), "{file}");
         // Each manifest's `args` line is what selects it.
         let line = format!("args = [{}]", extra.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(", "));
         assert!(String::from_utf8(bytes).unwrap().lines().any(|l| l == line), "{file} lacks `{line}`");
     }
-    assert_ne!(manifest_hash_for(&[]), manifest_hash_for(&["--debug-ops".into()]));
+    assert_ne!(manifest_hash_for(&[]), manifest_hash_for(&["--debug-ops".into(), "--pretend-gpu".into()]));
     assert_eq!(StubEngine::new(true, None).hello().manifest_hash, manifest_hash_for(&[]));
 }
 

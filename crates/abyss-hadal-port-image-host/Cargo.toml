@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 abyss-hadal-core.workspace = true
+colour-convert.workspace = true
 cpu-pool.workspace = true
 gpu-canvas.workspace = true
 # The image port: host client and supervisor. Never the adapter (it runs out of process).

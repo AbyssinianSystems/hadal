@@ -1,0 +1,233 @@
+# Raster and brush engine: scope and build order
+
+Status: the port (step 2) is built, without brush messages. The layer engine (step 3) runs on the CPU and on the GPU; what is left of issue #188 is under "Left to do". Decision: `adr/ADR-047-own-raster-engine.md`. Port contract: `design-raster-port.md`.
+
+## What replaces what
+
+GEGL 0.4.72, built with the options in Cuttle's `spikes/engine`, lists 241 operations.
+
+| Group | Count | What happens |
+| --- | --- | --- |
+| Editor operations | 205 | Built, in the ten batches below |
+| File loaders and savers | 18 | Left out: the image codec port owns files |
+| Internals | 18 | Left out: they move buffers, convert formats or run other operations |
+
+An operation counts as done when a user can reach the same result, not when a function has the same name. Several GEGL names may become one command with an option: all scaling and rotating is one transform, for example.
+
+## Build order
+
+All of it is Cuttle 0.1.
+
+| Step | Contents |
+| --- | --- |
+| 1. GPU check | Done, also on an NVIDIA card in Windows: the GPU works inside the sandbox, and how kernels are written is settled (`gpu-sandbox.md`, ADR-050, ADR-054) |
+| 2. Port | Built (Cuttle issue #3): messages, limits, device list and choice, conformance suite; brush messages come with step 4 |
+| 3. Layer engine | Built for CPU and GPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
+| 4. Brush engine | See "Brushes" |
+| 5. Selections and filters | Selections, then batches 2 to 10, in order |
+| 6. Paint simulation | See "Paint simulation" |
+
+Batch 1 also holds what GEGL lacks or gets wrong: multiply, linear burn, hue, saturation, color, luminosity, overlay and soft light. They follow the W3C formulas, and linear burn is base + source - 1. Batch 3 also holds per-channel curves.
+
+## The layer engine
+
+Crate `raster-engine`, whose only dependencies are for the GPU (feature `wgpu`, on by default). `abyss-hadal-adapter-raster` puts it behind the port. Decision: `adr/ADR-052-layer-engine-on-the-cpu.md`.
+
+- A document is a tree of layers and the tiles painted on them. The tree becomes a list of steps, and each 256 px canvas tile runs the list on its own.
+- The engine starts no threads. The adapter renders as many tiles at once as the user allows.
+- Pixels are premultiplied `f32` while it works. The loops run on blocks of 64 pixels, channel by channel, with AVX2 where the processor has it and the same results where it does not.
+- An operation that reads past its pixel takes what is below from a cache of whole tiles, so neighbours do not work it out twice.
+- Previews use smaller copies of each layer, made when first needed. Copies and cache share a limit: 2 GiB for all documents of an adapter.
+
+### Kernels
+
+Decision: `adr/ADR-054-one-text-for-pixel-formulas.md`.
+
+| Where | What |
+| --- | --- |
+| `kernels.rs` | The interface: one function per operation |
+| `formulas.rs` | Formulas for a single pixel, written once. A macro makes both the Rust and the WGSL |
+| `blend.rs` | The table of blend modes and the formula each runs |
+| `cpu.rs`, `paint.rs`, `op.rs` | The CPU's loops |
+| `gpu/kernels.wgsl`, `gpu/blur.wgsl` | The GPU's loops |
+| `compare.rs` | Tests: every operation on both, then random documents on both |
+
+To add an operation:
+
+1. If it needs only its own pixel, write it in `formulas.rs`. Otherwise write it in WGSL and in Rust.
+2. Add it to `Kernels`, or to the operations it already runs, on both sides.
+3. Add it to `operations` in `compare.rs`, and to the port's conformance suite. The suite is what finds a wrong formula, since both sides share it.
+
+### On the GPU
+
+- The same steps run in the same order as on the CPU. A tile's kernels go to the GPU together, and the finished tile comes back to main memory.
+- Written tiles stay in main memory. The GPU keeps copies of those in use, the smaller copies and what lies under blurs, up to 1 GiB for all documents of an adapter. A document that needs more is slower.
+- It gives the same pixels tile by tile as in one pass, bit for bit on one device. Against the CPU it keeps the port's tolerances.
+- A blur adds up 16 pixels at a time where it can, so a window 1,001 pixels wide takes about 100 reads each way, not 1,001.
+- Before use, a GPU has to composite a small document as the CPU does. One that fails is not used.
+- Anything that goes wrong on the GPU, running out of its memory included, counts as losing it. The host then goes on with the CPU and says so.
+- Graphics drivers that only compute on the CPU are not offered to users: here one took 14 times as long as our own CPU code. The tests use them.
+
+### Batch 1
+
+How each operation is reached:
+
+| Operations | Reached through |
+| --- | --- |
+| Blend modes, `add`, `subtract`, `multiply`, `divide`, `soft-light` | `BlendMode` |
+| `src`, `dst`, `src-over`, `dst-over`, `src-in`, `dst-in`, `src-out`, `dst-out`, `src-atop`, `dst-atop`, `xor`, `plus` | `Composite`; `dst` is a hidden layer |
+| `clear` | A transparent fill layer with `Composite::Copy` |
+| `layer`, `mix`, `opacity` | A layer with offset, opacity and mask |
+| `color` | A fill layer |
+| `gamma` | Slope, offset, power |
+| `alpha-clip` | An operation of that name |
+| `crop` | A mask |
+| `piecewise-blend` | Layers with masks that follow brightness. By our reading of its name; not compared |
+| `weighted-blend` | Not built: no public definition checked yet |
+
+These are port features. Commands for them come with the editor (Cuttle issue #4). Results are compared with the W3C formulas through the port's reference, not yet with GEGL's reference images.
+
+### Speed
+
+**No graphics card has run this engine yet.** The figures are for the CPU. `--gpu 0` measures a GPU.
+
+`cargo run --release -p raster-engine --example layers_bench`, engine only, 2026-12-23. The machine has 4 virtual CPUs (Xeon, 2.8 GHz, shared), so expect a desktop to be faster and these to vary by about 20%. Milliseconds after a slider moved on the second layer from the bottom, the worst place for it:
+
+| Document | p50 | Worst |
+| --- | --- | --- |
+| 5 layers and Levels, 3840 x 2160 | 122 | 129 |
+| 20 layers and Levels, 3840 x 2160 | 397 | 424 |
+| 5 layers and Levels, 33 MP, previewed at 3840 x 2160 | 125 | 140 |
+| The same, previewed at 1920 x 1080 | 31 | 38 |
+| The same, previewed at 960 x 540 | 8 | 10 |
+| 5 layers under a 20 px blur, 3840 x 2160 | 325 | 377 |
+
+The budget for a preview is 50 ms (`design-engine-ports.md`, 3.6). The CPU keeps it up to a 1080p view here, and misses it at 4K. The first preview of a 33 MP document also makes the smaller copies: 0.7 s for a 4K view.
+
+### Left to do
+
+- Measure on a real graphics card, and compare with the CPU there. ADR-050's spike drew five plain layers at 4K in 18 ms, but it did much less per layer.
+- Send several tiles to the GPU at once. Now each tile waits for its own answer.
+- Keep what is below the layer being changed, so a slider near the top costs only the layers above it.
+- `weighted-blend`, and comparing with GEGL's reference images.
+
+## Rules for every operation
+
+- It is written from papers, standards and public documentation, never from GEGL, babl or libmypaint source. The code names what it was written from.
+- It runs on CPU and GPU, and the GPU matches the CPU within a stated tolerance.
+- It gives the same pixels tile by tile as in one pass over the image.
+- It states how far it reads beyond a tile. An operation that needs the whole image says so and is not used in a live preview without a smaller copy.
+- Random operations take a seed, so a recipe replays the same.
+- Alpha and out-of-range values have tests.
+- Its output is compared with the reference images at a stated tolerance, or the test says why not.
+- It is reachable as a typed command, so the GUI and workflow files get it together.
+
+Exceptions agreed with Rihoj: none.
+
+## Devices
+
+The setting belongs to the shell and applies to every app (ADR-049). Cuttle has no control of its own for it. With nothing saved, headless runs use the CPU and the window uses Automatic (ADR-051).
+
+| Setting | Meaning |
+| --- | --- |
+| Automatic | The fastest GPU that passes a start-up check, else the CPU |
+| A named GPU | Listed with its name, type (discrete, integrated) and driver |
+| CPU | Which processor, on machines with more than one, and how many threads |
+
+Rivals differ here. Photoshop has [no setting for which GPU it uses](https://community.adobe.com/questions-712/how-can-i-change-gpu-1136867), according to its user forum. Affinity has a [Renderer choice](https://vagon.io/gpu-guide/how-to-use-gpu-on-affinity-photo), according to a third-party guide. Blender's Cycles lets the user [choose CPU or GPU and tick the devices](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/).
+
+## Brushes
+
+What a full brush engine needs. The first group matches what libmypaint gave us in the spike; the rest is what Procreate, Krita, Clip Studio Paint and Photoshop have.
+
+- Dabs: size, hardness, opacity, flow, spacing, roundness, angle, scatter, jitter.
+- Inputs that drive any setting through a curve: pressure, tilt, barrel rotation, speed, direction, distance, time, random.
+- Smudge and colour pickup.
+- Tips and grain: image tips, paper texture that stays put or moves with the stroke, a second tip combined with the first.
+- Colour that varies per dab and per stroke.
+- Wet mix: how much paint is loaded, how it thins, how far it drags colour.
+- Pigment-style mixing, so blue and yellow make green. Mixbox is licensed for [non-commercial use](https://bugs.kde.org/show_bug.cgi?id=446759), which does not fit the GPL, so ours is written from the published Kubelka-Munk theory.
+- Stroke smoothing, tapers and symmetry.
+- Erase and paint-behind modes, and painting on masks.
+- A stroke is stored as its input points and settings, and replays the same on the same device.
+
+## Paint simulation
+
+On top of the brush engine, once it works:
+
+- Water and paint that flow over the paper, pool, dry and can be wetted again.
+- Pigment that settles into the paper grain as it dries.
+- Bristles that bend, split and carry their own paint.
+
+Paint that keeps moving after the stroke ends is new to the design. The simulation must run in fixed steps, so a recipe replays it without depending on how fast the machine was. Drying is a command, so a workflow file can finish it.
+
+## From other editors
+
+GEGL's list has gaps that rivals fill. Rihoj chose the 0.1 rows on 2026-12-22.
+
+| Feature | Seen in | When |
+| --- | --- | --- |
+| The rest of Photoshop's blend modes: dissolve, darker and lighter color, vivid, linear and pin light, hard mix | Photoshop, [Krita](https://docs.krita.org/en/reference_manual/blending_modes.html) | 0.1, batch 1 |
+| Groups that pass blending through to the layers below | Photoshop, [GIMP 3.2](https://gimp.org/release-notes/gimp-3.2.html) | 0.1, layer engine |
+| Every filter as an editable layer, on groups and masks too | Affinity live filters, GIMP 3.2 | 0.1, layer engine |
+| Blending limited by brightness range (Blend If) | [Photoshop](https://www.oreilly.com/library/view/photoshop-finishing-touches/0321441664/0321441664_ch11lev1sec1.html), Affinity | 0.1, layer engine |
+| Masks that follow brightness, hue or detail, and combined masks | [Affinity](https://www.digitalcameraworld.com/photography/photo-editing/use-live-masks-in-serifs-affinity-photo-editing-software-for-balanced-landscapes) | 0.1, layer engine |
+| Liquify as an editable layer | [Affinity](https://petapixel.com/2021/02/04/affinity-photo-launches-version-1-9-bringing-host-of-new-features) | 0.1, batch 7 |
+| Linked layers that follow another file | Photoshop, GIMP 3.2 | After 0.1 |
+| Shape layers | Photoshop, GIMP 3.2 | After 0.1, with the vector editor |
+| Watercolour that flows and dries, bristles that bend | [Rebelle](https://www.escapemotions.com/products/rebelle/manual/8/) | 0.1, step 6 |
+| Hold to straighten a drawn shape | [Clip Studio Paint 5](https://alternativeto.net/news/2026/3/clip-studio-paint-5-0-adds-smart-shape-upgraded-performance-improved-blurring-and-3d-tools/) | After 0.1 |
+
+Brush settings above were checked against [Procreate's handbook](https://help.procreate.com/procreate/handbook/brushes/brush-studio-settings), [Krita's manual](https://docs.krita.org/en/reference_manual/brushes/brush_settings/options.html) and [Clip Studio's manual](https://help.clip-studio.com/en-us/manual_en/240_brushes/Blending_tools.htm). Adobe's and Affinity's own help pages could not be opened, so those entries rest on third-party pages and general knowledge.
+
+## Batches
+
+Names without a prefix are `gegl:`. They say which effects to match, not how to write them.
+
+### 1. Layers and compositing (36)
+
+`svg:clear`, `svg:color-burn`, `svg:color-dodge`, `svg:darken`, `svg:difference`, `svg:dst`, `svg:dst-atop`, `svg:dst-in`, `svg:dst-out`, `svg:dst-over`, `svg:exclusion`, `svg:hard-light`, `svg:lighten`, `svg:overlay`, `svg:plus`, `svg:screen`, `svg:src`, `svg:src-atop`, `svg:src-in`, `svg:src-out`, `svg:src-over`, `svg:xor`, `add`, `subtract`, `multiply`, `divide`, `gamma`, `mix`, `opacity`, `soft-light`, `weighted-blend`, `piecewise-blend`, `layer`, `crop`, `color`, `alpha-clip`
+
+### 2. Transforms (13)
+
+`border-align`, `reflect`, `rotate`, `rotate-on-center`, `scale-ratio`, `scale-size`, `scale-size-keepaspect`, `shear`, `transform`, `translate`, `reset-origin`, `tile`, `pack`
+
+### 3. Colour and tone (39)
+
+`absolute`, `brightness-contrast`, `c2g`, `channel-mixer`, `color-enhance`, `color-exchange`, `color-overlay`, `color-rotate`, `color-temperature`, `color-to-alpha`, `color-warp`, `component-extract`, `contrast-curve`, `dither`, `exposure`, `gray`, `hue-chroma`, `invert-gamma`, `invert-linear`, `levels`, `mono-mixer`, `negative-darkroom`, `posterize`, `rgb-clip`, `saturation`, `sepia`, `stretch-contrast`, `stretch-contrast-hsv`, `svg-huerotate`, `svg-luminancetoalpha`, `svg-matrix`, `svg-saturate`, `threshold`, `local-threshold`, `value-invert`, `vibrance`, `shadows-highlights`, `shadows-highlights-correction`, `red-eye-removal`
+
+### 4. Blur, sharpen and noise reduction (24)
+
+`box-blur`, `gaussian-blur`, `gblur-1d`, `gaussian-blur-selective`, `focus-blur`, `lens-blur`, `variable-blur`, `median-blur`, `mean-curvature-blur`, `mblur`, `motion-blur-circular`, `motion-blur-linear`, `motion-blur-zoom`, `wavelet-blur`, `wavelet-blur-1d`, `bilateral-filter`, `domain-transform`, `denoise-dct`, `noise-reduction`, `snn-mean`, `unsharp-mask`, `high-pass`, `convolution-matrix`, `pixelize`
+
+### 5. Edges and enhancement (11)
+
+`antialias`, `deinterlace`, `difference-of-gaussians`, `edge`, `edge-laplace`, `edge-neon`, `edge-sobel`, `image-gradient`, `distance-transform`, `normal-map`, `value-propagate`
+
+### 6. Light and layer styles (11)
+
+`bevel`, `bloom`, `bump-map`, `dropshadow`, `emboss`, `inner-glow`, `lens-flare`, `long-shadow`, `styles`, `supernova`, `vignette`
+
+### 7. Distort and map (21)
+
+`apply-lens`, `displace`, `engrave`, `fractal-trace`, `illusion`, `lens-distortion`, `map-absolute`, `map-relative`, `mirrors`, `panorama-projection`, `polar-coordinates`, `recursive-transform`, `ripple`, `shift`, `spherize`, `stereographic-projection`, `video-degradation`, `warp`, `waves`, `whirl-pinch`, `wind`
+
+### 8. Noise, patterns and gradients (28)
+
+`bayer-matrix`, `cell-noise`, `checkerboard`, `color-assimilation-grid`, `diffraction-patterns`, `fill-path`, `fractal-explorer`, `grid`, `linear-gradient`, `linear-sinusoid`, `maze`, `newsprint`, `noise-cie-lch`, `noise-hsv`, `noise-hurl`, `noise-pick`, `noise-rgb`, `noise-slur`, `noise-solid`, `noise-spread`, `perlin-noise`, `plasma`, `radial-gradient`, `rectangle`, `simplex-noise`, `sinus`, `spiral`, `tile-seamless`
+
+### 9. Artistic (10)
+
+`alien-map`, `cartoon`, `cubism`, `mosaic`, `oilify`, `photocopy`, `softglow`, `texturize-canvas`, `tile-glass`, `tile-paper`
+
+### 10. HDR, segmentation and cloning (12)
+
+`exp-combine`, `fattal02`, `mantiuk06`, `reinhard05`, `stress`, `remap`, `slic`, `waterpixels`, `watershed-transform`, `matting-global`, `seamless-clone`, `seamless-clone-compose`
+
+## Left out
+
+Files: `gif-load`, `jpg-load`, `jpg-save`, `png-load`, `png-save`, `ppm-load`, `ppm-save`, `rgbe-load`, `rgbe-save`, `npy-save`, `magick-load`, `load`, `save`, `gegl-buffer-load`, `gegl-buffer-save`, `open-buffer`, `icc-load`, `icc-save`.
+
+Internals: `buffer-sink`, `buffer-source`, `cache`, `cast-format`, `cast-space`, `clone`, `convert-format`, `convert-space`, `copy-buffer`, `display`, `gegl`, `nop`, `write-buffer`, `lcms-from-profile`, `image-compare`, `unpremultiply`, `json:dropshadow2`, `json:grey2`.
+
+The image codec port reads and writes PNG, JPEG, TIFF and WebP. GIF, PPM, Radiance HDR and NumPy files, which GEGL can handle, are not covered by it.

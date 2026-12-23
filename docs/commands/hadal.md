@@ -4,4 +4,5 @@ Versions of the shell's own commands, newest first. A bump is a planned change: 
 
 | Version | Class | Change |
 | --- | --- | --- |
+| 2 | additive | `device.list`, `device.use`, `settings.open` and `settings.close` (ADR-051). Nothing to upgrade: files pinned at 1 run as before. |
 | 1 | | The first version. |

@@ -8,14 +8,14 @@
 //! claims. The adapter starts with the first image and stays up. If its supervisor gives up, the
 //! next open starts a new one; nothing needs restoring, because the host keeps no image open.
 //!
-//! The viewport takes sRGB RGBA8, so [`ImageHost::open`] converts from the file's depth. It does
-//! no colour management: the file's colour data ([`ImageInfo::colour`]) waits for the colour
-//! pipeline, and until then integer samples count as sRGB and float ones as linear sRGB light.
+//! The viewport takes sRGB RGBA8, so [`ImageHost::open`] converts from the file's depth and
+//! colour space (ADR-043). The file's colour data comes back untouched in [`ImageInfo::colour`].
 
-mod convert;
+mod colour;
 
-use abyss_hadal_core::{EngineHealth, EngineState, ImageOpener};
+use abyss_hadal_core::{EngineHealth, EngineState, ImageOpener, OpenedImage};
 use abyss_hadal_port_image::{ImageClient, ImageInfo, ImagePort, OpenImage};
+use colour_convert::ToSrgb;
 use cpu_pool::{Pool, Priority};
 use gpu_canvas::{Pyramid, TILE_BYTES};
 use port_harness::manifest::LoadedManifest;
@@ -78,8 +78,9 @@ impl ImageHost {
     }
 
     /// Opens an image file for the viewport: upright, sRGB RGBA8, tiled. Also returns what the
-    /// file is, with its colour data. Blocks; do not call it from inside a tokio runtime.
-    pub fn open(&self, path: &Path) -> Result<(ImageInfo, Pyramid), String> {
+    /// file is, with its colour data. Colour data that cannot be used does not stop the open: the
+    /// image's notice says so. Blocks; do not call it from inside a tokio runtime.
+    pub fn open(&self, path: &Path) -> Result<(ImageInfo, OpenedImage), String> {
         let mut engine = lock(&self.engine);
         engine.drop_if_ended();
         let result = engine.open(&self.launch, path);
@@ -97,8 +98,8 @@ impl ImageOpener for ImageHost {
         &["png", "jpg", "jpeg", "tif", "tiff", "webp"]
     }
 
-    fn open(&self, path: &Path) -> Result<Pyramid, String> {
-        ImageHost::open(self, path).map(|(_, pyramid)| pyramid)
+    fn open(&self, path: &Path) -> Result<OpenedImage, String> {
+        ImageHost::open(self, path).map(|(_, image)| image)
     }
 
     fn busy(&self) -> bool {
@@ -125,19 +126,20 @@ impl Engine {
         Ok(Running { rt, client })
     }
 
-    fn open(&mut self, launch: &MakeLaunch, path: &Path) -> Result<(ImageInfo, Pyramid), String> {
+    fn open(&mut self, launch: &MakeLaunch, path: &Path) -> Result<(ImageInfo, OpenedImage), String> {
         if self.running.is_none() {
             self.running = Some(Engine::start(launch).inspect_err(|e| self.last_loss = Some(e.clone()))?);
         }
         let Running { rt, client } = self.running.as_ref().expect("just started");
         let image = rt.block_on(client.open(path)).map_err(|e| e.to_string())?;
         let info = image.info.clone();
-        let pyramid = read_pyramid(rt, client, &image);
+        let (to_srgb, notice) = colour::pick(&info);
+        let pyramid = read_pyramid(rt, client, &image, &to_srgb);
         if let Err(e) = rt.block_on(client.close(image)) {
             // The adapter may keep the pixels; nothing else will retry.
             tracing::warn!("the image engine could not close an image: {e}");
         }
-        Ok((info, pyramid?))
+        Ok((info, OpenedImage { pyramid: pyramid?.into(), notice }))
     }
 
     /// Lets go of an adapter whose supervisor has ended (restarts exhausted), so the next use
@@ -163,6 +165,7 @@ impl Engine {
             restarts: self.restarts_before + c.restarts(),
             last_loss: ended.or_else(|| self.last_loss.clone()),
             version: c.hello().map(|h| format!("{} {} (engine {} {})", h.adapter, h.adapter_version, h.engine, h.engine_version)),
+            device: None,
         }
     }
 }
@@ -185,7 +188,7 @@ impl Drop for Engine {
 /// Reads every tile, a wave at a time, and converts each wave on the CPU pool while the next one
 /// is read. The reads wait on the adapter, so they stay off the pool: its workers also serve the
 /// frame being drawn, and must never wait for another process. The first failure stops the rest.
-fn read_pyramid(rt: &SharedRuntime, client: &ImageClient, image: &OpenImage) -> Result<Pyramid, String> {
+fn read_pyramid(rt: &SharedRuntime, client: &ImageClient, image: &OpenImage, to_srgb: &ToSrgb) -> Result<Pyramid, String> {
     let (width, height, depth) = (image.info.width, image.info.height, image.info.depth);
     let all: Vec<(u32, u32)> = abyss_hadal_port_image::tiles(width, height).collect();
     let out: Vec<OnceLock<Arc<[u8]>>> = all.iter().map(|_| OnceLock::new()).collect();
@@ -211,7 +214,7 @@ fn read_pyramid(rt: &SharedRuntime, client: &ImageClient, image: &OpenImage) -> 
                 match lease.and_then(|lease| client.take(lease, depth)) {
                     Ok(tile) => {
                         let mut px = vec![0; TILE_BYTES];
-                        convert::to_srgb8(depth, &tile, &mut px);
+                        to_srgb.convert(&tile, &mut px);
                         let _ = out.set(px.into());
                     }
                     // Only the first reason is kept.

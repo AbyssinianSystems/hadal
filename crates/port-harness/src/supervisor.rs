@@ -1371,7 +1371,7 @@ mod tests {
                 program: "fake".into(),
                 args: vec![],
                 limits: Limits { memory_mb: 64, processes: 1 },
-                declared: Declared { network: false, folders: vec![] },
+                declared: Declared { network: false, folders: vec![], gpu: false },
             },
             hash: 42,
             dir: ".".into(),

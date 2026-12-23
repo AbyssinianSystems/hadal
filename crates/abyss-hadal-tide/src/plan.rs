@@ -552,7 +552,7 @@ fn keys_and_cache(
     })
 }
 
-/// What serves the ports this input uses, as `port version` in port order: those of the apps its
+/// What serves the ports this input uses, as `port version` and the device it runs on, in port order: those of the apps its
 /// steps name (as the step's app or a command's prefix) and of the app that opens its file type,
 /// which also exports it. An engine that could not say its version reads as `unknown`, so the
 /// input reruns once it can.
@@ -562,7 +562,11 @@ fn engines(shell: &Schema, path: &Path, steps: &[StepPlan]) -> Vec<String> {
     let named: BTreeSet<String> = steps.iter().flat_map(|s| s.commands.iter().map(|c| prefix(&c.id)).chain([prefix(&s.label)])).collect();
     let used = shell.apps.iter().filter(|a| named.contains(&a.id) || a.file_types.contains(&ext));
     let ports: BTreeSet<&String> = used.flat_map(|a| &a.ports).collect();
-    let version = |p: &String| shell.engines.iter().find(|e| e.port == *p).and_then(|e| e.version.clone());
+    let version = |p: &String| {
+        let e = shell.engines.iter().find(|e| e.port == *p)?;
+        let on = e.device.as_ref().map(|d| format!(" on {d}")).unwrap_or_default();
+        Some(format!("{}{on}", e.version.as_ref()?))
+    };
     ports.into_iter().map(|p| format!("{p} {}", version(p).unwrap_or_else(|| "unknown".into()))).collect()
 }
 

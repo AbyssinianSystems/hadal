@@ -25,13 +25,14 @@ pub mod queue;
 pub mod recipe;
 pub mod reply;
 pub mod schema;
+mod settings;
 mod shell;
 pub mod steps;
 mod ui;
 
 pub use abyss_hadal_harbor::{Asset, Listing, MAX_RATING};
 pub use app::{
-    App, AppCommands, EngineDocs, EngineHealth, EngineState, ImageOpener, PortEngine, SHELL_DOCS, SHELL_GROUPS, SHELL_SET,
+    App, AppCommands, EngineDocs, EngineHealth, EngineState, ImageOpener, OpenedImage, PortEngine, SHELL_DOCS, SHELL_GROUPS, SHELL_SET,
     SHELL_SET_VERSION,
 };
 pub use command_registry::{
@@ -42,5 +43,7 @@ pub use docs::{DocId, DocState, Document, Documents, Image, Zoom};
 pub use gpu_canvas::{Pyramid, View};
 pub use harbor::{Browser, Filter};
 pub use jobs::{Done, EngineDoc, Job};
+pub use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceStatus};
+pub use settings::DeviceSetting;
 pub use shell::{Config, EngineStatus, Shell};
-pub use ui::{Choice, GROUPS, PANELS, default_layout, panel_title};
+pub use ui::{Choice, DEVICES, GROUPS, PANELS, default_layout, panel_title};

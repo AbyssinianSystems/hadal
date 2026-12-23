@@ -5,6 +5,7 @@
 //! [`Invocation`] passed to [`Shell::run`], the same call headless command files make. What
 //! stays here is purely presentational state (the palette's query, a text field's draft).
 
+mod colour;
 mod dock;
 pub mod frames;
 mod gallery;
@@ -12,6 +13,7 @@ mod harbor;
 mod loads;
 mod palette;
 mod queue;
+mod settings;
 mod sheet;
 pub mod steps;
 mod style;
@@ -126,6 +128,10 @@ pub enum Message {
     Palette(palette::Msg),
     Harbor(harbor::Msg),
     TintDraft(String),
+    /// The settings page's thread count, as typed.
+    ThreadsDraft(String),
+    /// The pointer on the tint picker.
+    TintPick(colour_widgets::Input),
     Frame(std::time::Instant),
     /// The window gained (true) or lost focus; the frame watchdog and `--bench` record it.
     Focus(bool),
@@ -155,6 +161,12 @@ struct App {
     status: String,
     status_error: bool,
     tint_draft: String,
+    /// The thread count typed on the settings page, until a device command runs.
+    threads_draft: Option<String>,
+    /// The Properties panel's tint picker. It and `tint_draft` show the same colour.
+    tint_picker: colour_widgets::Picker,
+    /// The active document's tint when last looked at ([`App::follow_tint`]).
+    tint_seen: Option<Rgba>,
     menu_open: Option<usize>,
     shot: Option<PathBuf>,
     frames: u32,
@@ -208,6 +220,9 @@ impl App {
             status: "Ready".into(),
             status_error: false,
             tint_draft: "#FF8800".into(),
+            threads_draft: None,
+            tint_picker: colour_widgets::Picker::new(colour_widgets::Space::srgb(), [1.0, 136.0 / 255.0, 0.0]),
+            tint_seen: None,
             menu_open: None,
             shot: opts.shot,
             frames: 0,
@@ -301,6 +316,10 @@ impl App {
             Err(e) => self.set_status(e.to_string(), true),
         }
         self.sync_layout();
+        self.follow_tint();
+        if inv.id == "device.use" {
+            self.threads_draft = None;
+        }
         if inv.id.starts_with("queue.") {
             self.queue.nudge += 1;
         }
@@ -313,6 +332,36 @@ impl App {
             tasks.push(iced::widget::operation::focus(palette::INPUT_ID));
         }
         Task::batch(tasks)
+    }
+
+    fn active_tint(&self) -> Option<Rgba> {
+        self.shell.active_doc()?.state_as::<StubState>()?.tint
+    }
+
+    /// Shows the document's tint in the picker and hex field when a command changed it (undo, a
+    /// recipe, another document). A cleared tint leaves the last colour there to use again.
+    fn follow_tint(&mut self) {
+        let now = self.active_tint();
+        if self.tint_seen == now || self.tint_picker.dragging() {
+            return;
+        }
+        self.tint_seen = now;
+        if let Some(c) = now {
+            self.tint_draft = c.hex();
+            self.tint_picker.set_rgb8([c.r, c.g, c.b]);
+        }
+    }
+
+    /// The hex field follows the drag; the drag's end runs one command, so it is one undo step.
+    fn tint_pick(&mut self, input: colour_widgets::Input) -> Task<Message> {
+        let layout = colour::picker_layout(&self.look);
+        let Some(change) = self.tint_picker.input(input, &layout) else { return Task::none() };
+        let [r, g, b] = self.tint_picker.rgb8();
+        self.tint_draft = format!("#{r:02X}{g:02X}{b:02X}");
+        if change != colour_widgets::Change::Done || self.active_tint().is_some_and(|t| [t.r, t.g, t.b] == [r, g, b]) {
+            return Task::none();
+        }
+        self.run(Invocation::new("stub.set_tint").arg("color", Value::Text(self.tint_draft.clone())))
     }
 
     /// Runs each job off this thread and reports back as [`Message::Done`]. Plain threads, not the
@@ -455,7 +504,11 @@ impl App {
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 let Some(sc) = shortcut(&key, modifiers) else { return Task::none() };
                 // Navigation keys arrive through `NavKey` instead, captured or not.
-                if self.shell.palette_open() || self.menu_open.is_some() || NAV_KEYS.contains(&sc.key.as_str()) {
+                if self.shell.palette_open()
+                    || self.shell.settings_open()
+                    || self.menu_open.is_some()
+                    || NAV_KEYS.contains(&sc.key.as_str())
+                {
                     return Task::none();
                 }
                 match self.shell.registry().by_shortcut(&sc) {
@@ -474,7 +527,8 @@ impl App {
                     return Task::none();
                 }
                 if !self.shell.palette_open() {
-                    return Task::none();
+                    let close = k == "escape" && self.shell.settings_open();
+                    return if close { self.run(Invocation::new("settings.close")) } else { Task::none() };
                 }
                 match k {
                     "arrowdown" => self.update(Message::Palette(palette::Msg::Move(1))),
@@ -488,9 +542,17 @@ impl App {
             Message::Palette(pm) => palette::update(self, pm),
             Message::Harbor(m) => harbor::update(self, m),
             Message::TintDraft(s) => {
+                if let Some(c) = Rgba::parse(&s) {
+                    self.tint_picker.set_rgb8([c.r, c.g, c.b]);
+                }
                 self.tint_draft = s;
                 Task::none()
             }
+            Message::ThreadsDraft(s) => {
+                self.threads_draft = Some(s);
+                Task::none()
+            }
+            Message::TintPick(input) => self.tint_pick(input),
             Message::CanvasSize([w, h]) => {
                 self.shell.set_viewport([w as f64, h as f64]);
                 Task::none()
@@ -503,6 +565,7 @@ impl App {
                     Ok(None) => {}
                     Err(e) => self.set_status(e.to_string(), true),
                 }
+                self.follow_tint();
                 self.spawn_jobs(more)
             }
             Message::JobLost(id, msg) => {
@@ -718,16 +781,21 @@ impl App {
             let catcher = mouse_area(container(dropdown).width(Length::Fill).height(Length::Fill)).on_press(Message::MenuClose);
             return stack![base, catcher].into();
         }
-        if self.shell.palette_open() {
+        let page = if self.shell.palette_open() {
+            Some((palette::view(self), "palette.close"))
+        } else {
+            self.shell.settings_open().then(|| (settings::view(self), "settings.close"))
+        };
+        if let Some((page, close)) = page {
             let scrim = mouse_area(
-                container(palette::view(self))
+                container(page)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .center_x(Length::Fill)
                     .padding(l.t.space.s8 * 2.0)
                     .style(l.fill(l.scrim)),
             )
-            .on_press(Message::Run(Invocation::new("palette.close")));
+            .on_press(Message::Run(Invocation::new(close)));
             stack![base, scrim].into()
         } else {
             base.into()
@@ -873,6 +941,9 @@ impl App {
                 n => format!(" (+{} more)", n - 1),
             };
             bar = bar.push(self.label(format!("{first}{more}"), &ty.ui).color(l.text_secondary));
+        }
+        for cell in settings::status_cells(self) {
+            bar = bar.push(cell);
         }
         // Engine health (issue #52), as each engine last reported it: down, or how often it has
         // restarted. `app.engine_status` gives the reason. Stand-in cells, not on the component board.
@@ -1137,6 +1208,7 @@ impl App {
                 "stub.invert"
             ),
             heading("Tint"),
+            colour::picker(l, &self.tint_picker, &colour::picker_layout(l), Some(Message::TintPick)),
             tint_row,
         ]
         .spacing(l.t.space.s3)
@@ -1355,6 +1427,7 @@ mod tests {
         ("harbor.rs", include_str!("harbor.rs")),
         ("palette.rs", include_str!("palette.rs")),
         ("viewport.rs", include_str!("viewport.rs")),
+        ("colour.rs", include_str!("colour.rs")),
         ("dock.rs", include_str!("dock.rs")),
         ("frames.rs", include_str!("frames.rs")),
         ("gallery.rs", include_str!("gallery.rs")),
@@ -1468,6 +1541,40 @@ mod tests {
     fn history(app: &App) -> (Vec<String>, Vec<String>) {
         let (done, undone) = app.shell.history();
         (done.iter().map(|e| e.invocation.id.clone()).collect(), undone.iter().map(|e| e.invocation.id.clone()).collect())
+    }
+
+    /// #23: a drag on the picker previews in the hex field and lands as one undo step, and the
+    /// picker follows undo.
+    #[test]
+    fn a_drag_on_the_tint_picker_is_one_command() {
+        use colour_widgets::{Input, Point};
+        let mut app = app();
+        let dir = open_stub(&mut app);
+        let pick = |app: &mut App, i| drop(app.update(Message::TintPick(i)));
+        let _ = app.update(Message::Run(Invocation::new("stub.set_tint").arg("color", Value::Text("#0000FF".into()))));
+        assert_eq!((app.tint_draft.as_str(), app.tint_picker.rgb8()), ("#0000FF", [0, 0, 255]));
+
+        // The square's top left corner is white, its bottom black.
+        pick(&mut app, Input::Press(Point::new(40.0, 40.0)));
+        pick(&mut app, Input::Move(Point::new(0.0, 0.0)));
+        assert_eq!(app.tint_draft, "#FFFFFF");
+        assert_eq!(history(&app).0.len(), 1, "a drag records nothing until it ends");
+        pick(&mut app, Input::Release);
+        assert_eq!(history(&app).0, ["stub.set_tint", "stub.set_tint"]);
+        assert_eq!(app.active_tint().unwrap().hex(), "#FFFFFF");
+
+        // The same colour again is no edit; a cancelled drag is none either.
+        pick(&mut app, Input::Press(Point::new(0.0, 0.0)));
+        pick(&mut app, Input::Release);
+        pick(&mut app, Input::Press(Point::new(0.0, 100.0)));
+        pick(&mut app, Input::Cancel);
+        assert_eq!((history(&app).0.len(), app.tint_draft.as_str()), (2, "#FFFFFF"));
+
+        let _ = app.update(Message::Run(Invocation::new("history.undo")));
+        assert_eq!((app.tint_draft.as_str(), app.tint_picker.rgb8()), ("#0000FF", [0, 0, 255]));
+        let _ = app.update(Message::TintDraft("#00FF00".into()));
+        assert_eq!(app.tint_picker.rgb8(), [0, 255, 0], "typing moves the picker");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// #62: menus drive the same commands as everything else, and disabled items do nothing.

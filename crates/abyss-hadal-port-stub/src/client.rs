@@ -6,7 +6,9 @@
 //!
 //! - The host owns the truth (design 2.1): each open document's source path, state and
 //!   revision live in a shared table that the `Restore` hook replays as `SetState` after a
-//!   restart.
+//!   restart, for the call that was in flight.
+//! - A document the adapter may have forgotten (a restart, another device) is sent again as
+//!   `SetState` before its next call. The device rules are the harness's: [`DeviceClient`].
 //! - The shared pool only carries tiles across (ADR-029): each rendered tile is copied into the
 //!   host's own memory and its slot goes back at once. So the pool's size does not depend on the
 //!   documents, and pixels the host has survive a restart out of the adapter's reach.
@@ -17,6 +19,8 @@
 //!   Exports are committed (synced and renamed over the target) here once the adapter replies.
 
 use crate::{Reply, Request, Stub, StubDelta, StubState, TILE_BYTES, apply_delta, tiles_under};
+use port_harness::device::{Device, DeviceChoice, DeviceReply, DeviceRequest, DeviceStatus};
+use port_harness::device_client::{DeviceClient, DevicePort, Epoch, PendingReply};
 use port_harness::grant::FileRef;
 use port_harness::pool::{HostPool, Lease};
 use port_harness::supervisor::{CallOptions, Client, HealthConfig, Launch, Replay, RestartPolicy, Restore, Supervisor};
@@ -55,15 +59,28 @@ impl StubDoc {
     }
 }
 
-/// What `Restore` needs per open document.
+impl DevicePort for Stub {
+    fn device_request(req: DeviceRequest) -> Request {
+        Request::Device(req)
+    }
+
+    fn device_reply(reply: &Reply) -> Option<&DeviceReply> {
+        match reply {
+            Reply::Device(r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+/// What it takes to send an open document again.
 #[derive(Clone, Debug, PartialEq)]
 struct Tracked {
     source: String,
     state: StubState,
     rev: u64,
-    /// Why the last restart's `SetState` for this document failed, if it did: the adapter no
-    /// longer holds it, so the next call re-sends `SetState` first (issue #53).
-    lost: Option<String>,
+    /// The epoch in which the adapter was last given the document. In any other it may have
+    /// forgotten it (issue #53).
+    held: Option<Epoch>,
 }
 
 type Tracker = Arc<Mutex<BTreeMap<u64, Tracked>>>;
@@ -75,8 +92,7 @@ fn lock(t: &Tracker) -> MutexGuard<'_, BTreeMap<u64, Tracked>> {
 
 /// `SetState` for every open document, at its current revision, with its source granted
 /// again. A source that can no longer be opened goes without a grant: the adapter answers an
-/// error, the replay logs it and reports it to [`StubRestore::failed`], and the pixels the host
-/// already has stay usable.
+/// error, the replay logs it, and the pixels the host already has stay usable.
 fn restore_requests(docs: &BTreeMap<u64, Tracked>) -> Vec<Replay<Stub>> {
     docs.iter()
         .map(|(&doc, t)| Replay {
@@ -96,19 +112,8 @@ struct StubRestore(Tracker);
 
 impl Restore<Stub> for StubRestore {
     fn restore(&self) -> BoxFuture<'_, Vec<Replay<Stub>>> {
-        let mut docs = lock(&self.0);
-        // A new adapter: every document gets a fresh try.
-        docs.values_mut().for_each(|t| t.lost = None);
-        let requests = restore_requests(&docs);
+        let requests = restore_requests(&lock(&self.0));
         Box::pin(async move { requests })
-    }
-
-    fn failed(&self, req: &Request, error: &PortError) {
-        if let Request::SetState { doc, .. } = req
-            && let Some(t) = lock(&self.0).get_mut(doc)
-        {
-            t.lost = Some(error.to_string());
-        }
     }
 }
 
@@ -116,12 +121,13 @@ impl Restore<Stub> for StubRestore {
 struct InFlight {
     tile: (u32, u32),
     out: Lease,
-    reply: BoxFuture<'static, Result<Reply, PortError>>,
+    reply: PendingReply<Stub>,
 }
 
 pub struct StubClient {
     pub client: Client<Stub>,
     pub pool: Arc<HostPool>,
+    device: DeviceClient<Stub>,
     docs: Tracker,
 }
 
@@ -133,23 +139,52 @@ impl StubClient {
         let restore: Arc<dyn Restore<Stub>> = Arc::new(StubRestore(docs.clone()));
         let client =
             Supervisor::start(launch, Some(pool.clone()), RestartPolicy::default(), HealthConfig::default(), Some(restore)).await?;
-        Ok(StubClient { client, pool, docs })
+        Ok(StubClient { device: DeviceClient::new(client.clone()), client, pool, docs })
     }
 
-    /// Wraps a client someone else started (conformance sessions). Documents opened here are
-    /// tracked, but nothing replays them after a restart: that needs the `Restore` hook that
-    /// only [`StubClient::start`] installs.
+    /// Wraps a client someone else started (conformance sessions). Nothing replays documents for a
+    /// call that was in flight at a restart: that needs the `Restore` hook that only
+    /// [`StubClient::start`] installs.
     pub fn attach(client: Client<Stub>, pool: Arc<HostPool>) -> StubClient {
-        StubClient { client, pool, docs: Tracker::default() }
+        StubClient { device: DeviceClient::new(client.clone()), client, pool, docs: Tracker::default() }
+    }
+
+    /// [`DeviceClient::devices`].
+    pub async fn devices(&self) -> Result<Vec<Device>, PortError> {
+        self.device.devices().await
+    }
+
+    /// [`DeviceClient::use_device`]. Open documents follow on their next call.
+    pub async fn use_device(&self, choice: DeviceChoice) -> Result<Device, PortError> {
+        self.device.use_device(choice).await
+    }
+
+    /// [`DeviceClient::follow`]. Open documents follow on their next call.
+    pub async fn follow_device(&self, choice: &DeviceChoice) -> Result<Device, PortError> {
+        self.device.follow(choice).await
+    }
+
+    /// The device in use. `None` before the first document or choice.
+    pub fn device(&self) -> Option<DeviceStatus> {
+        self.device.status()
     }
 
     pub async fn open(&self, path: &str) -> Result<StubDoc, PortError> {
         let source = absolute(path)?;
-        let opts = CallOptions { files: vec![open_source(&source)?], ..CallOptions::default() };
-        match self.client.call(Request::Open { source: source.clone(), file: FileRef(0) }, opts).await? {
+        let mut losses = 0;
+        let (epoch, reply) = loop {
+            let epoch = self.device.ready().await?;
+            let opts = CallOptions { files: vec![open_source(&source)?], ..CallOptions::default() };
+            let reply = self.device.start_call(Request::Open { source: source.clone(), file: FileRef(0) }, opts).await;
+            match reply {
+                Err(e) if self.can_repeat(epoch, &e, &mut losses) => {}
+                reply => break (epoch, reply?),
+            }
+        };
+        match reply {
             Reply::Opened { doc, width, height } => {
                 let state = StubState::default();
-                lock(&self.docs).insert(doc, Tracked { source: source.clone(), state: state.clone(), rev: 0, lost: None });
+                lock(&self.docs).insert(doc, Tracked { source: source.clone(), state: state.clone(), rev: 0, held: Some(epoch) });
                 let mut doc = StubDoc { doc, source, width, height, state, rev: 0, pending: BTreeSet::new() };
                 doc.mark_all();
                 Ok(doc)
@@ -181,35 +216,47 @@ impl StubClient {
     /// The rects `delta` dirtied. `None` if the adapter had lost the document: it then got the
     /// whole state instead.
     async fn send_delta(&self, doc: &StubDoc, delta: StubDelta) -> Result<Option<Vec<[u32; 4]>>, PortError> {
-        if self.restore_if_lost(doc).await? {
+        let (epoch, sent) = self.sync(doc).await?;
+        if sent {
             return Ok(None);
         }
         let opts = CallOptions { rev: doc.revision(), ..CallOptions::default() };
-        match self.client.call(Request::ApplyDelta { doc: doc.doc, delta }, opts).await? {
-            Reply::Applied { dirty } => Ok(Some(dirty)),
-            other => Err(unexpected("ApplyDelta", &other)),
+        match self.device.start_call(Request::ApplyDelta { doc: doc.doc, delta }, opts).await {
+            Ok(Reply::Applied { dirty }) => Ok(Some(dirty)),
+            Ok(other) => Err(unexpected("ApplyDelta", &other)),
+            // The state the host has already holds the delta.
+            Err(e) if self.can_repeat(epoch, &e, &mut 0) => self.sync(doc).await.map(|_| None),
+            Err(e) => Err(e),
         }
     }
 
-    /// If the last restart could not restore `doc` (its `SetState` replay failed), sends
-    /// `SetState` again now, with the host's state and the source granted afresh. Returns
-    /// whether it did. A failure names the original restore error, so a later "unknown
-    /// document" from the adapter does not look unrelated.
-    async fn restore_if_lost(&self, doc: &StubDoc) -> Result<bool, PortError> {
-        let Some((why, state)) = lock(&self.docs).get(&doc.doc).and_then(|t| Some((t.lost.clone()?, t.state.clone()))) else {
-            return Ok(false);
+    /// Whether to send the document again and repeat a call that failed with `e`: the adapter
+    /// forgot the document under way. Not after the adapter went down, because the harness has
+    /// repeated the call by then.
+    fn can_repeat(&self, epoch: Epoch, e: &PortError, losses: &mut u32) -> bool {
+        !matches!(e, PortError::AdapterLost(_)) && self.device.lost(epoch, e) && self.device.may_repeat(losses)
+    }
+
+    /// Makes sure the adapter has `doc`, on a working device: sends `SetState` with the host's
+    /// state, and the source granted afresh, if it may have forgotten it. Returns the epoch that
+    /// holds for, and whether it sent.
+    async fn sync(&self, doc: &StubDoc) -> Result<(Epoch, bool), PortError> {
+        let epoch = self.device.ready().await?;
+        let state = match lock(&self.docs).get(&doc.doc) {
+            Some(t) if t.held != Some(epoch) => t.state.clone(),
+            _ => return Ok((epoch, false)),
         };
         let failed = |e: PortError| {
-            PortError::EngineError(format!("document {} was not restored after the adapter restarted ({why}); retry failed: {e}", doc.doc))
+            PortError::EngineError(format!("document {} was not restored after the adapter restarted or changed device: {e}", doc.doc))
         };
         let file = open_source(&doc.source).map_err(failed)?;
         let opts = CallOptions { rev: doc.revision(), files: vec![file], ..CallOptions::default() };
         let req = Request::SetState { doc: doc.doc, source: doc.source.clone(), file: FileRef(0), state };
-        expect_done("SetState", self.client.call(req, opts).await.map_err(failed)?).map_err(failed)?;
+        expect_done("SetState", self.device.start_call(req, opts).await.map_err(failed)?).map_err(failed)?;
         if let Some(t) = lock(&self.docs).get_mut(&doc.doc) {
-            t.lost = None;
+            t.held = Some(epoch);
         }
-        Ok(true)
+        Ok((epoch, true))
     }
 
     /// Renders the pending tiles and hands back their pixels. All or nothing: on an error every
@@ -219,7 +266,22 @@ impl StubClient {
     /// next one queued instead of waiting for a round trip. Not more: each request's deadline
     /// also covers its time in the adapter's queue.
     pub async fn render(&self, doc: &mut StubDoc) -> Result<Vec<RenderedTile>, PortError> {
-        self.restore_if_lost(doc).await?;
+        let mut losses = 0;
+        loop {
+            let (epoch, _) = self.sync(doc).await?;
+            match self.render_pending(doc).await {
+                Err(e) if self.can_repeat(epoch, &e, &mut losses) => {}
+                done => {
+                    if done.is_ok() {
+                        doc.pending.clear();
+                    }
+                    return done;
+                }
+            }
+        }
+    }
+
+    async fn render_pending(&self, doc: &StubDoc) -> Result<Vec<RenderedTile>, PortError> {
         let workers = self.client.hello().map_or(1, |h| h.max_concurrency.max(1));
         let window = workers.saturating_mul(2).min(POOL_SLOTS) as usize;
         let mut todo = doc.pending.iter().copied();
@@ -243,23 +305,20 @@ impl StubClient {
                 Err(e) => failed = failed.or(Some(e)),
             }
         }
-        if let Some(e) = failed {
-            return Err(e);
-        }
-        doc.pending.clear();
-        Ok(done)
+        failed.map_or(Ok(done), Err)
     }
 
     /// Renders one tile and leaves it in the pool as a sealed `Read` lease, which the caller
     /// releases. For tests that need committed slots; [`StubClient::render`] is the usual way.
     pub async fn render_to_slot(&self, doc: &StubDoc, tile: (u32, u32)) -> Result<Lease, PortError> {
+        self.sync(doc).await?;
         self.finish_tile(self.request_tile(doc, tile)?).await
     }
 
     fn request_tile(&self, doc: &StubDoc, tile: (u32, u32)) -> Result<InFlight, PortError> {
         let out = self.pool.alloc_write()?;
         let opts = CallOptions { rev: doc.revision(), ..CallOptions::default() };
-        let (_, reply) = self.client.start_call(Request::RenderTile { doc: doc.doc, tx: tile.0, ty: tile.1, out }, opts);
+        let reply = self.device.start_call(Request::RenderTile { doc: doc.doc, tx: tile.0, ty: tile.1, out }, opts);
         Ok(InFlight { tile, out, reply })
     }
 
@@ -298,25 +357,30 @@ impl StubClient {
     /// replaces `path` only after the adapter replies `Exported`, so a failed, cancelled or
     /// crashed export leaves the old file (or none) in place.
     pub async fn export(&self, doc: &StubDoc, path: &str, sleep_ms: u32) -> Result<u64, PortError> {
-        self.restore_if_lost(doc).await?;
         let path = absolute(path)?;
         let cannot = |e: std::io::Error| PortError::EngineError(format!("cannot write {path}: {e}"));
-        let pending = atomic_file::Pending::new(std::path::Path::new(&path)).map_err(cannot)?;
-        let file = Arc::new(pending.file().try_clone().map_err(cannot)?);
-        let opts = CallOptions { rev: doc.revision(), files: vec![file], ..CallOptions::default() };
-        match self.client.call(Request::Export { doc: doc.doc, file: FileRef(0), sleep_ms }, opts).await? {
-            Reply::Exported { bytes } => {
-                pending.commit().map_err(cannot)?;
-                Ok(bytes)
+        let mut losses = 0;
+        loop {
+            let (epoch, _) = self.sync(doc).await?;
+            let pending = atomic_file::Pending::new(std::path::Path::new(&path)).map_err(cannot)?;
+            let file = Arc::new(pending.file().try_clone().map_err(cannot)?);
+            let opts = CallOptions { rev: doc.revision(), files: vec![file], ..CallOptions::default() };
+            match self.device.start_call(Request::Export { doc: doc.doc, file: FileRef(0), sleep_ms }, opts).await {
+                Ok(Reply::Exported { bytes }) => {
+                    pending.commit().map_err(cannot)?;
+                    return Ok(bytes);
+                }
+                Ok(other) => return Err(unexpected("Export", &other)),
+                Err(e) if self.can_repeat(epoch, &e, &mut losses) => {}
+                Err(e) => return Err(e),
             }
-            other => Err(unexpected("Export", &other)),
         }
     }
 
     /// Stops restoring the document and tells the adapter to drop it.
     pub async fn close(&self, doc: StubDoc) -> Result<(), PortError> {
         lock(&self.docs).remove(&doc.doc);
-        expect_done("Close", self.client.call(Request::Close { doc: doc.doc }, CallOptions::default()).await?)
+        expect_done("Close", self.device.start_call(Request::Close { doc: doc.doc }, CallOptions::default()).await?)
     }
 }
 
@@ -344,8 +408,8 @@ mod tests {
     fn restore_replays_set_state_per_doc() {
         let tracker = Tracker::default();
         let state = StubState { invert: true, tint: Some([1, 2, 3]) };
-        lock(&tracker).insert(4, Tracked { source: "/a.hstb".into(), state: state.clone(), rev: 7, lost: None });
-        lock(&tracker).insert(9, Tracked { source: "/b.hstb".into(), state: StubState::default(), rev: 0, lost: None });
+        lock(&tracker).insert(4, Tracked { source: "/a.hstb".into(), state: state.clone(), rev: 7, held: None });
+        lock(&tracker).insert(9, Tracked { source: "/b.hstb".into(), state: StubState::default(), rev: 0, held: None });
         let restore = StubRestore(tracker);
         let reqs = block_on(restore.restore());
         assert_eq!(reqs.len(), 2);
@@ -354,26 +418,6 @@ mod tests {
         assert!(matches!(&reqs[1].req, Request::SetState { doc: 9, .. }));
         // The sources do not exist: no grant, and the adapter will answer an error.
         assert!(reqs[0].files.is_empty());
-    }
-
-    #[test]
-    fn failed_replay_marks_the_document_until_the_next_restart() {
-        let tracker = Tracker::default();
-        lock(&tracker).insert(4, Tracked { source: "/a.hstb".into(), state: StubState::default(), rev: 1, lost: None });
-        let restore = StubRestore(tracker.clone());
-        let reqs = block_on(restore.restore());
-        restore.failed(&reqs[0].req, &PortError::EngineError("cannot read /a.hstb".into()));
-        assert_eq!(lock(&tracker)[&4].lost.as_deref(), Some("engine error: cannot read /a.hstb"));
-        // Not a SetState, or another document: ignored.
-        restore.failed(&Request::Close { doc: 4 }, &PortError::Cancelled);
-        restore.failed(
-            &Request::SetState { doc: 99, source: "/x".into(), file: FileRef(0), state: StubState::default() },
-            &PortError::Cancelled,
-        );
-        assert_eq!(lock(&tracker)[&4].lost.as_deref(), Some("engine error: cannot read /a.hstb"));
-        // The next restart tries again from clean.
-        block_on(restore.restore());
-        assert_eq!(lock(&tracker)[&4].lost, None);
     }
 
     /// The restore future is ready at once; poll it on a current-thread runtime.

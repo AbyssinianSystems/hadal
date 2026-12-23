@@ -1,0 +1,231 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `raster-engine` as a [`Handler`] for the raster port (`docs/design-raster-port.md`), usable out of
+//! process (`main.rs`) and in process (tests).
+//!
+//! It starts on the CPU and moves to a GPU when told to (`devices.rs`): one tile per request thread. Its copy of a document does not
+//! survive a restart; the host sends it again.
+//!
+//! Do not enable debug ops in process: `CrashNow` acts on the whole process, which in process is the
+//! host.
+
+mod convert;
+mod devices;
+mod documents;
+
+use abyss_hadal_port_raster::{BLEND_IF, BlendMode, Composite, DebugOp, Depth, LIVE_MASK, MASK_FILTER, RasterPort, Reply, Request};
+use documents::Documents;
+use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
+use port_harness::device::{DeviceReply, DeviceRequest};
+use port_harness::pool::{Access, AdapterPool, Lease};
+use port_harness::wire::Hello;
+use port_harness::{PortDescriptor, PortError, Version, fnv1a64};
+use raster_engine::Lost;
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// The manifests that go with the adapter. It reports the hash of the one whose `args` match its own,
+/// which the supervisor compares with the file it read.
+pub const MANIFEST: &[u8] = include_bytes!("../raster.toml");
+pub const MANIFEST_DEBUG: &[u8] = include_bytes!("../raster-debug.toml");
+pub const MANIFEST_FAKE_MAJOR: &[u8] = include_bytes!("../raster-fake-major.toml");
+const MANIFESTS: &[(&[&str], &[u8])] =
+    &[(&[], MANIFEST), (&["--debug-ops"], MANIFEST_DEBUG), (&["--fake-major", "2"], MANIFEST_FAKE_MAJOR)];
+
+/// Granularity of `DebugOp::Sleep`.
+const CHUNK_MS: u32 = 50;
+
+const OPS: [&str; 5] =
+    ["raster.op.invert", "raster.op.levels", "raster.op.box-blur", "raster.op.slope-offset-power", "raster.op.clamp-alpha"];
+
+pub struct RasterEngine {
+    debug_ops: bool,
+    fake_major: Option<u32>,
+    manifest_hash: u64,
+    documents: Documents,
+    slots: Slots,
+}
+
+impl RasterEngine {
+    /// For in-process use and tests. Reports the plain manifest's hash.
+    pub fn new(debug_ops: bool, fake_major: Option<u32>) -> RasterEngine {
+        RasterEngine {
+            debug_ops,
+            fake_major,
+            manifest_hash: fnv1a64(MANIFEST),
+            documents: Documents::default(),
+            slots: Slots { state: Mutex::new(SlotState { busy: 0, limit: threads() }), freed: Condvar::new() },
+        }
+    }
+
+    /// The manifest's extra arguments, which must be exactly those of a bundled manifest.
+    pub fn from_args(args: &AdapterArgs) -> Result<RasterEngine, String> {
+        let (known, manifest) = MANIFESTS
+            .iter()
+            .find(|(known, _)| args.extra == *known)
+            .ok_or_else(|| format!("unknown arguments {:?}; use none, --debug-ops or --fake-major 2", args.extra))?;
+        let engine = RasterEngine::new(known.contains(&"--debug-ops"), known.contains(&"--fake-major").then_some(2));
+        Ok(RasterEngine { manifest_hash: fnv1a64(manifest), ..engine })
+    }
+
+    fn device(&self, req: DeviceRequest) -> Result<DeviceReply, PortError> {
+        match req {
+            DeviceRequest::List => Ok(DeviceReply::Devices { devices: devices::all(self.debug_ops).into_iter().map(|(d, _)| d).collect() }),
+            DeviceRequest::Use { choice } => {
+                let (device, gpu) = devices::start(&choice, self.debug_ops)?;
+                let limit = choice.threads().map_or(threads(), |n| n.min(threads()));
+                self.slots.set_limit(limit);
+                self.documents.move_to(gpu);
+                Ok(DeviceReply::Using { device })
+            }
+        }
+    }
+
+    /// Why nothing about documents can be answered, if the GPU in use is gone.
+    fn lost(&self) -> Option<Reply> {
+        self.documents.gpu()?.state().err().map(lost)
+    }
+
+    fn debug(&self, op: DebugOp, ctx: &RequestCtx<'_, RasterPort>) -> Result<Reply, PortError> {
+        if !self.debug_ops {
+            return Err(PortError::Unsupported("debug ops (start the adapter with --debug-ops)".into()));
+        }
+        match op {
+            DebugOp::LoseDevice => match self.documents.gpu() {
+                Some(gpu) => gpu.lose(),
+                None => return Err(PortError::Unsupported("losing a CPU".into())),
+            },
+            DebugOp::CrashNow => std::process::abort(),
+            DebugOp::HangWorker { ms } => std::thread::sleep(Duration::from_millis(ms.into())),
+            DebugOp::WriteToReadLease { lease } => {
+                pool(ctx)?.debug_write_through_read_lease(lease);
+                return Err(PortError::EngineError("write through a read lease did not fault".into()));
+            }
+            DebugOp::Sleep { ms } => {
+                let mut done = 0;
+                while done < ms {
+                    if ctx.cancelled() {
+                        return Err(PortError::Cancelled);
+                    }
+                    let step = CHUNK_MS.min(ms - done);
+                    std::thread::sleep(Duration::from_millis(step.into()));
+                    done += step;
+                    ctx.progress(done.into(), ms.into());
+                }
+            }
+        }
+        Ok(Reply::Done)
+    }
+}
+
+/// Hardware threads, which is also how many requests run at once.
+fn threads() -> u32 {
+    std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+}
+
+fn lost(Lost(reason): Lost) -> Reply {
+    Reply::Device(DeviceReply::Lost { reason })
+}
+
+/// Keeps the threads that compute within the user's limit: requests past it wait.
+struct Slots {
+    state: Mutex<SlotState>,
+    freed: Condvar,
+}
+
+struct SlotState {
+    busy: u32,
+    limit: u32,
+}
+
+struct Slot<'a>(&'a Slots);
+
+impl Slots {
+    fn lock(&self) -> MutexGuard<'_, SlotState> {
+        // Two numbers, so a poisoned lock is still usable.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_limit(&self, limit: u32) {
+        self.lock().limit = limit;
+        self.freed.notify_all();
+    }
+
+    fn take(&self) -> Slot<'_> {
+        let mut state = self.freed.wait_while(self.lock(), |s| s.busy >= s.limit).unwrap_or_else(|e| e.into_inner());
+        state.busy += 1;
+        Slot(self)
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.lock().busy -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
+fn pool<'a>(ctx: &RequestCtx<'a, RasterPort>) -> Result<&'a AdapterPool, PortError> {
+    ctx.pool.ok_or_else(|| PortError::InvalidRequest("no shared pool: the host sent none in Accept".into()))
+}
+
+fn want(lease: Lease, access: Access) -> Result<Lease, PortError> {
+    if lease.access == access { Ok(lease) } else { Err(PortError::InvalidRequest(format!("{lease:?} is not a {access:?} lease"))) }
+}
+
+impl Handler<RasterPort> for RasterEngine {
+    fn hello(&self) -> Hello {
+        let version = env!("CARGO_PKG_VERSION").to_string();
+        let modes = BlendMode::ALL.iter().filter_map(|m| m.capability()).chain(Composite::ALL.iter().filter_map(|c| c.capability()));
+        let depths = [Depth::U16, Depth::F32].into_iter().filter_map(Depth::capability);
+        let debug = self.debug_ops.then_some("debug.ops");
+        Hello {
+            // Filled in by the runtime.
+            wire_version: 0,
+            port: RasterPort::NAME.into(),
+            port_version: Version { major: self.fake_major.unwrap_or(RasterPort::VERSION.major), ..RasterPort::VERSION },
+            adapter: "hadal-adapter-raster".into(),
+            adapter_version: version.clone(),
+            engine: "raster-engine".into(),
+            engine_version: version,
+            engine_licence: "GPL-3.0-or-later".into(),
+            capabilities: modes.chain(OPS).chain([BLEND_IF, LIVE_MASK, MASK_FILTER]).chain(depths).chain(debug).map(String::from).collect(),
+            max_concurrency: threads(),
+            manifest_id: "hadal.adapter.raster".into(),
+            manifest_hash: self.manifest_hash,
+            // Filled in by the runtime.
+            pid: 0,
+        }
+    }
+
+    fn handle(&self, req: Request, ctx: &RequestCtx<'_, RasterPort>) -> Result<Reply, PortError> {
+        if !matches!(req, Request::Device(_) | Request::Debug(_))
+            && let Some(reply) = self.lost()
+        {
+            return Ok(reply);
+        }
+        match req {
+            Request::Device(req) => self.device(req).map(Reply::Device),
+            Request::SetDocument { doc, spec, graph } => self.documents.open(doc, spec, graph).map(|()| Reply::Done),
+            Request::ApplyDelta { doc, deltas } => self.documents.apply(doc, &deltas).map(|dirty| Reply::Applied { dirty }),
+            Request::WriteTile { doc, layer, plane, tx, ty, tile } => {
+                let tile = tile.map(|t| pool(ctx)?.read(want(t, Access::Read)?)).transpose()?;
+                self.documents.write_tile(doc, layer, plane, (tx, ty), tile).map(|dirty| Reply::Applied { dirty })
+            }
+            Request::RenderTile { doc, level, tx, ty, out } => {
+                let buf = pool(ctx)?.write(want(out, Access::Write)?)?;
+                let _slot = self.slots.take();
+                if ctx.cancelled() {
+                    return Err(PortError::Cancelled);
+                }
+                Ok(self.documents.render_tile(doc, level, (tx, ty), buf)?.map_or_else(lost, |()| Reply::Rendered { out }))
+            }
+            Request::Close { doc } => {
+                self.documents.close(doc);
+                Ok(Reply::Done)
+            }
+            Request::Debug(op) => self.debug(op, ctx),
+        }
+    }
+}

@@ -418,16 +418,13 @@ impl HostPool {
         Ok(out)
     }
 
-    /// [`HostPool::read`] into a caller buffer of at least `slot_bytes`, to reuse allocations.
-    /// Returns the bytes copied (`slot_bytes`).
+    /// [`HostPool::read`] into a caller buffer: the start of the slot, as much as `dst` holds.
+    /// Returns the bytes copied, fewer than `dst` has if the slot is smaller.
     pub fn read_into(&self, lease: Lease, dst: &mut [u8]) -> Result<usize, PortError> {
         if lease.access != Access::Read {
             return Err(invalid(format!("read needs a read lease, got {lease:?}")));
         }
-        let n = self.layout.slot_bytes;
-        if dst.len() < n {
-            return Err(invalid(format!("read buffer of {} bytes, slot is {n}", dst.len())));
-        }
+        let n = self.layout.slot_bytes.min(dst.len());
         // Hold the lock across the copy so a concurrent `release` cannot hand the slot to a
         // new writer mid-copy.
         let owned = self.lock();
@@ -625,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn read_is_a_copy_and_checks_the_buffer() {
+    fn read_is_a_copy_of_what_the_buffer_holds() {
         let pool = HostPool::create("test", 1, 100).unwrap();
         let w = pool.alloc_write().unwrap();
         let n = pool.write(w).unwrap().len();
@@ -637,7 +634,8 @@ mod tests {
         assert_eq!(copy.len(), n);
         assert!(copy.iter().enumerate().all(|(i, &b)| b == i as u8));
         let mut small = vec![0u8; n - 1];
-        assert!(pool.read_into(r, &mut small).is_err());
+        assert_eq!(pool.read_into(r, &mut small).unwrap(), n - 1);
+        assert_eq!(small, copy[..n - 1]);
         let mut big = vec![0xFFu8; n + 3];
         assert_eq!(pool.read_into(r, &mut big).unwrap(), n);
         assert_eq!(&big[..n], &copy[..]);

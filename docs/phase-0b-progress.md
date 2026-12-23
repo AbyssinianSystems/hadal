@@ -17,7 +17,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 - Pixels: `doc.new_test` (palette or command file; `pattern = "chart"` or `"large"`) or open a PNG, JPEG, TIFF or WebP file (build `abyss-hadal-adapter-image` first; found like the stub adapter). Drag with the left button to pan, wheel to zoom.
 - Colour gate: `cargo test -p gpu-canvas --test colour -- --nocapture`. Set `HADAL_REQUIRE_GPU=1` to fail instead of skip when no GPU adapter exists. CI sets it on all three OSes and installs lavapipe (`mesa-vulkan-drivers`) on Linux; each GPU test writes the adapter it ran on, or its skip, to the job summary (#56).
 - Environment variables:
-  - `HADAL_CONFIG_DIR`: where `layout.toml` lives. The default is the OS config folder plus `Hadal`.
+  - `HADAL_CONFIG_DIR`: where `layout.toml` and `settings.toml` live. The default is the OS config folder plus `Hadal`.
   - `HADAL_STATE_DIR`, `HADAL_CACHE_DIR`: the state folder (logs, crash reports) and cache folder. `hadal paths` prints every folder (ADR-004).
   - `HADAL_LOG` (else `RUST_LOG`): log filter in `EnvFilter` syntax, for example `info` or `warn,port_harness=debug`. Default: warnings on stderr, plus `hadal serve`'s stop line (ADR-013); Hadal's own crates at info in the log file.
   - `HADAL_TRACE`: a file for a timeline of a GUI run, to open in Perfetto (ADR-030). About 35 MB for a bench run.
@@ -34,10 +34,12 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 | Crate | Kind | What it holds |
 | --- | --- | --- |
 | `design-tokens` | standalone | Typed token structs loaded from TOML. Missing, unknown or malformed tokens are load errors. Has sRGB and linear helpers. |
-| `design-components` | standalone | Every shared component state (button, workflow step, number field, layer row, colour picker, select, menu, panel, toggle, checkbox, tab, tooltip) resolved from tokens to plain values. Tests: every colour is a token, every required state exists, AA contrast. Generates `docs/component-states.md` (ADR-002). |
+| `design-components` | standalone | Every shared component state (button, workflow step, number field, layer row, colour picker, graph editor, select, menu, panel, toggle, checkbox, tab, tooltip) resolved from tokens to plain values. Tests: every colour is a token, every required state exists, AA contrast. Generates `docs/component-states.md` (ADR-002). |
 | `command-registry` | standalone | `CommandSpec` (id, kind, typed params, shortcut, menu), `CommandSet` (one version per owner, upgrade steps), `Registry` (pins, upgrades, validation, defaults, dispatch), `History` (undo and redo through commands), palette filter, `Shortcut` (`Mod` = Ctrl or Cmd) |
 | `dock-layout` | standalone | Split tree of tabbed panel groups, with move and select operations, saved as TOML |
 | `gpu-canvas` | standalone | Tiled image pyramid with mips averaged in linear light, view maths, tile cache with per-frame upload budget, test patterns, benchmark path. Feature `wgpu` adds the renderer. It is on in the crate's own defaults, but the workspace entry turns defaults off, so the core gets no GPU dependency and headless mode stays GPU-free; the shell turns `wgpu` on. |
+| `colour-convert` | standalone | Pixels in a file's colour space (ICC profile, PNG colour chunks) to 8-bit sRGB for display, through `moxcms` (ADR-043, #172). Broken colour data is an error, never a panic. |
+| `colour-widgets` | standalone | Colour picker (square or wheel), curves and levels, with RGB spaces and a gamut check (ADR-044, #23). Widgets are plain state: input in, a change and shapes out. Feature `wgpu` adds the renderer, on and off as in `gpu-canvas`. |
 | `abyss-hadal-core` | suite | The app seam (`App`, `DocState`, `PortEngine`, ADR-003), documents, UI state, the shell's command set, HCL command files and recipes, `Shell::run` (the single entry point, one dispatch path through one `Context`). No UI toolkit, no app, no port dependency. |
 | `abyss-hadal-stub` | suite, app 0 | The stub app behind `App`: `.hstb` files, `StubState`, `stub.invert` / `stub.set_tint` / `stub.clear_tint`, and the stub port's engine (desired-state sync and export). Uses only the core's public API. |
 | `abyss-hadal-shell` | suite, binary `hadal` | iced GUI and headless front end; links every app (`apps()` in `main.rs`). The GUI turns every action into an `Invocation` for `Shell::submit`, which returns at once; loads and engine calls run off the UI thread as jobs (ADR-012). |

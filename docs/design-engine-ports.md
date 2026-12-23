@@ -194,7 +194,7 @@ Proposed 0.1 (owner decision):
 - Declared and logged only: network access and folder access outside granted paths. A violation is not blocked in 0.1.
 - Later, per OS: Landlock and seccomp on Linux, the macOS sandbox, Windows AppContainer. Each needs its own spike; none is assumed to be straightforward with a C engine that loads plugins, fonts or GPU drivers.
 
-Superseded 2026-12-20 by [ADR-014](../adr/ADR-014-adapter-sandbox.md): adapters now confine themselves per OS (best effort by default, `HADAL_SANDBOX=require` to fail closed), and user files cross as host-opened handles, not paths.
+Superseded 2026-12-20 by [ADR-014](../adr/ADR-014-adapter-sandbox.md): adapters now confine themselves per OS (best effort by default, `HADAL_SANDBOX=require` to fail closed), and user files cross as host-opened handles, not paths. An adapter that computes on a GPU declares `gpu = true` ([ADR-050](../adr/ADR-050-gpu-in-the-sandbox.md)).
 
 Licence note: the process boundary is relevant to how engine licences apply, so each adapter records its engine's SPDX id in the handshake. This design does not claim the boundary settles any GPL question; that belongs to the licence decision after 0.1.
 
@@ -247,21 +247,19 @@ Rust-specific notes:
 
 Traits in the harness: `PortDescriptor` (name, version, message types), `Transport`, `BufferPool`, `ConformanceCase`. Concrete in the harness: socket and pipe transports, the in-process transport, the shared memory pool, the supervisor.
 
-### 3.12 Worked example: raster port (sketch, not a full spec)
+### 3.12 Worked example: raster port
 
-Engine-neutral types: `DocumentId`, `Revision`, `LayerId`, `TileRef` (lease), `ColorSpace`, `Rect`, `Scale`.
+Built 2026-12-22; the contract is `design-raster-port.md`. What changed from the sketch that stood here (ADR-048):
 
-Graph model: nodes are pixel layers (tiles owned by the app), adjustment layers (operation + parameters), groups, with blend mode and opacity on each. The adapter turns this into its engine graph (GEGL for 0.1).
+- `create_document` and `set_state` are one request, `SetDocument`.
+- The host sends layer pixels tile by tile (`WriteTile`); the sketch did not say how they got there.
+- `render_region` with a scale is `RenderTile` with a level, one 256 px tile each (ADR-029).
+- `export` is gone: the image codec port writes files.
+- `paint_dabs` comes with our own brush engine (`raster-engine.md`, step 4).
+- New: listing and choosing a GPU or CPU, with types every port shares (`port_harness::device`, ADR-049).
+- `capabilities` is the handshake, and `reset` is `Close`.
 
-Operations:
-- `create_document(size, depth, color_space) -> DocumentId`
-- `set_state(doc, rev, Graph)` and `apply_delta(doc, rev, GraphDelta)`
-- `paint_dabs(doc, rev, layer, brush, dabs[]) -> [TileRef]` (copy-on-write tiles, lane interactive)
-- `render_region(doc, rev, rect, scale, out: [TileRef])` (lane interactive or background)
-- `export(doc, rev, format, options, path)` (lane batch)
-- `capabilities()`, `reset()`
-
-The port speaks in the tool's terms (layers, blend modes, dabs), not GEGL's (nodes, pads, buffers). A second adapter (a home-built Rust compositor, say) implements the same list.
+The port speaks in the tool's terms (layers, blend modes, masks), not an engine's (nodes, pads, buffers). A second adapter implements the same list.
 
 ### 3.13 Stub port for shell 0.1
 
@@ -272,6 +270,7 @@ The shell 0.1 gate needs "a stub app opens a file, runs one command, exports". T
 - `render_tile(doc, rev, tile, out: Lease)`: writes one 256 px tile through the data plane. The host keeps several in flight.
 - `export(doc, rev, path)`: writes the result; long enough (configurable sleep) to exercise progress and the watchdog.
 - Debug operations, enabled only in test builds: `crash_now`, `hang_worker`, `hang_process`, `write_to_read_lease`. They drive the robustness cases.
+- `device`: lists and chooses a device, like the raster port (ADR-049). `--pretend-gpu` adds a GPU that renders like the CPU, and `lose_device` loses it.
 
 ### 3.14 Shell 0.1 cut line
 
@@ -294,7 +293,7 @@ Waits for Phase 0c or Phase 1:
 
 - Memory: a 100 MP RGBA16F document is 800 MB before undo and in-flight tiles. The pool needs a budget (config), eviction of cold tiles to a swap file, and a per-document cap with a clear error.
 - Failover: adapter loss is routine, not exceptional (3.2). User work lives in the app process and on disk.
-- App crash: out of scope for this design; covered by the document autosave design (not written yet). Host-owned shared memory dies with the app.
+- App crash: out of scope for this design; covered by the crash journal in ADR-045 (decided, not built). Host-owned shared memory dies with the app.
 - Monitoring: the supervisor exposes per-adapter state, restart count, request latency histograms per lane, and pool usage. Shown in a debug panel and written to a local log; headless runs print a summary.
 
 ## 5. Phase 0a spike 2 plan

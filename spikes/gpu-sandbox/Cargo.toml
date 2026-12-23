@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Its own workspace: CubeCL pulls in LLVM and wgpu 30, which nothing else in the repo uses.
+[workspace]
+
+[package]
+name = "gpu-sandbox"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# CubeCL's CPU runtime. Off by default: its build downloads a prebuilt LLVM.
+cube-cpu = ["cubecl/cpu"]
+
+[dependencies]
+port-harness = { path = "../../crates/port-harness" }
+serde = { version = "1", features = ["derive"] }
+postcard-schema = { version = "0.2.6", default-features = false, features = ["use-std", "derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tracing-subscriber = "0.3"
+# The version CubeCL uses, so both share one device.
+wgpu = "30"
+cubecl = { version = "=0.11.4", features = ["wgpu"] }
+bytemuck = "1"
+pollster = "1"
+half = "2"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[profile.release]
+debug = 1

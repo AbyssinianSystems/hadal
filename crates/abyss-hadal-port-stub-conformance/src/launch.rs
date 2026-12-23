@@ -5,7 +5,7 @@
 //!
 //! Out of process: `port_harness::conformance::AdapterBinary` builds `hadal-adapter-stub`;
 //! `HADAL_ADAPTER_STUB_BIN` names a prebuilt one instead. The test manifests, written next to the
-//! binary, are `stub.toml` with `args = ["--debug-ops"]`, and a second one that adds
+//! binary, are `stub.toml` with `args = ["--debug-ops", "--pretend-gpu"]`, and a second one that adds
 //! `--fake-major 2`.
 
 use abyss_hadal_adapter_stub::StubEngine;
@@ -48,9 +48,9 @@ pub fn process_launch(fake_major: Option<u32>) -> Result<Launch<Stub>, String> {
     BINARY.launch(&suffix, test_manifest(fake_major)?)
 }
 
-/// The stub engine in this process, debug ops on.
+/// The stub engine in this process, debug ops and pretend GPU on.
 pub fn in_process_launch(fake_major: Option<u32>) -> Launch<Stub> {
-    Launch::InProcess(Arc::new(move || Box::new(StubEngine::new(true, fake_major)) as Box<dyn Handler<Stub>>))
+    Launch::InProcess(Arc::new(move || Box::new(StubEngine::new(true, fake_major).with_pretend_gpu()) as Box<dyn Handler<Stub>>))
 }
 
 /// Launch for either transport, debug ops on. A failure to build or write the out-of-process
@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn bundled_manifests_carry_the_test_args() {
         let m: Manifest = toml::from_str(std::str::from_utf8(test_manifest(None).unwrap()).unwrap()).unwrap();
-        assert_eq!((m.port.as_str(), m.args.as_slice()), ("stub", ["--debug-ops".to_string()].as_slice()));
+        assert_eq!((m.port, m.args), ("stub".to_string(), vec!["--debug-ops".to_string(), "--pretend-gpu".to_string()]));
         let m: Manifest = toml::from_str(std::str::from_utf8(test_manifest(Some(FAKE_MAJOR)).unwrap()).unwrap()).unwrap();
         assert_eq!(m.args, ["--fake-major", "2"]);
         assert!(test_manifest(Some(7)).is_err());

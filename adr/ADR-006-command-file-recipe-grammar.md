@@ -43,7 +43,7 @@ Not decided here, each with its own issue and record:
 
 - Where command versions live: per `command` block today (`version = N`, a reserved argument name). Issue #69 proposes one header per namespace.
 - How a recipe names its source: absolute path today. Issue 29.
-- Document and project file formats (own formats or open standards): still open in `docs/decisions.md`.
+- Document and project file formats (own formats or open standards): settled by ADR-045.
 
 ## Consequences
 

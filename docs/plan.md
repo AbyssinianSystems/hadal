@@ -32,7 +32,7 @@ As of 2026-12-13. Mirrors the plan doc at https://claude.ai/artifact/5dYBjuGfdAU
 - The shared feel comes from the shell, not the theme. Building apps first and theming later gives 13 reskinned apps.
 - Automation can swallow the project. Workflow engine v0 stays small: steps, per-file runs, one pause, plan and apply. No conditionals or remote runners yet.
 - Several candidate "engines" are whole apps (darktable, Scribus, Inkscape, Kdenlive). Wrap their libraries (LibRaw, HarfBuzz, lib2geom, MLT). Every engine pick is a candidate until its spike passes.
-- Some candidate engines may not fit GPL-3.0-or-later (a GPL-3.0-only one makes the combined work GPLv3-only). The port layer and its conformance tests keep a replacement cheap.
+- An engine, or a library it loads, may not fit GPL-3.0-or-later. No candidate is ruled out so far, and no GPL-3.0-only part ships (ADR-042). The port layer and its conformance tests keep a replacement cheap.
 - Rust has few ready-made pro widgets, so the reusable crates list is real work before apps move.
 
 ## Architecture
@@ -43,7 +43,7 @@ Layers, top to bottom; each calls only the layer below:
 2. Command API: one typed, versioned command per action. History records commands, so any session saves as code.
 3. Apps and shell services: 13 apps plus asset browser, export queue, font manager, generative. No engine code in apps.
 4. Engine ports: one stable interface per domain (raster, vector, RAW, timeline, audio, text, PDF, 3D, inference), plus one shared image codec port for reading and writing flat image files (ADR-009).
-5. Engine adapters (0.1: wrap GEGL, LibRaw, MLT, FFmpeg, PDFium and others; separate processes; pass conformance tests). Later: replacement engines (other libraries or home-built) on the same port.
+5. Engine adapters (0.1: our own raster engine (ADR-047); wrap LibRaw, MLT, FFmpeg, PDFium and others; separate processes; pass conformance tests). Later: replacement engines (other libraries or home-built) on the same port.
 
 Rules:
 - A tool never calls an engine library directly.
@@ -108,7 +108,7 @@ Working names for apps and services: see `names.md`.
 
 | # | App | Replaces | Folded in | Candidate engine | 0.1 feasibility goal | Phase |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Raster editor | Photoshop | Paint (Fresco) | GEGL, babl, libmypaint | Layers, blend modes, brush, selection, curves as adjustment layers; PNG/JPEG/TIFF export; pressure brushes | 1 |
+| 1 | Raster editor | Photoshop | Paint (Fresco) | Own Rust engine on CPU and GPU (ADR-047) | The full engine in `raster-engine.md`: layers, blend modes, brushes, selection, adjustments and filters, on CPU and GPU, with the device chosen by the user; PNG/JPEG/TIFF export; colours follow the file's ICC profile (wide-gamut display is 0.2, ADR-043); pressure brushes | 1 |
 | 2 | Photo library and RAW | Lightroom Classic | | LibRaw, Lensfun, OpenColorIO | Import folder, rate, develop exposure/WB/crop; edits in text sidecars; batch export headless | 1 |
 | 3 | PDF tool | Acrobat Pro | | PDFium, qpdf, Tesseract | View, merge, split, reorder, annotate, fill forms, OCR | 1 |
 | 4 | Vector editor | Illustrator | Quick design (Express) | Skia, lib2geom | Shapes, pen, booleans, text, SVG open/save, PDF export; templates, resize presets | 2 |
@@ -118,7 +118,7 @@ Working names for apps and services: see `names.md`.
 | 8 | UI design | Adobe XD | | Vector editor core | Artboards, components, click-through prototype, token export | 3 |
 | 9 | Motion and compositing | After Effects | | Skia, FFmpeg | Keyframed layers, text, five effects, render via export queue | 4 |
 | 10 | 2D animation | Animate | Performance animation (Character Animator) | Skia, Rhubarb Lip Sync | Frame-by-frame, onion skin, tweens, MP4/GIF; lip sync from audio | 4 |
-| 11 | 3D texture paint | Substance 3D Painter | | Filament viewport, libmypaint, glTF | Paint PBR channels on UV mesh, layers, export maps | 5 |
+| 11 | 3D texture paint | Substance 3D Painter | | Filament viewport, our brush engine (ADR-047), glTF | Paint PBR channels on UV mesh, layers, export maps | 5 |
 | 12 | Material graph | Substance 3D Designer | | GPU shader graph, MaterialX, OpenImageIO | 20 nodes, 3D preview, export PBR maps | 5 |
 | 13 | 3D staging | Dimension | | Cycles, glTF | Place models, materials, HDRI light, camera, render a still | 5 |
 
@@ -138,7 +138,7 @@ Non-goals for every 0.1: public release, installers and signing, plugin systems,
 6. Phase 3, layout and generative: Page layout, UI design, generative service. Gate: vector and raster files place into a layout and a workflow exports it as PDF.
 7. Phase 4, motion: Motion and compositing, 2D animation.
 8. Phase 5, 3D: 3D texture paint, Material graph, 3D staging.
-9. After the 0.1 round: finish the engine licence review under GPL-3.0-or-later, and plan replacements for any engine it rules out before any public release.
+9. After the 0.1 round: recheck the licences of the engines that ship (ADR-042), and plan replacements for any engine it rules out before any public release.
 
 Every app's 0.1 gate:
 - Uses only shell regions and shared components; passes the feel checklist.

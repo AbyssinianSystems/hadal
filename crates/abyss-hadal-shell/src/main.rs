@@ -38,7 +38,7 @@ mod headless;
 mod ipc;
 mod stage;
 
-use abyss_hadal_core::{App, Config, Shell, steps};
+use abyss_hadal_core::{App, Config, DeviceChoice, Shell, steps};
 use abyss_hadal_log::Paths;
 use abyss_hadal_port_image_host::ImageHost;
 use abyss_hadal_stub::{EngineLaunch, StubApp};
@@ -59,6 +59,8 @@ const IMAGE_MANIFEST_NAME: &str = "hadal-adapter-image.toml";
 fn config(paths: &Paths) -> Config {
     Config {
         layout_path: paths.layout_file(),
+        settings_path: paths.settings_file(),
+        device: DeviceChoice::CPU,
         queue_dir: paths.queue_dir(),
         fonts_dir: paths.fonts_dir(),
         images: Some(Arc::new(images())),
@@ -143,7 +145,7 @@ fn capture_steps(file: &Path, out: &Path) -> Result<(), String> {
     let (extras, frames) = gui::frames::watch();
     let _log = abyss_hadal_log::init_with("hadal", &paths, extras);
     let opts = gui::Options { steps: Some(plan.clone()), ..Default::default() };
-    gui::run(Config { frames: Some(frames), ..config(&paths) }, tokens, opts)?;
+    gui::run(Config { frames: Some(frames), device: DeviceChoice::Auto, ..config(&paths) }, tokens, opts)?;
     plan.outcome()
 }
 
@@ -250,7 +252,7 @@ fn main() -> ExitCode {
             };
             // Reports from earlier runs: say once where they are (issue #51).
             opts.crash_reports = abyss_hadal_log::take_unseen_crash_reports(&paths);
-            match gui::run(Config { frames, ..config() }, tokens, opts) {
+            match gui::run(Config { frames, device: DeviceChoice::Auto, ..config() }, tokens, opts) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     tracing::error!("{e}");

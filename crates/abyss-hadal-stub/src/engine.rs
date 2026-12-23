@@ -16,7 +16,7 @@
 //! thread (ADR-012), so they never block the window.
 
 use crate::StubState;
-use abyss_hadal_core::{DocId, EngineDocs, EngineHealth, EngineState, PortEngine, Pyramid};
+use abyss_hadal_core::{Device, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, PortEngine, Pyramid};
 use abyss_hadal_port_stub::{Stub, StubClient, StubDelta, StubDoc};
 use port_harness::PortDescriptor;
 use port_harness::manifest::LoadedManifest;
@@ -83,6 +83,9 @@ pub struct StubEngine {
     restarts_before: u32,
     /// Why the adapter last went down for good or could not start.
     last_loss: Option<String>,
+    /// The user's device setting, and whether the running adapter has been told.
+    device: DeviceChoice,
+    device_set: bool,
 }
 
 fn wire_state(s: &StubState) -> abyss_hadal_port_stub::StubState {
@@ -91,7 +94,16 @@ fn wire_state(s: &StubState) -> abyss_hadal_port_stub::StubState {
 
 impl StubEngine {
     pub fn new(launch: EngineLaunch) -> StubEngine {
-        StubEngine { launch, running: None, docs: BTreeMap::new(), opened: BTreeSet::new(), restarts_before: 0, last_loss: None }
+        StubEngine {
+            launch,
+            running: None,
+            docs: BTreeMap::new(),
+            opened: BTreeSet::new(),
+            restarts_before: 0,
+            last_loss: None,
+            device: DeviceChoice::CPU,
+            device_set: false,
+        }
     }
 
     fn running(&mut self) -> Result<&Running, String> {
@@ -101,8 +113,14 @@ impl StubEngine {
                 self.last_loss = Some(why.clone());
             }
             self.running = Some(started?);
+            self.device_set = false;
         }
-        Ok(self.running.as_ref().expect("just set"))
+        let r = self.running.as_ref().expect("just set");
+        if !self.device_set {
+            block(&r.rt, r.client.follow_device(&self.device)).map_err(|e| format!("stub engine: {e}"))?;
+            self.device_set = true;
+        }
+        Ok(r)
     }
 
     fn start(&self) -> Result<Running, String> {
@@ -182,6 +200,10 @@ impl PortEngine for StubEngine {
     /// refused, so a file the engine cannot open never shows as open.
     fn sync(&mut self, docs: &mut EngineDocs) -> Result<(), String> {
         self.drop_if_ended();
+        if self.running.is_some() {
+            // Moves to a device chosen since.
+            self.running()?;
+        }
         self.opened.retain(|id| docs.get(*id).is_some());
         // Closed documents.
         let gone: Vec<DocId> = self.docs.keys().copied().filter(|id| docs.get(*id).is_none()).collect();
@@ -247,11 +269,26 @@ impl PortEngine for StubEngine {
         self.health().version.ok_or_else(|| "the stub adapter gave no version".into())
     }
 
+    fn has_devices(&self) -> bool {
+        true
+    }
+
+    fn set_device(&mut self, choice: &DeviceChoice) {
+        self.device = choice.clone();
+        self.device_set = false;
+    }
+
+    fn devices(&mut self) -> Result<Vec<Device>, String> {
+        self.drop_if_ended();
+        let r = self.running()?;
+        block(&r.rt, r.client.devices()).map_err(|e| format!("stub engine: {e}"))
+    }
+
     fn health(&self) -> EngineHealth {
         let Some(r) = &self.running else {
             // Never started, or it could not start (the reason is the last loss).
             let state = if self.last_loss.is_some() { EngineState::Down } else { EngineState::NotStarted };
-            return EngineHealth { state, pid: None, restarts: self.restarts_before, last_loss: self.last_loss.clone(), version: None };
+            return EngineHealth { state, restarts: self.restarts_before, last_loss: self.last_loss.clone(), ..EngineHealth::default() };
         };
         let c = &r.client.client;
         let ended = c.ended();
@@ -262,6 +299,7 @@ impl PortEngine for StubEngine {
             restarts: self.restarts_before + c.restarts(),
             last_loss: ended.or_else(|| self.last_loss.clone()),
             version: c.hello().map(|h| format!("{} {} (engine {} {})", h.adapter, h.adapter_version, h.engine, h.engine_version)),
+            device: r.client.device(),
         }
     }
 }

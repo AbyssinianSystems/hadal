@@ -11,10 +11,10 @@
 //! [`Done`] to `Shell::finish`; headless runs wait on each job in turn, so scripts stay
 //! sequential.
 
-use crate::app::{EngineDocs, EngineHealth, NewPixels, PortEngine};
+use crate::app::{EngineDocs, EngineHealth, NewPixels, OpenedImage, PortEngine};
 use crate::docs::{DocId, DocState, Documents};
 use abyss_hadal_harbor::Listing;
-use gpu_canvas::Pyramid;
+use port_harness::device::{Device, DeviceChoice};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
@@ -89,20 +89,26 @@ pub(crate) struct Export {
 }
 
 enum Work {
-    Sync(Vec<EngineDoc>),
+    Sync {
+        docs: Vec<EngineDoc>,
+        /// Also list the engine's devices.
+        list: bool,
+    },
     Export(Export),
 }
 
 impl Work {
     fn kind(&self) -> &'static str {
         match self {
-            Work::Sync(_) => "sync",
+            Work::Sync { .. } => "sync",
             Work::Export(_) => "export",
         }
     }
 }
 
 enum Request {
+    /// The device setting, when it is new to this engine.
+    Device(DeviceChoice),
     Work {
         work: Work,
         reply: mpsc::Sender<Done>,
@@ -121,7 +127,7 @@ pub(crate) enum Finished {
     Load {
         name: String,
         source: PathBuf,
-        result: Result<Arc<Pyramid>, String>,
+        result: Result<OpenedImage, String>,
     },
     Engine(EngineDone),
     /// A folder read for the asset browser, and which request it answers.
@@ -139,6 +145,8 @@ pub(crate) struct EngineDone {
     /// The sync's result. An export only runs if its sync succeeded.
     pub(crate) synced: Result<(), String>,
     pub(crate) export: Option<(Export, Result<u64, String>)>,
+    /// What the engine can run on, if the shell asked.
+    pub(crate) devices: Option<Result<Vec<Device>, String>>,
 }
 
 impl std::fmt::Debug for Done {
@@ -169,14 +177,14 @@ pub struct Job {
 }
 
 enum JobKind {
-    Load { name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<Pyramid, String> + Send> },
+    Load { name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<OpenedImage, String> + Send> },
     Engine { port: &'static str, reply: mpsc::Receiver<Done> },
     Scan { folder: PathBuf, wanted: u64 },
     Ready(Done),
 }
 
 impl Job {
-    pub(crate) fn load(name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<Pyramid, String> + Send>) -> Job {
+    pub(crate) fn load(name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<OpenedImage, String> + Send>) -> Job {
         Job { label: format!("Loading {name}"), kind: JobKind::Load { name, source, build } }
     }
 
@@ -193,7 +201,7 @@ impl Job {
     pub fn run(self) -> Done {
         match self.kind {
             JobKind::Load { name, source, build } => {
-                let result = build().map(Arc::new);
+                let result = build();
                 Done(Finished::Load { name, source, result })
             }
             JobKind::Engine { port, reply } => reply.recv().unwrap_or_else(|_| stopped(port, None)),
@@ -220,6 +228,7 @@ fn stopped(port: &'static str, export: Option<Export>) -> Done {
         refused: vec![],
         synced: Err(why.clone()),
         export: export.map(|e| (e, Err(why))),
+        devices: None,
     }))
 }
 
@@ -240,11 +249,17 @@ pub(crate) struct EngineSlot {
     /// engine cannot loop.
     pub(crate) failed: bool,
     pub(crate) exports: VecDeque<Export>,
+    pub(crate) has_devices: bool,
+    /// The `generation` of the device setting last sent.
+    sent_device: Option<u64>,
+    /// The device list is wanted with the next sync.
+    pub(crate) list_devices: bool,
 }
 
 impl EngineSlot {
     pub(crate) fn start(engine: Box<dyn PortEngine>) -> EngineSlot {
         let port = engine.port();
+        let has_devices = engine.has_devices();
         let (tx, rx) = mpsc::channel::<Request>();
         let health = Arc::new(Mutex::new(engine.health()));
         let h = health.clone();
@@ -255,7 +270,19 @@ impl EngineSlot {
             .name(format!("hadal-engine-{port}"))
             .spawn(move || worker(engine, rx, h))
             .expect("cannot start an engine thread");
-        EngineSlot { port, tx: Some(tx), thread: Some(thread), health, busy: false, sent: None, failed: false, exports: VecDeque::new() }
+        EngineSlot {
+            port,
+            tx: Some(tx),
+            thread: Some(thread),
+            health,
+            busy: false,
+            sent: None,
+            failed: false,
+            exports: VecDeque::new(),
+            has_devices,
+            sent_device: None,
+            list_devices: false,
+        }
     }
 
     pub(crate) fn health(&self) -> EngineHealth {
@@ -263,38 +290,53 @@ impl EngineSlot {
     }
 
     /// What serves this port, starting the engine if needed. Blocks until it answers.
-    pub(crate) fn version(&self) -> Result<String, String> {
+    /// On `device`, so the health it leaves names the device the engine would use.
+    pub(crate) fn version(&self, device: &DeviceChoice) -> Result<String, String> {
         let (reply, answer) = mpsc::channel();
         let gone = || format!("{} engine stopped (its thread panicked)", self.port);
-        self.tx.as_ref().ok_or_else(gone)?.send(Request::Version(reply)).map_err(|_| gone())?;
+        let tx = self.tx.as_ref().ok_or_else(gone)?;
+        if self.has_devices && self.sent_device.is_none() {
+            tx.send(Request::Device(device.clone())).map_err(|_| gone())?;
+        }
+        tx.send(Request::Version(reply)).map_err(|_| gone())?;
         answer.recv().map_err(|_| gone())?
     }
 
     /// Starts the next request this slot owes, if it is idle: queued exports first (each
     /// carries its own snapshot, taken earlier), then a sync if `docs` differ from what the
-    /// engine was last sent, or if the last request failed and a command just ran (`retry`).
-    pub(crate) fn pump(&mut self, docs: &[EngineDoc], retry: bool) -> Option<Job> {
+    /// engine was last sent, if the device setting (`device`, with its generation) is new to it,
+    /// if its device list is wanted, or if the last request failed and a command just ran
+    /// (`retry`).
+    pub(crate) fn pump(&mut self, docs: &[EngineDoc], device: (u64, &DeviceChoice), retry: bool) -> Option<Job> {
         if self.busy {
             return None;
         }
+        let new_device = self.has_devices && self.sent_device != Some(device.0);
+        let list = self.list_devices && self.has_devices;
         let work = if let Some(e) = self.exports.pop_front() {
             self.sent = Some(e.docs.clone());
             Work::Export(e)
-        } else if self.sent.as_deref() != Some(docs) || (retry && self.failed) {
+        } else if self.sent.as_deref() != Some(docs) || new_device || list || (retry && self.failed) {
             self.sent = Some(docs.to_vec());
-            Work::Sync(docs.to_vec())
+            self.list_devices = false;
+            Work::Sync { docs: docs.to_vec(), list }
         } else {
             return None;
         };
         let label = match &work {
-            Work::Sync(_) => format!("Waiting for {} engine", self.port),
+            Work::Sync { .. } => format!("Waiting for {} engine", self.port),
             Work::Export(e) => format!("Exporting {} ({} engine)", e.path.display(), self.port),
         };
+        if new_device {
+            self.sent_device = Some(device.0);
+            // A worker that is gone is reported by the request below.
+            let _ = self.tx.as_ref().map(|tx| tx.send(Request::Device(device.1.clone())));
+        }
         let (reply, rx) = mpsc::channel();
         self.busy = true;
         let export = match &work {
             Work::Export(e) => Some(e.clone()),
-            Work::Sync(_) => None,
+            Work::Sync { .. } => None,
         };
         let sent = self.tx.as_ref().is_some_and(|tx| tx.send(Request::Work { work, reply }).is_ok());
         let kind = if sent { JobKind::Engine { port: self.port, reply: rx } } else { JobKind::Ready(stopped(self.port, export)) };
@@ -319,6 +361,10 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: 
     while let Ok(request) = rx.recv() {
         let (work, reply) = match request {
             Request::Work { work, reply } => (work, reply),
+            Request::Device(choice) => {
+                engine.set_device(&choice);
+                continue;
+            }
             Request::Version(reply) => {
                 let version = engine.version();
                 publish(&*engine);
@@ -329,7 +375,11 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: 
         let kind = work.kind();
         let started = Instant::now();
         let done = match work {
-            Work::Sync(docs) => sync(&mut *engine, docs, None),
+            Work::Sync { docs, list } => {
+                let mut done = sync(&mut *engine, docs, None);
+                done.devices = list.then(|| engine.devices());
+                done
+            }
             Work::Export(e) => {
                 let docs = e.docs.clone();
                 sync(&mut *engine, docs, Some(e))
@@ -357,5 +407,5 @@ fn sync(engine: &mut dyn PortEngine, docs: Vec<EngineDoc>, export: Option<Export
         };
         (e, r)
     });
-    EngineDone { port: engine.port(), pixels: ed.pixels, refused: ed.refused, synced, export }
+    EngineDone { port: engine.port(), pixels: ed.pixels, refused: ed.refused, synced, export, devices: None }
 }

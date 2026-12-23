@@ -1,0 +1,431 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A correct and very slow adapter on top of [`reference`](crate::reference), so the port and
+//! the suite could be built and proven before the real engine. Never ship it.
+//!
+//! It judges the suite, not the formulas: the suite compares with the same reference. What
+//! gives the suite its worth is [`Fault`]: each one breaks the fake the way an engine might be
+//! broken, and `tests/faults.rs` checks that the suite notices.
+
+use crate::reference::{self, Image, Tiles};
+use abyss_hadal_port_raster::{
+    BLEND_IF, BlendMode, Composite, Content, DebugOp, DocSpec, Graph, GraphDelta, LIVE_MASK, Layer, LayerId, MASK_FILTER, MaskSource,
+    MaskStep, Op, Painted, Plane, RasterPort, Rect, Reply, Request, Shape, TILE, check_canvas_tile, check_tile_position, tile_rect,
+};
+use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
+use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceReply, DeviceRequest};
+use port_harness::pool::{Access, AdapterPool, Lease};
+use port_harness::wire::Hello;
+use port_harness::{PortDescriptor, PortError, Version, fnv1a64};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// For the correct adapter with debug operations, and for the one that reports port major 2.
+pub const MANIFEST: &[u8] = include_bytes!("../raster-fake.toml");
+pub const MANIFEST_WRONG_MAJOR: &[u8] = include_bytes!("../raster-fake-major.toml");
+
+/// Granularity of `DebugOp::Sleep`.
+const CHUNK_MS: u32 = 50;
+
+/// One way to be wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// Overlay with its two halves swapped, as in GEGL's `svg:overlay`.
+    SwappedOverlay,
+    /// Clipped layers show everywhere.
+    IgnoresClip,
+    /// Every group composites on its own.
+    IsolatesEveryGroup,
+    /// A mask hides nothing where it has no tile.
+    IgnoresMaskOutside,
+    /// A blur sees only its own tile.
+    BlurSeams,
+    /// A blur's spread is missing from the changed area.
+    DirtyWithoutReach,
+    /// The changed area of a moved layer is only where it went.
+    DirtyWithoutOldPlace,
+    /// Edits before the bad one in a refused list stay.
+    KeepsHalfAnEdit,
+    /// Colours outside 0 to 1 are clamped in `F32` documents.
+    ClampsFloats,
+    /// Whatever was in the slot stays past the canvas edge.
+    GarbagePastTheEdge,
+    /// Accepts what it did not declare.
+    HidesWhatItLacks,
+    /// Previews are taken from single pixels.
+    PreviewsSkipPixels,
+    /// Tiles of a removed layer come back with it.
+    KeepsRemovedTiles,
+    /// The GPU's results are a little too far from the CPU's.
+    GpuDrifts,
+    /// Says it runs on the CPU, whatever was chosen.
+    IgnoresTheChoice,
+    /// "Blend If" ranges do nothing.
+    IgnoresBlendIf,
+    /// Every layer goes on top.
+    AlwaysOver,
+    /// The steps of a mask run last to first.
+    MaskBackwards,
+    /// What a mask reads past a pixel is missing from the changed area.
+    DirtyWithoutMaskReach,
+    /// Dissolves with noise of its own.
+    OwnNoise,
+    /// Carries on after losing its GPU and tells no one.
+    HidesALostDevice,
+}
+
+impl Fault {
+    pub const ALL: [Fault; 21] = [
+        Fault::SwappedOverlay,
+        Fault::IgnoresClip,
+        Fault::IsolatesEveryGroup,
+        Fault::IgnoresMaskOutside,
+        Fault::BlurSeams,
+        Fault::DirtyWithoutReach,
+        Fault::DirtyWithoutOldPlace,
+        Fault::KeepsHalfAnEdit,
+        Fault::ClampsFloats,
+        Fault::GarbagePastTheEdge,
+        Fault::HidesWhatItLacks,
+        Fault::PreviewsSkipPixels,
+        Fault::KeepsRemovedTiles,
+        Fault::GpuDrifts,
+        Fault::IgnoresTheChoice,
+        Fault::IgnoresBlendIf,
+        Fault::AlwaysOver,
+        Fault::MaskBackwards,
+        Fault::DirtyWithoutMaskReach,
+        Fault::OwnNoise,
+        Fault::HidesALostDevice,
+    ];
+}
+
+struct Doc {
+    spec: DocSpec,
+    graph: Graph,
+    tiles: Tiles,
+    /// The composite of this state, once someone asked for it.
+    image: Option<Arc<Image>>,
+}
+
+/// The device in use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Active {
+    Cpu,
+    Gpu,
+    LostGpu,
+}
+
+/// It has one CPU and claims one GPU, whose results differ from the CPU's as much as real ones may.
+fn devices() -> [Device; 2] {
+    let cpu = Device { id: Device::cpu_id(0), name: "Reference CPU".into(), kind: DeviceKind::Cpu, driver: String::new(), threads: 1 };
+    let gpu =
+        Device { id: Device::gpu_id(0, 0, 0), name: "Pretend GPU".into(), kind: DeviceKind::OtherGpu, driver: "none".into(), threads: 0 };
+    [cpu, gpu]
+}
+
+/// Debug operations are on. In process, `CrashNow` takes the host down with it.
+pub struct FakeEngine {
+    fault: Option<Fault>,
+    wrong_major: bool,
+    active: Mutex<Active>,
+    docs: Mutex<HashMap<u64, Doc>>,
+}
+
+impl FakeEngine {
+    pub fn new(fault: Option<Fault>, wrong_major: bool) -> FakeEngine {
+        FakeEngine { fault, wrong_major, active: Mutex::new(Active::Cpu), docs: Mutex::default() }
+    }
+
+    /// The arguments must be exactly those of one of the two manifests.
+    pub fn from_args(args: &AdapterArgs) -> Result<FakeEngine, String> {
+        match args.extra.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["--debug-ops"] => Ok(FakeEngine::new(None, false)),
+            ["--fake-major", "2"] => Ok(FakeEngine::new(None, true)),
+            _ => Err(format!("unknown arguments {:?}; use --debug-ops or --fake-major 2", args.extra)),
+        }
+    }
+
+    fn docs(&self) -> MutexGuard<'_, HashMap<u64, Doc>> {
+        // Documents change in one assignment per field, so a poisoned lock is still usable.
+        self.docs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn active(&self) -> MutexGuard<'_, Active> {
+        self.active.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn use_device(&self, choice: &DeviceChoice) -> Result<Reply, PortError> {
+        let [cpu, gpu] = devices();
+        let device = choice.find(&[cpu.clone(), gpu.clone()])?.cloned().unwrap_or(gpu);
+        *self.active() = if device.kind.is_gpu() { Active::Gpu } else { Active::Cpu };
+        self.docs().clear();
+        Ok(Reply::Device(DeviceReply::Using { device: if self.has(Fault::IgnoresTheChoice) { cpu } else { device } }))
+    }
+
+    fn has(&self, fault: Fault) -> bool {
+        self.fault == Some(fault)
+    }
+
+    /// Everything except `Divide`, in order to have something to refuse.
+    fn capabilities(&self) -> Vec<String> {
+        let blends = BlendMode::ALL.iter().filter(|m| **m != BlendMode::Divide).filter_map(|m| m.capability());
+        let blends = blends.chain(Composite::ALL.iter().filter_map(|c| c.capability()));
+        let ops = ["raster.op.invert", "raster.op.levels", "raster.op.box-blur", "raster.op.slope-offset-power", "raster.op.clamp-alpha"];
+        let rest = [BLEND_IF, LIVE_MASK, MASK_FILTER, "raster.depth.u16", "raster.depth.f32", "debug.ops"];
+        blends.chain(ops).chain(rest).map(String::from).collect()
+    }
+
+    fn check_declared(&self, graph: &Graph) -> Result<(), PortError> {
+        if graph.layers.iter().any(|l| l.blend == BlendMode::Divide) && !self.has(Fault::HidesWhatItLacks) {
+            return Err(PortError::Unsupported("the Divide blend mode".into()));
+        }
+        Ok(())
+    }
+
+    fn apply(&self, doc: &mut Doc, deltas: &[GraphDelta]) -> Result<Vec<Rect>, PortError> {
+        let next = doc.graph.applied(deltas).and_then(|g| self.check_declared(&g).map(|()| g));
+        let next = match next {
+            Ok(g) => g,
+            Err(e) => {
+                if self.has(Fault::KeepsHalfAnEdit) {
+                    for n in 1..deltas.len() {
+                        if let Ok(g) = doc.graph.applied(&deltas[..n]) {
+                            doc.image = None;
+                            doc.graph = g;
+                            break;
+                        }
+                    }
+                }
+                return Err(e);
+            }
+        };
+        let old = std::mem::replace(&mut doc.graph, next);
+        if !self.has(Fault::KeepsRemovedTiles) {
+            doc.tiles.prune(&doc.graph);
+        }
+        doc.image = None;
+        if self.has(Fault::DirtyWithoutOldPlace)
+            && let [GraphDelta::Set(layer)] = deltas
+            && old.layer(layer.id).is_some_and(|l| l.content != layer.content)
+            && let Content::Pixels { offset } = layer.content
+        {
+            return Ok(tile_rect((doc.spec.width, doc.spec.height), offset, (0, 0), 0).into_iter().collect());
+        }
+        // Always right, never clever.
+        Ok(vec![[0, 0, doc.spec.width, doc.spec.height]])
+    }
+
+    fn write_tile(&self, doc: &mut Doc, layer: LayerId, plane: Plane, at: (i32, i32), tile: Option<&[u8]>) -> Result<Vec<Rect>, PortError> {
+        check_tile_position(at.0, at.1)?;
+        let offset = doc.graph.layer(layer).and_then(|l| l.offset(plane));
+        let offset = offset.ok_or_else(|| PortError::InvalidRequest(format!("{layer:?} has no {plane:?} plane")))?;
+        let bytes = plane.tile_bytes(doc.spec.depth);
+        let tile = tile.map(|t| t.get(..bytes).ok_or_else(|| PortError::InvalidRequest("the lease is too small for a tile".into())));
+        doc.tiles.write(doc.spec.depth, layer, plane, at, tile.transpose()?);
+        doc.image = None;
+        // Every operation in the document may spread the change: their reaches add up.
+        let reach = |l: &Layer| {
+            let mask: u32 = l.mask.iter().flat_map(|m| &m.steps).map(MaskStep::reach).sum();
+            let mask = if self.has(Fault::DirtyWithoutMaskReach) { 0 } else { mask };
+            match &l.content {
+                Content::Adjustment(op) => op.reach() + mask,
+                _ => mask,
+            }
+        };
+        let reach = if self.has(Fault::DirtyWithoutReach) { 0 } else { doc.graph.layers.iter().map(reach).sum() };
+        Ok(tile_rect((doc.spec.width, doc.spec.height), offset, at, reach).into_iter().collect())
+    }
+
+    /// The graph a faulty engine composites instead of the one it was given.
+    fn misread(&self, graph: &Graph) -> Graph {
+        let mut graph = graph.clone();
+        for l in &mut graph.layers {
+            match self.fault {
+                // Overlay is hard light with the two colours swapped.
+                Some(Fault::SwappedOverlay) if l.blend == BlendMode::Overlay => l.blend = BlendMode::HardLight,
+                Some(Fault::IgnoresClip) => l.clip = false,
+                Some(Fault::IsolatesEveryGroup) if l.content == (Content::Group { isolated: false }) => {
+                    l.content = Content::Group { isolated: true };
+                }
+                Some(Fault::IgnoresMaskOutside) => painted(l).for_each(|p| p.outside = 1.0),
+                Some(Fault::IgnoresBlendIf) => l.blend_if.clear(),
+                Some(Fault::AlwaysOver) => l.composite = Composite::Over,
+                Some(Fault::MaskBackwards) => l.mask.iter_mut().for_each(|m| m.steps.reverse()),
+                // Noise depends on the id, and nothing hangs on this one: the case has no groups.
+                Some(Fault::OwnNoise) if l.blend == BlendMode::Dissolve => l.id = LayerId(l.id.0 ^ 1 << 40),
+                _ => {}
+            }
+        }
+        graph
+    }
+
+    /// Tile (tx, ty) composited as if it were the whole canvas.
+    fn alone(&self, doc: &Doc, (tx, ty): (u32, u32)) -> Image {
+        let (x, y) = (tx * TILE, ty * TILE);
+        let spec = DocSpec { width: (doc.spec.width - x).min(TILE), height: (doc.spec.height - y).min(TILE), ..doc.spec.clone() };
+        let mut graph = doc.graph.clone();
+        for l in &mut graph.layers {
+            let shift = |o: &mut [i32; 2]| *o = [o[0] - x as i32, o[1] - y as i32];
+            if let Content::Pixels { offset } = &mut l.content {
+                shift(offset);
+            }
+            painted(l).for_each(|p| shift(&mut p.offset));
+        }
+        reference::composite(&spec, &graph, &doc.tiles)
+    }
+
+    fn render(&self, doc: &mut Doc, level: u8, at: (u32, u32), out: &mut [u8]) -> Result<(), PortError> {
+        let size = (doc.spec.width, doc.spec.height);
+        check_canvas_tile(size, level, at)?;
+        let blurs = doc.graph.layers.iter().any(|l| matches!(l.content, Content::Adjustment(Op::BoxBlur { .. })));
+        let tile = if self.has(Fault::BlurSeams) && blurs && level == 0 {
+            self.alone(doc, at).tile(0, (0, 0))
+        } else {
+            let image = match &doc.image {
+                Some(image) => image.clone(),
+                None => {
+                    let image = Arc::new(reference::composite(&doc.spec, &self.misread(&doc.graph), &doc.tiles));
+                    doc.image = Some(image.clone());
+                    image
+                }
+            };
+            if self.has(Fault::PreviewsSkipPixels) && level > 0 {
+                let pick = |i: u32| image.pixel((at.0 * TILE + i % TILE) << level, (at.1 * TILE + i / TILE) << level).unwrap_or_default();
+                (0..TILE * TILE).map(pick).collect()
+            } else {
+                image.tile(level, at)
+            }
+        };
+        // What `f32` and a driver's freedom in rounding can add up to.
+        let error = match *self.active() {
+            Active::Cpu => 0.0,
+            _ if self.has(Fault::GpuDrifts) => 0.01,
+            _ => 2e-5,
+        };
+        let clamp = |v: f64| if self.has(Fault::ClampsFloats) { v.clamp(0.0, 1.0) } else { v };
+        let samples = tile.into_iter().flat_map(|p| {
+            let (c, a) = reference::unpremultiply(p);
+            [clamp(c[0] + error), clamp(c[1] + error), clamp(c[2] + error), a]
+        });
+        let bytes = reference::encode(doc.spec.depth, samples);
+        let out = out.get_mut(..bytes.len()).ok_or_else(|| PortError::InvalidRequest("the lease is too small for a tile".into()))?;
+        out.copy_from_slice(&bytes);
+        if self.has(Fault::GarbagePastTheEdge) && level == 0 && (at.0 + 1) * TILE > size.0 {
+            out[bytes.len() - 4 * doc.spec.depth.sample_bytes()..].fill(0x3F);
+        }
+        Ok(())
+    }
+}
+
+fn painted(layer: &mut Layer) -> impl Iterator<Item = &mut Painted> {
+    layer.mask.iter_mut().flat_map(|m| &mut m.steps).filter_map(|s| match s {
+        MaskStep::Shape(Shape { source: MaskSource::Painted(p), .. }) => Some(p),
+        _ => None,
+    })
+}
+
+fn pool<'a>(ctx: &RequestCtx<'a, RasterPort>) -> Result<&'a AdapterPool, PortError> {
+    ctx.pool.ok_or_else(|| PortError::InvalidRequest("no shared pool: the host sent none in Accept".into()))
+}
+
+fn want(lease: Lease, access: Access) -> Result<Lease, PortError> {
+    if lease.access == access { Ok(lease) } else { Err(PortError::InvalidRequest(format!("{lease:?} is not a {access:?} lease"))) }
+}
+
+fn debug(op: DebugOp, active: &Mutex<Active>, ctx: &RequestCtx<'_, RasterPort>) -> Result<Reply, PortError> {
+    match op {
+        DebugOp::LoseDevice => {
+            let mut active = active.lock().unwrap_or_else(|e| e.into_inner());
+            if *active == Active::Cpu {
+                return Err(PortError::Unsupported("losing a CPU".into()));
+            }
+            *active = Active::LostGpu;
+        }
+        DebugOp::CrashNow => std::process::abort(),
+        DebugOp::HangWorker { ms } => std::thread::sleep(Duration::from_millis(ms.into())),
+        DebugOp::WriteToReadLease { lease } => {
+            pool(ctx)?.debug_write_through_read_lease(lease);
+            return Err(PortError::EngineError("write through a read lease did not fault".into()));
+        }
+        DebugOp::Sleep { ms } => {
+            let mut done = 0;
+            while done < ms {
+                if ctx.cancelled() {
+                    return Err(PortError::Cancelled);
+                }
+                let step = CHUNK_MS.min(ms - done);
+                std::thread::sleep(Duration::from_millis(step.into()));
+                done += step;
+                ctx.progress(done.into(), ms.into());
+            }
+        }
+    }
+    Ok(Reply::Done)
+}
+
+impl Handler<RasterPort> for FakeEngine {
+    fn hello(&self) -> Hello {
+        let version = env!("CARGO_PKG_VERSION").to_string();
+        Hello {
+            // Filled in by the runtime.
+            wire_version: 0,
+            port: RasterPort::NAME.into(),
+            port_version: Version { major: if self.wrong_major { 2 } else { RasterPort::VERSION.major }, ..RasterPort::VERSION },
+            adapter: "hadal-raster-fake".into(),
+            adapter_version: version.clone(),
+            engine: "raster-reference".into(),
+            engine_version: version,
+            engine_licence: "GPL-3.0-or-later".into(),
+            capabilities: self.capabilities(),
+            max_concurrency: 2,
+            manifest_id: "hadal.adapter.raster-fake".into(),
+            manifest_hash: fnv1a64(if self.wrong_major { MANIFEST_WRONG_MAJOR } else { MANIFEST }),
+            // Filled in by the runtime.
+            pid: 0,
+        }
+    }
+
+    fn handle(&self, req: Request, ctx: &RequestCtx<'_, RasterPort>) -> Result<Reply, PortError> {
+        let unknown = |doc: u64| PortError::InvalidRequest(format!("unknown document {doc} (closed, or the adapter restarted since)"));
+        let about_a_document = !matches!(req, Request::Device(_) | Request::Debug(_));
+        if about_a_document && *self.active() == Active::LostGpu && !self.has(Fault::HidesALostDevice) {
+            return Ok(Reply::Device(DeviceReply::Lost { reason: "it was told to act lost".into() }));
+        }
+        match req {
+            Request::Device(DeviceRequest::List) => Ok(Reply::Device(DeviceReply::Devices { devices: devices().into() })),
+            Request::Device(DeviceRequest::Use { choice }) => self.use_device(&choice),
+            Request::SetDocument { doc, spec, graph } => {
+                spec.validate()?;
+                graph.validate()?;
+                self.check_declared(&graph)?;
+                self.docs().insert(doc, Doc { spec, graph, tiles: Tiles::default(), image: None });
+                Ok(Reply::Done)
+            }
+            Request::ApplyDelta { doc, deltas } => {
+                let mut docs = self.docs();
+                let dirty = self.apply(docs.get_mut(&doc).ok_or_else(|| unknown(doc))?, &deltas)?;
+                Ok(Reply::Applied { dirty })
+            }
+            Request::WriteTile { doc, layer, plane, tx, ty, tile } => {
+                let bytes = tile.map(|t| pool(ctx)?.read(want(t, Access::Read)?)).transpose()?;
+                let mut docs = self.docs();
+                let dirty = self.write_tile(docs.get_mut(&doc).ok_or_else(|| unknown(doc))?, layer, plane, (tx, ty), bytes)?;
+                Ok(Reply::Applied { dirty })
+            }
+            Request::RenderTile { doc, level, tx, ty, out } => {
+                let buf = pool(ctx)?.write(want(out, Access::Write)?)?;
+                let mut docs = self.docs();
+                self.render(docs.get_mut(&doc).ok_or_else(|| unknown(doc))?, level, (tx, ty), buf)?;
+                Ok(Reply::Rendered { out })
+            }
+            Request::Close { doc } => {
+                self.docs().remove(&doc);
+                Ok(Reply::Done)
+            }
+            Request::Debug(op) => debug(op, &self.active, ctx),
+        }
+    }
+}

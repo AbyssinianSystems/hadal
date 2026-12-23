@@ -56,6 +56,9 @@ pub struct Limits {
 pub struct Declared {
     pub network: bool,
     pub folders: Vec<String>,
+    /// The adapter computes on a GPU: the sandbox opens what a graphics driver needs.
+    #[serde(default)]
+    pub gpu: bool,
 }
 
 /// A parsed manifest plus what the handshake must echo.
@@ -133,7 +136,7 @@ mod tests {
         assert_eq!(m.manifest.id, "hadal.adapter.stub");
         assert_eq!(m.manifest.port, "stub");
         assert_eq!(m.manifest.limits, Limits { memory_mb: 512, processes: 1 });
-        assert_eq!(m.manifest.declared, Declared { network: false, folders: vec![] });
+        assert_eq!(m.manifest.declared, Declared { network: false, folders: vec![], gpu: false });
         assert_eq!(m.hash, crate::fnv1a64(STUB.as_bytes()));
         assert_eq!(m.dir, path.parent().unwrap());
         assert_eq!(m.program_path(), path.parent().unwrap().join(format!("hadal-adapter-stub{}", std::env::consts::EXE_SUFFIX)));

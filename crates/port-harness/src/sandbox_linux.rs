@@ -22,6 +22,7 @@ const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 
 // Filesystem access rights (include/uapi/linux/landlock.h).
 const FS_EXECUTE: u64 = 1 << 0;
+const FS_WRITE_FILE: u64 = 1 << 1;
 const FS_READ_FILE: u64 = 1 << 2;
 const FS_READ_DIR: u64 = 1 << 3;
 /// Every right ABI 1 knows (bits 0..=12).
@@ -120,16 +121,69 @@ fn landlock(policy: &Policy, report: &mut Report) -> Result<(), String> {
         // Everything but execute (and device ioctls) inside the private temp dir.
         add_rule(&ruleset, dir, fs & !FS_EXECUTE & !FS_IOCTL_DEV).map_err(|e| format!("landlock rule for {}: {e}", dir.display()))?;
     }
+    if policy.gpu {
+        gpu_rules(&ruleset, fs)?;
+    }
     // SAFETY: a ruleset fd we own; flags 0.
     if unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset.as_raw_fd(), 0u32) } != 0 {
         return Err(format!("landlock_restrict_self: {}", io::Error::last_os_error()));
     }
-    report.applied.push(format!("Landlock ABI {abi} (read-only: {}, scratch: {})", policy.read.len(), policy.scratch.is_some()));
+    report.applied.push(format!(
+        "Landlock ABI {abi} (read-only: {}, scratch: {}, gpu: {})",
+        policy.read.len(),
+        policy.scratch.is_some(),
+        policy.gpu
+    ));
     if abi < 4 && !policy.network {
         report.missing(policy, format!("Landlock network rules (ABI {abi} < 4; seccomp still blocks network sockets)"))?;
     }
     if abi < 6 {
         report.missing(policy, format!("Landlock scopes for abstract sockets and signals (ABI {abi} < 6)"))?;
+    }
+    Ok(())
+}
+
+/// What a Vulkan driver reads: its libraries, the loader's driver list, driver settings, and what
+/// the kernel says about the card.
+const GPU_READ: &[&str] = &[
+    "/usr/lib",
+    "/usr/lib32",
+    "/usr/lib64",
+    "/lib",
+    "/lib64",
+    "/etc/ld.so.cache",
+    "/usr/share/vulkan",
+    "/etc/vulkan",
+    "/usr/share/drirc.d",
+    "/etc/drirc",
+    "/usr/share/libdrm",
+    "/usr/share/nvidia",
+    "/proc/driver/nvidia",
+    "/sys/dev/char",
+    "/sys/devices",
+];
+
+/// The GPU's device files: open DRM drivers, then NVIDIA's own, then WSL. Named one by one, so the
+/// rest of `/dev` stays closed.
+fn gpu_devices() -> Vec<std::path::PathBuf> {
+    let mut found = vec!["/dev/dri".into(), "/dev/dxg".into()];
+    let names = std::fs::read_dir("/dev").into_iter().flatten().flatten();
+    found.extend(names.filter(|e| e.file_name().to_string_lossy().starts_with("nvidia")).map(|e| e.path()));
+    found
+}
+
+/// Paths a system does not have are skipped: no machine has all of them.
+fn gpu_rules(ruleset: &OwnedFd, fs: u64) -> Result<(), String> {
+    let read = GPU_READ.iter().map(|p| (std::path::PathBuf::from(p), FS_READ_FILE | FS_READ_DIR));
+    let devices = gpu_devices().into_iter().map(|p| (p, FS_READ_FILE | FS_READ_DIR | FS_WRITE_FILE | FS_IOCTL_DEV));
+    for (path, mut access) in read.chain(devices) {
+        match path.metadata() {
+            Ok(m) if m.is_dir() => {}
+            // The kernel refuses folder rights on a file.
+            Ok(_) => access &= !FS_READ_DIR,
+            Err(_) => continue,
+        }
+        add_rule(ruleset, &path, access & fs).map_err(|e| format!("landlock rule for {}: {e}", path.display()))?;
     }
     Ok(())
 }

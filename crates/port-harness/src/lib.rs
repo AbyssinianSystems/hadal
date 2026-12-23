@@ -20,6 +20,8 @@
 pub mod adapter;
 pub mod conformance;
 pub mod descriptor;
+pub mod device;
+pub mod device_client;
 pub mod error;
 pub mod grant;
 pub mod link;

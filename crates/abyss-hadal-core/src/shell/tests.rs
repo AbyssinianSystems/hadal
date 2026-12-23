@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use crate::{Args, CommandSpec, Effect, Kind, ParamKind, ParamSpec, Pyramid, Value};
+use crate::{Args, CommandSpec, Effect, Kind, OpenedImage, ParamKind, ParamSpec, Pyramid, Value};
 
 /// A minimal app for the shell's own tests: `.tdoc` files, a flag and an optional label.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -509,9 +509,10 @@ impl ImageOpener for FakeImages {
     fn file_types(&self) -> &'static [&'static str] {
         &["png"]
     }
-    fn open(&self, path: &Path) -> Result<Pyramid, String> {
+    fn open(&self, path: &Path) -> Result<OpenedImage, String> {
         match std::fs::read(path).map_err(|e| e.to_string())?.as_slice() {
-            b"image" => Ok(Pyramid::from_rgba8(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255])),
+            b"image" => Ok(Pyramid::from_rgba8(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]).into()),
+            b"odd" => Ok(OpenedImage { notice: Some("It looks odd.".into()), ..Pyramid::from_rgba8(1, 1, &[0; 4]).into() }),
             _ => Err("not an image".into()),
         }
     }
@@ -543,6 +544,15 @@ fn image_files_open_with_pixels() {
     let (mut s, _) = new_shell(Config::default());
     let e = s.run(&with("file.open", "path", p.to_str().unwrap())).unwrap_err().to_string();
     assert!(e.contains("no app opens .png files"), "{e}");
+}
+
+#[test]
+fn what_an_opener_has_to_say_is_in_the_status_line() {
+    let d = TempDir::new("notice");
+    let p = d.0.join("odd.png");
+    std::fs::write(&p, b"odd").unwrap();
+    let (mut s, _) = new_shell(with_images());
+    assert_eq!(s.run(&with("file.open", "path", p.to_str().unwrap())).unwrap(), "Opened odd.png. It looks odd.");
 }
 
 #[test]
@@ -748,7 +758,7 @@ fn a_file_that_does_not_pin_what_it_uses_runs_nothing() {
     let (mut s, _) = new_shell(Config::default());
     let before = s.layout().clone();
     let e = s.run_text("command \"layout.move_tab\" {\n  panel = \"layers\"\n  group = 1\n}\n", None).unwrap_err();
-    assert!(e.contains("add `hadal = 1` to `hadal { required_commands { ... } }` at the top of the file"), "{e}");
+    assert!(e.contains("add `hadal = 2` to `hadal { required_commands { ... } }` at the top of the file"), "{e}");
     assert_eq!(s.layout(), &before);
 }
 

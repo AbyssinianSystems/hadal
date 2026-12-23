@@ -10,10 +10,11 @@
 //! [`SHEET`] is the list of sections. `hadal --gallery DIR` (`gallery.rs`) draws them one at a
 //! time and saves an image of each, so a section added here is in the gallery too.
 
-use super::{App, Message};
+use super::{App, Message, colour};
+use colour_widgets::{Curve, CurveEditor, Histogram, Input, Levels, LevelsEditor, LevelsLayout, Picker, Point, Space};
 use design_components as dc;
-use iced::widget::{Container, Space, button, checkbox, column, container, pick_list, row, scrollable, stack, text, text_input, toggler};
-use iced::{Alignment, Background, Border, Color, Element, Length, Radians, gradient};
+use iced::widget::{Container, button, checkbox, column, container, pick_list, row, scrollable, text, text_input, toggler};
+use iced::{Alignment, Background, Border, Color, Element, Length};
 
 /// One framed block of the sheet.
 pub struct Section {
@@ -37,6 +38,11 @@ const SHEET: &[&[Section]] = &[
         Section { file: "number-field", title: "Number field · scrub, focus, invalid", components: &["number-field"], body: fields },
         Section { file: "layer-row", title: "Layer row · 4 states", components: &["layer-row"], body: rows },
         Section { file: "colour-picker", title: "Colour picker · compact", components: &["colour-picker"], body: picker },
+    ],
+    &[
+        Section { file: "colour-wheel", title: "Colour picker · wheel", components: &["colour-picker"], body: wheel },
+        Section { file: "curves", title: "Curves", components: &["graph-editor"], body: curves },
+        Section { file: "levels", title: "Levels", components: &["graph-editor"], body: levels },
     ],
     &[Section {
         file: "controls",
@@ -109,7 +115,7 @@ fn buttons(app: &App) -> Element<'_, Message> {
     let l = &app.look;
     let s = &l.t.space;
     let col_w = l.t.space.s8 * 2.0;
-    let mut header = row![Space::new().width(col_w)].spacing(s.s4);
+    let mut header = row![iced::widget::space().width(col_w)].spacing(s.s4);
     for st in dc::State::ALL {
         header = header.push(container(mono_note(app, st.name(), l.text_muted)).width(col_w));
     }
@@ -178,7 +184,7 @@ fn fields(app: &App) -> Element<'_, Message> {
         column![
             row![
                 app.label(label.to_uppercase(), &l.t.type_.label).color(super::style::color(f.label)),
-                Space::new().width(Length::Fill),
+                iced::widget::space().width(Length::Fill),
                 boxed
             ]
             .align_y(Alignment::Center)
@@ -199,18 +205,19 @@ fn rows(app: &App) -> Element<'_, Message> {
         // The thumbnail is content; the canvas surround stands in for a layer's pixels.
         let thumb_fill = super::style::color(l.t.color.canvas_surround).scale_alpha(g.thumb_opacity);
         let thumb_line = super::style::color(g.thumb_border).scale_alpha(g.thumb_opacity);
-        let thumb = container(Space::new()).width(l.t.space.s7 - l.t.space.s1).height(l.t.space.s6 - l.t.space.s1).style(move |_| {
-            container::Style {
-                background: Some(Background::Color(thumb_fill)),
-                border: Border { color: thumb_line, width: 1.0, radius: 2.0.into() },
-                ..Default::default()
-            }
-        });
+        let thumb =
+            container(iced::widget::space()).width(l.t.space.s7 - l.t.space.s1).height(l.t.space.s6 - l.t.space.s1).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(thumb_fill)),
+                    border: Border { color: thumb_line, width: 1.0, radius: 2.0.into() },
+                    ..Default::default()
+                }
+            });
         container(
             row![
                 thumb,
                 app.label(name, &l.t.type_.ui).color(super::style::color(g.look.text)),
-                Space::new().width(Length::Fill),
+                iced::widget::space().width(Length::Fill),
                 mono_note(app, st.name(), super::style::color(g.meta)),
             ]
             .spacing(l.t.space.s3)
@@ -226,85 +233,80 @@ fn rows(app: &App) -> Element<'_, Message> {
     column(items).spacing(l.t.space.s2).into()
 }
 
-/// HSV (h in degrees, s and v in 0..1) to sRGB. The picker draws the colour space itself, which
-/// is content, not a design colour.
-fn hsv(h: f32, s: f32, v: f32) -> Color {
-    let c = v * s;
-    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-    let (r, g, b) = match (h / 60.0) as u32 % 6 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    let m = v - c;
-    Color::from_rgb(r + m, g + m, b + m)
-}
-
+/// The accent, so the sheet shows the picker over a real value.
 fn picker(app: &App) -> Element<'_, Message> {
     let l = &app.look;
+    let [r, g, b, _] = l.t.color.accent.srgb_f32();
+    let sample = Picker::new(Space::srgb(), [r, g, b]);
+    row![colour::picker(l, &sample, &colour::picker_layout(l), None), picked(app, &sample)].spacing(l.t.space.s4).into()
+}
+
+/// A colour sRGB cannot show, for the gamut note.
+fn wheel(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let sample = Picker::new(Space::display_p3(), [0.1, 0.9, 0.3]);
+    row![colour::picker(l, &sample, &colour::wheel_layout(l), None), picked(app, &sample)].spacing(l.t.space.s4).into()
+}
+
+/// Beside a picker: the swatch, the hex field and the gamut note.
+fn picked<'a>(app: &'a App, picker: &Picker) -> Element<'a, Message> {
+    let l = &app.look;
     let p = dc::picker(&l.t);
-    let (w, h) = p.sv_size;
-    let radius = p.radius;
-    // Sample colour: the accent's hue, so the sheet shows the picker over a real value.
-    let sample = super::style::color(l.t.color.accent);
-    let hue = {
-        let (r, g, b) = (sample.r, sample.g, sample.b);
-        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-        let d = max - min;
-        let h = if d == 0.0 {
-            0.0
-        } else if max == r {
-            60.0 * (((g - b) / d) % 6.0)
-        } else if max == g {
-            60.0 * ((b - r) / d + 2.0)
-        } else {
-            60.0 * ((r - g) / d + 4.0)
-        };
-        if h < 0.0 { h + 360.0 } else { h }
-    };
-    let layer = move |g: gradient::Linear| {
-        container(Space::new()).width(w).height(h).style(move |_| container::Style {
-            background: Some(Background::Gradient(g.into())),
-            border: Border { radius: radius.into(), ..Default::default() },
-            ..Default::default()
-        })
-    };
-    let across = gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2)).add_stop(0.0, Color::WHITE).add_stop(1.0, hsv(hue, 1.0, 1.0));
-    let down = gradient::Linear::new(Radians(std::f32::consts::PI)).add_stop(0.0, Color::TRANSPARENT).add_stop(1.0, Color::BLACK);
-    let sv = stack![layer(across), layer(down)];
-    let mut strip = gradient::Linear::new(Radians(std::f32::consts::PI));
-    for i in 0..=6 {
-        strip = strip.add_stop(i as f32 / 6.0, hsv(i as f32 * 60.0 % 360.0, 1.0, 1.0));
-    }
-    let hue_strip = container(Space::new()).width(p.hue_width).height(h).style(move |_| container::Style {
-        background: Some(Background::Gradient(strip.into())),
-        border: Border { radius: radius.into(), ..Default::default() },
+    let shown = colour_widgets::Convert::new(picker.space(), &Space::srgb()).show(picker.rgb());
+    let [r, g, b] = shown.rgb;
+    let (line, fill) = (super::style::color(p.swatch_border.color), Color::from_rgb(r, g, b));
+    let swatch = container(iced::widget::space()).width(Length::Fill).height(p.swatch_height).style(move |_| container::Style {
+        background: Some(Background::Color(fill)),
+        border: Border { color: line, width: p.swatch_border.width, radius: p.radius.into() },
         ..Default::default()
     });
-    let swatch_line = super::style::color(p.swatch_border.color);
-    let swatch = container(Space::new()).width(Length::Fill).height(p.swatch_height).style(move |_| container::Style {
-        background: Some(Background::Color(sample)),
-        border: Border { color: swatch_line, width: p.swatch_border.width, radius: radius.into() },
-        ..Default::default()
-    });
-    let hex = text_input("", &l.t.color.accent.hex())
+    let [r, g, b] = picker.rgb8();
+    let hex = text_input("", &format!("#{r:02X}{g:02X}{b:02X}"))
         .on_input(|_| Message::Noop)
         .size(l.t.type_.mono.size)
         .font(l.font(&l.t.type_.mono))
         .padding([l.t.space.s2, l.t.space.s3])
         .style(l.field_in(dc::Field::Default));
-    let side = column![
+    let gamut = if shown.in_gamut { "in gamut" } else { "outside sRGB" };
+    column![
         swatch,
         app.label("Hex", &l.t.type_.label).color(l.text_secondary),
         hex,
-        app.label("sRGB · in gamut", &l.t.type_.label).color(super::style::color(p.note)),
+        app.label(format!("{} · {gamut}", picker.space().name()), &l.t.type_.label).color(super::style::color(p.note)),
     ]
     .spacing(l.t.space.s2)
-    .width(l.t.space.s8 * 2.5);
-    row![sv, hue_strip, side].spacing(l.t.space.s4).into()
+    .width(l.t.space.s8 * 3.0)
+    .into()
+}
+
+/// A made-up histogram: two humps.
+fn histogram() -> Histogram {
+    let hump = |x: f32, at: f32, wide: f32| (-((x - at) / wide).powi(2)).exp();
+    let counts: Vec<u32> =
+        (0..256).map(|i| i as f32 / 255.0).map(|x| (900.0 * hump(x, 0.3, 0.14) + 500.0 * hump(x, 0.7, 0.1)) as u32).collect();
+    Histogram::from_counts(&counts)
+}
+
+fn curves(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let curve = Curve::new(vec![[0.0, 0.0], [0.28, 0.18], [0.72, 0.84], [1.0, 1.0]]).expect("rising points");
+    let look = colour::graph_look(l);
+    let (w, h) = dc::graph(&l.t).size;
+    let margin = look.handle_radius + 1.0;
+    let graph = colour_widgets::Rect::new(margin, margin, w, h);
+    let mut editor = CurveEditor::new(curve);
+    // Selects the third point, to show both handle colours.
+    editor.input(Input::Press(Point::new(margin + w * 0.72, margin + h * 0.16)), graph);
+    editor.input(Input::Release, graph);
+    colour::surface(editor.shapes(graph, Some(&histogram()), &look), (w + margin * 2.0, h + margin * 2.0), Space::srgb(), None)
+}
+
+fn levels(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let g = dc::graph(&l.t);
+    let layout = LevelsLayout::new(g.size, g.row_height, l.t.space.s2, g.handle_size / 2.0 + 1.0);
+    let editor = LevelsEditor::new(Levels { black: 0.08, white: 0.9, gamma: 1.2, ..Levels::default() });
+    colour::surface(editor.shapes(&layout, Some(&histogram()), &colour::graph_look(l)), layout.size(), Space::srgb(), None)
 }
 
 fn controls(app: &App) -> Element<'_, Message> {
@@ -324,7 +326,7 @@ fn controls(app: &App) -> Element<'_, Message> {
     let open_btn = container(
         row![
             app.label("Multiply", &ty.ui).color(super::style::color(open.look.text)),
-            Space::new().width(Length::Fill),
+            iced::widget::space().width(Length::Fill),
             app.label("▾", &ty.ui).color(super::style::color(open.handle))
         ]
         .align_y(Alignment::Center),

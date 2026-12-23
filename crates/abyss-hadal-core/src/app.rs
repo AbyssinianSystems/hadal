@@ -10,18 +10,20 @@ use crate::docs::{DocId, DocState};
 use crate::jobs::EngineDoc;
 use command_registry::{Args, CommandError, CommandSet, CommandSpec, Effect, Invocation, Kind};
 use gpu_canvas::Pyramid;
+use port_harness::device::{Device, DeviceChoice, DeviceStatus};
 use std::path::Path;
 use std::sync::Arc;
 
 /// Command id groups the shell owns. No app may use one of these as its id.
-pub const SHELL_GROUPS: &[&str] = &["app", "doc", "file", "font", "harbor", "history", "layout", "palette", "queue", "recipe", "view"];
+pub const SHELL_GROUPS: &[&str] =
+    &["app", "device", "doc", "file", "font", "harbor", "history", "layout", "palette", "queue", "recipe", "settings", "view"];
 
 /// The command set that holds every shell command (ADR-007). Not an app id.
 pub const SHELL_SET: &str = "hadal";
 
 /// The version of [`SHELL_SET`]. A bump is a planned change: ADR-007, "Bumping a version", says what
 /// is one and what its pull request must hold. `docs/commands/hadal.md` lists them.
-pub const SHELL_SET_VERSION: u32 = 1;
+pub const SHELL_SET_VERSION: u32 = 2;
 
 /// The owner of documents the shell opens itself (image files, test images). Not an app id.
 pub const SHELL_DOCS: &str = "shell";
@@ -146,6 +148,24 @@ pub trait PortEngine: Send {
         self.health().version.ok_or_else(|| format!("the {} engine reports no version", self.port()))
     }
 
+    /// Whether the engine can run on more than one device, and so follows the device setting
+    /// (ADR-049). The settings page says of the others that they ignore it.
+    fn has_devices(&self) -> bool {
+        false
+    }
+
+    /// The device setting, before the first request and again each time the user chooses. Keep it
+    /// and apply it with the next request that needs the engine; do not start the engine for it. A
+    /// device the engine cannot use is not an error: use the next best and say why in
+    /// [`EngineHealth::device`], as `port_harness::device_client::DeviceClient::follow` does.
+    fn set_device(&mut self, _choice: &DeviceChoice) {}
+
+    /// What the engine can run on. Starts it if it is not running. May block: it runs on the
+    /// engine's thread. Only asked if [`PortEngine::has_devices`].
+    fn devices(&mut self) -> Result<Vec<Device>, String> {
+        Ok(vec![])
+    }
+
     /// The engine's condition now. The shell reads it after each request and shows it
     /// (`app.engine_status`, the status bar).
     fn health(&self) -> EngineHealth {
@@ -176,6 +196,22 @@ pub struct EngineHealth {
     pub last_loss: Option<String>,
     /// What is running: adapter and engine, with versions.
     pub version: Option<String>,
+    /// The device in use, for a running engine that has a choice.
+    pub device: Option<DeviceStatus>,
+}
+
+/// An image file as the viewport shows it. Cheap to clone: pixels are shared.
+#[derive(Clone)]
+pub struct OpenedImage {
+    pub pyramid: Arc<Pyramid>,
+    /// What the user should know about how it is shown: a full sentence for the status line.
+    pub notice: Option<String>,
+}
+
+impl From<Pyramid> for OpenedImage {
+    fn from(pyramid: Pyramid) -> OpenedImage {
+        OpenedImage { pyramid: pyramid.into(), notice: None }
+    }
 }
 
 /// Opens image files for the shell: `file.open` uses it for files no app claims (ADR-009). The
@@ -189,7 +225,7 @@ pub trait ImageOpener: std::fmt::Debug + Send + Sync {
     fn file_types(&self) -> &'static [&'static str];
 
     /// Decodes a file to viewport pixels. Runs on a load's own thread, so it may block.
-    fn open(&self, path: &Path) -> Result<Pyramid, String>;
+    fn open(&self, path: &Path) -> Result<OpenedImage, String>;
 
     /// An open is running now. Must not block.
     fn busy(&self) -> bool;

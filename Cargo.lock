@@ -32,6 +32,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "abyss-hadal-adapter-raster"
+version = "0.2.0"
+dependencies = [
+ "abyss-hadal-log",
+ "abyss-hadal-port-raster",
+ "abyss-hadal-port-raster-conformance",
+ "atomic-file",
+ "port-harness",
+ "raster-engine",
+ "tokio",
+]
+
+[[package]]
 name = "abyss-hadal-adapter-stub"
 version = "0.2.0"
 dependencies = [
@@ -54,6 +67,7 @@ dependencies = [
  "hcl-rs",
  "interprocess",
  "libc",
+ "port-harness",
  "serde",
  "serde_json",
  "toml",
@@ -130,12 +144,34 @@ dependencies = [
  "abyss-hadal-core",
  "abyss-hadal-port-image",
  "abyss-hadal-port-image-conformance",
+ "colour-convert",
  "cpu-pool",
  "gpu-canvas",
  "png",
  "port-harness",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "abyss-hadal-port-raster"
+version = "0.2.0"
+dependencies = [
+ "port-harness",
+ "postcard-schema",
+ "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "abyss-hadal-port-raster-conformance"
+version = "0.2.0"
+dependencies = [
+ "abyss-hadal-port-raster",
+ "atomic-file",
+ "port-harness",
+ "tokio",
 ]
 
 [[package]]
@@ -172,6 +208,7 @@ dependencies = [
  "abyss-hadal-log",
  "abyss-hadal-port-image-host",
  "abyss-hadal-stub",
+ "colour-widgets",
  "command-registry",
  "design-components",
  "design-tokens",
@@ -194,6 +231,8 @@ version = "0.2.0"
 dependencies = [
  "abyss-hadal-adapter-stub",
  "abyss-hadal-core",
+ "abyss-hadal-port-raster",
+ "abyss-hadal-port-raster-conformance",
  "abyss-hadal-port-stub",
  "abyss-hadal-port-stub-conformance",
  "design-tokens",
@@ -738,6 +777,22 @@ dependencies = [
  "serde",
  "termcolor",
  "unicode-width",
+]
+
+[[package]]
+name = "colour-convert"
+version = "0.2.0"
+dependencies = [
+ "moxcms",
+]
+
+[[package]]
+name = "colour-widgets"
+version = "0.2.0"
+dependencies = [
+ "bytemuck",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]
@@ -3151,6 +3206,15 @@ name = "rangemap"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
+
+[[package]]
+name = "raster-engine"
+version = "0.2.0"
+dependencies = [
+ "bytemuck",
+ "pollster",
+ "wgpu",
+]
 
 [[package]]
 name = "raw-window-handle"
