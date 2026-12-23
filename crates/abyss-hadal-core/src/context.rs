@@ -132,9 +132,10 @@ impl Context {
     /// (after a command) also retries an engine whose last request failed.
     pub(crate) fn pump(&mut self, retry: bool) -> Vec<Job> {
         let mut jobs = std::mem::take(&mut self.jobs);
+        let device = (self.ui.device.generation(), self.ui.device.choice());
         if !self.engines.is_empty() {
             let docs = snapshot(&self.docs);
-            jobs.extend(self.engines.values_mut().filter_map(|e| e.pump(&docs, retry)));
+            jobs.extend(self.engines.values_mut().filter_map(|e| e.pump(&docs, device, retry)));
         }
         jobs
     }
@@ -174,6 +175,9 @@ impl Context {
                     self.docs.remove(*id);
                 }
                 self.prune_histories();
+                if let Some(list) = e.devices {
+                    self.ui.device.set_list(e.port, list);
+                }
                 let slot = self.engines.get_mut(e.port).expect("an engine finishes only for a slot it has");
                 slot.busy = false;
                 slot.failed = e.synced.is_err();
@@ -246,11 +250,22 @@ impl Context {
 
     pub(crate) fn engine_statuses(&self) -> Vec<crate::EngineStatus> {
         // The image opener holds no documents, so it is never out of sync.
-        let images =
-            self.images.iter().map(|i| crate::EngineStatus { port: i.port(), busy: i.busy(), out_of_sync: false, health: i.health() });
+        let images = self.images.iter().map(|i| crate::EngineStatus {
+            port: i.port(),
+            busy: i.busy(),
+            out_of_sync: false,
+            has_devices: false,
+            health: i.health(),
+        });
         self.engines
             .iter()
-            .map(|(port, e)| crate::EngineStatus { port, busy: e.busy, out_of_sync: e.failed, health: e.health() })
+            .map(|(port, e)| crate::EngineStatus {
+                port,
+                busy: e.busy,
+                out_of_sync: e.failed,
+                has_devices: e.has_devices,
+                health: e.health(),
+            })
             .chain(images)
             .collect()
     }

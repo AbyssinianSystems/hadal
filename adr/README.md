@@ -57,6 +57,7 @@ Rules:
 | [ADR-044](ADR-044-colour-widgets.md) | Colour widgets are plain state that returns shapes, and always know their colour space | Approved |
 | [ADR-045](ADR-045-document-history-and-native-formats.md) | History is saved only in Hadal's own file formats | Approved |
 | [ADR-046](ADR-046-board-intake-workflow.md) | A workflow adds new issues to the roadmap board, signing in by workload identity | Approved |
-| [ADR-047](ADR-047-own-raster-engine.md) | Cuttle runs on our own raster and brush engine, on CPU and GPU | Approved |
+| [ADR-047](ADR-047-own-raster-engine.md) | Cuttle runs on our own raster and brush engine, on CPU and GPU | Approved (open question on the headless default settled by ADR-051) |
 | [ADR-048](ADR-048-raster-port-contract.md) | The raster port carries layers, and the host keeps the pixels | Approved |
 | [ADR-049](ADR-049-device-choice-in-the-shell.md) | The GPU or CPU choice is one setting in the shell | Approved |
+| [ADR-051](ADR-051-settings-file-and-device-scope.md) | Settings live in one file, and a workflow's device lasts for its run | Approved |

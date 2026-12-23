@@ -17,7 +17,7 @@ Started 2026-12-18. Code under `crates/` (root Cargo workspace). Unlike the spik
 - Pixels: `doc.new_test` (palette or command file; `pattern = "chart"` or `"large"`) or open a PNG, JPEG, TIFF or WebP file (build `abyss-hadal-adapter-image` first; found like the stub adapter). Drag with the left button to pan, wheel to zoom.
 - Colour gate: `cargo test -p gpu-canvas --test colour -- --nocapture`. Set `HADAL_REQUIRE_GPU=1` to fail instead of skip when no GPU adapter exists. CI sets it on all three OSes and installs lavapipe (`mesa-vulkan-drivers`) on Linux; each GPU test writes the adapter it ran on, or its skip, to the job summary (#56).
 - Environment variables:
-  - `HADAL_CONFIG_DIR`: where `layout.toml` lives. The default is the OS config folder plus `Hadal`.
+  - `HADAL_CONFIG_DIR`: where `layout.toml` and `settings.toml` live. The default is the OS config folder plus `Hadal`.
   - `HADAL_STATE_DIR`, `HADAL_CACHE_DIR`: the state folder (logs, crash reports) and cache folder. `hadal paths` prints every folder (ADR-004).
   - `HADAL_LOG` (else `RUST_LOG`): log filter in `EnvFilter` syntax, for example `info` or `warn,port_harness=debug`. Default: warnings on stderr, plus `hadal serve`'s stop line (ADR-013); Hadal's own crates at info in the log file.
   - `HADAL_TRACE`: a file for a timeline of a GUI run, to open in Perfetto (ADR-030). About 35 MB for a bench run.

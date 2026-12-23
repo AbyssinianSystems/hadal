@@ -44,7 +44,7 @@ Exceptions agreed with Rihoj: none.
 
 ## Devices
 
-The setting belongs to the shell and applies to every app (ADR-049). Cuttle has no control of its own for it.
+The setting belongs to the shell and applies to every app (ADR-049). Cuttle has no control of its own for it. With nothing saved, headless runs use the CPU and the window uses Automatic (ADR-051).
 
 | Setting | Meaning |
 | --- | --- |

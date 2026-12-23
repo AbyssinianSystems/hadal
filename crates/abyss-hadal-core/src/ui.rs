@@ -5,6 +5,7 @@
 //! `pub(crate)`), so an app crate cannot reach it.
 
 use crate::harbor::Browser;
+use crate::settings::DeviceSetting;
 use command_registry::Value;
 use dock_layout::{Axis, Group, Layout, Node, Side};
 use std::path::PathBuf;
@@ -15,7 +16,9 @@ pub(crate) struct Ui {
     /// Where `layout.save` writes when given no path.
     pub(crate) layout_path: Option<PathBuf>,
     pub(crate) palette_open: bool,
+    pub(crate) settings_open: bool,
     pub(crate) quit_requested: bool,
+    pub(crate) device: DeviceSetting,
     /// The asset browser: folder, listing and filter.
     pub(crate) harbor: Browser,
     /// Canvas size in logical pixels. The GUI keeps it current through `Shell::set_viewport`;
@@ -27,8 +30,17 @@ pub(crate) struct Ui {
 impl Ui {
     pub(crate) const DEFAULT_VIEWPORT: [f64; 2] = [1280.0, 800.0];
 
-    pub(crate) fn new(layout: Layout, layout_path: Option<PathBuf>) -> Ui {
-        Ui { layout, layout_path, palette_open: false, quit_requested: false, harbor: Browser::default(), viewport: Ui::DEFAULT_VIEWPORT }
+    pub(crate) fn new(layout: Layout, layout_path: Option<PathBuf>, device: DeviceSetting) -> Ui {
+        Ui {
+            layout,
+            layout_path,
+            palette_open: false,
+            settings_open: false,
+            quit_requested: false,
+            device,
+            harbor: Browser::default(),
+            viewport: Ui::DEFAULT_VIEWPORT,
+        }
     }
 }
 
@@ -39,6 +51,8 @@ pub const PANELS: &str = "layout.panels";
 pub const GROUPS: &str = "layout.groups";
 /// The four sides of a group. Fills `layout.split_tab` `side`.
 pub const SIDES: &str = "layout.sides";
+/// What an engine can run on, as far as the engines have listed it. Fills `device.use` `device`.
+pub const DEVICES: &str = "device.devices";
 
 /// One valid value of a parameter, with the label a UI shows for it.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +91,13 @@ impl Ui {
                     Choice { value: Value::Text(name.into()), label: format!("{}{}", name[..1].to_uppercase(), &name[1..]) }
                 })
                 .collect(),
+            DEVICES => {
+                let choice = |id: &str, label: String| Choice { value: Value::Text(id.into()), label };
+                [choice("auto", "Automatic".into()), choice("cpu", "Any CPU".into())]
+                    .into_iter()
+                    .chain(self.device.devices().into_iter().map(|d| choice(&d.id, format!("{} ({})", d.name, d.id))))
+                    .collect()
+            }
             _ => vec![],
         }
     }

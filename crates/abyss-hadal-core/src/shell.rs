@@ -11,9 +11,11 @@ use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Job};
 use crate::recipe;
 use crate::reply::{CommandResult, Reply};
+use crate::settings::DeviceSetting;
 use crate::ui::{Ui, default_layout, with_new_panels};
 use command_registry::{CommandError, HistoryEntry, Invocation, Registry};
 use dock_layout::Layout;
+use port_harness::device::{DeviceChoice, DeviceStatus};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,6 +24,12 @@ use std::sync::Arc;
 pub struct Config {
     /// The user's saved layout: loaded at start if present, written by `layout.save`.
     pub layout_path: Option<PathBuf>,
+    /// The user's settings file (`settings.rs`): read at start, written by `device.use` when told
+    /// to save.
+    pub settings_path: Option<PathBuf>,
+    /// The device setting while the user has saved none. The default is the CPU, so that a script
+    /// gives the same file on every machine; the GUI passes `Auto` (ADR-051).
+    pub device: DeviceChoice,
     /// The export queue's folder (`queue.rs`); `None` leaves the `queue.*` commands refusing.
     pub queue_dir: Option<PathBuf>,
     /// The user's font library (ADR-024); `None` leaves the `font.*` commands refusing.
@@ -92,11 +100,16 @@ impl Shell {
             }
             _ => (default_layout(), None),
         };
+        let (device, problem) = DeviceSetting::load(config.settings_path, config.device);
+        let warning = match (warning, problem) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        };
         let ctx = Context {
             registry: Arc::new(registry),
             apps: entries,
             docs: Documents::default(),
-            ui: Ui::new(layout, config.layout_path),
+            ui: Ui::new(layout, config.layout_path, device),
             queue_dir: config.queue_dir,
             fonts_dir: config.fonts_dir,
             images: config.images,
@@ -212,12 +225,22 @@ impl Shell {
         (r, self.ctx.pump(false))
     }
 
+    /// Sets the device for the run that starts now, over the saved setting; `None` for no choice of
+    /// its own. Returns the last run's, to put back. Whoever runs several scripts in one shell
+    /// calls this around each, so that `device.use` in one does not reach the next.
+    pub fn swap_run_device(&mut self, choice: Option<DeviceChoice>) -> Option<DeviceChoice> {
+        self.ctx.ui.device.swap_run(choice)
+    }
+
     /// Runs every command in a file, in order, stopping at the first failure. Bad pins or a
     /// command that cannot be upgraded (ADR-007) refuse the whole file before any runs. Relative paths in
-    /// the file resolve against the file's folder.
+    /// the file resolve against the file's folder. A device the file chooses ends with it.
     pub fn run_file(&mut self, path: &Path) -> Result<Vec<String>, String> {
         let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        self.run_text(&src, path.parent()).map_err(|e| e.replace("<input>", &path.display().to_string()))
+        let before = self.swap_run_device(None);
+        let r = self.run_text(&src, path.parent());
+        self.swap_run_device(before);
+        r.map_err(|e| e.replace("<input>", &path.display().to_string()))
     }
 
     /// Runs command-file text (the same HCL grammar), in order, stopping at the first failure.
@@ -318,6 +341,15 @@ impl Shell {
         self.ctx.ui.palette_open
     }
 
+    pub fn settings_open(&self) -> bool {
+        self.ctx.ui.settings_open
+    }
+
+    /// The device setting, and the devices the engines have listed (`device.list`).
+    pub fn device(&self) -> &DeviceSetting {
+        &self.ctx.ui.device
+    }
+
     pub fn quit_requested(&self) -> bool {
         self.ctx.ui.quit_requested
     }
@@ -352,7 +384,7 @@ impl Shell {
     /// What serves each port, by port name: adapter and engine with versions. Starts every engine
     /// that is not running, and blocks until each has answered.
     pub fn engine_versions(&self) -> Vec<(&'static str, Result<String, String>)> {
-        self.ctx.engines.iter().map(|(port, e)| (*port, e.version())).collect()
+        self.ctx.engines.iter().map(|(port, e)| (*port, e.version(self.ctx.ui.device.choice()))).collect()
     }
 
     /// The linked apps' ids and the ports each uses, in link order.
@@ -377,6 +409,8 @@ pub struct EngineStatus {
     pub busy: bool,
     /// Its last sync was refused (ADR-016): its documents are ahead of it.
     pub out_of_sync: bool,
+    /// It follows the device setting (ADR-049).
+    pub has_devices: bool,
     pub health: EngineHealth,
 }
 
@@ -405,11 +439,20 @@ impl std::fmt::Display for EngineStatus {
         if let Some(v) = &h.version {
             write!(f, ", {v}")?;
         }
+        if let Some(d) = &h.device {
+            write!(f, ", on {}", on_device(d))?;
+        }
         if let Some(why) = &h.last_loss {
             write!(f, "; last loss: {why}")?;
         }
         Ok(())
     }
+}
+
+/// `CPU (cpu:0)`, and why it is not the chosen device if it is not.
+pub(crate) fn on_device(d: &DeviceStatus) -> String {
+    let why = d.fell_back.as_ref().map(|why| format!(" because {why}")).unwrap_or_default();
+    format!("{} ({}){why}", d.device.name, d.device.id)
 }
 
 #[cfg(test)]

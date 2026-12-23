@@ -40,6 +40,10 @@ pub struct EngineSchema {
     pub port: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The device it runs on under the user's setting, and its driver: another one may give
+    /// slightly different pixels (ADR-048). Absent if the engine has no choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -94,6 +98,11 @@ impl Schema {
         let strings = |l: &[&'static str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let apps = shell.file_types().into_iter().zip(shell.app_ports());
         let versions = if engines { shell.engine_versions() } else { vec![] };
+        let statuses = shell.engines();
+        let device = |port: &str| {
+            let d = &statuses.iter().find(|e| e.port == port)?.health.device.as_ref()?.device;
+            Some(format!("{} {}", d.id, d.driver).trim_end().to_string())
+        };
         Schema {
             ipc: crate::ipc::PROTOCOL_VERSION,
             build: build.to_string(),
@@ -105,7 +114,7 @@ impl Schema {
                         Ok(v) => (Some(v), None),
                         Err(e) => (None, Some(e)),
                     };
-                    EngineSchema { port: port.into(), version, error }
+                    EngineSchema { port: port.into(), version, device: device(port), error }
                 })
                 .collect(),
             sets: shell.registry().sets().map(|s| SetSchema { name: s.name.into(), version: s.version, oldest: s.oldest }).collect(),

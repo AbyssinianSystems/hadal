@@ -54,6 +54,7 @@ dependencies = [
  "hcl-rs",
  "interprocess",
  "libc",
+ "port-harness",
  "serde",
  "serde_json",
  "toml",
@@ -217,6 +218,8 @@ version = "0.2.0"
 dependencies = [
  "abyss-hadal-adapter-stub",
  "abyss-hadal-core",
+ "abyss-hadal-port-raster",
+ "abyss-hadal-port-raster-conformance",
  "abyss-hadal-port-stub",
  "abyss-hadal-port-stub-conformance",
  "design-tokens",

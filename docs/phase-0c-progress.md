@@ -77,6 +77,20 @@ Second looks:
 - Any new hadal commit reruns everything, even one that cannot change output.
 - Local builds are all `<version>+dev`, so a local rebuild reruns nothing. Delete the state file to force it.
 
+## GPU or CPU setting (issue #203, ADR-049, ADR-051, 2026-12-23)
+
+- Edit > Settings (`Mod+,`, `settings.open`): Automatic, each GPU and each CPU the engines list, and a thread limit for the CPU. Below it, what each engine runs on. Engines with no choice of device (the image codec port) say they ignore it.
+- `device.use` chooses for the run, or for good with `save = true`; `device.list` prints the ids. The saved choice is in `settings.toml`.
+- The status bar names the devices in use, and each engine that is not on the chosen one, with the reason.
+- The stub port has devices too, with a pretend GPU for tests. `crates/abyss-hadal-stub/tests/two_ports.rs` runs it and the raster port's fake engine under one setting, headless and as the window does.
+
+Not on the design board, for Claude Design to confirm or replace: the whole settings page (a palette-style panel with list rows) and the status bar cells.
+
+Second looks:
+- Nothing has run on a real GPU: both engines with devices are fakes until the layer engine (#188).
+- Opening the page starts every engine that has devices, to ask for its list.
+- The CPU row shows a processor's threads, but the stub engine does not use the limit: it renders on one thread.
+
 ## Harbor (issue #13, ADR-025, 2026-12-21)
 
 Built: library, `harbor` command line, shell commands, Tide source and a list-style GUI panel. Thumbnails are not built; the image codec port they waited for is (#72).
