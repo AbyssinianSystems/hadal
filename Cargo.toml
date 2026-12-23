@@ -44,6 +44,7 @@ abyss-hadal-adapter-image = { path = "crates/abyss-hadal-adapter-image" }
 abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
 abyss-hadal-port-raster-conformance = { path = "crates/abyss-hadal-port-raster-conformance" }
 raster-engine = { path = "crates/raster-engine" }
+brush-model = { path = "crates/brush-model" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
 abyss-hadal-remora = { path = "crates/abyss-hadal-remora" }
 atomic-file = { path = "crates/atomic-file" }
