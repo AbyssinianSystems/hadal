@@ -1,6 +1,6 @@
 # Design: engine ports and out-of-process IPC
 
-Status: proposed, 2026-12-13. Owner decisions 1 to 4 of section 8 taken 2026-12-18 (all as proposed) and recorded in `decisions.md`. Decision 5 (painted strokes in the recipe) is still open. Other parts settle when built and measured.
+Status: proposed, 2026-12-13. Owner decisions 1 to 4 of section 8 taken 2026-12-18 (all as proposed) and recorded in `decisions.md`. Decision 5 (painted strokes in the recipe) is settled by ADR-059. Other parts settle when built and measured.
 
 Scope: the shared port harness (transport, buffers, lifecycle, conformance) plus one worked port (raster, the hardest live-preview case). The other eight ports follow the same pattern and get their own specs in their app's handoff packet.
 
@@ -135,7 +135,7 @@ Restart policy: one struct used by the supervisor and by workflow `on_failure { 
   - Cost: extra memory for in-flight tiles. The pool needs a budget and an eviction policy to disk.
 - The pool carries tiles across; it does not store them (ADR-029). The host copies a finished tile into its own memory and frees the slot, so the pool is sized for the renders in flight, not for the documents. Read leases remain for engines that need earlier pixels back.
 - Raster layer pixels live in host-owned tiles, so painted work survives an adapter crash because the memory belongs to the app.
-- How painted strokes appear in the recipe and in undo is open (section 8): the hard rules say the edit stack is a text recipe and undo goes through commands. Either strokes are stored as replayable dab commands (pure recipe, but slow replay and engine determinism needed) or as pixel sidecar files the recipe references by hash (fast, but the recipe is not self-contained). Old tiles could serve as an undo cache under either option, not as the source of truth.
+- A painted stroke is in the recipe as its points, settings and seed (ADR-059). Old tiles can serve as an undo cache, not as the source of truth.
 - Large source assets (RAW files, video) are read by the adapter directly from paths the app grants. The app does not ship file bytes over IPC.
 
 ### 3.5 Getting pixels to the wgpu viewport
@@ -255,7 +255,7 @@ Built 2026-12-22; the contract is `design-raster-port.md`. What changed from the
 - The host sends layer pixels tile by tile (`WriteTile`); the sketch did not say how they got there.
 - `render_region` with a scale is `RenderTile` with a level, one 256 px tile each (ADR-029).
 - `export` is gone: the image codec port writes files.
-- `paint_dabs` comes with our own brush engine (`raster-engine.md`, step 4).
+- `paint_dabs` became whole strokes (`design-raster-port.md`, "Strokes").
 - New: listing and choosing a GPU or CPU, with types every port shares (`port_harness::device`, ADR-049).
 - `capabilities` is the handshake, and `reset` is `Close`.
 
@@ -330,7 +330,7 @@ Exit: every 3.6 row marked "Spike 2" met, or a named in-process exception propos
 
 ## 8. Decisions only the owner can make
 
-Answered 2026-12-18: 1 to 4 accepted as proposed (see `decisions.md`). 5 is open.
+Answered 2026-12-18: 1 to 4 accepted as proposed (see `decisions.md`). 5 is settled by ADR-059: replayable strokes.
 
 1. In-process exceptions: allowed at all, and with the criteria in 3.6?
 2. Sandbox level for 0.1: the declared-vs-enforced split in 3.8, or stricter?

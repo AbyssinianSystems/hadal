@@ -67,3 +67,4 @@ Rules:
 | [ADR-054](ADR-054-one-text-for-pixel-formulas.md) | Pixel formulas are written once for CPU and GPU, other kernels twice, behind one interface | Approved |
 | [ADR-055](ADR-055-new-app-names.md) | Ten apps and the asset browser get new names | Approved |
 | [ADR-056](ADR-056-document-container-and-crash-journal.md) | A Hadal document is a zip of its source and its recipe, and edits are journalled in the state folder | Approved |
+| [ADR-059](ADR-059-brush-engine.md) | Strokes are stored as points and settings, and painted by our own brush engine | Approved |
