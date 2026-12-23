@@ -1,6 +1,6 @@
 # Raster and brush engine: scope and build order
 
-Status: the port (step 2) is built, without brush messages. No engine yet. Decision: `adr/ADR-047-own-raster-engine.md`. Port contract: `design-raster-port.md`.
+Status: the port (step 2) is built, without brush messages. The layer engine (step 3) runs on the CPU; its GPU half is left (issue #188). Decision: `adr/ADR-047-own-raster-engine.md`. Port contract: `design-raster-port.md`.
 
 ## What replaces what
 
@@ -22,12 +22,58 @@ All of it is Cuttle 0.1.
 | --- | --- |
 | 1. GPU check | Can the adapter use a GPU inside the sandbox on all three systems? One kernel source or two? |
 | 2. Port | Built (Cuttle issue #3): messages, limits, device list and choice, conformance suite; brush messages come with step 4 |
-| 3. Layer engine | Tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
+| 3. Layer engine | Built for the CPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | See "Brushes" |
 | 5. Selections and filters | Selections, then batches 2 to 10, in order |
 | 6. Paint simulation | See "Paint simulation" |
 
 Batch 1 also holds what GEGL lacks or gets wrong: multiply, linear burn, hue, saturation, color, luminosity, overlay and soft light. They follow the W3C formulas, and linear burn is base + source - 1. Batch 3 also holds per-channel curves.
+
+## The layer engine
+
+Crate `raster-engine`, without dependencies. `abyss-hadal-adapter-raster` puts it behind the port. Decision: `adr/ADR-052-layer-engine-on-the-cpu.md`.
+
+- A document is a tree of layers and the tiles painted on them. The tree becomes a list of steps, and each 256 px canvas tile runs the list on its own.
+- The engine starts no threads. The adapter renders as many tiles at once as the user allows.
+- Pixels are premultiplied `f32` while it works. The loops run on blocks of 64 pixels, channel by channel, with AVX2 where the processor has it and the same results where it does not.
+- An operation that reads past its pixel takes what is below from a cache of whole tiles, so neighbours do not work it out twice.
+- Previews use smaller copies of each layer, made when first needed. Copies and cache share a limit: 2 GiB for all documents of an adapter.
+
+### Batch 1
+
+How each operation is reached:
+
+| Operations | Reached through |
+| --- | --- |
+| Blend modes, `add`, `subtract`, `multiply`, `divide`, `soft-light` | `BlendMode` |
+| `src`, `dst`, `src-over`, `dst-over`, `src-in`, `dst-in`, `src-out`, `dst-out`, `src-atop`, `dst-atop`, `xor`, `plus` | `Composite`; `dst` is a hidden layer |
+| `clear` | A transparent fill layer with `Composite::Copy` |
+| `layer`, `mix`, `opacity` | A layer with offset, opacity and mask |
+| `color` | A fill layer |
+| `gamma` | Slope, offset, power |
+| `alpha-clip` | An operation of that name |
+| `crop` | A mask |
+| `piecewise-blend` | Layers with masks that follow brightness. By our reading of its name; not compared |
+| `weighted-blend` | Not built: no public definition checked yet |
+
+These are port features. Commands for them come with the editor (Cuttle issue #4). Results are compared with the W3C formulas through the port's reference, not yet with GEGL's reference images.
+
+### Speed
+
+`cargo run --release -p raster-engine --example layers_bench`, engine only, 2026-12-23. The machine has 4 virtual CPUs (Xeon, 2.8 GHz, shared), so expect a desktop to be faster and these to vary by about 20%. Milliseconds after a slider moved on the second layer from the bottom, the worst place for it:
+
+| Document | p50 | Worst |
+| --- | --- | --- |
+| 5 layers and Levels, 3840 x 2160 | 122 | 129 |
+| 20 layers and Levels, 3840 x 2160 | 397 | 424 |
+| 5 layers and Levels, 33 MP, previewed at 3840 x 2160 | 125 | 140 |
+| The same, previewed at 1920 x 1080 | 31 | 38 |
+| The same, previewed at 960 x 540 | 8 | 10 |
+| 5 layers under a 20 px blur, 3840 x 2160 | 325 | 377 |
+
+The budget for a preview is 50 ms (`design-engine-ports.md`, 3.6). The CPU keeps it up to a 1080p view here, and misses it at 4K. The first preview of a 33 MP document also makes the smaller copies: 0.7 s for a 4K view.
+
+Left to try: keep what is below the layer being changed, so a slider near the top costs only the layers above it.
 
 ## Rules for every operation
 

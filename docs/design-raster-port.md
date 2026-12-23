@@ -1,12 +1,13 @@
 # Design: raster port
 
-Status: built, 2026-12-22 (Cuttle issue #3). No real engine yet: that is issue #188. Decisions: ADR-047 (own engine), ADR-048 (this contract). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
+Status: built, 2026-12-22 (Cuttle issue #3), extended 2026-12-23 with the layer engine (issue #188). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
 
 One port composites layered documents for Cuttle. Out of scope: files (the image codec port), colour conversion (the host, ADR-043), brushes (their messages come with our own brush engine, `raster-engine.md` step 4) and selections.
 
 | Crate | Holds |
 | --- | --- |
 | `abyss-hadal-port-raster` | Layer graph, messages, descriptor, limits, host client (`RasterClient`) |
+| `abyss-hadal-adapter-raster` | The adapter on our own engine, `raster-engine` (binary `hadal-adapter-raster`), CPU only so far |
 | `abyss-hadal-port-raster-conformance` | The suite any adapter must pass, the reference compositor, a fake adapter (`hadal-raster-fake`, tests only) |
 
 Exact types and value ranges are in the code: `graph.rs` and `messages.rs`, and `device.rs` in `port-harness`.
@@ -28,7 +29,7 @@ Port name `raster`, version 1.0.0.
 
 - The host owns the document. The adapter's copy is a cache.
 - A refused request changes nothing.
-- Both edits answer with the canvas area they can have changed, blurs above included. The host renders only the tiles under it.
+- Both edits answer with the canvas area they can have changed, blurs above included, at every preview level. A blur in a preview reads whole preview pixels, so it can reach up to twice its radius. The host renders only the tiles under the area.
 - Graph checks are shared code (`Graph::validate`), so host and adapter refuse the same graphs.
 
 ### Devices
@@ -57,6 +58,9 @@ The types and messages are `port_harness::device`, the same for every port, beca
 | Layers | 8,192 | `ResourceLimit` |
 | ICC profile | 4 MiB | `ResourceLimit` |
 | Groups in groups | 32 | `InvalidRequest` |
+| Steps in a mask | 32 | `InvalidRequest` |
+| Blend ranges on a layer | 8 | `InvalidRequest` |
+| Operations in a document that read past a pixel | 256 | `ResourceLimit` |
 | Offsets, and tiles from their origin | 2^23 pixels | `InvalidRequest` |
 | Preview level | 10 (1/1024) | `InvalidRequest` |
 
@@ -64,23 +68,32 @@ An adapter that runs out of memory for tiles answers `ResourceLimit`. An ICC pro
 
 ### Capabilities
 
-`Normal`, `U8`, groups, masks, clipping and previews always work. Everything else has a name the adapter declares (`raster.blend.multiply`, `raster.op.invert`, `raster.depth.f32`). Using something undeclared is `Unsupported`.
+`Normal`, `U8`, groups, masks, clipping and previews always work. Everything else has a name the adapter declares (`raster.blend.multiply`, `raster.op.invert`, `raster.depth.f32`, `raster.blend_if`). Using something undeclared is `Unsupported`.
 
 ## Compositing
 
 Layers composite bottom to top, on the stored numbers, in the W3C Compositing Level 1 model. `b` is what is below, `s` the layer, `C` a colour, `a` an alpha, `B` the blend formula.
 
-- **Pixel layers and isolated groups:** colour `(1 - ab) * Cs + ab * B(Cb, Cs)`, composited source-over with alpha `as * mask * opacity`. An isolated group first composites its layers on nothing.
-- **Pass-through groups:** the layers inside composite straight onto what is below. The result is mixed with what was below by the group's `mask * opacity`. Such a group must be Normal and not clipped.
-- **Adjustment layers:** the operation runs on everything below in the same isolated group. Its result goes through the blend formula, then is mixed with what was below by `mask * opacity`, with premultiplied alpha.
-- **Clipping:** a clipped layer belongs to the nearest unclipped layer below it in its group, which must be a pixel layer or an isolated group. It changes that layer's colour, `Cb + (B(Cb, Cs) - Cb) * as * mask * opacity`, and never its alpha. The base's mask applies before, its opacity and blend mode after.
+- **Pixel layers, fill layers and isolated groups:** colour `(1 - ab) * Cs + ab * B(Cb, Cs)` with alpha `as * mask`, combined with `b` by the layer's `Composite` operator, then mixed with `b` by `opacity * ranges`. For Over, the default, that is the same as an alpha of `as * mask * opacity * ranges`. An isolated group first composites its layers on nothing.
+- **Pass-through groups:** the layers inside composite straight onto what is below. The result is mixed with what was below by the group's `mask * opacity`. Such a group must be Normal and not clipped, and has no blend ranges.
+- **Adjustment layers:** the operation runs on everything below in the same isolated group. Its result goes through the blend formula, then is mixed with what was below by `mask * opacity * ranges`, with premultiplied alpha.
+- **Clipping:** a clipped layer belongs to the nearest unclipped layer below it in its group, which must be a pixel layer, a fill layer or an isolated group. It changes that layer's colour, `Cb + (B(Cb, Cs) - Cb) * as * mask * opacity * ranges`, and never its alpha. The base's mask, opacity, blend mode and operator apply after.
+- **Operators:** the W3C Porter-Duff set. Everything but Over is for unclipped pixel layers, fill layers and isolated groups, and not with Dissolve.
 - **Hidden layers** take what is clipped to them, or inside them, with them.
 
-Blend formulas are on `BlendMode`: the 16 W3C modes, plus Linear Dodge, Linear Burn, Subtract and Divide.
+Blend formulas are on `BlendMode`: the 16 W3C modes, plus Linear Dodge, Linear Burn, Subtract, Divide, Dissolve, Darker and Lighter Color, Vivid, Linear and Pin Light, and Hard Mix. Dissolve picks whole pixels with a fixed noise (`dissolve_threshold`), so every engine picks the same ones; previews show the average.
+
+**Blend ranges** (Blend If): each names a colour, the layer's own or the one below, a channel and a band. `ranges` is the product of how well each fits. Where nothing is below, a range on what is below allows everything.
+
+**Masks** start as 1 and run through a list of steps:
+
+- A shape joins by intersect, add, subtract or exclude, inverted or not. It is painted, or follows the brightness, hue or detail of what is below or of the layer itself.
+- A filter runs any operation except the alpha clamp on the mask so far, as on an opaque grey picture.
+- A disabled mask counts as 1 and keeps its tiles.
 
 Colours outside 0 to 1 exist only in `F32`. Normal, Multiply, Darken, Lighten, Difference and Linear Dodge use them as they are; the other modes clamp both colours first.
 
-Operations so far: Invert, Levels, Box Blur. They exist to pin down adjustment layers and operations that read past a tile; the rest arrive with the batches in `raster-engine.md`.
+Operations so far: Invert, Levels, Box Blur, Slope/Offset/Power, Clamp Alpha. Any of them works as a layer and in groups, and all but Clamp Alpha on masks. The rest arrive with the batches in `raster-engine.md`.
 
 ## Host client
 
@@ -113,9 +126,12 @@ An adapter's test calls `all_cases` with its launchers, as `tests/conformance.rs
 
 - Blending on stored numbers darkens soft edges between saturated colours, as in other editors by default. Blending in linear light would be a document setting.
 - The four modes beyond W3C and the clamping rule are Claude's picks.
-- `raster-engine.md` puts more in Cuttle 0.1 than this version carries. Photoshop's other blend modes, Blend If, and masks made from the picture or combined come with issue #188. Paint simulation (issue #202) changes tiles without an edit, so the adapter must report them itself: the harness has events for that, and this port's `Event` type is still empty. Adding any of these changes the message types, which is fine while host and adapter are built together (ADR-048).
+- Darker and Lighter Color compare brightness (0.3, 0.59, 0.11). Adobe's documentation speaks of the sum of the channels.
+- A range on what is below allows a transparent backdrop, while a mask that follows it is 0 there.
+- Dissolve noise depends on the layer's id, so a copied layer dissolves differently.
+- `raster-engine.md` puts more in Cuttle 0.1 than this version carries. Paint simulation (issue #202) changes tiles without an edit, so the adapter must report them itself: the harness has events for that, and this port's `Event` type is still empty. Adding any of these changes the message types, which is fine while host and adapter are built together (ADR-048).
 - Nothing has run on a real GPU. The pretend GPU is the reference plus a small error, and whether a GPU can be reached from the sandbox is issue #198.
 - `n` in a GPU's id follows PCI addresses. An engine whose graphics API does not report them could swap two identical cards.
 - One tolerance serves all devices. Real GPUs may need a wider one for some filters.
 - A refused ICC header is `EngineError` here, while ADR-043 has the host open such files as untagged. The host must check before it gets here.
-- No speed has been measured. That needs the real engine (#188).
+- Speed is in `raster-engine.md`. It leaves out the port: a copy per tile, and the app's own upload.
