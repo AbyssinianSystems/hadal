@@ -6,7 +6,8 @@
 use crate::convert;
 use abyss_hadal_port_raster::{DocSpec, Graph, GraphDelta, LayerId, Plane, Rect, check_canvas_tile, check_tile_position};
 use port_harness::PortError;
-use raster_engine::{Document, PlaneId};
+use raster_engine::gpu::Gpu;
+use raster_engine::{Document, Lost, PlaneId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
@@ -16,9 +17,14 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 const MAX_TILE_BYTES: u64 = 8 << 30;
 /// What the engine may keep besides, shared out evenly.
 const CACHE_BYTES: usize = 2 << 30;
+/// The same on a GPU, whose memory other programs use too, and which holds copies of the tiles in use
+/// there. A document that needs more is slower, not refused.
+const GPU_CACHE_BYTES: usize = 1 << 30;
 
 pub struct Documents {
     open: Mutex<HashMap<u64, Arc<RwLock<Doc>>>>,
+    /// What new documents run on. `None`: the CPU.
+    gpu: Mutex<Option<Arc<Gpu>>>,
     used: Arc<AtomicU64>,
     max_tile_bytes: u64,
 }
@@ -46,7 +52,7 @@ impl Default for Documents {
 
 impl Documents {
     pub fn with_limit(max_tile_bytes: u64) -> Documents {
-        Documents { open: Mutex::default(), used: Arc::default(), max_tile_bytes }
+        Documents { open: Mutex::default(), gpu: Mutex::default(), used: Arc::default(), max_tile_bytes }
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<u64, Arc<RwLock<Doc>>>> {
@@ -57,7 +63,11 @@ impl Documents {
     pub fn open(&self, id: u64, spec: DocSpec, graph: Graph) -> Result<(), PortError> {
         spec.validate()?;
         graph.validate()?;
-        let mut engine = Document::new((spec.width, spec.height), convert::depth(spec.depth), CACHE_BYTES);
+        let (size, depth) = ((spec.width, spec.height), convert::depth(spec.depth));
+        let mut engine = match self.gpu() {
+            Some(gpu) => Document::on_gpu(gpu, size, depth, GPU_CACHE_BYTES),
+            None => Document::new(size, depth, CACHE_BYTES),
+        };
         engine.set_layers(convert::layers(&graph), &[]);
         let doc = Doc { spec, graph, engine, bytes: 0, used: self.used.clone() };
         self.lock().insert(id, Arc::new(RwLock::new(doc)));
@@ -72,15 +82,22 @@ impl Documents {
         self.share_cache();
     }
 
-    pub fn close_all(&self) {
+    pub fn gpu(&self) -> Option<Arc<Gpu>> {
+        self.gpu.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Moves to a GPU, or to the CPU, and closes every document.
+    pub fn move_to(&self, gpu: Option<Arc<Gpu>>) {
+        *self.gpu.lock().unwrap_or_else(|e| e.into_inner()) = gpu;
         let gone = std::mem::take(&mut *self.lock());
         drop(gone);
     }
 
     fn share_cache(&self) {
         let docs: Vec<_> = self.lock().values().cloned().collect();
+        let bytes = if self.gpu().is_some() { GPU_CACHE_BYTES } else { CACHE_BYTES };
         for doc in &docs {
-            write(doc).engine.set_cache_bytes(CACHE_BYTES / docs.len());
+            write(doc).engine.set_cache_bytes(bytes / docs.len());
         }
     }
 
@@ -130,14 +147,14 @@ impl Documents {
         Ok(dirty.into_iter().map(rect).collect())
     }
 
-    pub fn render_tile(&self, id: u64, level: u8, at: (u32, u32), out: &mut [u8]) -> Result<(), PortError> {
+    /// The outer error is the request's, the inner one the GPU's.
+    pub fn render_tile(&self, id: u64, level: u8, at: (u32, u32), out: &mut [u8]) -> Result<Result<(), Lost>, PortError> {
         let doc = self.get(id)?;
         let doc = doc.read().unwrap_or_else(|e| e.into_inner());
         check_canvas_tile((doc.spec.width, doc.spec.height), level, at)?;
         let out = out.get_mut(..Plane::Pixels.tile_bytes(doc.spec.depth));
         let out = out.ok_or_else(|| PortError::InvalidRequest("the lease is too small for a tile".into()))?;
-        doc.engine.render_tile(level, at, out);
-        Ok(())
+        Ok(doc.engine.render_tile(level, at, out))
     }
 }
 

@@ -4,22 +4,24 @@
 //! `raster-engine` as a [`Handler`] for the raster port (`docs/design-raster-port.md`), usable out of
 //! process (`main.rs`) and in process (tests).
 //!
-//! It runs on the CPU only so far: one tile per request thread. Its copy of a document does not
+//! It starts on the CPU and moves to a GPU when told to (`devices.rs`): one tile per request thread. Its copy of a document does not
 //! survive a restart; the host sends it again.
 //!
 //! Do not enable debug ops in process: `CrashNow` acts on the whole process, which in process is the
 //! host.
 
 mod convert;
+mod devices;
 mod documents;
 
 use abyss_hadal_port_raster::{BLEND_IF, BlendMode, Composite, DebugOp, Depth, LIVE_MASK, MASK_FILTER, RasterPort, Reply, Request};
 use documents::Documents;
 use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
-use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceReply, DeviceRequest};
+use port_harness::device::{DeviceReply, DeviceRequest};
 use port_harness::pool::{Access, AdapterPool, Lease};
 use port_harness::wire::Hello;
 use port_harness::{PortDescriptor, PortError, Version, fnv1a64};
+use raster_engine::Lost;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -68,20 +70,21 @@ impl RasterEngine {
     }
 
     fn device(&self, req: DeviceRequest) -> Result<DeviceReply, PortError> {
-        let cpu = cpu();
         match req {
-            DeviceRequest::List => Ok(DeviceReply::Devices { devices: vec![cpu] }),
+            DeviceRequest::List => Ok(DeviceReply::Devices { devices: devices::all(self.debug_ops).into_iter().map(|(d, _)| d).collect() }),
             DeviceRequest::Use { choice } => {
-                choice.find(std::slice::from_ref(&cpu))?;
-                let limit = match choice {
-                    DeviceChoice::Cpu { threads: Some(n), .. } => n.min(threads()),
-                    _ => threads(),
-                };
+                let (device, gpu) = devices::start(&choice, self.debug_ops)?;
+                let limit = choice.threads().map_or(threads(), |n| n.min(threads()));
                 self.slots.set_limit(limit);
-                self.documents.close_all();
-                Ok(DeviceReply::Using { device: cpu })
+                self.documents.move_to(gpu);
+                Ok(DeviceReply::Using { device })
             }
         }
+    }
+
+    /// Why nothing about documents can be answered, if the GPU in use is gone.
+    fn lost(&self) -> Option<Reply> {
+        self.documents.gpu()?.state().err().map(lost)
     }
 
     fn debug(&self, op: DebugOp, ctx: &RequestCtx<'_, RasterPort>) -> Result<Reply, PortError> {
@@ -89,7 +92,10 @@ impl RasterEngine {
             return Err(PortError::Unsupported("debug ops (start the adapter with --debug-ops)".into()));
         }
         match op {
-            DebugOp::LoseDevice => return Err(PortError::Unsupported("losing a CPU".into())),
+            DebugOp::LoseDevice => match self.documents.gpu() {
+                Some(gpu) => gpu.lose(),
+                None => return Err(PortError::Unsupported("losing a CPU".into())),
+            },
             DebugOp::CrashNow => std::process::abort(),
             DebugOp::HangWorker { ms } => std::thread::sleep(Duration::from_millis(ms.into())),
             DebugOp::WriteToReadLease { lease } => {
@@ -118,10 +124,8 @@ fn threads() -> u32 {
     std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
 }
 
-/// Every processor of the machine as one: which of several a thread runs on is up to the system.
-fn cpu() -> Device {
-    let name = format!("CPU ({})", std::env::consts::ARCH);
-    Device { id: Device::cpu_id(0), name, kind: DeviceKind::Cpu, driver: String::new(), threads: threads() }
+fn lost(Lost(reason): Lost) -> Reply {
+    Reply::Device(DeviceReply::Lost { reason })
 }
 
 /// Keeps the threads that compute within the user's limit: requests past it wait.
@@ -196,6 +200,11 @@ impl Handler<RasterPort> for RasterEngine {
     }
 
     fn handle(&self, req: Request, ctx: &RequestCtx<'_, RasterPort>) -> Result<Reply, PortError> {
+        if !matches!(req, Request::Device(_) | Request::Debug(_))
+            && let Some(reply) = self.lost()
+        {
+            return Ok(reply);
+        }
         match req {
             Request::Device(req) => self.device(req).map(Reply::Device),
             Request::SetDocument { doc, spec, graph } => self.documents.open(doc, spec, graph).map(|()| Reply::Done),
@@ -210,8 +219,7 @@ impl Handler<RasterPort> for RasterEngine {
                 if ctx.cancelled() {
                     return Err(PortError::Cancelled);
                 }
-                self.documents.render_tile(doc, level, (tx, ty), buf)?;
-                Ok(Reply::Rendered { out })
+                Ok(self.documents.render_tile(doc, level, (tx, ty), buf)?.map_or_else(lost, |()| Reply::Rendered { out }))
             }
             Request::Close { doc } => {
                 self.documents.close(doc);
