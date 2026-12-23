@@ -20,7 +20,7 @@ All of it is Cuttle 0.1.
 
 | Step | Contents |
 | --- | --- |
-| 1. GPU check | Can the adapter use a GPU inside the sandbox on all three systems? One kernel source or two? |
+| 1. GPU check | Done, also on an NVIDIA card in Windows: the GPU works inside the sandbox, and kernels are written twice (`gpu-sandbox.md`, ADR-050) |
 | 2. Port | Built (Cuttle issue #3): messages, limits, device list and choice, conformance suite; brush messages come with step 4 |
 | 3. Layer engine | Built for the CPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | See "Brushes" |

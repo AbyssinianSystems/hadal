@@ -194,7 +194,7 @@ Proposed 0.1 (owner decision):
 - Declared and logged only: network access and folder access outside granted paths. A violation is not blocked in 0.1.
 - Later, per OS: Landlock and seccomp on Linux, the macOS sandbox, Windows AppContainer. Each needs its own spike; none is assumed to be straightforward with a C engine that loads plugins, fonts or GPU drivers.
 
-Superseded 2026-12-20 by [ADR-014](../adr/ADR-014-adapter-sandbox.md): adapters now confine themselves per OS (best effort by default, `HADAL_SANDBOX=require` to fail closed), and user files cross as host-opened handles, not paths.
+Superseded 2026-12-20 by [ADR-014](../adr/ADR-014-adapter-sandbox.md): adapters now confine themselves per OS (best effort by default, `HADAL_SANDBOX=require` to fail closed), and user files cross as host-opened handles, not paths. An adapter that computes on a GPU declares `gpu = true` ([ADR-050](../adr/ADR-050-gpu-in-the-sandbox.md)).
 
 Licence note: the process boundary is relevant to how engine licences apply, so each adapter records its engine's SPDX id in the handshake. This design does not claim the boundary settles any GPL question; that belongs to the licence decision after 0.1.
 

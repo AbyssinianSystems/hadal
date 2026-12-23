@@ -55,8 +55,8 @@ Rihoj chose the third on 2026-12-22, because layers matter most to the product.
 
 ## Open Questions
 
-- GPU access inside the adapter sandbox. ADR-014 left open whether a GPU driver works under it. This is tested before any GPU code is written, because a failure changes the design.
-- One kernel source for both devices, or two. CubeCL says it compiles one Rust source for both; its fitness here is untested.
+- GPU access inside the adapter sandbox. ADR-014 left open whether a GPU driver works under it. This is tested before any GPU code is written, because a failure changes the design. Settled by ADR-050: it works.
+- One kernel source for both devices, or two. CubeCL says it compiles one Rust source for both; its fitness here is untested. Settled by ADR-050: two.
 - What headless runs use when nothing is set. Proposed: the CPU, so a workflow gives the same file on every machine.
 - Two identical GPUs cannot be told apart by wgpu 27, the version hadal uses. Later versions report a bus ID.
 
