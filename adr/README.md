@@ -53,7 +53,7 @@ Rules:
 | [ADR-040](ADR-040-docs-app-workload-federation.md) | The docs App trusts the workflow's identity instead of a stored key | Approved |
 | [ADR-041](ADR-041-linux-glibc-floor.md) | Linux binaries are built on ubuntu-24.04 and CI enforces glibc 2.39 as the floor | Approved |
 | [ADR-042](ADR-042-engine-licences.md) | Engines ship without GPL-3.0-only parts | Approved (shipping GEGL superseded by ADR-047) |
-| [ADR-043](ADR-043-colour-pipeline-scope.md) | Cuttle 0.1 honours a file's colour profile; wide-gamut display is 0.2 | Approved |
+| [ADR-043](ADR-043-colour-pipeline-scope.md) | Cuttle 0.1 honours a file's colour profile; wide-gamut display is 0.2 | Approved (open question on HDR PNGs settled by ADR-053) |
 | [ADR-044](ADR-044-colour-widgets.md) | Colour widgets are plain state that returns shapes, and always know their colour space | Approved |
 | [ADR-045](ADR-045-document-history-and-native-formats.md) | History is saved only in Hadal's own file formats | Approved |
 | [ADR-046](ADR-046-board-intake-workflow.md) | A workflow adds new issues to the roadmap board, signing in by workload identity | Approved |
@@ -63,3 +63,4 @@ Rules:
 | [ADR-050](ADR-050-gpu-in-the-sandbox.md) | Adapters declare GPU use, and kernels are written twice, in WGSL and Rust | Approved |
 | [ADR-051](ADR-051-settings-file-and-device-scope.md) | Settings live in one file, and a workflow's device lasts for its run | Approved |
 | [ADR-052](ADR-052-layer-engine-on-the-cpu.md) | The layer engine renders tile by tile on the CPU, with the same pixels on every processor | Approved |
+| [ADR-053](ADR-053-hdr-png-clipped.md) | HDR PNGs open clipped to sRGB in 0.1 | Approved |

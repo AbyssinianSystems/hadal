@@ -29,7 +29,7 @@ One port reads and writes flat image files for every app and for the shell's `fi
 - Colour data that cannot be used is skipped, and the status line says why and what was used instead. This covers broken profiles, profiles for another kind of image, and cICP with reserved codes or narrow-range levels.
 - With none, integer samples are sRGB and float ones are linear light with sRGB primaries.
 - A grey image may have a grey or an RGB profile.
-- An HDR PNG (cICP with PQ or HLG) opens with everything above SDR white (203 nits, ITU-R BT.2408) clipped, and the status line says so. ADR-043 still lists this as an open question.
+- An HDR PNG (cICP with PQ or HLG) opens with everything above SDR white (203 nits, ITU-R BT.2408) clipped, and the status line says so (ADR-053).
 - Profiles with a colour table use their relative colorimetric table, or the perceptual one if they have no other. There is no black point compensation.
 
 ### Encoding
