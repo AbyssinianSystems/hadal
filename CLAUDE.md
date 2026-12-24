@@ -20,7 +20,7 @@ Docs, by question:
 - Why was it decided? `adr/` (one file per decision, rules and when to write one in `adr/README.md`). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
 - Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`. Raster port: `docs/design-raster-port.md`. Raster engine scope and build order: `docs/raster-engine.md`.
 - Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
-- User guides: `docs/guide/` (Markdown whose steps run in Hadal, ADR-038). `scripts/build-guides` builds the site. `docs-site.yml` publishes it from `main` to `AbyssinianSystems/hadal-docs`, which is generated: never edit it there (ADR-039).
+- User guides: `docs/guide/` (Markdown whose steps run in Hadal, ADR-038). `scripts/build-guides` builds the site. `docs-site.yml` publishes the latest release's guides to `AbyssinianSystems/hadal-docs`, which is generated: never edit it there (ADR-039).
 - Names and trademark checks: `docs/names.md`. Adobe vs open source: `docs/research.md`. Agreed but unscheduled work: `docs/backlog.md`.
 - Issue and PR numbers: plain `#N` is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive` (everything before the repo went public on 2026-12-20).
 
