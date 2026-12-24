@@ -47,7 +47,7 @@ This supersedes ADR-034. It also supersedes these parts of ADR-026: the check on
 - A new release branch needs a small pull request to `main` that points Dependabot at it.
 - The check on pull requests into `main` catches mistakes, not intent: any thread can name a branch `hotfix/`. Dependabot security updates open against `main` and fail it, so they are redone on the release branch.
 - The approval stop is a rule and a workflow step. Someone who can change the workflow on `main` can remove it.
-- Until the release workflow is rewritten and has passed a full dry run, ADR-034's flow stays in use.
+- The branches change before the release workflow does. Until the release app and the new workflow are in place and a full dry run has passed, Hadal cannot release, so the published guides and board intake on `main` stay as the last promotion left them.
 
 ## Open Questions
 
