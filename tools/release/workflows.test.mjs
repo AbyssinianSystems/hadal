@@ -43,6 +43,12 @@ test("only Rihoj can start a release or re-run its last step", () => {
   assert.match(steps(all.publish)[0], /triggering_actor[^]*== Rihoj/);
 });
 
+test("the tested commit is kept until publish has passed, so that failed jobs can be re-run", () => {
+  const { cleanup } = jobs("release.yml");
+  assert.deepEqual(needs(cleanup), ["publish"]);
+  assert.doesNotMatch(cleanup, /^    if:/m);
+});
+
 test("macOS is built and tested last in a release", () => {
   const all = jobs("ci.yml");
   const first = Object.keys(all).filter((name) => !/macos/.test(name)).sort();
