@@ -21,9 +21,9 @@ header_ok() { [[ "$1" =~ $header_re ]]; }
 # Dependabot names its own branches and cannot be told to follow the spec.
 branch_ok() { [[ "$1" == main || "$1" == dependabot/* || "$1" =~ $branch_re ]]; }
 # main takes the release workflow's release/vX.Y.Z, and hotfix/ for a fix to a file that only takes
-# effect from main. release/next is there for its last promotion; remove it after that.
+# effect from main.
 base_ok() { # branch, base
-  [[ "$2" != main || "$1" == release/next || "$1" == hotfix/* || "$1" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  [[ "$2" != main || "$1" == hotfix/* || "$1" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 }
 
 check_header() { # what, header
@@ -50,10 +50,10 @@ check_base() {
 
 self_test() {
   local s
-  for s in release/next release/v0.3.0 hotfix/dependabot-branch; do
+  for s in release/v0.3.0 hotfix/dependabot-branch; do
     base_ok "$s" main || { echo "self-test: refused $s into main" >&2; failed=1; }
   done
-  for s in feat/a claude/project-thread-kw8ikp dependabot/cargo/a-1 release/0.3 release/v0.3; do
+  for s in feat/a release/next claude/project-thread-kw8ikp dependabot/cargo/a-1 release/0.3 release/v0.3; do
     ! base_ok "$s" main || { echo "self-test: accepted $s into main" >&2; failed=1; }
     base_ok "$s" release/0.4 || { echo "self-test: refused $s into release/0.4" >&2; failed=1; }
   done
