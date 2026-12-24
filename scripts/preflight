@@ -2,22 +2,22 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Local pre-push check: commit messages and branch name (ADR-026), then fmt, clippy and tests for
-# the crates changed since release/next, where feature branches merge (ADR-034), and every crate
-# that depends on them, directly or not.
+# Local pre-push check: branch name (ADR-060), then fmt, clippy and tests for the crates changed since
+# the open release branch, where work merges, and every crate that depends on them, directly or not.
 # CI runs the whole workspace, macOS included before main; this catches most failures before a push.
 # Usage: scripts/preflight [--workspace]   Install as a pre-push hook: scripts/install-hooks
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-base=origin/release/next
-git rev-parse --verify -q "$base" >/dev/null || base=origin/main
+# The newest release/X.Y. On a patch branch of an older one this checks more crates than needed.
+base=$(git for-each-ref --sort=-v:refname --format='%(refname:short)' 'refs/remotes/origin/release/[0-9]*' | sed -n 1p)
+[ -n "$base" ] || base=origin/main
 git rev-parse --verify -q "$base" >/dev/null || base=main
 changed=$(git diff --name-only "$(git merge-base "$base" HEAD)" HEAD; git diff --name-only HEAD; git ls-files --others --exclude-standard)
 
-echo "preflight: commit messages and branch name"
+echo "preflight: branch name (against $base)"
 branch=$(git symbolic-ref --short -q HEAD || true)
-scripts/check-conventions --commits "$base..HEAD" ${branch:+--branch "$branch"}
+[ -z "$branch" ] || scripts/check-conventions --branch "$branch"
 
 # Prints the workspace crates among the arguments plus all their dependents (dev and build
 # dependencies count: a test can break too).

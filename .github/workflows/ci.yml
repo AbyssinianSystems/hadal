@@ -2,32 +2,42 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Shell 0.1 CI (docs/plan.md, "Builds"). Nothing here signs, packages or publishes; the artifacts
-# are for internal feasibility testing only. What runs where (ADR-034):
-#   pull request or merge queue into release/next: checks, tests on Linux and Windows
-#   push to release/next: tests on macOS only, which block nothing
+# are for internal feasibility testing only. What runs where (ADR-060):
+#   pull request into release/X.Y: checks, tests on Linux and Windows
+#   push to release/X.Y: the same, because nothing tests a pull request together with the ones
+#     that merged after it opened
 #   pull request into main: checks, tests on Linux, Windows and macOS
-#   push to main: the same, plus the unsigned builds on all three
+#   push to main: checks, tests on Linux and Windows
+#   release.yml, and a run by hand: all of it on all three, plus the unsigned builds. release.yml
+#     then posts the test results on the version commit, so the release pull request skips `test`
 
 name: ci
 
 on:
   push:
-    branches: [main, release/next]
+    # A digit after the slash: the release/vX.Y.Z branches of the release workflow do not match.
+    branches: [main, "release/[0-9]*"]
   pull_request:
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
+  # release.yml: the jobs run on the version commit and keep the caller's event, workflow_dispatch.
+  workflow_call:
+    inputs:
+      sha:
+        description: The commit to test and build
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # On release/next a macOS run can wait minutes for a runner. Let it finish: cancelling it on each
-  # merge could leave a busy branch with no macOS result at all.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/release/next' }}
+  # A new push to a pull request replaces its run. Every other run finishes: whoever merged a commit
+  # needs its result, and a cancelled run saves no cache.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
+  SHA: ${{ inputs.sha || github.sha }}
   # Same toolchain as development: must match rust-toolchain.toml. Bump both deliberately, in one
   # commit with any fixes the new version needs.
   RUST_TOOLCHAIN: "1.100.1"
@@ -47,19 +57,20 @@ env:
 jobs:
   reuse:
     name: REUSE licensing
-    # The merge queue already ran the Linux checks on the commit it pushes to release/next.
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
 
   deny:
     name: cargo-deny (advisories, licences, bans, sources)
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -75,10 +86,11 @@ jobs:
 
   lint:
     name: fmt and clippy
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - name: Linux GUI build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -87,9 +99,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Only main writes caches. PR caches are scoped to their branch, so nothing else can
-          # read them, and they push main's caches out of the 10 GB repository limit.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only main and release/X.Y write caches: a pull request reads those of its base. Its own
+          # would be read by nothing else and push them out of the 10 GB repository limit.
+          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Doc tests run here, off the test matrix's critical path: nextest does not run them, and
@@ -99,22 +111,26 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
+    # The release pull request only: release.yml has tested this very commit. A skipped matrix does
+    # not report `test (macos-latest)` and the others by name, so without posted results the pull
+    # request stays blocked.
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')) }}
     strategy:
       fail-fast: false
       matrix:
-        # GitHub cancels a job that gets no macOS runner within 15 minutes, so macOS gates only the
-        # pull request into main. A stacked pull request's base is never main either.
+        # GitHub cancels a job that gets no macOS runner within 15 minutes, so macOS gates only what
+        # goes into main (and runs when asked for by hand).
         os: >-
           ${{ fromJSON(
-            (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.base_ref != 'main'))
-              && '["ubuntu-latest", "windows-latest"]'
-            || (github.event_name == 'push' && github.ref == 'refs/heads/release/next')
-              && '["macos-latest"]'
-            || '["ubuntu-latest", "windows-latest", "macos-latest"]'
+            ((github.event_name == 'pull_request' && github.base_ref == 'main') || github.event_name == 'workflow_dispatch')
+              && '["ubuntu-latest", "windows-latest", "macos-latest"]'
+            || '["ubuntu-latest", "windows-latest"]'
           ) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       # mesa-vulkan-drivers gives the Linux runner lavapipe, a CPU Vulkan driver, so the GPU tests
       # (colour gate, dirty tiles) run there too (#56). Windows and macOS runners have an adapter.
       - name: Linux GUI build dependencies and software Vulkan
@@ -125,9 +141,9 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Only main writes caches. PR caches are scoped to their branch, so nothing else can
-          # read them, and they push main's caches out of the 10 GB repository limit.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only main and release/X.Y write caches: a pull request reads those of its base. Its own
+          # would be read by nothing else and push them out of the 10 GB repository limit.
+          save-if: ${{ github.event_name == 'push' }}
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
@@ -230,11 +246,10 @@ jobs:
           timeout 300 xvfb-run -a -s "-screen 0 3400x2200x24" ./target/debug/hadal-guide build docs/guide out/guides
           test -s out/guides/src/images/first-edit/open.png
 
-  # Runs alongside the checks instead of after them: main only receives release/next, whose pull
-  # request already ran them, and a failing check still fails the run.
+  # Runs alongside the checks instead of after them: a failing check still fails the run.
   build:
     name: unsigned build (${{ matrix.os }})
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -247,6 +262,8 @@ jobs:
       GLIBC_FLOOR: "2.39"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - name: Linux GUI build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev
@@ -255,9 +272,9 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Only main writes caches. PR caches are scoped to their branch, so nothing else can
-          # read them, and they push main's caches out of the 10 GB repository limit.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only main and release/X.Y write caches: a pull request reads those of its base. Its own
+          # would be read by nothing else and push them out of the 10 GB repository limit.
+          save-if: ${{ github.event_name == 'push' }}
       # Line tables only, kept out of the artifact (issue #51): the binaries ship without debug
       # info, and it goes to a second artifact for the same commit, so a backtrace from an
       # artifact can be given file and line afterwards. Embedded DWARF made the Linux binaries
@@ -266,7 +283,7 @@ jobs:
       # HADAL_COMMIT is compiled in: `--version`, the log's start line and crash reports show it.
       - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-tide -p abyss-hadal-remora-cli
         env:
-          HADAL_COMMIT: ${{ github.sha }}
+          HADAL_COMMIT: ${{ env.SHA }}
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: ${{ runner.os == 'Linux' && 'off' || 'packed' }}
       - name: Stage binaries and debug symbols
@@ -302,7 +319,7 @@ jobs:
           for b in hadal hadal-adapter-stub hadal-adapter-image tide remora; do
             line=$("dist/$b$ext" --version)
             echo "$line"
-            grep -q "(commit $GITHUB_SHA, " <<<"$line"
+            grep -q "(commit $SHA, " <<<"$line"
           done
           cp crates/abyss-hadal-adapter-stub/stub.toml dist/hadal-adapter-stub.toml
           cp crates/abyss-hadal-adapter-image/image.toml dist/hadal-adapter-image.toml
@@ -311,15 +328,15 @@ jobs:
           # for the fonts compiled in (gui/style.rs), and every linked crate's licence (issue #55).
           cp LICENSES/GPL-3.0-or-later.txt LICENSES/OFL-1.1.txt dist/
           python3 scripts/third-party-notices dist/THIRD-PARTY-NOTICES.txt
-          printf 'Hadal shell 0.1, %s, commit %s. Unsigned internal build: not for distribution.\n' "$RUNNER_OS" "$GITHUB_SHA" > dist/README.txt
-          printf 'Debug symbols for the Hadal shell 0.1 %s build of commit %s. Not for distribution.\n' "$RUNNER_OS" "$GITHUB_SHA" > symbols/README.txt
+          printf 'Hadal shell 0.1, %s, commit %s. Unsigned internal build: not for distribution.\n' "$RUNNER_OS" "$SHA" > dist/README.txt
+          printf 'Debug symbols for the Hadal shell 0.1 %s build of commit %s. Not for distribution.\n' "$RUNNER_OS" "$SHA" > symbols/README.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: hadal-0.1-${{ runner.os }}-${{ github.sha }}
+          name: hadal-0.1-${{ runner.os }}-${{ env.SHA }}
           path: dist
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: hadal-0.1-symbols-${{ runner.os }}-${{ github.sha }}
+          name: hadal-0.1-symbols-${{ runner.os }}-${{ env.SHA }}
           path: symbols
           retention-days: 14
