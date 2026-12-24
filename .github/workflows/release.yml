@@ -309,7 +309,12 @@ jobs:
       - name: Delete the dry run's commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/dry-run/$GITHUB_RUN_ID"
+        # Already gone when failed jobs of this run are run again.
+        run: |
+          ref="dry-run/$GITHUB_RUN_ID"
+          if [ -n "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/$ref" --jq '.[].ref')" ]; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/$ref"
+          fi
 
   verify:
     if: inputs.mode == 'publish'
