@@ -232,7 +232,7 @@ How it works:
 
 - `path.rs` turns points into dabs on the CPU, in `f64`, for both devices. The result depends on the points in order, not on how many came at once.
 - `stroke.rs` says which dabs touch which tiles. `Kernels` has the few functions that touch pixels, with a CPU (`cpu.rs`) and a GPU (`gpu.rs`, `kernels.wgsl`) behind it. Formulas for one pixel are in `formulas.rs`, written once (ADR-054).
-- The same stroke gives the same bits on the same device, with any number of threads. The GPU keeps to the CPU's result within one step of 255, two with pigment, and 0.0002 on average (`compare.rs`).
+- The same stroke gives the same bits on the same device, with any number of threads. The GPU keeps to the CPU's result within one step of 255, two with pigment, and 0.0002 on average (`compare.rs`). Alpha is compared by itself, colours by how much they cover.
 - On Mesa's software GPU, 22 strokes with every feature differed by one step of 255 at most in `U8`, 0.00012 in `U16` and 0.000005 in `F32`.
 
 ### Limits

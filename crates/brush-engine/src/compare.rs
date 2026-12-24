@@ -32,15 +32,20 @@ fn gpu(test: &str) -> Option<Arc<Gpu>> {
     Some(Gpu::new(raster).unwrap())
 }
 
-/// The largest difference of any premultiplied channel, and the mean.
+/// How far apart two straight pixels are in each channel, colours by how much they cover. Alpha counts
+/// once, not again in the colours: a colour and its alpha are rounded apart from each other, so either or
+/// both can land one step away.
+fn apart(p: [f32; 4], q: [f32; 4]) -> [f32; 4] {
+    let cover = p[3].max(q[3]);
+    std::array::from_fn(|c| (p[c] - q[c]).abs() * if c < 3 { cover } else { 1.0 })
+}
+
+/// The largest difference of any channel, and the mean.
 fn off(a: &Sheet, b: &Sheet) -> (f32, f64) {
     let (mut most, mut sum) = (0.0f32, 0.0);
     for y in 0..SIZE.1 as i32 {
         for x in 0..SIZE.0 as i32 {
-            let (p, q) = (a.at(x, y), b.at(x, y));
-            for c in 0..4 {
-                let of = |p: [f32; 4]| if c < 3 { p[c] * p[3] } else { p[3] };
-                let d = (of(p) - of(q)).abs();
+            for d in apart(a.at(x, y), b.at(x, y)) {
                 assert!(!d.is_nan());
                 most = most.max(d);
                 sum += f64::from(d);
@@ -55,6 +60,16 @@ fn off(a: &Sheet, b: &Sheet) -> (f32, f64) {
 fn tolerance(pigment: bool, step: f32) -> (f32, f64) {
     let most = if pigment { 2.0 / 255.0 } else { 1.0 / 255.0 };
     (f32::max(most, step) + 1e-5, 2e-4)
+}
+
+/// As on Metal, 2026-12-23: 0.0042753 apart when alpha was counted in the colours too.
+#[test]
+fn a_step_in_colour_and_in_alpha_is_one_step() {
+    let step = 1.0 / 255.0;
+    let (p, q) = ([0.6, 0.0, 1.0, 0.8], [0.6 + step, 0.0, 1.0 - step, 0.8 + step]);
+    let most = apart(p, q).into_iter().fold(0.0, f32::max);
+    assert!((most - step).abs() < 1e-6, "{most}");
+    assert!(apart(p, [0.6 + 2.0 * step, 0.0, 1.0, 0.8])[0] > 1.5 * step);
 }
 
 #[test]
