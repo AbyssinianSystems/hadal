@@ -44,8 +44,10 @@ abyss-hadal-adapter-image = { path = "crates/abyss-hadal-adapter-image" }
 abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
 abyss-hadal-port-raster-conformance = { path = "crates/abyss-hadal-port-raster-conformance" }
 raster-engine = { path = "crates/raster-engine" }
+brush-model = { path = "crates/brush-model" }
+brush-engine = { path = "crates/brush-engine" }
 abyss-hadal-log = { path = "crates/abyss-hadal-log" }
-abyss-hadal-harbor = { path = "crates/abyss-hadal-harbor" }
+abyss-hadal-remora = { path = "crates/abyss-hadal-remora" }
 atomic-file = { path = "crates/atomic-file" }
 media-policy = { path = "crates/media-policy" }
 font-library = { path = "crates/font-library" }
@@ -57,6 +59,8 @@ globset = "0.4"
 # File content hashes (Tide state, font files).
 sha2 = "0.11"
 roxmltree = "0.21"
+# Hadal documents (ADR-056). No compression, so no codec crates come with it.
+zip = { version = "9.10", default-features = false }
 thiserror = "2"
 # `selector`: finds widgets' bounds in the running window, for `--gallery` and `--steps`.
 iced = { version = "0.14", features = ["advanced", "selector"] }
@@ -111,6 +115,10 @@ opt-level = 2
 
 # Its loops run over every pixel. Overflow checks stay on.
 [profile.dev.package.raster-engine]
+opt-level = 2
+
+# The same.
+[profile.dev.package.brush-engine]
 opt-level = 2
 
 [profile.release]

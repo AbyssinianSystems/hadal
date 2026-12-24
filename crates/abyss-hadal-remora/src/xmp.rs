@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The two XMP fields Harbor owns, `xmp:Rating` and `dc:subject` (keywords), read from and
+//! The two XMP fields Remora owns, `xmp:Rating` and `dc:subject` (keywords), read from and
 //! written into the text of an XMP packet.
 //!
 //! Edits are cuts in the original text at byte ranges the parser gives, not a parse and a
@@ -25,7 +25,7 @@ const EMPTY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </x:xmpmeta>
 "#;
 
-/// What Harbor reads from a sidecar.
+/// What Remora reads from a sidecar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Meta {
     /// 1 to 5 stars; 0 is unrated; -1 is "rejected", which some tools write.
@@ -74,7 +74,7 @@ pub fn write(text: Option<&str>, want: &Meta) -> Result<String, String> {
     }
     match read(&out) {
         Ok(m) if m == *want => Ok(out),
-        _ => Err("cannot edit this XMP safely: its rating or keywords are stored in a form Harbor does not know".into()),
+        _ => Err("cannot edit this XMP safely: its rating or keywords are stored in a form Remora does not know".into()),
     }
 }
 

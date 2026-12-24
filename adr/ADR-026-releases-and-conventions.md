@@ -1,6 +1,6 @@
 # ADR-026: Releases Run semantic-release by Hand; Commits and Branches Follow the Conventions
 
-Status: Approved (the "attaches no binaries" clause is superseded by ADR-032, squash merging by ADR-034)
+Status: Approved (the "attaches no binaries" clause is superseded by ADR-032, squash merging by ADR-034 and again by ADR-060, which also supersedes the check on each commit, the manual version bump and "commits nothing to `main`")
 Date: 2026-12-22
 Owners: Rihoj
 Approvers: Rihoj

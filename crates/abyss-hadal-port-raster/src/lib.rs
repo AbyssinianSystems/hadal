@@ -10,10 +10,10 @@ pub mod graph;
 pub mod messages;
 mod shared;
 
-pub use client::{LayerTiles, RasterClient, RasterDoc, RenderedTile, TileEdit};
+pub use client::{BrushImage, LayerTiles, RasterClient, RasterDoc, RenderedTile, TileEdit};
 pub use graph::*;
 pub use messages::*;
-pub use shared::{check_canvas_tile, check_tile_position, level_size, tile_grid, tile_rect, tiles_under};
+pub use shared::{check_canvas_tile, check_stroke, check_tile_position, level_size, tile_grid, tile_rect, tiles_under};
 
 use port_harness::{Lane, PortDescriptor, Version, descriptor::Liveness};
 use std::time::Duration;
@@ -39,6 +39,11 @@ impl PortDescriptor for RasterPort {
         MAX_BLEND_RANGES as u64,
         MAX_SPREADING as u64,
         TIP.to_bits() as u64,
+        brush_model::MAX_CURVE_POINTS as u64,
+        brush_model::MAX_DRIVES as u64,
+        brush_model::MAX_IMAGE_EDGE as u64,
+        brush_model::MAX_SECTORS as u64,
+        brush_model::MAX_POSITION.to_bits() as u64,
     ];
 
     type Request = Request;
@@ -59,6 +64,8 @@ impl PortDescriptor for RasterPort {
             Request::Device(_) => Liveness::Deadline(Duration::from_secs(60)),
             // The first tile after an edit may pay for a whole-image operation.
             Request::RenderTile { .. } => Liveness::Deadline(Duration::from_secs(30)),
+            // Hundreds of large dabs, and at the end of a stroke that tapers all of them again.
+            Request::StrokeAdd { .. } | Request::StrokeEnd { .. } => Liveness::Deadline(Duration::from_secs(120)),
             Request::Debug(DebugOp::Sleep { .. }) => Liveness::Watchdog(Duration::from_secs(1)),
             Request::Debug(DebugOp::HangWorker { .. }) => Liveness::Deadline(Duration::from_millis(500)),
             Request::Debug(_) => Liveness::Deadline(Duration::from_secs(2)),

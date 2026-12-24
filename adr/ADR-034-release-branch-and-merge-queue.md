@@ -1,6 +1,6 @@
 # ADR-034: Work Merges Through a Queue Into release/next; macOS Gates Only main
 
-Status: Approved
+Status: Superseded by ADR-060
 Date: 2026-12-22
 Owners: Rihoj
 Approvers: Rihoj

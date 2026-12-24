@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tile geometry both sides use, so host and adapter agree on it.
+//! Tile geometry and checks both sides use, so host and adapter agree on them.
 
-use crate::{MAX_LEVEL, MAX_OFFSET, Rect, TILE};
+use crate::{Graph, LayerId, MAX_LEVEL, MAX_OFFSET, Plane, Rect, TILE};
+use brush_model::{Mode, Setup};
 use port_harness::PortError;
 use std::collections::BTreeSet;
 
@@ -53,6 +54,31 @@ pub fn check_tile_position(tx: i32, ty: i32) -> Result<(), PortError> {
     Ok(())
 }
 
+/// Refuses a stroke that cannot be: `images` are the sizes of the images that came with it.
+pub fn check_stroke(graph: &Graph, layer: LayerId, plane: Plane, setup: &Setup, images: [Option<(u32, u32)>; 3]) -> Result<(), PortError> {
+    let invalid = |why: String| Err(PortError::InvalidRequest(why));
+    if !graph.has_plane(layer, plane) {
+        return invalid(format!("{layer:?} has no {plane:?} plane"));
+    }
+    // Its points are on the canvas, and dabs are only moved from there to the plane.
+    if graph.layer(layer).is_some_and(|l| l.is_resampled(plane)) {
+        return invalid(format!("{layer:?} is transformed or repeats there, which a stroke cannot follow"));
+    }
+    setup.validate().or_else(invalid)?;
+    if plane != Plane::Pixels && setup.brush.mode == Mode::Behind {
+        return invalid("a mask has nothing behind it".into());
+    }
+    for (name, size) in setup.brush.images().into_iter().zip(images) {
+        let fits = |v: u32| (1..=brush_model::MAX_IMAGE_EDGE).contains(&v);
+        match (name, size) {
+            (None, None) => {}
+            (Some(_), Some((w, h))) if fits(w) && fits(h) => {}
+            _ => return invalid(format!("the brush's image {name:?} came with the size {size:?}")),
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a level or a canvas tile that does not exist.
 pub fn check_canvas_tile(size: (u32, u32), level: u8, (tx, ty): (u32, u32)) -> Result<(), PortError> {
     if level > MAX_LEVEL {
@@ -68,6 +94,29 @@ pub fn check_canvas_tile(size: (u32, u32), level: u8, (tx, ty): (u32, u32)) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Content, Layer, Mask, MaskSource, MaskStep, Sampling, Transform};
+
+    #[test]
+    fn strokes_need_a_plane_that_is_only_moved() {
+        let graph = |content: Content, on_mask: Option<Transform>| {
+            let mut mask = Mask::plain([3, 4], 1.0);
+            for step in &mut mask.steps {
+                if let MaskStep::Shape(shape) = step
+                    && let MaskSource::Painted(p) = &mut shape.source
+                {
+                    p.transform = on_mask;
+                }
+            }
+            Graph { layers: vec![Layer { mask: Some(mask), ..Layer::new(LayerId(1), content) }] }
+        };
+        let transform = Some(Transform { matrix: [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.0]], sampling: Sampling::Linear });
+        let goes = |g: &Graph, plane| check_stroke(g, LayerId(1), plane, &Setup::default(), [None; 3]).is_ok();
+        let both = |g: Graph| [Plane::Pixels, Plane::Mask(0)].map(|plane| goes(&g, plane));
+        assert_eq!(both(graph(Content::pixels([5, 6]), None)), [true, true]);
+        assert_eq!(both(graph(Content::Pixels { offset: [0, 0], transform, repeat: None }, None)), [false, true]);
+        assert_eq!(both(graph(Content::Pixels { offset: [0, 0], transform: None, repeat: Some([9, 9]) }, None)), [false, true]);
+        assert_eq!(both(graph(Content::pixels([5, 6]), transform)), [true, false]);
+    }
 
     #[test]
     fn grids_shrink_with_the_level() {

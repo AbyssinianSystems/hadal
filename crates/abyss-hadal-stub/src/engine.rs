@@ -9,7 +9,8 @@
 //! - stub documents the engine does not hold yet are opened, rendered, and get pixels;
 //! - documents whose state changed (an edit, undo or redo) get the difference as deltas, and the
 //!   tiles the adapter reports as dirty are rendered again into the same image (ADR-029);
-//! - documents the shell closed are closed in the engine.
+//! - documents the shell closed are closed in the engine;
+//! - a document whose source moved (a save, ADR-056) is closed and opened again from the new place.
 //!
 //! So undo, redo and recipes need no engine code of their own. The adapter starts on first use,
 //! out of process by default. Calls block, but the shell runs this engine on its own worker
@@ -63,6 +64,8 @@ struct Running {
 }
 
 struct Synced {
+    /// The source as the shell names it.
+    source: PathBuf,
     doc: StubDoc,
     /// The state the engine has, as the app spells it. `None` after a failed delta: it may have
     /// either state, so the next sync sends all of it.
@@ -158,6 +161,7 @@ impl StubEngine {
 
     fn open(&mut self, docs: &mut EngineDocs, id: DocId, source: &Path, state: &StubState) -> Result<(), String> {
         let r = self.running()?;
+        let path = source.to_path_buf();
         let source = source.to_str().ok_or("path is not valid UTF-8")?;
         let mut doc = block(&r.rt, r.client.open(source)).map_err(|e| e.to_string())?;
         // Reopened from a recipe or command file with state already set.
@@ -168,7 +172,7 @@ impl StubEngine {
         tiles.sort_unstable_by_key(|&((tx, ty), _)| (ty, tx));
         let pixels = Pyramid::from_shared_tiles(doc.width, doc.height, tiles.into_iter().map(|(_, px)| px));
         docs.set_pixels(id, pixels.snapshot());
-        self.docs.insert(id, Synced { doc, state: Some(state.clone()), pixels });
+        self.docs.insert(id, Synced { source: path, doc, state: Some(state.clone()), pixels });
         self.opened.insert(id);
         Ok(())
     }
@@ -205,8 +209,9 @@ impl PortEngine for StubEngine {
             self.running()?;
         }
         self.opened.retain(|id| docs.get(*id).is_some());
-        // Closed documents.
-        let gone: Vec<DocId> = self.docs.keys().copied().filter(|id| docs.get(*id).is_none()).collect();
+        // Closed documents, and those to open again from another source.
+        let held = |id, s: &Synced| docs.get(id).is_some_and(|d| d.source() == s.source);
+        let gone: Vec<DocId> = self.docs.iter().filter(|(id, s)| !held(**id, s)).map(|(id, _)| *id).collect();
         for id in gone {
             let s = self.docs.remove(&id).expect("listed");
             let engine_doc = s.doc.doc;

@@ -23,7 +23,7 @@ impl Rng {
         self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
-    fn below(&mut self, n: u32) -> u32 {
+    pub fn below(&mut self, n: u32) -> u32 {
         ((self.next() >> 32) as u32) % n
     }
 
@@ -41,6 +41,28 @@ impl Rng {
 
     fn offset(&mut self) -> [i32; 2] {
         if self.one_in(2) { [0, 0] } else { [self.below(500) as i32 - 250, self.below(500) as i32 - 250] }
+    }
+
+    /// Scaled, turned, slanted and at times in perspective.
+    pub fn transform(&mut self) -> Transform {
+        let sampling = self.pick(&[Sampling::Nearest, Sampling::Linear, Sampling::Cubic]);
+        let size = self.pick(&[0.03, 0.3, 0.5, 0.9, 1.0, 2.0, 7.0]);
+        let mut near = |v: f64| f64::from(self.unit()) * v - v / 2.0;
+        let (sin, cos) = (near(6.0)).sin_cos();
+        let (sx, sy, slant) = (size * (1.0 + near(0.6)), size * (1.0 + near(0.6)), near(1.0));
+        let (x, y, far) = (300.0 + near(300.0), 190.0 + near(200.0), near(0.004));
+        let last = if self.one_in(3) { [far / size, 0.3 * far / size, 1.0] } else { [0.0, 0.0, 1.0] };
+        Transform { matrix: [[cos * sx, slant * cos - sin * sy, x], [sin * sx, slant * sin + cos * sy, y], last], sampling }
+    }
+
+    fn maybe_transform(&mut self) -> Option<Transform> {
+        self.one_in(3).then(|| self.transform())
+    }
+
+    fn pixels(&mut self) -> Content {
+        let transform = self.maybe_transform();
+        let repeat = self.one_in(6).then(|| [self.pick(&[1, 7, 100, 256, 300]), self.pick(&[3, 64, 411])]);
+        Content::Pixels { offset: self.offset(), transform, repeat }
     }
 
     fn band(&mut self) -> Band {
@@ -68,7 +90,7 @@ impl Rng {
             .map(|id| {
                 let of = if own && self.one_in(2) { Input::Own } else { Input::Below };
                 let source = match self.below(6) {
-                    0 | 1 => MaskSource::Painted { id, offset: self.offset(), outside: self.unit() },
+                    0 | 1 => MaskSource::Painted { id, offset: self.offset(), transform: self.maybe_transform(), outside: self.unit() },
                     2 => MaskSource::Brightness { of, band: self.band() },
                     3 => MaskSource::Hue { of, center: self.unit(), width: self.unit(), softness: self.unit() },
                     4 => MaskSource::Detail { of, radius: self.below(20), band: self.band() },
@@ -93,7 +115,7 @@ impl Rng {
                 isolated: clipped || self.one_in(2),
                 layers: (0..1 + self.below(3)).map(|_| self.layer(id, depth - 1, false)).collect(),
             },
-            _ => Content::Pixels { offset: self.offset() },
+            _ => self.pixels(),
         };
         let through = matches!(content, Content::Group { isolated: false, .. });
         let plain = clipped || through || matches!(content, Content::Adjustment(_));
@@ -384,7 +406,8 @@ pub fn edit(rng: &mut Rng, last: &mut u64, doc: &mut Document) -> (String, Vec<R
         4 => {
             let layer = &mut layers[at];
             match &mut layer.content {
-                Content::Pixels { offset } => *offset = rng.offset(),
+                Content::Pixels { offset, .. } if rng.one_in(2) => *offset = rng.offset(),
+                content @ Content::Pixels { .. } => *content = rng.pixels(),
                 Content::Adjustment(op) => *op = rng.op(),
                 _ => layer.opacity = rng.unit(),
             }
@@ -433,7 +456,7 @@ pub fn layer(id: u64, content: Content) -> Layer {
 #[test]
 fn an_edit_keeps_what_it_does_not_reach() {
     let mut doc = Document::new((1024, 256), Depth::U8, CACHE);
-    let pixels = |id| layer(id, Content::Pixels { offset: [0, 0] });
+    let pixels = |id| layer(id, Content::pixels([0, 0]));
     let mut layers = vec![pixels(1), layer(2, Content::Adjustment(Op::BoxBlur { radius: 10 })), pixels(3)];
     doc.set_layers(layers.clone(), &[]);
     let tile = vec![200; PlaneId::Pixels(1).tile_bytes(Depth::U8)];
@@ -455,16 +478,104 @@ fn an_edit_keeps_what_it_does_not_reach() {
     assert_eq!(doc.write_tile(PlaneId::Pixels(1), (0, 0), Some(&tile)), Some(Rect::new(0, 0, 272, 256)));
     assert_eq!(below(&doc), 2);
 
-    // A slider leaves the smaller copies of the layers.
+    // A slider leaves the smaller copies of the layers, and what is under the blur.
     tiles(&doc, 1);
-    assert_eq!(views(&doc), 4);
+    assert_eq!((below(&doc), views(&doc)), (4, 4));
     layers[2].opacity = 0.5;
     assert_eq!(doc.set_layers(layers.clone(), &[3]), [Rect::new(0, 0, 1024, 256)]);
-    assert_eq!((below(&doc), views(&doc)), (0, 4));
+    assert_eq!((below(&doc), views(&doc)), (4, 4));
+    // Another radius does not change what is under it, another opacity of the lowest layer does.
+    layers[1].content = Content::Adjustment(Op::BoxBlur { radius: 5 });
+    doc.set_layers(layers.clone(), &[2]);
+    assert_eq!(below(&doc), 4);
+    layers[0].opacity = 0.5;
+    doc.set_layers(layers.clone(), &[1]);
+    assert_eq!(below(&doc), 0);
     // They go with their layer.
     layers.pop();
     doc.set_layers(layers, &[3]);
     assert_eq!(views(&doc), 2);
+}
+
+/// Also in groups, and clipped to others.
+fn find(layers: &mut [Layer], id: u64) -> Option<&mut Layer> {
+    layers.iter_mut().find_map(|layer| {
+        if layer.id == id {
+            return Some(layer);
+        }
+        let Layer { clipped, content, .. } = layer;
+        let inside = if let Content::Group { layers, .. } = content { find(layers, id) } else { None };
+        inside.or_else(|| find(clipped, id))
+    })
+}
+
+#[test]
+fn changing_one_layer_again_and_again_shows_every_change() {
+    let kept = std::sync::atomic::AtomicUsize::new(0);
+    seeds(60, |seed| {
+        let (mut rng, last, mut doc) = random(seed);
+        // Mostly the same layer, and sometimes a tile painted on it or another edit in between.
+        for round in 0..3 {
+            let id = 1 + u64::from(rng.below(last as u32));
+            for step in 0..4 {
+                let level = rng.below(2) as u8;
+                tiles(&doc, level);
+                let mut layers = doc.layers.clone();
+                find(&mut layers, id).expect("no layer went away").opacity = 0.1 + 0.2 * step as f32;
+                let plane = PlaneId::Pixels(id);
+                if doc.has_plane(plane) && rng.one_in(3) {
+                    doc.write_tile(plane, (0, 0), Some(&rng.tile(plane, doc.depth)));
+                } else {
+                    doc.set_layers(layers, &[id]);
+                }
+                if rng.one_in(6) {
+                    let mut layers = doc.layers.clone();
+                    let other = rng.below(layers.len() as u32) as usize;
+                    layers[other].opacity = rng.unit();
+                    let other = layers[other].id;
+                    doc.set_layers(layers, &[other]);
+                }
+                kept.fetch_add(doc.program.kept().len(), std::sync::atomic::Ordering::Relaxed);
+                let what = format!("seed {seed}, layer {id}, round {round}, step {step}");
+                same(&what, &doc, level, &tiles(&doc, level), &tiles(&afresh(&doc), level));
+            }
+        }
+    });
+    assert!(kept.into_inner() > 50, "hardly any document kept what is below a layer");
+}
+
+#[test]
+fn only_repeated_changes_keep_what_is_below() {
+    let mut doc = Document::new((256, 256), Depth::U8, CACHE);
+    let mut layers: Vec<Layer> = (1..=5).map(|id| layer(id, Content::pixels([0, 0]))).collect();
+    let tile = vec![200; PlaneId::Pixels(1).tile_bytes(Depth::U8)];
+    doc.set_layers(layers.clone(), &[]);
+    // Opening a document writes many tiles to a layer, but nobody looks in between.
+    for _ in 0..2 {
+        for id in 1..=5 {
+            doc.write_tile(PlaneId::Pixels(id), (0, 0), Some(&tile));
+        }
+    }
+    let mut below = |doc: &mut Document, id: u64| {
+        layers[id as usize - 1].opacity *= 0.9;
+        doc.set_layers(layers.clone(), &[id]);
+        tiles(doc, 0);
+        cache(doc).count(|k| matches!(k, Key::Below { .. }))
+    };
+    tiles(&doc, 0);
+    // The first change, the second, and more.
+    assert_eq!([4, 4, 4].map(|id| below(&mut doc, id)), [0, 1, 1]);
+    // Another layer: what was kept goes.
+    assert_eq!([5, 5].map(|id| below(&mut doc, id)), [0, 1]);
+    // One layer under it is no work to save.
+    assert_eq!([2, 2, 2].map(|id| below(&mut doc, id)), [0, 0, 0]);
+    // A brush stroke is as good as a slider.
+    let mut paint = |id| {
+        doc.write_tile(PlaneId::Pixels(id), (0, 0), Some(&tile));
+        tiles(&doc, 0);
+        cache(&doc).count(|k| matches!(k, Key::Below { .. }))
+    };
+    assert_eq!([4, 4, 4].map(&mut paint), [0, 1, 1]);
 }
 
 #[test]
@@ -472,7 +583,7 @@ fn burning_black_into_white_leaves_it_white() {
     let mut doc = Document::new((256, 1), Depth::U8, CACHE);
     let tile = |px: fn(u8) -> [u8; 4]| (0..256 * 256).flat_map(|i| px((i % 256) as u8)).collect::<Vec<u8>>();
     for blend in [BlendMode::ColorBurn, BlendMode::VividLight] {
-        let pixels = |id| layer(id, Content::Pixels { offset: [0, 0] });
+        let pixels = |id| layer(id, Content::pixels([0, 0]));
         // Clipped, so that all that shows is the blend.
         let base = Layer { clipped: vec![Layer { blend, ..pixels(2) }], ..pixels(1) };
         doc.set_layers(vec![base], &[]);
@@ -488,7 +599,7 @@ fn burning_black_into_white_leaves_it_white() {
 fn previews_of_an_opaque_picture_are_opaque_up_to_the_edge() {
     for size in [(257, 3), (300, 511), (1, 1)] {
         let mut doc = Document::new(size, Depth::U8, CACHE);
-        doc.set_layers(vec![layer(1, Content::Pixels { offset: [0, 0] })], &[]);
+        doc.set_layers(vec![layer(1, Content::pixels([0, 0]))], &[]);
         let tile = vec![255; PlaneId::Pixels(1).tile_bytes(Depth::U8)];
         for at in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             doc.write_tile(PlaneId::Pixels(1), at, Some(&tile));

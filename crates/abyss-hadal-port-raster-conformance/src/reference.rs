@@ -7,7 +7,7 @@
 
 use abyss_hadal_port_raster::{
     Band, BlendMode, Channel, Combine, Composite, Content, Depth, DocSpec, Graph, Layer, LayerId, MAX_LEVEL, MaskInput, MaskSource,
-    MaskStep, Op, Painted, Plane, Shape, TILE, TIP, dissolve_threshold, level_size,
+    MaskStep, Op, Painted, Plane, Sampling, Shape, TILE, TIP, Transform, dissolve_threshold, level_size,
 };
 use std::collections::HashMap;
 
@@ -54,18 +54,69 @@ impl Tiles {
         }
     }
 
+    /// The tiles of a plane as the port carries them.
+    pub fn encoded(&self, depth: Depth, layer: LayerId, plane: Plane) -> HashMap<(i32, i32), Vec<u8>> {
+        let tiles = self.0.get(&(layer, plane)).into_iter().flatten();
+        tiles.map(|(at, samples)| (*at, encode(depth, samples.iter().copied()))).collect()
+    }
+
     /// Drops the tiles of planes `graph` does not have.
     pub fn prune(&mut self, graph: &Graph) {
         self.0.retain(|&(layer, plane), _| graph.has_plane(layer, plane));
     }
 
-    /// The samples at a canvas pixel. `None` where no tile was written.
-    fn at<const N: usize>(&self, layer: LayerId, plane: Plane, offset: [i32; 2], x: u32, y: u32) -> Option<[f64; N]> {
-        let (px, py) = (x as i32 - offset[0], y as i32 - offset[1]);
+    /// The samples at a pixel of a plane. `None` where no tile was written.
+    fn own<const N: usize>(&self, layer: LayerId, plane: Plane, px: i32, py: i32) -> Option<[f64; N]> {
         let edge = TILE as i32;
         let tile = self.0.get(&(layer, plane))?.get(&(px.div_euclid(edge), py.div_euclid(edge)))?;
         let i = (py.rem_euclid(edge) * edge + px.rem_euclid(edge)) as usize * N;
         tile[i..].first_chunk().copied()
+    }
+
+    /// What a plane that is transformed shows at each pixel of the canvas, by the text on [`Sampling`].
+    /// `pixel` is the plane's at a position of its own.
+    fn resampled<const N: usize>(
+        size: (u32, u32),
+        offset: [i32; 2],
+        transform: Transform,
+        outside: [f64; N],
+        pixel: impl Fn(i32, i32) -> [f64; N],
+    ) -> Vec<[f64; N]> {
+        let m = transform.inverse().expect("the graph is valid");
+        let place = |x: u32, y: u32| {
+            let (x, y) = (f64::from(x) + 0.5 - f64::from(offset[0]), f64::from(y) + 0.5 - f64::from(offset[1]));
+            let [u, v, w] = m.map(|[a, b, c]| a * x + b * y + c);
+            (u / w, v / w, w)
+        };
+        let one = |x: u32, y: u32| {
+            let (u, v, w) = place(x, y);
+            if w <= 0.0 {
+                return outside;
+            }
+            let (kernel, reach): (fn(f64) -> f64, f64) = match transform.sampling {
+                Sampling::Nearest => return pixel((u + 1.0 / 1024.0).floor() as i32, (v + 1.0 / 1024.0).floor() as i32),
+                Sampling::Linear => (|t| (1.0 - t.abs()).max(0.0), 1.0),
+                Sampling::Cubic => (keys, 2.0),
+            };
+            // The quotient rule.
+            let step = |k: usize, at: f64| (((m[k][0] - at * m[2][0]) / w).hypot((m[k][1] - at * m[2][1]) / w)).max(1.0);
+            let (a, b) = (step(0, u), step(1, v));
+            let near = |at: f64, by: f64| -> Vec<(i32, f64)> {
+                let all = (at - reach * by).floor() as i32..=(at + reach * by).ceil() as i32;
+                all.map(|p| (p, kernel((f64::from(p) + 0.5 - at) / by))).filter(|&(_, weight)| weight != 0.0).collect()
+            };
+            let (across, down) = (near(u, a), near(v, b));
+            let (mut sum, mut all) = ([0.0; N], 0.0);
+            for &(py, wy) in &down {
+                for &(px, wx) in &across {
+                    let (p, weight) = (pixel(px, py), wx * wy);
+                    sum = std::array::from_fn(|c| sum[c] + p[c] * weight);
+                    all += weight;
+                }
+            }
+            sum.map(|s| s / all)
+        };
+        (0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y))).map(|(x, y)| one(x, y)).collect()
     }
 }
 
@@ -253,10 +304,27 @@ impl Compositor<'_> {
     fn own_pixels(&self, layer: &Layer) -> Image {
         let mut out = Image::transparent(self.size);
         match &layer.content {
-            Content::Pixels { offset } => self.each(&mut out, |_, x, y, _| {
-                let [r, g, b, a] = self.tiles.at(layer.id, Plane::Pixels, *offset, x, y).unwrap_or([0.0; 4]);
-                premultiply(([r, g, b], a))
-            }),
+            Content::Pixels { offset, transform, repeat } => {
+                let pixel = |x: i32, y: i32| {
+                    let (x, y) = repeat.map_or((x, y), |[w, h]| (x.rem_euclid(w as i32), y.rem_euclid(h as i32)));
+                    let [r, g, b, a] = self.tiles.own(layer.id, Plane::Pixels, x, y).unwrap_or([0.0; 4]);
+                    premultiply(([r, g, b], a))
+                };
+                match transform {
+                    None => self.each(&mut out, |_, x, y, _| pixel(x as i32 - offset[0], y as i32 - offset[1])),
+                    Some(t) => {
+                        out.px = Tiles::resampled(self.size, *offset, *t, [0.0; 4], pixel);
+                        self.each(&mut out, |_, _, _, p| {
+                            let a = p[3].clamp(0.0, 1.0);
+                            if a == 0.0 {
+                                return [0.0; 4];
+                            }
+                            let [r, g, b] = [p[0], p[1], p[2]].map(|v| self.kept(v / a));
+                            premultiply(([r, g, b], a))
+                        });
+                    }
+                }
+            }
             Content::Fill([r, g, b, a]) => {
                 let c = [r, g, b].map(|v| f64::from(*v)).map(|v| if self.depth == Depth::F32 { v } else { v.clamp(0.0, 1.0) });
                 out.px.fill(premultiply((c, f64::from(*a))));
@@ -298,10 +366,14 @@ impl Compositor<'_> {
     fn shape(&self, layer: LayerId, source: &MaskSource, below: &Image, own: &Image) -> Vec<f64> {
         let of = |input: MaskInput| if input == MaskInput::Below { below } else { own };
         match *source {
-            MaskSource::Painted(Painted { id, offset, outside }) => {
+            MaskSource::Painted(Painted { id, offset, transform, outside }) => {
                 let (w, h) = self.size;
-                let at = |x, y| self.tiles.at(layer, Plane::Mask(id), offset, x, y).map_or(f64::from(outside), |[v]| v);
-                (0..h).flat_map(|y| (0..w).map(move |x| at(x, y))).collect()
+                let own = |x, y| self.tiles.own(layer, Plane::Mask(id), x, y).unwrap_or([f64::from(outside)]);
+                if let Some(t) = transform {
+                    let values = Tiles::resampled(self.size, offset, t, [f64::from(outside)], own);
+                    return values.into_iter().map(|[v]| v.clamp(0.0, 1.0)).collect();
+                }
+                (0..h).flat_map(|y| (0..w).map(move |x| own(x as i32 - offset[0], y as i32 - offset[1])[0])).collect()
             }
             MaskSource::Brightness { of: input, band } => {
                 let value = |&p: &Premul| {
@@ -448,6 +520,16 @@ fn hue(c: Rgb) -> f64 {
         _ => 4.0 + (r - g) / d,
     };
     (sixth / 6.0).rem_euclid(1.0)
+}
+
+/// Keys' cubic convolution, a = -1/2.
+fn keys(t: f64) -> f64 {
+    let t = t.abs();
+    match t {
+        _ if t < 1.0 => 1.5 * t.powi(3) - 2.5 * t.powi(2) + 1.0,
+        _ if t < 2.0 => -0.5 * t.powi(3) + 2.5 * t.powi(2) - 4.0 * t + 2.0,
+        _ => 0.0,
+    }
 }
 
 /// Averages each pixel with `radius` neighbours either side. Past an end, the end pixel repeats.
@@ -701,6 +783,37 @@ mod tests {
             let got = c.combine(composite, s, b);
             assert!(got.iter().zip([r, 0.0, blue, a]).all(|(g, w)| (g - w).abs() < 1e-9), "{composite:?}: {got:?}");
         }
+    }
+
+    /// A row of pixels under transforms, worked out by hand.
+    #[test]
+    fn resampling() {
+        let row = [0.0, 1.0, 0.5, 0.25];
+        let pixel = |x: i32, y: i32| [if y == 0 { usize::try_from(x).ok().and_then(|x| row.get(x)).copied().unwrap_or(0.0) } else { 0.0 }];
+        let show = |width, [sx, x]: [f64; 2], last, sampling| {
+            let transform = Transform { matrix: [[sx, 0.0, x], [0.0, 1.0, 0.0], last], sampling };
+            Tiles::resampled((width, 1), [0, 0], transform, [0.0], pixel).into_iter().map(|[v]| v).collect::<Vec<_>>()
+        };
+        let flat = [0.0, 0.0, 1.0];
+        let check = |got: Vec<f64>, want: &[f64]| {
+            assert!(got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9), "{got:?} is not {want:?}");
+        };
+        for sampling in Sampling::ALL {
+            check(show(4, [1.0, 0.0], flat, sampling), &row);
+            check(show(4, [-1.0, 4.0], flat, sampling), &[0.25, 0.5, 1.0, 0.0]);
+        }
+        check(show(4, [2.0, 0.0], flat, Sampling::Nearest), &[0.0, 0.0, 1.0, 1.0]);
+        // Places 0.25, 0.75, 1.25 and 1.75.
+        check(show(4, [2.0, 0.0], flat, Sampling::Linear), &[0.0, 0.25, 0.75, 0.875]);
+        // Half a pixel along: (-1, 9, 9, -1) / 16.
+        check(show(3, [1.0, 0.5], flat, Sampling::Cubic)[1..].to_vec(), &[(9.0 - 0.5) / 16.0, (9.0 + 4.5 - 0.25) / 16.0]);
+        // Half the size: places 1 and 3, weights 1, 3, 3, 1 over 8.
+        check(show(2, [0.5, 0.0], flat, Sampling::Linear), &[(3.0 + 0.5) / 8.0, (1.0 + 1.5 + 0.75) / 8.0]);
+        // x / (1 - x / 4) has the horizon at 4, and shows nothing past it: x' = 1.5 is from 12 / 11.
+        let seen = show(1, [1.0, 0.0], [-0.25, 0.0, 1.0], Sampling::Linear);
+        check(seen, &[0.0]);
+        let behind = show(3, [-1.0, 0.0], [-0.25, 0.0, 1.0], Sampling::Nearest);
+        check(behind, &[0.0; 3]);
     }
 
     #[test]

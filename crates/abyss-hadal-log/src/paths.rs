@@ -6,7 +6,7 @@
 //! | Root | Default | Override | Holds |
 //! | --- | --- | --- | --- |
 //! | config | OS config folder + `Hadal` | `HADAL_CONFIG_DIR` | `layout.toml`, `settings.toml` |
-//! | state | XDG state folder on Linux, else OS local data folder, + `Hadal` | `HADAL_STATE_DIR` | `logs/`, `crashes/`, `queue/`, `fonts/` |
+//! | state | XDG state folder on Linux, else OS local data folder, + `Hadal` | `HADAL_STATE_DIR` | `logs/`, `crashes/`, `queue/`, `fonts/`, `documents/` |
 //! | cache | OS cache folder + `Hadal` | `HADAL_CACHE_DIR` | `adapters/` (adapter scratch) |
 //!
 //! Each root is `None` only when the OS gives no base folder (no home directory) and no override
@@ -72,6 +72,11 @@ impl Paths {
         self.state.as_ref().map(|d| d.join("fonts"))
     }
 
+    /// Working files and crash journals of open documents (ADR-056).
+    pub fn documents_dir(&self) -> Option<PathBuf> {
+        self.state.as_ref().map(|d| d.join("documents"))
+    }
+
     /// Adapter scratch folders. Defined now; adapters still get a folder under the OS temp dir.
     pub fn adapter_scratch_dir(&self) -> Option<PathBuf> {
         self.cache.as_ref().map(|d| d.join("adapters"))
@@ -88,6 +93,7 @@ impl Paths {
             ("crashes", self.crash_dir()),
             ("queue", self.queue_dir()),
             ("fonts", self.fonts_dir()),
+            ("documents", self.documents_dir()),
             ("cache", self.cache.clone()),
             ("adapter-scratch", self.adapter_scratch_dir()),
         ];
@@ -163,6 +169,6 @@ mod tests {
         let p = Paths::resolve(env(&[]), OsDirs::default());
         assert_eq!(p, Paths { config: None, state: None, cache: None });
         assert!(p.report().lines().all(|l| l.ends_with("(none)")), "{}", p.report());
-        assert_eq!(p.report().lines().count(), 10);
+        assert_eq!(p.report().lines().count(), 11);
     }
 }

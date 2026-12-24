@@ -19,6 +19,7 @@
 //! type.
 
 mod blend;
+mod buffer;
 mod cache;
 mod cpu;
 mod dirty;
@@ -26,16 +27,18 @@ mod formulas;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 mod kernels;
-mod maths;
+/// Also for `brush-engine`, like [`simd`], [`vector`] and the macro [`formulas!`].
+pub mod maths;
 mod model;
 mod op;
 mod paint;
+mod place;
 mod program;
 mod region;
 mod render;
-mod simd;
+pub mod simd;
 mod store;
-mod vector;
+pub mod vector;
 
 pub use model::*;
 pub use region::Rect;
@@ -44,6 +47,7 @@ use cache::{Cache, Key};
 use cpu::Cpu;
 use program::Program;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use store::Plane;
 
 /// Tile edge in pixels.
@@ -132,6 +136,32 @@ pub struct Document {
     program: Program,
     planes: HashMap<PlaneId, Plane>,
     engine: Engine,
+    edits: Edits,
+}
+
+/// Which layers are being changed, to tell a slider or a brush stroke from a single edit or a document
+/// that is being opened. Keeping what is below pays off only for the first two.
+#[derive(Default)]
+struct Edits {
+    /// Changed since a tile was last rendered.
+    now: Vec<u64>,
+    /// Changed before that, since the rendering before.
+    before: Vec<u64>,
+    rendered: AtomicBool,
+}
+
+impl Edits {
+    fn add(&mut self, layers: &[u64]) {
+        if std::mem::take(self.rendered.get_mut()) {
+            self.before = std::mem::take(&mut self.now);
+        }
+        self.now.extend(layers.iter().filter(|id| !self.now.contains(id)).copied().collect::<Vec<_>>());
+    }
+
+    /// The layers changed, if they are those changed the time before.
+    fn repeated(&self) -> &[u64] {
+        if self.now.len() == self.before.len() && self.now.iter().all(|id| self.before.contains(id)) { &self.now } else { &[] }
+    }
 }
 
 impl Document {
@@ -150,7 +180,7 @@ impl Document {
 
     fn with(size: (u32, u32), depth: Depth, engine: Engine) -> Document {
         assert!(size.0 > 0 && size.1 > 0, "a canvas needs pixels");
-        Document { size, depth, layers: vec![], program: Program::default(), planes: HashMap::new(), engine }
+        Document { size, depth, layers: vec![], program: Program::default(), planes: HashMap::new(), engine, edits: Edits::default() }
     }
 
     pub fn set_cache_bytes(&mut self, bytes: usize) {
@@ -173,14 +203,18 @@ impl Document {
 
         let mut changed = self.extents(&touched);
         self.layers = layers;
-        self.program = Program::new(&self.layers, self.depth);
-        self.engine.retain(|k| !matches!(k, Key::Below { .. }));
+        let program = Program::new(&self.layers, self.depth);
+        let old = std::mem::replace(&mut self.program, program);
+        let new = &self.program;
+        self.engine.retain(|k| !matches!(*k, Key::Below { scope, step, .. } if !new.same_before(&old, scope, step)));
+        self.keep_below_edits(&touched, old.kept());
         let mut kept = HashMap::new();
         for (id, placed) in model::planes(&self.layers) {
             let plane = match self.planes.remove(&id) {
                 Some(plane) if plane.placed == placed => plane,
                 Some(mut plane) => {
-                    self.engine.retain(|k| !k.is_view_of(id));
+                    let same = plane.placed.same_plane(&placed);
+                    self.engine.retain(|k| !k.is_view_of(id) && (same || !k.is_copy_of(id)));
                     plane.placed = placed;
                     plane
                 }
@@ -195,6 +229,17 @@ impl Document {
         dirty::tidy(changed)
     }
 
+    /// Notes that `layers` changed, and has what is below them kept if they keep changing. Drops what
+    /// was kept so far, at the steps `old`, and is not wanted any more.
+    fn keep_below_edits(&mut self, layers: &[u64], old: &[(usize, usize)]) {
+        self.edits.add(layers);
+        self.program.keep_below(self.edits.repeated());
+        let gone: Vec<_> = old.iter().filter(|step| !self.program.kept().contains(step)).collect();
+        if !gone.is_empty() {
+            self.engine.retain(|k| !matches!(*k, Key::Below { scope, step, .. } if gone.contains(&&(scope, step))));
+        }
+    }
+
     fn extents(&self, touched: &[u64]) -> Vec<Rect> {
         touched.iter().filter_map(|&id| dirty::of_layer(self, id)).collect()
     }
@@ -202,6 +247,13 @@ impl Document {
     /// Whether there is such a layer or shape to write tiles to.
     pub fn has_plane(&self, id: PlaneId) -> bool {
         self.planes.contains_key(&id)
+    }
+
+    /// A tile as it was written. `None` where nothing is, which in a mask means its `outside`.
+    ///
+    /// Panics if there is no such plane.
+    pub fn tile(&self, id: PlaneId, at: (i32, i32)) -> Option<&[u8]> {
+        self.planes.get(&id).expect("no such plane").tile(at)
     }
 
     /// Replaces a tile of a plane, or clears it. `at` counts in the plane's own coordinates and may
@@ -213,14 +265,19 @@ impl Document {
         assert!(tile.is_none_or(|t| t.len() == id.tile_bytes(self.depth)), "a tile of the wrong size");
         let plane = self.planes.get_mut(&id).expect("no such plane");
         plane.write(self.depth, id, at, tile);
-        self.engine.retain(|k| *k != Key::Tile { plane: id, at });
-        let on_canvas = plane.placed.tile_rect(self.size, at)?;
+        let (PlaneId::Pixels(layer) | PlaneId::Mask(layer, _)) = id;
+        let kept = self.program.kept().to_vec();
+        self.keep_below_edits(&[layer], &kept);
+        let plane = &self.planes[&id];
+        let (in_plane, repeats) = (place::biased(at), plane.placed.repeat.is_some());
+        self.engine.retain(|k| *k != Key::Tile { plane: id, at } && !(k.is_copy_of(id) && (repeats || k.touches(in_plane))));
+        let on_canvas = plane.placed.shows(self.size, at, at)?;
         self.engine.retain(|k| !k.is_view_of(id) || !k.touches(on_canvas));
         let dirty = on_canvas.grow(dirty::spread(&self.layers, id)?, self.canvas(0));
         let program = &self.program;
         self.engine.retain(|k| match k {
             Key::Below { scope, step, .. } => !k.touches(dirty) || !program.depends(*scope, *step, id),
-            Key::View { .. } | Key::Tile { .. } => true,
+            Key::View { .. } | Key::Copy { .. } | Key::Tile { .. } => true,
         });
         Some(dirty)
     }
@@ -239,6 +296,7 @@ impl Document {
     /// Fails only on a GPU, and then for good; `out` is undefined.
     pub fn render_tile(&self, level: u8, (tx, ty): (u32, u32), out: &mut [u8]) -> Result<(), Lost> {
         assert_eq!(out.len(), PlaneId::Pixels(0).tile_bytes(self.depth), "a buffer of the wrong size");
+        self.edits.rendered.store(true, Ordering::Relaxed);
         match &self.engine {
             Engine::Cpu(cache) => render::tile(self, &Cpu, cache, level, (tx, ty), out),
             #[cfg(feature = "wgpu")]
@@ -249,5 +307,7 @@ impl Document {
 
 #[cfg(all(test, feature = "wgpu"))]
 mod compare;
+#[cfg(test)]
+mod gegl;
 #[cfg(test)]
 mod tests;

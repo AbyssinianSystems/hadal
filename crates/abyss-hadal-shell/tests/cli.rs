@@ -5,6 +5,7 @@
 //! `hadal run`, `hadal check` and `hadal send`. No test here opens a window: bad GUI flags are refused before
 //! the GUI starts. No stub file is opened either, so no adapter is needed.
 
+use abyss_hadal_core::SHELL_SET_VERSION;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
@@ -154,7 +155,7 @@ fn commands_lists_every_command_with_set_kind_and_parameters() {
     // The list, then a header to paste into a file.
     let (list, header) = o.stdout.split_once("\n\n").unwrap();
     let pins = abyss_hadal_core::recipe::parse(header).unwrap().pins;
-    assert_eq!(pins.into_iter().collect::<Vec<_>>(), [("hadal".to_string(), 2), ("stub".to_string(), 1)], "{header}");
+    assert_eq!(pins.into_iter().collect::<Vec<_>>(), [("hadal".to_string(), SHELL_SET_VERSION), ("stub".to_string(), 1)], "{header}");
     let lines: Vec<&str> = list.lines().collect();
     assert!(lines.len() > 20, "{}", o.stdout);
     for l in &lines {
@@ -186,7 +187,7 @@ fn commands_json_describes_the_build() {
     assert_eq!((schema.ipc, schema.build), (abyss_hadal_core::ipc::PROTOCOL_VERSION, abyss_hadal_log::build_id()));
     assert_eq!(schema.commands.len(), s.run(&["commands"]).stdout.lines().take_while(|l| !l.is_empty()).count());
     let sets: Vec<(&str, u32, u32)> = schema.sets.iter().map(|s| (s.name.as_str(), s.version, s.oldest)).collect();
-    assert_eq!(sets, [("hadal", 2, 1), ("stub", 1, 1)]);
+    assert_eq!(sets, [("hadal", SHELL_SET_VERSION, 1), ("stub", 1, 1)]);
     let tint = schema.commands.iter().find(|c| c.id == "stub.set_tint").unwrap();
     assert!(tint.set == "stub" && tint.needs_document && tint.params[0].kind == "color" && tint.params[0].default.is_none(), "{tint:?}");
     let invert = schema.commands.iter().find(|c| c.id == "stub.invert").unwrap();
@@ -240,17 +241,18 @@ fn check_names_every_refused_command_and_runs_none() {
 
     // ADR-007: pins are checked first. A set this build lacks, one it is too old for, and one the
     // file uses but does not pin, with the line to add.
-    let pins = "hadal {\n  required_commands {\n    cuttle = 1\n    stub = 7\n  }\n}\n";
+    let pins = "hadal {\n  required_commands {\n    tyrian = 1\n    stub = 7\n  }\n}\n";
     let o = s.run(&["check", s.file("pins.hcl", &format!("{pins}{}{}", command("stub.invert"), command("app.quit"))).to_str().unwrap()]);
     assert_eq!(o.code, Some(1), "{}", o.stderr);
     let lines: Vec<&str> = o.stdout.lines().collect();
-    assert_eq!(lines[0], "pins: this build has no command set `cuttle`");
-    assert_eq!(lines[1], "pins: command set `stub` is pinned at version 7; this build reads versions 1 to 1");
-    assert!(lines[2].starts_with("pins: command set `hadal` is not pinned (`app.quit` is in it): add `hadal = 2` to "), "{}", o.stdout);
+    assert_eq!(lines[0], "pins: command set `stub` is pinned at version 7; this build reads versions 1 to 1");
+    assert_eq!(lines[1], "pins: this build has no command set `tyrian`");
+    let add = format!("pins: command set `hadal` is not pinned (`app.quit` is in it): add `hadal = {SHELL_SET_VERSION}` to ");
+    assert!(lines[2].starts_with(&add), "{}", o.stdout);
     assert_eq!(lines.len(), 3, "{}", o.stdout);
     // `hadal run` refuses the same file whole, and one from before ADR-007 says where versions go.
     let o = s.run(&["run", "pins.hcl"]);
-    assert!(o.code == Some(1) && o.stderr.contains("no command set `cuttle`") && o.stdout.is_empty(), "{} / {}", o.stdout, o.stderr);
+    assert!(o.code == Some(1) && o.stderr.contains("no command set `tyrian`") && o.stdout.is_empty(), "{} / {}", o.stdout, o.stderr);
     let old = s.file("old.hcl", "command \"stub.invert\" {\n  version = 1\n}\n");
     let o = s.run(&["check", old.to_str().unwrap()]);
     assert!(o.code == Some(1) && o.stderr.contains("pin the command set once"), "{}", o.stderr);

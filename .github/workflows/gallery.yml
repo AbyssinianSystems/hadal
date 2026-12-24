@@ -3,23 +3,17 @@
 #
 # Component gallery (#160): an image of every section of the component sheet, and on a pull request
 # the sections whose pixels it changed. The same for the user guides' screenshots (ADR-038): a changed
-# one names a guide whose text to read again. It reports and never blocks: not a required check, and a
-# changed image is not a failure. It also builds the docs site, as an artifact (ADR-039). Separate from ci.yml because `paths` applies to a whole workflow.
+# one names a guide whose text to read again. A changed image is not a failure; a gallery or a docs
+# site that no longer builds is. It also builds the docs site, as an artifact (ADR-039).
+#
+# The job runs on every pull request, so that it can be a required check: a workflow skipped by
+# `paths` never reports, and the pull request would wait for it forever. When nothing below the
+# paths in its first step changed, it stops there and passes.
 
 name: gallery
 
 on:
   pull_request:
-    paths:
-      - crates/abyss-hadal-shell/src/gui/**
-      - crates/design-components/**
-      - crates/design-tokens/**
-      - assets/tokens/**
-      - crates/abyss-hadal-guide/**
-      - docs/guide/**
-      - scripts/build-guides
-      - scripts/gallery-diff
-      - .github/workflows/gallery.yml
   workflow_dispatch:
 
 permissions:
@@ -48,14 +42,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+      # A git error counts as a change, so a problem here runs the gallery and never skips it.
+      - name: See if this can change an image or the docs site
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          paths=(
+            crates/abyss-hadal-shell/src/gui
+            crates/design-components
+            crates/design-tokens
+            assets/tokens
+            crates/abyss-hadal-guide
+            docs/guide
+            scripts/build-guides
+            scripts/gallery-diff
+            .github/workflows/gallery.yml
+          )
+          run=true
+          if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- "${paths[@]}"; then
+            run=false
+            echo "Nothing the gallery or the guides show changed, so there is nothing to capture." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
       # lavapipe (mesa-vulkan-drivers) draws on the CPU; Xvfb is the display.
       - name: GUI build dependencies, software Vulkan and Xvfb
+        if: steps.scope.outputs.run == 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 mesa-vulkan-drivers xvfb xauth
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        if: steps.scope.outputs.run == 'true'
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       # No rust-cache: only main writes caches (ci.yml), and this workflow does not run there.
       - name: Capture the gallery
+        if: steps.scope.outputs.run == 'true'
         run: |
           cat > "$RUNNER_TEMP/capture" <<'EOF'
           #!/usr/bin/env bash
@@ -82,14 +102,16 @@ jobs:
           "$RUNNER_TEMP/capture" "$RUNNER_TEMP/hadal-after" out/gallery/sections
       # The site as docs-site.yml publishes it, to look at before it is public.
       - name: Build the docs site
+        if: steps.scope.outputs.run == 'true'
         run: timeout 600 scripts/build-guides
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.scope.outputs.run == 'true'
         with:
           name: docs-site
           path: out/guides/book
           retention-days: 14
       - name: Compare with the base
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.scope.outputs.run == 'true'
         run: |
           git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
           echo "## Component gallery" >> "$GITHUB_STEP_SUMMARY"
@@ -113,7 +135,7 @@ jobs:
           fi
           printf '\nImages: the `gallery` artifact of this run (`changed/` and `guides-changed/`; all of them in `sections/` and `guides/`).\n' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.scope.outputs.run == 'true' }}
         with:
           name: gallery
           path: out/gallery

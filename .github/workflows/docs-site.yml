@@ -3,7 +3,7 @@
 #
 # Publishes the user guides (ADR-039): builds the site and commits it to the `site/` folder of
 # AbyssinianSystems/hadal-docs, whose own workflow puts it on GitHub Pages. Only from main, which
-# moves only at a promotion (ADR-034), so the public guides match released code. Pull requests build
+# moves only at a release or a fix to a workflow (ADR-060), so the public guides match released code. Pull requests build
 # the same site in gallery.yml.
 #
 # The push uses a GitHub App installed on hadal-docs alone. No key is stored: the App has a workload

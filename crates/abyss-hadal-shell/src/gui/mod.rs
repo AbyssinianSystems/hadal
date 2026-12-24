@@ -9,15 +9,16 @@ mod colour;
 mod dock;
 pub mod frames;
 mod gallery;
-mod harbor;
 mod loads;
 mod palette;
 mod queue;
+mod remora;
 mod settings;
 mod sheet;
 pub mod steps;
 mod style;
 mod tabdrag;
+mod unsaved;
 mod viewport;
 
 use abyss_hadal_core::frames::Frames;
@@ -83,6 +84,8 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
         .theme(move |_: &App| theme.clone())
         .scale_factor(|app: &App| app.steps.as_ref().map_or(1.0, |s| s.scale))
         .window_size(WINDOW)
+        // Closing the window quits, which may ask first.
+        .exit_on_close_request(false)
         .run()
         .map_err(|e| e.to_string())?;
     if gallery { reported.take() } else { Ok(()) }
@@ -92,7 +95,7 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
 const WINDOW: (f32, f32) = (1600.0, 1000.0);
 
 /// Commands whose path parameter names a file to write, so the GUI shows a save dialog.
-const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export", "app.save_frame_times"];
+const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export", "file.save_as", "app.save_frame_times"];
 
 const MENUS: &[&str] = &["File", "Edit", "Image", "View", "Window"];
 
@@ -126,7 +129,7 @@ pub enum Message {
     /// Escape, an arrow key, Tab or Shift+Tab, seen even when a focused text field captured it.
     NavKey(&'static str),
     Palette(palette::Msg),
-    Harbor(harbor::Msg),
+    Remora(remora::Msg),
     TintDraft(String),
     /// The settings page's thread count, as typed.
     ThreadsDraft(String),
@@ -138,6 +141,10 @@ pub enum Message {
     Shot(window::Screenshot),
     Gallery(gallery::Msg),
     Steps(steps::Msg),
+    /// An answer about unsaved edits.
+    Unsaved(unsaved::Msg),
+    /// The window's close button, or the system asking.
+    CloseRequested,
     /// The canvas widget's size in logical pixels (window state, not a command).
     CanvasSize([f32; 2]),
     /// A job a command started (a load or an engine call) has finished (`Shell::submit`).
@@ -157,7 +164,7 @@ struct App {
     /// The layout `panes` was built from or last reported.
     synced: Layout,
     palette: Palette,
-    harbor: harbor::Harbor,
+    remora: remora::Remora,
     status: String,
     status_error: bool,
     tint_draft: String,
@@ -175,6 +182,7 @@ struct App {
     /// Jobs still running, oldest first: id and status label.
     jobs: Vec<(u64, String)>,
     next_job: u64,
+    asks: unsaved::Asks,
     loads: loads::Loads,
     /// `--components`: draw the component sheet instead of the shell.
     components: bool,
@@ -216,7 +224,7 @@ impl App {
             shell,
             look,
             palette: Palette::default(),
-            harbor: Default::default(),
+            remora: Default::default(),
             status: "Ready".into(),
             status_error: false,
             tint_draft: "#FF8800".into(),
@@ -230,6 +238,7 @@ impl App {
             bench: None,
             jobs: vec![],
             next_job: 0,
+            asks: Default::default(),
             loads: loads::Loads::default(),
             components: opts.components,
             gallery: None,
@@ -277,6 +286,7 @@ impl App {
             }
             app.sync_layout();
         }
+        app.asks.offer = !app.capturing() && !app.shell.recoveries().is_empty();
         app.menu_open = opts.menu.and_then(|m| MENUS.iter().position(|n| n.eq_ignore_ascii_case(&m)));
         if let Some(q) = opts.palette {
             tasks.push(app.run(Invocation::new("palette.open")));
@@ -301,9 +311,24 @@ impl App {
         self.status_error = error;
     }
 
+    /// Runs a command, after asking about any edits it would lose.
+    fn run(&mut self, inv: Invocation) -> Task<Message> {
+        // A capture run is scripted: nobody is there to answer.
+        let goal = match (inv.id.as_str(), self.shell.docs().active_id()) {
+            _ if self.capturing() => None,
+            ("file.close", Some(id)) => Some(unsaved::Goal::Close(id)),
+            ("app.quit", _) => Some(unsaved::Goal::Quit(vec![])),
+            _ => None,
+        };
+        match goal {
+            Some(goal) => unsaved::leave(self, goal),
+            None => self.run_now(inv),
+        }
+    }
+
     /// The one path to the shell. Everything the GUI does that changes state passes here.
     /// Nothing here waits on an engine: the work a command starts runs off this thread.
-    fn run(&mut self, inv: Invocation) -> Task<Message> {
+    fn run_now(&mut self, inv: Invocation) -> Task<Message> {
         self.frame_times.command(&inv.id);
         let was_open = self.shell.palette_open();
         let (r, jobs) = self.shell.submit(&inv);
@@ -327,6 +352,10 @@ impl App {
             return iced::exit();
         }
         let mut tasks = vec![self.spawn_jobs(jobs)];
+        if inv.id.starts_with("file.save") {
+            // A save that did not start: what waited for it is off.
+            self.asks.waiting = None;
+        }
         if self.shell.palette_open() && !was_open {
             self.palette = Palette::default();
             tasks.push(iced::widget::operation::focus(palette::INPUT_ID));
@@ -373,6 +402,9 @@ impl App {
             let id = self.next_job;
             self.next_job += 1;
             self.jobs.push((id, job.label.clone()));
+            if job.is_save() {
+                self.asks.job = self.asks.waiting.take().map(|goal| (id, goal));
+            }
             let (tx, rx) = iced::futures::channel::oneshot::channel();
             let label = job.label.clone();
             let load = job.is_load();
@@ -409,6 +441,10 @@ impl App {
 
     /// Runs `id` with defaults, or collects its parameters first.
     fn command(&mut self, id: &'static str) -> Task<Message> {
+        let id = match self.shell.active_doc() {
+            Some(d) if id == "file.save" && d.file().is_none() => "file.save_as",
+            _ => id,
+        };
         let Some(spec) = self.shell.registry().spec(id) else { return Task::none() };
         // Refuse before any dialog or form. Menus and the palette show these disabled; this
         // catches shortcuts and anything else that asks by id.
@@ -425,13 +461,35 @@ impl App {
                     Task::none()
                 }
             },
-            [p] if p.kind == ParamKind::Path && spec.params.len() == 1 => file_dialog(id, SAVE_DIALOG.contains(&id)),
+            [p] if p.kind == ParamKind::Path && spec.params.len() == 1 => self.file_dialog(id),
             _ => {
                 let form = palette::Form::new(spec, &self.shell);
                 let t = self.run(Invocation::new("palette.open"));
                 self.palette.form = Some(form);
                 t.chain(iced::widget::operation::focus(palette::field_id(0)))
             }
+        }
+    }
+
+    /// Asks for the file `id` reads or writes.
+    fn file_dialog(&self, id: &'static str) -> Task<Message> {
+        // macOS has no dialogs outside a running app: rfd panics as soon as it is asked for one.
+        if cfg!(test) {
+            return Task::none();
+        }
+        let ext = self.shell.active_doc().and_then(|d| Some((d, self.shell.document_type(d.id())?)));
+        match ext {
+            // Beside the file it came from, under the same name.
+            Some((d, ext)) if id == "file.save_as" => {
+                let to = d.path().with_extension(ext);
+                let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let dialog = rfd::AsyncFileDialog::new()
+                    .add_filter("Hadal document", &[ext])
+                    .set_directory(to.parent().unwrap_or(&to))
+                    .set_file_name(name);
+                Task::perform(dialog.save_file(), move |h| Message::PathChosen(id, h.map(|h| h.path().to_path_buf())))
+            }
+            _ => file_dialog(id, SAVE_DIALOG.contains(&id)),
         }
     }
 
@@ -470,7 +528,12 @@ impl App {
                 self.menu_open = None;
                 self.command(id)
             }
-            Message::PathChosen(_, None) => Task::none(),
+            Message::PathChosen(_, None) => {
+                self.asks.waiting = None;
+                Task::none()
+            }
+            Message::Unsaved(m) => unsaved::update(self, m),
+            Message::CloseRequested => self.run(Invocation::new("app.quit")),
             Message::PathChosen(id, Some(p)) => self.run(Invocation::new(id).arg("path", Value::Text(p.display().to_string()))),
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
                 self.panes.drop(pane, target);
@@ -504,7 +567,8 @@ impl App {
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 let Some(sc) = shortcut(&key, modifiers) else { return Task::none() };
                 // Navigation keys arrive through `NavKey` instead, captured or not.
-                if self.shell.palette_open()
+                if self.asks.open()
+                    || self.shell.palette_open()
                     || self.shell.settings_open()
                     || self.menu_open.is_some()
                     || NAV_KEYS.contains(&sc.key.as_str())
@@ -520,6 +584,9 @@ impl App {
                 }
             }
             Message::NavKey(k) => {
+                if self.asks.open() {
+                    return if k == "escape" { unsaved::update(self, unsaved::dismiss(self)) } else { Task::none() };
+                }
                 if self.menu_open.is_some() {
                     if k == "escape" {
                         self.menu_open = None;
@@ -540,7 +607,7 @@ impl App {
             }
             Message::Key(_) => Task::none(),
             Message::Palette(pm) => palette::update(self, pm),
-            Message::Harbor(m) => harbor::update(self, m),
+            Message::Remora(m) => remora::update(self, m),
             Message::TintDraft(s) => {
                 if let Some(c) = Rgba::parse(&s) {
                     self.tint_picker.set_rgb8([c.r, c.g, c.b]);
@@ -560,16 +627,23 @@ impl App {
             Message::Done(id, done) => {
                 self.jobs.retain(|(j, _)| *j != id);
                 let (r, more) = self.shell.finish(done);
+                let goal = self.asks.job.take_if(|(j, _)| *j == id).filter(|_| r.is_ok());
                 match r {
                     Ok(Some(msg)) => self.set_status(msg, false),
                     Ok(None) => {}
                     Err(e) => self.set_status(e.to_string(), true),
                 }
                 self.follow_tint();
-                self.spawn_jobs(more)
+                let more = self.spawn_jobs(more);
+                match goal {
+                    // Asks again if there were edits during the save.
+                    Some((_, goal)) => more.chain(unsaved::leave(self, goal)),
+                    None => more,
+                }
             }
             Message::JobLost(id, msg) => {
                 self.jobs.retain(|(j, _)| *j != id);
+                self.asks.job.take_if(|(j, _)| *j == id);
                 self.set_status(msg, true);
                 Task::none()
             }
@@ -745,13 +819,16 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        let close = window::close_requests().map(|_| Message::CloseRequested);
         if self.capturing() {
+            let frames = window::frames().map(Message::Frame);
             if self.bench.is_some() {
-                return Subscription::batch([window::frames().map(Message::Frame), iced::event::listen_with(focus_change)]);
+                return Subscription::batch([close, frames, iced::event::listen_with(focus_change)]);
             }
-            return window::frames().map(Message::Frame);
+            return Subscription::batch([close, frames]);
         }
         Subscription::batch([
+            close,
             keyboard::listen().map(Message::Key),
             iced::event::listen_with(nav_key),
             iced::event::listen_with(left_button),
@@ -781,10 +858,13 @@ impl App {
             let catcher = mouse_area(container(dropdown).width(Length::Fill).height(Length::Fill)).on_press(Message::MenuClose);
             return stack![base, catcher].into();
         }
-        let page = if self.shell.palette_open() {
-            Some((palette::view(self), "palette.close"))
+        let run = |id: &str| Message::Run(Invocation::new(id));
+        let page = if self.asks.open() {
+            Some((unsaved::view(self), Message::Unsaved(unsaved::dismiss(self))))
+        } else if self.shell.palette_open() {
+            Some((palette::view(self), run("palette.close")))
         } else {
-            self.shell.settings_open().then(|| (settings::view(self), "settings.close"))
+            self.shell.settings_open().then(|| (settings::view(self), run("settings.close")))
         };
         if let Some((page, close)) = page {
             let scrim = mouse_area(
@@ -795,7 +875,7 @@ impl App {
                     .padding(l.t.space.s8 * 2.0)
                     .style(l.fill(l.scrim)),
             )
-            .on_press(Message::Run(Invocation::new(close)));
+            .on_press(close);
             stack![base, scrim].into()
         } else {
             base.into()
@@ -1041,7 +1121,7 @@ impl App {
             "canvas" => self.canvas_panel(),
             "properties" => self.properties_panel(),
             "history" => self.history_panel(),
-            "harbor" => harbor::view(self),
+            "remora" => remora::view(self),
             "layers" => self.note("Layers arrive with the raster app."),
             "queue" => queue::panel(self),
             other => self.note(format!("Unknown panel `{other}`")),
@@ -1075,9 +1155,14 @@ impl App {
         let docs = self.shell.docs();
         let tabs = self.tab_bar(docs.iter().enumerate().map(|(i, d)| {
             (
-                // A stand-in mark, not on the component board: the engine refused this
-                // document's last change (ADR-016).
-                if self.shell.out_of_sync(d.id()) { format!("{} (out of sync)", d.name()) } else { d.name().to_string() },
+                // Stand-in marks, not on the component board: unsaved edits, and an engine that
+                // refused this document's last change (ADR-016).
+                format!(
+                    "{}{}{}",
+                    d.name(),
+                    if self.shell.unsaved(d.id()) { " •" } else { "" },
+                    if self.shell.out_of_sync(d.id()) { " (out of sync)" } else { "" }
+                ),
                 Some(d.id()) == docs.active_id(),
                 Message::Run(Invocation::new("doc.select").arg("index", Value::Int(i as i64))),
                 None,
@@ -1154,7 +1239,7 @@ impl App {
         let Some(d) = self.shell.active_doc() else { return self.note("No document.") };
         let title = column![
             self.label(d.name().to_string(), &ty.heading).color(l.text),
-            self.label(d.source().display().to_string(), &ty.mono).color(l.text_muted),
+            self.label(d.path().display().to_string(), &ty.mono).color(l.text_muted),
         ]
         .spacing(l.t.space.s3);
         // App panels: only the stub's for now. A toolkit-neutral way for an app to describe its
@@ -1393,7 +1478,7 @@ fn file_dialog(id: &'static str, save: bool) -> Task<Message> {
         d = d.add_filter("Stub file", &[abyss_hadal_stub::STUB_EXT]);
     }
     let chosen = move |h: Option<rfd::FileHandle>| Message::PathChosen(id, h.map(|h| h.path().to_path_buf()));
-    if id == "harbor.browse" {
+    if id == "remora.browse" {
         return Task::perform(d.pick_folder(), chosen);
     }
     let name = if id == "file.export" { "export.hstb" } else { "history.recipe.hcl" };
@@ -1424,7 +1509,7 @@ mod tests {
     /// The GUI's source, for the static check below. Add a file here when the GUI gains one.
     const SOURCES: &[(&str, &str)] = &[
         ("mod.rs", include_str!("mod.rs")),
-        ("harbor.rs", include_str!("harbor.rs")),
+        ("remora.rs", include_str!("remora.rs")),
         ("palette.rs", include_str!("palette.rs")),
         ("viewport.rs", include_str!("viewport.rs")),
         ("colour.rs", include_str!("colour.rs")),
@@ -1436,6 +1521,7 @@ mod tests {
         ("sheet.rs", include_str!("sheet.rs")),
         ("steps.rs", include_str!("steps.rs")),
         ("style.rs", include_str!("style.rs")),
+        ("unsaved.rs", include_str!("unsaved.rs")),
     ];
 
     /// Dotted string literals in the GUI source that are not command ids.
@@ -1646,43 +1732,43 @@ mod tests {
         app.sync_layout();
     }
 
-    /// The Harbor panel filters, selects, rates, tags and opens through commands, and shows what
+    /// The Remora panel filters, selects, rates, tags and opens through commands, and shows what
     /// they did.
     #[test]
-    fn harbor_panel_drives_the_commands() {
+    fn remora_panel_drives_the_commands() {
         let mut app = app();
-        let dir = std::env::temp_dir().join(format!("hadal-gui-harbor-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hadal-gui-remora-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("more")).unwrap();
         for f in ["one.hstb", "two.hstb"] {
             std::fs::write(dir.join(f), b"not read here").unwrap();
         }
-        let _ = app.update(Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text("harbor".into()))));
+        let _ = app.update(Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text("remora".into()))));
         assert!(shows(&app, "No folder open."));
-        run_waiting(&mut app, Invocation::new("harbor.browse").arg("path", Value::Text(dir.display().to_string())));
+        run_waiting(&mut app, Invocation::new("remora.browse").arg("path", Value::Text(dir.display().to_string())));
         assert!(shows(&app, "more/") && shows(&app, "one.hstb"));
 
         assert_eq!(click(&mut app, "one.hstb"), 1);
         assert_eq!(click(&mut app, "Add"), 0, "nothing typed yet");
-        let _ = app.update(Message::Harbor(harbor::Msg::TagDraft("final".into())));
+        let _ = app.update(Message::Remora(remora::Msg::TagDraft("final".into())));
         assert_eq!(click(&mut app, "Add"), 1);
         assert!(shows(&app, "final ×"), "{}", app.status);
-        assert!(app.harbor.tag_draft.is_empty());
+        assert!(app.remora.tag_draft.is_empty());
         let on_disk = std::fs::read_to_string(dir.join("one.hstb.xmp")).unwrap();
         assert!(on_disk.contains("final"));
 
-        let _ = app.update(Message::Harbor(harbor::Msg::TagFilter("final".into())));
+        let _ = app.update(Message::Remora(remora::Msg::TagFilter("final".into())));
         assert!(!shows(&app, "two.hstb"));
         // A pattern being typed stays in the field; the last good filter stays on.
-        let _ = app.update(Message::Harbor(harbor::Msg::Name("[".into())));
-        assert_eq!(app.harbor.refused_name.as_deref(), Some("["));
+        let _ = app.update(Message::Remora(remora::Msg::Name("[".into())));
+        assert_eq!(app.remora.refused_name.as_deref(), Some("["));
         assert!(shows(&app, "one.hstb"));
-        let _ = app.update(Message::Harbor(harbor::Msg::Name(String::new())));
-        assert!(app.harbor.refused_name.is_none());
+        let _ = app.update(Message::Remora(remora::Msg::Name(String::new())));
+        assert!(app.remora.refused_name.is_none());
 
         assert_eq!(click(&mut app, "final ×"), 1);
         assert!(shows(&app, "No file matches the filter."));
-        let _ = app.update(Message::Harbor(harbor::Msg::TagFilter(String::new())));
+        let _ = app.update(Message::Remora(remora::Msg::TagFilter(String::new())));
         assert_eq!(click(&mut app, "Open"), 1);
         assert_eq!(app.shell.active_doc().unwrap().name(), "one.hstb");
         let _ = std::fs::remove_dir_all(dir);

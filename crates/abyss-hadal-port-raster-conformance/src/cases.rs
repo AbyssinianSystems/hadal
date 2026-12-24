@@ -4,11 +4,13 @@
 //! The port's functional cases. Each starts its own adapter through [`RasterClient`].
 
 use crate::pictures::{COVER, SIZE, Shown, all_tiles, err, flat, mask_tile, noise, pixel_tile, pixels, smooth};
+use crate::strokes;
 use abyss_hadal_port_raster::{
-    BLEND_IF, Band, BlendMode, BlendRange, Channel, ColorSpace, Combine, Composite, Content, DebugOp, Depth, DocSpec, Graph, GraphDelta,
-    LIVE_MASK, Layer, LayerId, MASK_FILTER, MAX_LEVEL, MAX_PIXELS, Mask, MaskInput, MaskSource, MaskStep, Op, Painted, Plane, RasterClient,
-    RasterPort, Reply, Request, Shape,
+    BLEND_IF, BRUSH, Band, BlendMode, BlendRange, Channel, ColorSpace, Combine, Composite, Content, DebugOp, Depth, DocSpec, Graph,
+    GraphDelta, LIVE_MASK, Layer, LayerId, MASK_FILTER, MAX_LEVEL, MAX_PIXELS, Mask, MaskInput, MaskSource, MaskStep, Op, Painted, Plane,
+    REPEAT, RasterClient, RasterPort, Reply, Request, Sampling, Shape, TILE, TRANSFORM, Transform,
 };
+use brush_model::Setup;
 use port_harness::conformance::{CASE_TIMEOUT, Case, CaseKind, Env, Outcome, SHUTDOWN_GRACE};
 use port_harness::device::{Device, DeviceChoice, DeviceReply, DeviceRequest};
 use port_harness::pool::Lease;
@@ -123,6 +125,11 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
     add("F32 colours outside 0 to 1", &["raster.depth.f32", MULTIPLY, "raster.blend.screen"], Box::new(|rc| Box::pin(wide_floats(rc))));
     add("F32 samples that are not numbers", &["raster.depth.f32"], Box::new(|rc| Box::pin(not_numbers(rc))));
     add("layers off the grid and off the canvas", &[], Box::new(|rc| Box::pin(offsets(rc))));
+    add("transformed layers", &[TRANSFORM, "raster.depth.f32"], Box::new(|rc| Box::pin(transforms(rc))));
+    add("transformed layers that shrink", &[TRANSFORM], Box::new(|rc| Box::pin(shrinking(rc))));
+    add("transformed masks", &[TRANSFORM], Box::new(|rc| Box::pin(transformed_masks(rc))));
+    add("edits of transformed layers", &[TRANSFORM], Box::new(|rc| Box::pin(transformed_edits(rc))));
+    add("layers that repeat", &[REPEAT, TRANSFORM], Box::new(|rc| Box::pin(repeats(rc))));
     add("masks", &[], Box::new(|rc| Box::pin(masks(rc))));
     add("groups, isolated and pass through", &[MULTIPLY], Box::new(|rc| Box::pin(groups(rc))));
     add("clipping", &[MULTIPLY, INVERT], Box::new(|rc| Box::pin(clipping(rc))));
@@ -145,6 +152,22 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
     add("previews", &[], Box::new(|rc| Box::pin(previews(rc))));
     add("documents are separate", &[], Box::new(|rc| Box::pin(separate_documents(rc))));
     add("colour spaces are taken", &[], Box::new(|rc| Box::pin(color_spaces(rc))));
+    add("a dab lands where it should", &[BRUSH], Box::new(|rc| Box::pin(strokes::a_dab(rc, Depth::U8))));
+    add("a dab in U16", &[BRUSH, "raster.depth.u16"], Box::new(|rc| Box::pin(strokes::a_dab(rc, Depth::U16))));
+    add("a dab in F32", &[BRUSH, "raster.depth.f32"], Box::new(|rc| Box::pin(strokes::a_dab(rc, Depth::F32))));
+    add("strokes do not depend on how their points come", &[BRUSH], Box::new(|rc| Box::pin(strokes::in_pieces(rc))));
+    add("strokes report what they change", &[BRUSH], Box::new(|rc| Box::pin(strokes::changes(rc))));
+    add("strokes can be taken back", &[BRUSH], Box::new(|rc| Box::pin(strokes::taken_back(rc))));
+    add("strokes erase, paint behind, use images and work on masks", &[BRUSH], Box::new(|rc| Box::pin(strokes::ways(rc))));
+    add("strokes in the wet pick up colour", &[BRUSH], Box::new(|rc| Box::pin(strokes::wet(rc))));
+    add("an open stroke keeps edits out", &[BRUSH], Box::new(|rc| Box::pin(strokes::refusals(rc))));
+    cases.push(Functional {
+        name: "strokes survive a crash".into(),
+        requires: vec![BRUSH, "debug.ops"],
+        crashes: 2,
+        each_device: true,
+        body: Box::new(|rc| Box::pin(strokes::crash(rc))),
+    });
     cases.push(Functional {
         name: "documents survive a crash".into(),
         requires: vec!["debug.ops"],
@@ -169,7 +192,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
     cases.into_iter().map(|c| Box::new(c) as Box<dyn Case<_>>).collect()
 }
 
-fn spec(depth: Depth) -> DocSpec {
+pub(crate) fn spec(depth: Depth) -> DocSpec {
     DocSpec { width: SIZE.0, height: SIZE.1, depth, color_space: ColorSpace::Srgb }
 }
 
@@ -185,7 +208,7 @@ fn adjust(id: u64, op: Op) -> Layer {
     Layer::new(LayerId(id), Content::Adjustment(op))
 }
 
-fn mask(outside: f32) -> Option<Mask> {
+pub(crate) fn mask(outside: f32) -> Option<Mask> {
     Some(Mask::plain([0, 0], outside))
 }
 
@@ -198,7 +221,7 @@ fn shape(combine: Combine, source: MaskSource) -> MaskStep {
 }
 
 fn painted(combine: Combine, id: u32, outside: f32) -> MaskStep {
-    shape(combine, MaskSource::Painted(Painted { id, offset: [0, 0], outside }))
+    shape(combine, MaskSource::Painted(Painted { id, offset: [0, 0], transform: None, outside }))
 }
 
 /// A mask with every value in it, changing fast.
@@ -242,7 +265,7 @@ async fn composite(rc: &RasterClient, op: Composite) -> Result<(), String> {
     .await?;
     s.paint_mask(2, &[(0, 0)], stripes).await?;
     s.check("with opacity, a mask and a blend mode").await?;
-    s.set(2, |l| l.content = Content::Pixels { offset: [100, 60] }).await?;
+    s.set(2, |l| l.content = Content::pixels([100, 60])).await?;
     s.check("moved").await?;
     s.apply(vec![GraphDelta::Remove(LayerId(2))]).await?;
     s.check("removed").await
@@ -292,7 +315,7 @@ async fn not_numbers(rc: &RasterClient) -> Result<(), String> {
 }
 
 async fn offsets(rc: &RasterClient) -> Result<(), String> {
-    let at = |offset| Layer { content: Content::Pixels { offset }, ..pixels(2) };
+    let at = |offset| Layer { content: Content::pixels(offset), ..pixels(2) };
     let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), at([-37, 101])]).await?;
     s.paint(1, noise(8)).await?;
     // With a hole at (0, 0), tiles before the origin, and one that is never on the canvas.
@@ -301,6 +324,165 @@ async fn offsets(rc: &RasterClient) -> Result<(), String> {
     for offset in [[256, -256], [1, 269], [299, 0], [-4_000_000, 4_000_000], [130, 40]] {
         s.apply(vec![GraphDelta::Set(at(offset))]).await?;
         s.check(&format!("moved to {offset:?}")).await?;
+    }
+    Ok(())
+}
+
+fn placed(matrix: Matrix, sampling: Sampling) -> Content {
+    Content::Pixels { offset: [0, 0], transform: Some(Transform { matrix, sampling }), repeat: None }
+}
+
+/// Turned by `degrees` and scaled, then moved.
+fn turned(degrees: f64, scale: f64, [x, y]: [f64; 2]) -> Matrix {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    [[cos * scale, -sin * scale, x], [sin * scale, cos * scale, y], [0.0, 0.0, 1.0]]
+}
+
+type Matrix = [[f64; 3]; 3];
+
+/// Without shrinking by half or more, where engines are free in how they average.
+async fn transforms(rc: &RasterClient) -> Result<(), String> {
+    let quarter = [[0.0, -1.0, 280.0], [1.0, 0.0, -20.0], [0.0, 0.0, 1.0]];
+    let double = [[2.0, 0.0, -90.0], [0.0, 2.0, 30.0], [0.0, 0.0, 1.0]];
+    let mirrored = [[-1.0, 0.0, 250.0], [0.0, 1.0, 9.0], [0.0, 0.0, 1.0]];
+    let general = [
+        ("turned", turned(33.0, 1.2, [140.3, 20.0])),
+        ("a little smaller", turned(-8.0, 0.7, [30.0, 60.6])),
+        ("slanted and stretched", [[1.7, 0.4, 5.5], [0.0, 0.8, 12.25], [0.0, 0.0, 1.0]]),
+        ("in perspective", [[1.3, 0.2, 10.0], [0.1, 1.4, 8.0], [0.0008, 0.0005, 1.0]]),
+        ("many times larger", turned(12.0, 31.0, [-900.0, -1200.0])),
+    ];
+    for depth in [Depth::U8, Depth::F32] {
+        let mut s = Shown::open(rc, spec(depth), vec![pixels(1), pixels(2)]).await?;
+        s.paint(1, noise(100)).await?;
+        // With a hole, and tiles before the origin.
+        s.paint_at(2, &[(-1, 0), (0, 0), (0, 1), (1, 1)], noise(101)).await?;
+        for (what, matrix) in [("a quarter turn", quarter), ("twice the size", double), ("mirrored", mirrored)] {
+            for sampling in Sampling::ALL {
+                s.set(2, |l| l.content = placed(matrix, sampling)).await?;
+                s.check(&format!("{depth:?}: {what}, {sampling:?}")).await?;
+            }
+        }
+        for (what, matrix) in general {
+            // On random pixels a rounding error can pick the neighbour of the nearest one.
+            for sampling in [Sampling::Linear, Sampling::Cubic] {
+                s.set(2, |l| l.content = placed(matrix, sampling)).await?;
+                s.check(&format!("{depth:?}: {what}, {sampling:?}")).await?;
+            }
+        }
+        let transform = Some(Transform { matrix: general[0].1, sampling: Sampling::Cubic });
+        s.set(2, |l| l.content = Content::Pixels { offset: [-60, 45], transform, repeat: None }).await?;
+        s.check(&format!("{depth:?}: turned, then moved")).await?;
+    }
+    Ok(())
+}
+
+async fn shrinking(rc: &RasterClient) -> Result<(), String> {
+    let mut s = Shown::open(rc, DocSpec { width: 100, ..spec(Depth::U8) }, vec![pixels(1), pixels(2)]).await?;
+    s.paint(1, smooth(0.1)).await?;
+    // Larger than the canvas at every scale here, so that no edge shows.
+    let around: Vec<_> = (-6..6).flat_map(|ty| (-6..6).map(move |tx| (tx, ty))).collect();
+    // A quarter as steep as usual, so that it is as steep as usual at a quarter of its size.
+    s.paint_at(2, &around, |x, y| smooth(0.3)(x.div_euclid(4), y.div_euclid(4))).await?;
+    for (what, matrix) in [
+        ("a quarter", turned(20.0, 0.25, [150.0, 130.0])),
+        ("much lower", [[0.9, 0.1, 150.0], [0.0, 0.2, 130.0], [0.0, 0.0, 1.0]]),
+        ("in perspective", [[0.6, 0.0, 150.0], [0.0, 0.5, 130.0], [0.0004, 0.0003, 1.0]]),
+        ("larger, for the previews", turned(50.0, 1.5, [150.0, 130.0])),
+    ] {
+        for sampling in Sampling::ALL {
+            s.set(2, |l| l.content = placed(matrix, sampling)).await?;
+            s.check_roughly(&format!("{what}, {sampling:?}")).await?;
+            for level in [2, 4] {
+                s.check_preview(level).await.map_err(|e| format!("{what}, {sampling:?}: {e}"))?;
+            }
+        }
+    }
+    // An engine that picks pixels instead of averaging them shows black or white.
+    s.paint_at(2, &around, |x, y| if (x + y) % 2 == 0 { [0.0, 0.0, 0.0, 1.0] } else { [1.0; 4] }).await?;
+    for sampling in [Sampling::Linear, Sampling::Cubic] {
+        s.set(2, |l| l.content = placed(turned(0.0, 0.25, [150.0, 130.0]), sampling)).await?;
+        let tiles = s.rc.render(&mut s.doc, 0, &[(0, 0)]).await.map_err(err("render"))?;
+        let colours = tiles.iter().flat_map(|(_, t)| t.chunks(TILE as usize * 4)).flat_map(|row| row[..100 * 4].chunks(4));
+        if let Some(p) = colours.into_iter().find(|p| p[..3].iter().any(|v| v.abs_diff(128) > 8)) {
+            return Err(format!("a fine pattern at a quarter, {sampling:?}: it is not grey but {p:?}"));
+        }
+    }
+    Ok(())
+}
+
+async fn transformed_masks(rc: &RasterClient) -> Result<(), String> {
+    let step = |matrix: Matrix, sampling, outside| {
+        let transform = Some(Transform { matrix, sampling });
+        steps(vec![shape(Combine::Intersect, MaskSource::Painted(Painted { id: 0, offset: [12, -7], transform, outside }))])
+    };
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), Layer { mask: mask(0.4), ..pixels(2) }]).await?;
+    s.paint(1, noise(102)).await?;
+    s.paint(2, noise(103)).await?;
+    s.paint_mask(2, &[(0, 0)], stripes).await?;
+    for sampling in [Sampling::Linear, Sampling::Cubic] {
+        for (what, matrix) in
+            [("turned", turned(-40.0, 1.1, [20.0, 150.0])), ("in perspective", [[1.1, 0.1, 9.0], [0.0, 1.2, 8.0], [0.0009, 0.0, 1.0]])]
+        {
+            s.set(2, |l| l.mask = step(matrix, sampling, 0.4)).await?;
+            s.check(&format!("{what}, {sampling:?}")).await?;
+        }
+    }
+    s.set(2, |l| l.content = placed(turned(30.0, 1.0, [100.0, 0.0]), Sampling::Linear)).await?;
+    s.check("with its layer, each in its own way").await
+}
+
+async fn transformed_edits(rc: &RasterClient) -> Result<(), String> {
+    let small = |x, y| placed(turned(45.0, 0.3, [x, y]), Sampling::Linear);
+    let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), Layer { content: small(200.0, 40.0), ..pixels(2) }]).await?;
+    s.paint(1, flat([0.2, 0.2, 0.2, 1.0])).await?;
+    s.check_roughly("before").await?;
+    let large = |x, y| placed(turned(200.0, 1.4, [x, y]), Sampling::Cubic);
+    s.set(2, |l| l.content = large(290.0, 250.0)).await?;
+    s.check("empty").await?;
+    // It ends up at the other side of the canvas.
+    s.paint_at(2, &[(0, 0)], flat([1.0, 0.5, 0.0, 1.0])).await?;
+    s.check("a tile").await?;
+    s.set(2, |l| l.content = large(120.0, 100.0)).await?;
+    s.check("transformed again: also where it was").await?;
+    s.write(2, Plane::Pixels, vec![((0, 0), None)]).await?;
+    s.check("the tile cleared").await?;
+    let turned_mask = Painted {
+        id: 0,
+        offset: [0, 0],
+        transform: Some(Transform { matrix: turned(180.0, 1.0, [300.0, 270.0]), sampling: Sampling::Linear }),
+        outside: 0.0,
+    };
+    s.set(1, |l| l.mask = steps(vec![shape(Combine::Intersect, MaskSource::Painted(turned_mask))])).await?;
+    s.check("a mask without tiles").await?;
+    s.paint_mask(1, &[(0, 0)], |_, _| 1.0).await?;
+    s.check("a tile of the mask").await
+}
+
+async fn repeats(rc: &RasterClient) -> Result<(), String> {
+    let every = |repeat, transform| Content::Pixels { offset: [-37, 11], transform, repeat: Some(repeat) };
+    let mut s = Shown::open(rc, DocSpec { width: 100, ..spec(Depth::U8) }, vec![pixels(1), pixels(2)]).await?;
+    s.paint(1, noise(104)).await?;
+    s.paint_at(2, &[(-1, -1), (0, 0), (1, 0)], noise(105)).await?;
+    let turn = Transform { matrix: turned(25.0, 1.3, [70.0, 8.5]), sampling: Sampling::Linear };
+    for repeat in [[1, 1], [7, 90], [256, 100], [280, 300], [2000, 3]] {
+        for transform in [None, Some(turn)] {
+            s.set(2, |l| l.content = every(repeat, transform)).await?;
+            s.check(&format!("every {repeat:?} pixels, {}", if transform.is_some() { "turned" } else { "as it is" })).await?;
+        }
+    }
+    s.set(2, |l| l.content = every([100, 60], None)).await?;
+    s.check("before it is painted").await?;
+    s.paint_at(2, &[(0, 0)], noise(106)).await?;
+    s.check("painted: it changes everywhere").await?;
+    // Small copies of a pattern keep its average, also when its size does not halve well.
+    s.paint_at(2, &[(0, 0)], |x, y| if (x + y) % 2 == 0 { [0.1, 0.2, 0.9, 1.0] } else { [0.5, 0.4, 0.3, 1.0] }).await?;
+    for repeat in [[8, 8], [14, 6], [30, 50]] {
+        for sampling in [Sampling::Linear, Sampling::Cubic] {
+            let transform = Some(Transform { matrix: turned(10.0, 0.2, [0.0, 0.0]), sampling });
+            s.set(2, |l| l.content = every(repeat, transform)).await?;
+            s.check_roughly(&format!("every {repeat:?} pixels, a fifth, {sampling:?}")).await?;
+        }
     }
     Ok(())
 }
@@ -595,7 +777,7 @@ async fn edits_under_masks(rc: &RasterClient) -> Result<(), String> {
     s.check("a tile below").await?;
     s.paint_mask(2, &[(1, 1)], |_, _| 1.0).await?;
     s.check("a tile of the mask").await?;
-    s.set(1, |l| l.content = Content::Pixels { offset: [0, -250] }).await?;
+    s.set(1, |l| l.content = Content::pixels([0, -250])).await?;
     s.check("a layer moved below").await
 }
 
@@ -629,9 +811,9 @@ async fn edits(rc: &RasterClient) -> Result<(), String> {
     s.apply(vec![GraphDelta::Place { layer: pixels(2), before: Some(LayerId(1)) }]).await?;
     s.paint_at(2, &[(0, 0)], noise(42)).await?;
     s.check("a layer added below").await?;
-    s.set(2, |l| l.content = Content::Pixels { offset: [280, 0] }).await?;
+    s.set(2, |l| l.content = Content::pixels([280, 0])).await?;
     s.check("moved: also where it was").await?;
-    s.set(2, |l| l.content = Content::Pixels { offset: [20, 5] }).await?;
+    s.set(2, |l| l.content = Content::pixels([20, 5])).await?;
     s.apply(vec![GraphDelta::Place { layer: s.doc.graph().layers[0].clone(), before: None }]).await?;
     s.check("raised to the top").await?;
     s.set(2, |l| l.opacity = 0.2).await?;
@@ -659,7 +841,7 @@ async fn edits_under_blur(rc: &RasterClient) -> Result<(), String> {
     s.check("one tile, under three blurs").await?;
     s.paint_at(3, &[(1, 1)], flat([0.0, 1.0, 0.0, 1.0])).await?;
     s.check("one tile in the group").await?;
-    s.set(3, |l| l.content = Content::Pixels { offset: [0, -256] }).await?;
+    s.set(3, |l| l.content = Content::pixels([0, -256])).await?;
     s.check("a layer moved in the group").await
 }
 
@@ -670,12 +852,12 @@ fn expect<T: std::fmt::Debug>(what: &str, kind: &str, got: Result<T, PortError>,
     }
 }
 
-fn expect_invalid<T: std::fmt::Debug>(what: &str, got: Result<T, PortError>) -> Result<(), String> {
+pub(crate) fn expect_invalid<T: std::fmt::Debug>(what: &str, got: Result<T, PortError>) -> Result<(), String> {
     expect(what, "InvalidRequest", got, |e| matches!(e, PortError::InvalidRequest(_)))
 }
 
 /// Past [`RasterClient`], which would refuse bad requests itself.
-async fn raw(rc: &RasterClient, req: Request) -> Result<Reply, PortError> {
+pub(crate) async fn raw(rc: &RasterClient, req: Request) -> Result<Reply, PortError> {
     rc.client.call(req, CallOptions::default()).await
 }
 
@@ -694,7 +876,8 @@ async fn refused_edits(rc: &RasterClient) -> Result<(), String> {
         ("removing the base of a clipped layer", GraphDelta::Remove(LayerId(1))),
         ("opacity over 1", GraphDelta::Set(Layer { opacity: 1.5, ..pixels(1) })),
         ("opacity that is no number", GraphDelta::Set(Layer { opacity: f32::NAN, ..pixels(1) })),
-        ("an offset out of range", GraphDelta::Set(Layer { content: Content::Pixels { offset: [i32::MIN, 0] }, ..pixels(1) })),
+        ("a transform that flattens", GraphDelta::Set(Layer { content: placed([[1.0; 3]; 3], Sampling::Linear), ..pixels(1) })),
+        ("an offset out of range", GraphDelta::Set(Layer { content: Content::pixels([i32::MIN, 0]), ..pixels(1) })),
     ] {
         let deltas = vec![hide.clone(), bad];
         expect_invalid(what, raw(rc, Request::ApplyDelta { doc: s.doc.id(), deltas }).await)?;
@@ -751,6 +934,8 @@ async fn undeclared(rc: &RasterClient) -> Result<(), String> {
     let ranged = vec![BlendRange { of: MaskInput::Own, channel: Channel::Red, band: Band::ALL }];
     let live = shape(Combine::Add, MaskSource::Brightness { of: MaskInput::Own, band: Band::ALL });
     for (capability, layer) in [
+        (TRANSFORM, Layer { content: placed(turned(1.0, 1.0, [0.0; 2]), Sampling::Linear), ..pixels(1) }),
+        (REPEAT, Layer { content: Content::Pixels { offset: [0, 0], transform: None, repeat: Some([9, 9]) }, ..pixels(1) }),
         (BLEND_IF, Layer { blend_if: ranged, ..pixels(1) }),
         (LIVE_MASK, Layer { mask: steps(vec![live]), ..pixels(1) }),
         (MASK_FILTER, Layer { mask: steps(vec![MaskStep::Filter(Op::Invert)]), ..pixels(1) }),
@@ -776,6 +961,10 @@ async fn undeclared(rc: &RasterClient) -> Result<(), String> {
         }
     }
     let doc = rc.create(spec(Depth::U8), Graph { layers: vec![pixels(1)] }).await.map_err(err("create"))?;
+    if lacks(BRUSH) {
+        let begin = strokes::begin(doc.id(), LayerId(1), Plane::Pixels, Setup::default());
+        expect(BRUSH, "Unsupported", raw(rc, begin).await, |e| matches!(e, PortError::Unsupported(_)))?;
+    }
     let unsupported = |e: &PortError| matches!(e, PortError::Unsupported(_));
     for (what, depth, layer) in refused {
         let graph = Graph { layers: vec![layer.clone()] };
@@ -846,19 +1035,22 @@ async fn color_spaces(rc: &RasterClient) -> Result<(), String> {
     Ok(())
 }
 
-async fn crash(rc: &RasterClient) -> Result<(), String> {
-    let crash = async || match raw(rc, Request::Debug(DebugOp::CrashNow)).await {
+pub(crate) async fn crash_now(rc: &RasterClient) -> Result<(), String> {
+    match raw(rc, Request::Debug(DebugOp::CrashNow)).await {
         Err(PortError::AdapterLost(_)) => Ok(()),
         other => Err(format!("a crash returned {other:?}, expected AdapterLost")),
-    };
+    }
+}
+
+async fn crash(rc: &RasterClient) -> Result<(), String> {
     let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1), Layer { mask: mask(0.4), ..pixels(2) }]).await?;
     s.paint(1, noise(64)).await?;
     s.paint(2, noise(65)).await?;
     let half = mask_tile(Depth::U8, (0, 0), &stripes);
     s.write(2, Plane::Mask(0), vec![((0, 0), Some(half))]).await?;
-    crash().await?;
+    crash_now(rc).await?;
     s.check("rendered by the new adapter").await?;
-    crash().await?;
+    crash_now(rc).await?;
     s.set(2, |l| l.opacity = 0.5).await?;
     s.check("edited in the new adapter").await
 }

@@ -1,10 +1,10 @@
 # Raster and brush engine: scope and build order
 
-Status: the port (step 2) is built, without brush messages. The layer engine (step 3) runs on the CPU and on the GPU; what is left of issue #188 is under "Left to do". Decision: `adr/ADR-047-own-raster-engine.md`. Port contract: `design-raster-port.md`.
+Status: the port (step 2) is built. The brush engine (step 4) is built for CPU and GPU, and has not run on a graphics card. The layer engine (step 3) runs on the CPU and on the GPU; what is left of issue #188 is under "Left to do". Decision: `adr/ADR-047-own-raster-engine.md`. Port contract: `design-raster-port.md`.
 
 ## What replaces what
 
-GEGL 0.4.72, built with the options in Cuttle's `spikes/engine`, lists 241 operations.
+GEGL 0.4.72, built with the options in the `tyrian` repo's `spikes/engine`, lists 241 operations.
 
 | Group | Count | What happens |
 | --- | --- | --- |
@@ -16,15 +16,15 @@ An operation counts as done when a user can reach the same result, not when a fu
 
 ## Build order
 
-All of it is Cuttle 0.1.
+All of it is Tyrian 0.1.
 
 | Step | Contents |
 | --- | --- |
 | 1. GPU check | Done, also on an NVIDIA card in Windows: the GPU works inside the sandbox, and how kernels are written is settled (`gpu-sandbox.md`, ADR-050, ADR-054) |
-| 2. Port | Built (Cuttle issue #3): messages, limits, device list and choice, conformance suite; brush messages come with step 4 |
+| 2. Port | Built (`tyrian` issue #3): messages, limits, device list and choice, conformance suite, strokes |
 | 3. Layer engine | Built for CPU and GPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
-| 4. Brush engine | See "Brushes" |
-| 5. Selections and filters | Selections, then batches 2 to 10, in order |
+| 4. Brush engine | Built for CPU and GPU, see "The brush engine" |
+| 5. Selections and filters | Batch 2 is built in the engine and the port. Next: selections, then batches 3 to 10, in order |
 | 6. Paint simulation | See "Paint simulation" |
 
 Batch 1 also holds what GEGL lacks or gets wrong: multiply, linear burn, hue, saturation, color, luminosity, overlay and soft light. They follow the W3C formulas, and linear burn is base + source - 1. Batch 3 also holds per-channel curves.
@@ -37,7 +37,9 @@ Crate `raster-engine`, whose only dependencies are for the GPU (feature `wgpu`, 
 - The engine starts no threads. The adapter renders as many tiles at once as the user allows.
 - Pixels are premultiplied `f32` while it works. The loops run on blocks of 64 pixels, channel by channel, with AVX2 where the processor has it and the same results where it does not.
 - An operation that reads past its pixel takes what is below from a cache of whole tiles, so neighbours do not work it out twice.
-- Previews use smaller copies of each layer, made when first needed. Copies and cache share a limit: 2 GiB for all documents of an adapter.
+- What is below a layer that keeps changing is kept too, from the second change in a row (`adr/ADR-057-keep-what-is-below-a-changing-layer.md`).
+- Where nothing reads past its pixel, the CPU works through a tile four rows at a time, so the pictures in use fit in the first cache. Each thread uses the memory of finished pictures again.
+- Previews use smaller copies of each layer, made when first needed. In 16 bits, a value exactly between two steps goes to the lower one, on the CPU and on every GPU. Copies and cache share a limit: 2 GiB for all documents of an adapter.
 
 ### Kernels
 
@@ -48,6 +50,7 @@ Decision: `adr/ADR-054-one-text-for-pixel-formulas.md`.
 | `kernels.rs` | The interface: one function per operation |
 | `formulas.rs` | Formulas for a single pixel, written once. A macro makes both the Rust and the WGSL |
 | `blend.rs` | The table of blend modes and the formula each runs |
+| `place.rs` | Which pixels of a transformed layer a block of the canvas is made from. Decided once, for both devices |
 | `cpu.rs`, `paint.rs`, `op.rs` | The CPU's loops |
 | `gpu/kernels.wgsl`, `gpu/blur.wgsl` | The GPU's loops |
 | `compare.rs` | Tests: every operation on both, then random documents on both |
@@ -85,30 +88,89 @@ How each operation is reached:
 | `piecewise-blend` | Layers with masks that follow brightness. By our reading of its name; not compared |
 | `weighted-blend` | Not built: no public definition checked yet |
 
-These are port features. Commands for them come with the editor (Cuttle issue #4). Results are compared with the W3C formulas through the port's reference, not yet with GEGL's reference images.
+These are port features. Commands for them come with the editor (`tyrian` issue #4). Results are compared with the W3C formulas through the port's reference, not yet with GEGL's reference images.
+
+### Batch 2
+
+Decision: `adr/ADR-058-transforms-belong-to-the-layer.md`. A transform is part of where a pixel layer or a painted mask is, so the painted pixels never change.
+
+| Operations | Reached through |
+| --- | --- |
+| `translate` | The layer's `offset`. By parts of a pixel: `transform` |
+| `scale-ratio`, `scale-size`, `scale-size-keepaspect`, `rotate`, `rotate-on-center`, `reflect`, `shear`, `transform` | `transform`: one matrix, perspective included |
+| `tile` | `repeat` |
+| `border-align`, `pack`, `reset-origin` | `offset`. The app works it out from the sizes of the layers |
+
+As with batch 1, these are port features. Their commands come with the editor (`tyrian` issue #4).
+
+- Canvas pixels are worked out from the pixels of the layer around them, in blocks that take one job each. Finished tiles are cached, so a slider elsewhere does not transform the layer again.
+- Up to half size it reads the layer itself, with a filter as wide as the picture shrinks. Below that it reads smaller copies.
+- In perspective, each block of 32 pixels picks its own copy.
+
+Compared with GEGL 0.4.48, output only, on random pixels in linear light. The test `gegl.rs` keeps nine of the results that match; the rest was compared once, on 2026-12-23.
+
+| | Result |
+| --- | --- |
+| Nearest and Linear: translate, scale, rotate, shear, perspective; tile | The same within 0.0001, edges included |
+| Cubic | Differs by up to 0.26. GEGL's softens even a picture that is only mirrored, ours does not |
+| Linear, when shrinking to between half and full size, and when slanting | Differs, by 0.38 at most in a scale to 0.7: ours averages, GEGL's does not |
+| Nearest, half a pixel exactly between two | We take the later one, GEGL the earlier |
+| `rotate-on-center` | The same, but GEGL also moves the result so that it starts at 0, 0 |
+
+`border-align`, `pack` and `reset-origin` were not compared: they only move whole pixels.
+
+Limits:
+
+- A brush cannot paint on a transformed or repeated layer. The transform has to be applied to the pixels first.
+- A small pattern repeated up to a horizon looks coarse close to it.
+- Squashing one way by more than 8 to 1 softens the other way too.
+- A repeated layer shows up to 2^23 pixels from its origin.
+
+Turning one of 5 layers in a 33 MP document takes 164 ms at a 3840 x 2160 view (Linear; Cubic 223) and 46 ms at 1920 x 1080 (Cubic 52), on the machine under "Speed". The budget is 50 ms, so at 4K the CPU is too slow for dragging. Moving a slider afterwards is as fast as without a transform. No graphics card has run this yet.
 
 ### Speed
 
-**No graphics card has run this engine yet.** The figures are for the CPU. `--gpu 0` measures a GPU.
+`cargo run --release -p raster-engine --example layers_bench`, engine only, 2026-12-23, on a Windows 11 desktop: Core Ultra 7 265F (20 cores), RTX 5060 Ti on Vulkan. Milliseconds after a slider moved on the second layer from the bottom, the worst place for it, over 20 runs:
 
-`cargo run --release -p raster-engine --example layers_bench`, engine only, 2026-12-23. The machine has 4 virtual CPUs (Xeon, 2.8 GHz, shared), so expect a desktop to be faster and these to vary by about 20%. Milliseconds after a slider moved on the second layer from the bottom, the worst place for it:
-
-| Document | p50 | Worst |
+| Document | CPU, p50 / worst | GPU, p50 / worst |
 | --- | --- | --- |
-| 5 layers and Levels, 3840 x 2160 | 122 | 129 |
-| 20 layers and Levels, 3840 x 2160 | 397 | 424 |
-| 5 layers and Levels, 33 MP, previewed at 3840 x 2160 | 125 | 140 |
-| The same, previewed at 1920 x 1080 | 31 | 38 |
-| The same, previewed at 960 x 540 | 8 | 10 |
-| 5 layers under a 20 px blur, 3840 x 2160 | 325 | 377 |
+| 5 layers and Levels, 3840 x 2160 | 60 / 61 | 20 / 21 |
+| 20 layers and Levels, 3840 x 2160 | 256 / 264 | 37 / 42 |
+| 5 layers and Levels, 33 MP, previewed at 3840 x 2160 | 229 / 234 | 21 / 23 |
+| The same, previewed at 1920 x 1080 | 56 / 67 | 6 / 7 |
+| The same, previewed at 960 x 540 | 13 / 14 | 2 / 3 |
+| 5 layers under a 20 px blur, 3840 x 2160 | 136 / 158 | 28 / 30 |
+| 5 layers, Levels masked by brightness, 3840 x 2160 | 110 / 112 | 21 / 23 |
 
-The budget for a preview is 50 ms (`design-engine-ports.md`, 3.6). The CPU keeps it up to a 1080p view here, and misses it at 4K. The first preview of a 33 MP document also makes the smaller copies: 0.7 s for a 4K view.
+- The budget for a preview is 50 ms (`design-engine-ports.md`, 3.6). The GPU keeps it at 4K.
+- The first preview of the 33 MP document also makes the smaller copies: 133 ms on the GPU for a 4K view, 439 ms on the CPU.
+- Asking for 4 tiles at once is as fast on the GPU as 20. One at a time takes about 1.5 times as long. The whole card's memory use peaked at 2.4 GB, about 1 GB of it in use before the run.
+- The CPU column is from before the changes below.
+
+#### After the CPU work
+
+The table's CPU figures led to these changes: buffers used again, four-row strips, fewer copies, and keeping what is below. The pixels are the same. The old and the new build in turn, 12 runs each, median milliseconds for layer 2 from the bottom, the worst place for a slider:
+
+| Document | Desktop, before | Desktop, now | 4 virtual CPUs, before | 4 virtual CPUs, now |
+| --- | --- | --- | --- | --- |
+| 5 layers and Levels, 3840 x 2160 | 60 | 12 | 61 | 41 |
+| 20 layers and Levels, 3840 x 2160 | 251 | 28 | 191 | 124 |
+| 5 layers and Levels, 33 MP, previewed at 3840 x 2160 | 157 to 203 | 10 | 69 | 46 |
+| The same, previewed at 1920 x 1080 | 43 to 50 | 5 | 17 | 12 |
+| 5 layers under a 20 px blur, 3840 x 2160 | 175 | 120 | 179 | 145 |
+
+- The desktop is the one above, with 20 threads. The virtual CPUs are a shared Xeon at 2.3 GHz in Linux.
+- For the top pixel layer, the 4K preview takes 7 ms on the desktop and 25 ms on the virtual CPUs.
+- The desktop had been slower with 20 threads than with 4 (122 ms for the 4K preview). Now it takes 43 ms with 4 threads and 10 with 20. The likely cause is the memory manager: with one on Linux that hands memory back at once, the old build took 867 ms and the new one 46.
+- With 4 threads the 4K preview is just within its 50 ms. A slower or busier machine still misses it, and so do many layers.
+- On the desktop the CPU is now faster than the GPU's 21 ms for the 4K preview.
 
 ### Left to do
 
-- Measure on a real graphics card, and compare with the CPU there. ADR-050's spike drew five plain layers at 4K in 18 ms, but it did much less per layer.
+- Blurs: 5 layers under one take about 120 ms at 4K on 20 cores, hardly less than on 4.
+- Find out whether Automatic should prefer the GPU where the CPU is faster.
+- Measure on AMD, Intel and Apple cards, and on a real card in Linux.
 - Send several tiles to the GPU at once. Now each tile waits for its own answer.
-- Keep what is below the layer being changed, so a slider near the top costs only the layers above it.
 - `weighted-blend`, and comparing with GEGL's reference images.
 
 ## Rules for every operation
@@ -126,7 +188,7 @@ Exceptions agreed with Rihoj: none.
 
 ## Devices
 
-The setting belongs to the shell and applies to every app (ADR-049). Cuttle has no control of its own for it. With nothing saved, headless runs use the CPU and the window uses Automatic (ADR-051).
+The setting belongs to the shell and applies to every app (ADR-049). Tyrian has no control of its own for it. With nothing saved, headless runs use the CPU and the window uses Automatic (ADR-051).
 
 | Setting | Meaning |
 | --- | --- |
@@ -150,6 +212,64 @@ What a full brush engine needs. The first group matches what libmypaint gave us 
 - Stroke smoothing, tapers and symmetry.
 - Erase and paint-behind modes, and painting on masks.
 - A stroke is stored as its input points and settings, and replays the same on the same device.
+
+## The brush engine
+
+Crates `brush-model` (what a brush and a stroke are, their text and their commands) and `brush-engine` (paints them, on `raster-engine`'s GPU or on the CPU). `abyss-hadal-adapter-raster` puts it behind the port. Decision: `adr/ADR-059-brush-engine.md`.
+
+Every item under "Brushes" is a setting or a choice of `Brush`, has a command in the set `brush`, and works on both devices. `crates/brush-model/src/settings.rs` lists the settings with their ranges. What is worth knowing beyond that:
+
+- **Drives:** an input goes through a curve of up to 16 points and multiplies the setting. For angle and the colour shifts it is added.
+- **Jitter** is the input `random`, which can drive any setting. `stroke_random` is one number for the whole stroke.
+- **Opacity and flow:** a stroke builds up by flow and never covers more than its opacity.
+- **Smudge** above 0 paints in the wet: each dab picks up the average colour under it, mixes it with the brush's own paint and works it into the layer. Drag says how long colour stays on the brush, load how soon its own paint runs out, thinning how weak that paint is.
+- **Pigment** is two-constant Kubelka-Munk mixing over six bands. The spectra of red, green and blue are our own, fitted to published approximations of the CIE curves (Wyman, Sloan and Shirley, 2013).
+- **Image tips and grain** are 8-bit grey, up to 1024 pixels each way, with smaller copies for small dabs.
+- **Masks** take the paint's brightness. Erasing paints 0, painting behind is refused, and pigment is off.
+- **Tapers at the end** show when the stroke ends: it is then painted again.
+
+How it works:
+
+- `path.rs` turns points into dabs on the CPU, in `f64`, for both devices. The result depends on the points in order, not on how many came at once.
+- `stroke.rs` says which dabs touch which tiles. `Kernels` has the few functions that touch pixels, with a CPU (`cpu.rs`) and a GPU (`gpu.rs`, `kernels.wgsl`) behind it. Formulas for one pixel are in `formulas.rs`, written once (ADR-054).
+- The same stroke gives the same bits on the same device, with any number of threads. The GPU keeps to the CPU's result within one step of 255, two with pigment, and 0.0002 on average (`compare.rs`). Alpha is compared by itself, colours by how much they cover.
+- On Mesa's software GPU, 22 strokes with every feature differed by one step of 255 at most in `U8`, 0.00012 in `U16` and 0.000005 in `F32`.
+
+### Limits
+
+| Limit | Value |
+| --- | --- |
+| Dabs in a stroke, symmetry included | 2^20 |
+| Tiles a stroke touches | 2,048, or what fits the adapter's memory |
+| Drives on a brush | 64 |
+| Sectors of symmetry | 32, each with a mirrored copy |
+
+A stroke past them ends with `ResourceLimit`, and the layer is as it was before.
+
+### Speed
+
+`cargo run --release -p abyss-hadal-adapter-raster --example brush_bench`, 2026-12-23, on 4 virtual CPUs (shared, so expect some variation). A 250 px brush on the third of five layers, 3840 x 2160, through the port in one process. A frame is what a pen does in 1/60 s: painting, then compositing the changed tiles. The budget is 16.7 ms. Milliseconds, p50 / p95 of 200 frames:
+
+| Brush | 1500 px/s | 6000 px/s |
+| --- | --- | --- |
+| Hard round | 5.5 / 7.5 | 7.0 / 10.8 |
+| Soft round | 5.2 / 7.6 | 6.8 / 9.7 |
+| Paper grain | 6.0 / 7.6 | 9.4 / 13.9 |
+| Smudge | 4.7 / 6.3 | 6.9 / 10.0 |
+| Pigment | 6.8 / 10.2 | 9.3 / 13.5 |
+| Pigment in the wet | 6.6 / 8.4 | 12.1 / 16.2 |
+
+- These have a dab every 25 px, the default spacing. With one every 5 px at 6000 px/s, grain and pigment miss the budget: 21 to 23 ms at p50.
+- At 6000 px/s single frames took up to 23 ms.
+- The app's own upload to the screen comes on top.
+- **No graphics card has run it.** `--gpu 0` measures one. The software GPU here took 37 to 50 ms.
+
+### Left to do
+
+- Measure on a graphics card, and compare with the CPU there.
+- Commands reach users with Tyrian's editor (`tyrian` issue #4), which also has to load the images that brushes name.
+- A smudge that drags pixels, not one colour. Dabs that go on while the pen rests, as an airbrush does. Neither is in the list above.
+- Compare with libmypaint's reference strokes from the `tyrian` repo's spike, by output only.
 
 ## Paint simulation
 

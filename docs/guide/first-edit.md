@@ -1,11 +1,11 @@
 # Open, edit, undo, export
 
-This guide takes one image from file to file: open it, make two edits, take one back, and export the result.
+This guide takes one image from file to file: open it, make two edits, take one back, save your work, and export the result.
 
 ```hadal-guide
 hadal {
   required_commands {
-    hadal = 1
+    hadal = 4
     stub  = 1
   }
 }
@@ -70,6 +70,19 @@ capture "redo" {
   crop = "history"
 }
 ```
+
+## Save your work
+
+Choose {{menu file.save_as}} or press {{shortcut file.save_as}}. This writes a Hadal document, which holds the image, your edits and their undo history. Open it later and you can still undo. `photo.hstb` does not change, and the tab goes on as the new document.
+
+```hadal-step
+command "file.save_as" {
+  path = "photo.hstubdoc"
+}
+capture "save" {}
+```
+
+From here {{menu file.save}}, or {{shortcut file.save}}, saves to the same document. A dot after the name in the tab marks edits that are not saved, and Hadal asks before it closes a document that has any. If Hadal crashes, the next start offers them back.
 
 ## Export the result
 

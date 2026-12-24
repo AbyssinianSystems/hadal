@@ -6,9 +6,9 @@ Context for Claude Code working in this repo. Read this first. Then read only wh
 
 **Hadal**: a suite of 13 native creative apps that replace Adobe Creative Cloud tools. They share one shell, one dark theme, one interaction model and one automation language, so moving between apps feels like moving between rooms in one house. Each app wraps an existing open source engine behind a port, so the engine can be swapped for another library or a home-built one later.
 
-Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a registered business). The repo is public (BDR-010 in AbyssinianSystems); outside contributions stay closed until Rihoj opens them, then need DCO sign-off (`CONTRIBUTING.md`). `cuttle` is public too (BDR-011); the other app repos stay private until `hadal` depends on them.
+Owner: Rihoj (James, RB), personally, under the Abyssinian Systems label (not a registered business). The repo is public (BDR-010 in AbyssinianSystems); outside contributions stay closed until Rihoj opens them, then need DCO sign-off (`CONTRIBUTING.md`). `tyrian` is public too (BDR-011); the other app repos stay private until `hadal` depends on them.
 
-Names (working, pending trademark checks): suite Hadal; apps Cuttle (raster), Lantern (photo/RAW), Seal (PDF), Ammonite (vector), Current (video), Sonar (audio), Strata (layout), Reef (UI design), Drift (motion), Medusa (2D animation), Octo (3D texture), Diatom (material graph), Trench (3D staging); services Harbor (asset browser) and Tide (workflow engine, `tide plan` / `tide build`). Do not use "AbyssForge": it is a separate existing project.
+Names (chosen 2026-12-22, ADR-055, which lists the old names; the app repos have the new names since 2026-12-23): suite Hadal; apps Tyrian (raster), Dragonfish (photo/RAW), Wrasse (PDF), Ammonite (vector), Moray (video), Humpback (audio), Baleen (layout), Cerata (UI design), Velella (motion), Salp (2D animation), Pteropod (3D texture), Diatom (material graph), Trench (3D staging); services Remora (asset browser) and Tide (workflow engine, `tide plan` / `tide build`). Do not use "AbyssForge": it is a separate existing project.
 
 Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase-0a-results.md`. Licence: GPL-3.0-or-later. Phase 0b (shell 0.1 on iced) is built and its gate has passed; what exists and its status per item is in `docs/phase-0b-progress.md`. The Phase 0c (shell services) gate test passes; what is built and what is left is in `docs/phase-0c-progress.md`.
 
@@ -17,7 +17,7 @@ Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase
 Docs, by question:
 - What are we building, in what order, and what are the gates? `docs/plan.md`
 - What is built and its status? `docs/phase-0b-progress.md` (short status file). Dated notes and measurements: `docs/phase-0b-notes.md` (long: open one section, add new work as a new dated section). Departures from design: `docs/phase-0b-deviations.md`. Phase 0c (shell services, export queue): `docs/phase-0c-progress.md`.
-- Why was it decided? `adr/` (one file per decision, rules in `adr/README.md`; every new decision gets one). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
+- Why was it decided? `adr/` (one file per decision, rules and when to write one in `adr/README.md`). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
 - Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`. Raster port: `docs/design-raster-port.md`. Raster engine scope and build order: `docs/raster-engine.md`.
 - Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
 - User guides: `docs/guide/` (Markdown whose steps run in Hadal, ADR-038). `scripts/build-guides` builds the site. `docs-site.yml` publishes it from `main` to `AbyssinianSystems/hadal-docs`, which is generated: never edit it there (ADR-039).
@@ -25,11 +25,11 @@ Docs, by question:
 - Issue and PR numbers: plain `#N` is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive` (everything before the repo went public on 2026-12-20).
 
 Crates (`crates/`, root workspace; suite crates are `abyss-hadal-*`, reusable ones have neutral names, `adr/ADR-011-crate-naming.md`). `spikes/` is throwaway Phase 0a code with its own workspace.
-- Shell: `abyss-hadal-shell` (iced GUI or headless runner), `abyss-hadal-core` (app seam, documents, commands, recipes; no UI toolkit), `abyss-hadal-log` (directories, logging), `abyss-hadal-tide` (workflow orchestrator, gate test), `abyss-hadal-harbor` (asset browser library: folder scans, XMP sidecars), `abyss-hadal-harbor-cli` (its binary, `harbor`), `abyss-hadal-guide` (user guides and command reference into a docs site).
+- Shell: `abyss-hadal-shell` (iced GUI or headless runner), `abyss-hadal-core` (app seam, documents, commands, recipes; no UI toolkit), `abyss-hadal-log` (directories, logging), `abyss-hadal-tide` (workflow orchestrator, gate test), `abyss-hadal-remora` (asset browser library: folder scans, XMP sidecars), `abyss-hadal-remora-cli` (its binary, `remora`), `abyss-hadal-guide` (user guides and command reference into a docs site).
 - Stub app and port: `abyss-hadal-stub` (app 0), `abyss-hadal-port-stub`, `abyss-hadal-port-stub-conformance`, `abyss-hadal-adapter-stub` (out-of-process fake engine).
 - Image codec port (PNG, JPEG, TIFF, WebP): `abyss-hadal-port-image`, `abyss-hadal-adapter-image` (binary `hadal-adapter-image`), `abyss-hadal-port-image-conformance`, `abyss-hadal-port-image-host` (what the shell and apps use).
-- Raster port (layers, masks, blend modes): `abyss-hadal-port-raster`, `abyss-hadal-port-raster-conformance` (suite, reference compositor, fake adapter), `abyss-hadal-adapter-raster` (our engine, `raster-engine`, on CPU and GPU; binary `hadal-adapter-raster`).
-- Reusable: `colour-convert`, `colour-widgets`, `command-registry`, `cpu-pool`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`, `font-library`, `media-policy`, `raster-engine`.
+- Raster port (layers, masks, blend modes, strokes): `abyss-hadal-port-raster`, `abyss-hadal-port-raster-conformance` (suite, reference compositor, fake adapter), `abyss-hadal-adapter-raster` (our engines, `raster-engine` and `brush-engine`, on CPU and GPU; binary `hadal-adapter-raster`).
+- Reusable: `brush-engine` (paints strokes on tiles), `brush-model` (brushes and strokes as data, text and commands), `colour-convert`, `colour-widgets`, `command-registry`, `cpu-pool`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`, `font-library`, `media-policy`, `raster-engine`.
 
 Source artifacts (claude.ai, owner only):
 - Plan doc: https://claude.ai/artifact/5dYBjuGfdAUF5ZHkXfmPBu
@@ -44,13 +44,21 @@ Org repos (Abyssinian Systems, private):
 
 ## Working on an issue
 
-- Before pushing run `scripts/preflight`: fmt, clippy and tests for the crates changed since `release/next` and the crates that depend on them (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace, so do not repeat that locally.
-- Every commit and PR title is a conventional commit; every branch is a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks this in CI (ADR-026).
-- Branch from `release/next` and open PRs against it, never `main` (ADR-034). A merge queue rebase merges them; macOS does not gate it. Turn auto-merge on and the PR queues itself when green.
-- Every commit in a PR lands on `main` as written, sets the next version and appears in the release notes. Before queueing, fold fixups into the commit they fix, give each commit the right type (`!` if breaking) and put `Closes #N` in a commit message, not only in the PR. Update a branch by rebasing it, never by merging into it.
-- Work that depends on an open PR is a stack: branch from that PR's branch, open the PR against it, then link them bottom to top with `gh api -X POST repos/AbyssinianSystems/hadal/stacks -F 'pull_requests[]=N' -F 'pull_requests[]=M'`.
-- `release/next` goes to `main` in one PR titled `chore(release): ...`, merged with a merge commit once macOS passes. Open it only when Rihoj asks. Nothing else merges to `main`, hotfixes included. A failed macOS run on `release/next` blocks nothing but must be fixed before that PR.
-- Releases: only Rihoj starts the `release` workflow. Never run it, tag or create a GitHub release without Rihoj's explicit word.
+The flow and why: ADR-060.
+
+- Branch from the open `release/X.Y` branch and open the pull request against it.
+- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch. Release branches and Dependabot are exempt.
+- Only a new or fixed file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. Name the branch `hotfix/...` (a required check refuses other names into `main`, except the release workflow's `release/vX.Y.Z`), open it as a draft, wait for Rihoj, and use `merge_method=merge`. Until the release app exists, do not open one unless Rihoj also allows a one-time merge of `main` into the release branch.
+- Before pushing, run `scripts/preflight`: fmt, clippy and tests for the crates changed since the release branch and the crates that depend on them (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). CI runs the whole workspace, so do not repeat that locally.
+- The pull request title is a conventional commit and the branch a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks both in CI. Pull requests are squash merged: the title becomes the commit, sets the next version and is the release note, so write it for users and mark a breaking change with `!`.
+- Turn on auto-merge when the pull request opens. From a cloud session: `gh api -X PUT repos/AbyssinianSystems/hadal/pulls/N/ccr/auto_merge -f merge_method=squash`. Leave it off on a draft.
+- A pull request that adds or supersedes an ADR opens as a draft and waits for Rihoj, unless Rihoj already made that choice in chat or on a card.
+- Never force-push. A work branch does not have to be up to date. To resolve a conflict, merge the release branch into it.
+- After the merge, check CI on the release branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- Do not stack pull requests.
+- Put "Part of #N" in the pull request text. The release pull request lists "Closes #N" for each issue.
+- macOS does not run on work pull requests. Do not add it. Windows tests run on every work pull request and are required.
+- Only Rihoj starts the `release` workflow. Never run it, tag or create a GitHub release without Rihoj's explicit word. How it works: `docs/releasing.md`.
 - Docs: change a status row in `docs/phase-0b-progress.md` only when an item's status changes. A change that settles nothing new needs no ADR; say so in the PR (the PR template has the checklist).
 
 ## Hard rules

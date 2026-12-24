@@ -1,0 +1,372 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The steps of .github/workflows/release.yml that need more than a line of shell (ADR-060).
+
+Run them in a checkout of the branch being released. Usage:
+  python3 scripts/release merge-main BRANCH [PULL_REQUEST]   merge main into BRANCH and push it
+  python3 scripts/release check BRANCH                       can BRANCH be released now?
+  python3 scripts/release commit BRANCH VERSION              commit VERSION on top of BRANCH, print the commit
+  python3 scripts/release verify-run RUN_ID                  did every job of a first run pass?
+  python3 scripts/release verify-release RUN_ID FOLDER       are its files, version and pull request still right?
+  python3 scripts/release self-test
+"""
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+WORKFLOW = ".github/workflows/release.yml"
+BRANCH = re.compile(r"release/(\d+\.\d+)")
+VERSION = re.compile(r"\d+\.\d+\.\d+")
+# Every job a first run must have passed, by the name GitHub shows. A renamed job must change here.
+JOBS = [
+    "cut",
+    "ci / REUSE licensing",
+    "ci / cargo-deny (advisories, licences, bans, sources)",
+    "ci / fmt and clippy",
+    *(f"ci / test ({os_})" for os_ in ("ubuntu-latest", "windows-latest", "macos-latest")),
+    *(f"ci / unsigned build ({os_})" for os_ in ("ubuntu-24.04", "windows-latest", "macos-latest")),
+    "package",
+    *(f"smoke ({os_})" for os_ in ("ubuntu-24.04", "windows-latest", "macos-latest")),
+    "ready",
+]
+# Jobs that a first run skips, or whose result verify-release checks in another way.
+OTHER_JOBS = {"sync", "pull-request", "cleanup", "verify", "approve", "merge", "publish"}
+
+
+class Refused(Exception):
+    """A reason to stop, for the person who started the run."""
+
+
+def run(*command, cwd=None):
+    return subprocess.run(command, cwd=cwd, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
+
+
+def git(*args, cwd=None):
+    return run("git", *args, cwd=cwd)
+
+
+def has(ancestor, commit, cwd=None):
+    code = subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, commit], cwd=cwd).returncode
+    if code > 1:
+        raise Refused(f"git cannot compare {ancestor} with {commit}")
+    return code == 0
+
+
+def api(path):
+    return json.loads(run("gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"))
+
+
+def cargo_version(text):
+    return re.search(r'^\[workspace\.package\][^\[]*?^version = "([^"]+)"', text, re.M).group(1)
+
+
+def set_version(cargo, lock, new):
+    """Cargo.toml and Cargo.lock with the workspace's version changed. Crates from a registry have a `source`."""
+    old = cargo_version(cargo)
+    cargo = re.sub(r'(^\[workspace\.package\][^\[]*?^version = ")[^"]+', rf"\g<1>{new}", cargo, count=1, flags=re.M)
+    packages = lock.split("[[package]]\n")
+    changed = 0
+    for i, package in enumerate(packages[1:], 1):
+        if "\nsource = " not in package and f'\nversion = "{old}"\n' in package:
+            packages[i] = package.replace(f'\nversion = "{old}"\n', f'\nversion = "{new}"\n', 1)
+            changed += 1
+    if not changed:
+        raise Refused(f"Cargo.lock has no workspace crate at {old}")
+    return cargo, "[[package]]\n".join(packages)
+
+
+def release_problems(branch, cwd=None):
+    if not BRANCH.fullmatch(branch):
+        return [f"releases come from a release/X.Y branch, not {branch}"]
+    found = []
+    if not has("origin/main", "HEAD", cwd):
+        found.append(f"{branch} lacks commits from main: run this workflow in merge-main mode first")
+    tag = (git("tag", "--list", "v*", "--sort=-v:refname", cwd=cwd).splitlines() or [""])[0]
+    if tag and not has(tag, "HEAD", cwd):
+        found.append(f"{tag} is not in {branch}")
+    version = cargo_version((pathlib.Path(cwd or ".") / "Cargo.toml").read_text(encoding="utf-8"))
+    if tag and tag != f"v{version}":
+        found.append(f"{branch} is at {version} but the newest tag is {tag}: finish or undo that release first")
+    return found
+
+
+def commit_version(branch, version, cwd=None):
+    if not VERSION.fullmatch(version):
+        raise Refused(f"not a version: {version}")
+    match = BRANCH.fullmatch(branch)
+    if match and not version.startswith(match[1] + "."):
+        raise Refused(f"the commits on {branch} make {version}, which does not belong to it: Rihoj decides what to do")
+    root = pathlib.Path(cwd or ".")
+    paths = [root / "Cargo.toml", root / "Cargo.lock"]
+    texts = set_version(*(p.read_bytes().decode() for p in paths), version)
+    for path, text in zip(paths, texts):
+        path.write_bytes(text.encode())
+    git("add", "Cargo.toml", "Cargo.lock", cwd=cwd)
+    git("commit", "--quiet", "-m", f"chore(release): {version}", cwd=cwd)
+    return git("rev-parse", "HEAD", cwd=cwd)
+
+
+def merge_main(branch, cwd=None):
+    """Merges origin/main into the checked out branch. Returns whether there was anything to merge."""
+    if has("origin/main", "HEAD", cwd):
+        return False
+    merge = subprocess.run(["git", "merge", "--quiet", "--no-ff", "-m", f"chore: merge main into {branch}", "origin/main"], cwd=cwd)
+    if merge.returncode:
+        files = git("diff", "--name-only", "--diff-filter=U", cwd=cwd).split()
+        git("merge", "--abort", cwd=cwd)
+        raise Refused(
+            f"main conflicts with {branch} in {', '.join(files)}. Merge main into a new branch made from {branch}, open a "
+            f"pull request into {branch} with auto-merge off, and when it is green run merge-main with its number"
+        )
+    return True
+
+
+def take_pull_request(branch, number, cwd=None):
+    """Moves the checked out branch to the head of a green pull request that merged main."""
+    if not number.isdigit():
+        raise Refused("give the pull request's number only")
+    fields = "state,isDraft,baseRefName,headRefOid,mergeStateStatus"
+    for _ in range(6):
+        pr = json.loads(run("gh", "pr", "view", number, "--json", fields))
+        if pr["mergeStateStatus"] != "UNKNOWN":
+            break
+        time.sleep(10)
+    if pr["state"] != "OPEN" or pr["isDraft"] or pr["baseRefName"] != branch:
+        raise Refused(f"#{number} is not an open, ready pull request into {branch}")
+    # CLEAN: every required check is there and every check passed.
+    if pr["mergeStateStatus"] != "CLEAN":
+        raise Refused(f"#{number} is not green: GitHub says {pr['mergeStateStatus']}")
+    head = pr["headRefOid"]
+    git("fetch", "--quiet", "origin", f"refs/pull/{number}/head", cwd=cwd)
+    if not has("origin/main", head, cwd):
+        raise Refused(f"#{number} lacks commits from main")
+    # First parents: the branch's own line of history must go on through this pull request.
+    if git("rev-parse", "HEAD", cwd=cwd) not in git("rev-list", "--first-parent", head, cwd=cwd).split():
+        raise Refused(f"#{number} does not continue from the tip of {branch}: merge {branch} into it")
+    git("merge", "--quiet", "--ff-only", head, cwd=cwd)
+
+
+def run_problems(run_, jobs):
+    if run_["path"].split("@")[0] != WORKFLOW or run_["event"] != "workflow_dispatch":
+        return [f"run {run_['id']} is not a release run"]
+    if run_["status"] != "completed":
+        return [f"run {run_['id']} has not finished"]
+    results = {job["name"]: job["conclusion"] for job in jobs}
+    found = [f"{name}: {results.get(name, 'did not run')}" for name in JOBS if results.get(name) != "success"]
+    # A job added later counts too, and a skipped one did not pass.
+    return found + [f"{n}: {r}" for n, r in results.items() if n not in JOBS and n not in OTHER_JOBS and r != "success"]
+
+
+def gate_problems(environments):
+    for environment in environments:
+        if environment["name"] == "release":
+            if any(r["type"] == "required_reviewers" and r["reviewers"] for r in environment["protection_rules"]):
+                return []
+    # GitHub creates a missing environment by itself, without a reviewer.
+    return ["the `release` environment has no required reviewer: see docs/releasing.md"]
+
+
+def release_file_problems(folder):
+    lines = (folder / "files" / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    sums = dict(reversed(line.split(maxsplit=1)) for line in lines)
+    names = {path.name for path in (folder / "files").iterdir()} - {"SHA256SUMS"}
+    found = [] if len(sums) == 3 and names == {n.lstrip("*") for n in sums} else ["the files do not match SHA256SUMS"]
+    for name, want in sums.items():
+        path = folder / "files" / name.lstrip("*")
+        if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() != want:
+            found.append(f"{path.name} does not match its checksum")
+    return found
+
+
+def pull_request_problems(pulls, version, sha):
+    if not pulls:
+        return [f"there is no pull request from release/v{version} into main"]
+    pr = pulls[0]
+    if pr["head"]["sha"] != sha:
+        return [f"#{pr['number']} is at {pr['head']['sha']}, but {sha} was built and tested"]
+    if pr["state"] == "closed" and not pr["merged_at"]:
+        return [f"#{pr['number']} was closed without merging"]
+    return []
+
+
+def origin_problems(run_, main_since_run, ref):
+    """`main_since_run`: how main compares with the first run's commit, `ahead` or `identical` if main has it."""
+    # Another branch's copy of the workflow could have skipped anything. For a run started from a tag
+    # `head_branch` is the tag's name, so a tag called main needs the commit check.
+    if run_["head_branch"] == "main" and main_since_run in ("ahead", "identical") and ref == "refs/heads/main":
+        return []
+    return ["both runs of a release must use the workflow on main"]
+
+
+def output(**values):
+    for key, value in values.items():
+        print(f"{key}={value}")
+        if "GITHUB_OUTPUT" in os.environ:
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                f.write(f"{key}={value}\n")
+
+
+def refuse(problems):
+    if problems:
+        raise Refused("\n".join(problems))
+
+
+def verify_run(run_id):
+    if not run_id.isdigit():
+        raise Refused("give the ID of the first run: the number in its address")
+    refuse(gate_problems(api("environments?per_page=100")["environments"]))
+    refuse(run_problems(api(f"actions/runs/{run_id}"), api(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100")["jobs"]))
+
+
+def verify_release(run_id, folder):
+    folder = pathlib.Path(folder)
+    info = json.loads((folder / "release.json").read_text(encoding="utf-8"))
+    version, sha, mode = info["version"], info["sha"], info["mode"]
+    if not VERSION.fullmatch(version) or not re.fullmatch(r"[0-9a-f]{40}", sha) or mode not in ("release", "dry-run"):
+        raise Refused("release.json is not one this workflow writes")
+    refuse(release_file_problems(folder))
+    url = ""
+    if mode == "release":
+        first = api(f"actions/runs/{run_id}")
+        status = api(f"compare/{first['head_sha']}...refs/heads/main")["status"]
+        refuse(origin_problems(first, status, os.environ["GITHUB_REF"]))
+        owner = os.environ["GITHUB_REPOSITORY"].split("/")[0]
+        pulls = api(f"pulls?state=all&base=main&head={owner}:release/v{version}&sort=created&direction=desc")
+        refuse(pull_request_problems(pulls, version, sha))
+        url = pulls[0]["html_url"]
+    output(version=version, sha=sha, mode=mode, pr=url)
+
+
+def self_test():
+    cargo = '[workspace]\n\n[workspace.package]\nedition = "2024"\nversion = "0.2.0"\n\n[workspace.dependencies]\na = { version = "0.2.0" }\n'
+    lock = (
+        'version = 4\n\n[[package]]\nname = "ours"\nversion = "0.2.0"\ndependencies = [\n "theirs 0.2.0",\n]\n\n'
+        '[[package]]\nname = "theirs"\nversion = "0.2.0"\nsource = "registry+x"\n'
+    )
+    new_cargo, new_lock = set_version(cargo, lock, "0.3.0")
+    assert new_cargo == cargo.replace('version = "0.2.0"\n\n', 'version = "0.3.0"\n\n', 1)
+    assert new_lock == lock.replace('version = "0.2.0"\ndep', 'version = "0.3.0"\ndep')
+
+    first = {"id": 1, "path": WORKFLOW, "event": "workflow_dispatch", "status": "completed"}
+    passed = [{"name": n, "conclusion": "success"} for n in JOBS] + [{"name": "sync", "conclusion": "skipped"}]
+    assert run_problems(first, passed) == []
+    assert run_problems(first, passed[1:]) == ["cut: did not run"]
+    assert run_problems(first, [{**passed[6], "conclusion": "skipped"}, *passed[:6], *passed[7:]]) == ["ci / test (macos-latest): skipped"]
+    assert run_problems(first, [*passed, {"name": "ci / new", "conclusion": "failure"}]) == ["ci / new: failure"]
+    assert run_problems({**first, "path": ".github/workflows/ci.yml"}, passed)
+    assert run_problems({**first, "status": "in_progress"}, passed)
+
+    assert origin_problems({"head_branch": "main"}, "ahead", "refs/heads/main") == []
+    for branch, status, ref in (("x", "ahead", "refs/heads/main"), ("main", "diverged", "refs/heads/main"), ("main", "ahead", "refs/tags/main")):
+        assert origin_problems({"head_branch": branch}, status, ref)
+
+    reviewer = {"type": "required_reviewers", "reviewers": [{}]}
+    assert gate_problems([{"name": "release", "protection_rules": [reviewer]}]) == []
+    assert gate_problems([]) and gate_problems([{"name": "release", "protection_rules": [{"type": "branch_policy"}]}])
+
+    pr = {"number": 1, "head": {"sha": "a"}, "state": "open", "merged_at": None}
+    assert pull_request_problems([pr], "0.3.0", "a") == []
+    assert pull_request_problems([{**pr, "state": "closed", "merged_at": "x"}], "0.3.0", "a") == []
+    for pulls, sha in (([], "a"), ([pr], "b"), ([{**pr, "state": "closed"}], "a")):
+        assert pull_request_problems(pulls, "0.3.0", sha)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        files = pathlib.Path(tmp) / "files"
+        files.mkdir()
+        for name in "abc":
+            (files / name).write_text(name)
+        (files / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n}\n" for n in "abc"))
+        assert release_file_problems(files.parent) == []
+        (files / "a").write_text("changed")
+        assert release_file_problems(files.parent) == ["a does not match its checksum"]
+        (files / "a").unlink()
+        assert release_file_problems(files.parent)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        g = lambda *a: git("-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *a, cwd=tmp)  # noqa: E731
+        os.environ.update({f"GIT_{who}_{what}": "self-test@example.invalid" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")})
+        # merge_main and commit_version call git themselves, so the signing setting goes through the environment.
+        os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="commit.gpgsign", GIT_CONFIG_VALUE_0="false")
+        root = pathlib.Path(tmp)
+
+        def write(name, text):
+            (root / name).write_bytes(text.encode())
+            g("add", name)
+            g("commit", "--quiet", "-m", f"feat: {name}")
+
+        g("init", "--quiet", "-b", "main")
+        write("Cargo.toml", cargo)
+        write("Cargo.lock", lock)
+        g("tag", "v0.2.0")
+        g("update-ref", "refs/remotes/origin/main", "HEAD")
+        g("switch", "--quiet", "-c", "release/0.3")
+        write("work", "work\n")
+        assert release_problems("release/0.3", tmp) == [] and not merge_main("release/0.3", tmp)
+        assert release_problems("release/v0.3.0", tmp) and release_problems("main", tmp)
+        g("switch", "--quiet", "main")
+        write("fix", "fix\n")
+        g("update-ref", "refs/remotes/origin/main", "HEAD")
+        g("switch", "--quiet", "release/0.3")
+        assert len(release_problems("release/0.3", tmp)) == 1
+        assert merge_main("release/0.3", tmp) and release_problems("release/0.3", tmp) == []
+        for wrong in ("0.4.0", "0.30.0", "x"):
+            try:
+                commit_version("release/0.3", wrong, tmp)
+            except Refused:
+                continue
+            raise AssertionError(f"accepted {wrong} on release/0.3")
+        assert commit_version("release/0.3", "0.3.0", tmp) == g("rev-parse", "HEAD")
+        assert cargo_version((root / "Cargo.toml").read_text()) == "0.3.0"
+        assert len(release_problems("release/0.3", tmp)) == 1, "an unfinished release"
+        g("switch", "--quiet", "main")
+        write("work", "other\n")
+        g("update-ref", "refs/remotes/origin/main", "HEAD")
+        g("switch", "--quiet", "release/0.3")
+        try:
+            merge_main("release/0.3", tmp)
+        except Refused as reason:
+            assert "in work." in str(reason) and not g("status", "--porcelain")
+        else:
+            raise AssertionError("merged a conflict")
+    print("ok")
+
+
+def main(args):
+    match args:
+        case ["merge-main", branch, *number] if len(number) < 2:
+            if not BRANCH.fullmatch(branch):
+                raise Refused(f"main is merged into a release/X.Y branch, not {branch}")
+            if number and number[0]:
+                take_pull_request(branch, number[0])
+            elif not merge_main(branch):
+                return print(f"{branch} already has everything on main")
+            # Not forced: it fails if the branch moved in the meantime.
+            git("push", "--quiet", "origin", f"HEAD:refs/heads/{branch}")
+            print(f"{branch} is now {git('rev-parse', 'HEAD')}")
+        case ["check", branch]:
+            refuse(release_problems(branch))
+        case ["commit", branch, version]:
+            print(commit_version(branch, version))
+        case ["verify-run", run_id]:
+            verify_run(run_id)
+        case ["verify-release", run_id, folder]:
+            verify_release(run_id, folder)
+        case ["self-test"]:
+            self_test()
+        case _:
+            sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Refused as reason:
+        for line in str(reason).splitlines():
+            print(f"::error::{line}" if "GITHUB_ACTIONS" in os.environ else line, file=sys.stderr)
+        sys.exit(1)

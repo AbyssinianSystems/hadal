@@ -4,7 +4,7 @@
 //! UI state: the shell's, not any document's. Only shell commands change it (the fields are
 //! `pub(crate)`), so an app crate cannot reach it.
 
-use crate::harbor::Browser;
+use crate::remora::{Browser, OLD_PANEL, PANEL};
 use crate::settings::DeviceSetting;
 use command_registry::Value;
 use dock_layout::{Axis, Group, Layout, Node, Side};
@@ -20,7 +20,7 @@ pub(crate) struct Ui {
     pub(crate) quit_requested: bool,
     pub(crate) device: DeviceSetting,
     /// The asset browser: folder, listing and filter.
-    pub(crate) harbor: Browser,
+    pub(crate) remora: Browser,
     /// Canvas size in logical pixels. The GUI keeps it current through `Shell::set_viewport`;
     /// headless runs use the default. Not a command: it follows the window, it is not a user
     /// action.
@@ -38,7 +38,7 @@ impl Ui {
             settings_open: false,
             quit_requested: false,
             device,
-            harbor: Browser::default(),
+            remora: Browser::default(),
             viewport: Ui::DEFAULT_VIEWPORT,
         }
     }
@@ -50,6 +50,8 @@ pub const PANELS: &str = "layout.panels";
 /// `group`.
 pub const GROUPS: &str = "layout.groups";
 /// The four sides of a group. Fills `layout.split_tab` `side`.
+/// `ParamSpec::choices` source: the journals `doc.recover` can bring back.
+pub const RECOVERIES: &str = "recoveries";
 pub const SIDES: &str = "layout.sides";
 /// What an engine can run on, as far as the engines have listed it. Fills `device.use` `device`.
 pub const DEVICES: &str = "device.devices";
@@ -111,7 +113,7 @@ pub fn panel_title(id: &str) -> String {
         "history" => "History".into(),
         "layers" => "Layers".into(),
         "queue" => "Queue".into(),
-        "harbor" => "Harbor".into(),
+        "remora" => "Remora".into(),
         other => other.into(),
     }
 }
@@ -137,6 +139,20 @@ fn place_name(place: &[Side]) -> String {
     words.join(", ")
 }
 
+/// Gives the asset browser its new id in a layout from before it was called Remora (ADR-055).
+pub(crate) fn rename_old_panel(l: &mut Layout) {
+    fn rename(n: &mut Node) {
+        match n {
+            Node::Split { a, b, .. } => {
+                rename(a);
+                rename(b);
+            }
+            Node::Group(g) => g.tabs.iter_mut().filter(|t| *t == OLD_PANEL).for_each(|t| *t = PANEL.into()),
+        }
+    }
+    rename(&mut l.root);
+}
+
 /// `saved` with any panel of the default layout it lacks added to its last group, so a new panel
 /// does not throw away a layout saved before it existed. `None` if it holds a panel this build
 /// does not have.
@@ -147,6 +163,7 @@ pub(crate) fn with_new_panels(mut saved: Layout) -> Option<Layout> {
             Node::Group(g) => g,
         }
     }
+    rename_old_panel(&mut saved);
     let default = default_layout();
     let known = default.panels();
     if saved.panels().iter().any(|p| !known.contains(p)) {
@@ -160,7 +177,7 @@ pub(crate) fn with_new_panels(mut saved: Layout) -> Option<Layout> {
     Some(saved)
 }
 
-/// Canvas left; properties above history, layers, the export queue and Harbor on the right.
+/// Canvas left; properties above history, layers, the export queue and Remora on the right.
 pub fn default_layout() -> Layout {
     Layout::new(Node::Split {
         axis: Axis::Row,
@@ -170,7 +187,7 @@ pub fn default_layout() -> Layout {
             axis: Axis::Column,
             ratio: 0.45,
             a: Box::new(Node::Group(Group::new(&["properties"]))),
-            b: Box::new(Node::Group(Group::new(&["history", "layers", "queue", "harbor"]))),
+            b: Box::new(Node::Group(Group::new(&["history", "layers", "queue", "remora"]))),
         }),
     })
 }

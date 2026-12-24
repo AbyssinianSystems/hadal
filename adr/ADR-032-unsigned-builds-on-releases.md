@@ -1,6 +1,6 @@
 # ADR-032: Releases Carry the Unsigned CI Builds
 
-Status: Approved
+Status: Approved (taking the builds from the CI run on `main` is superseded by ADR-060)
 Date: 2026-12-22
 Owners: Rihoj
 Approvers: Rihoj

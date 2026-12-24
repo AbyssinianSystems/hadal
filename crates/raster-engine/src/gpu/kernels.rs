@@ -12,6 +12,7 @@ use crate::kernels::{Bytes, Kernels, Raw, Shares};
 use crate::model::{Band, Combine, Input, Op};
 use crate::op::window;
 use crate::paint::{Style, Way, weights};
+use crate::place::Job;
 use crate::region::{Px, Rect};
 use crate::vector::vec4f;
 use crate::{Depth, Lost, PlaneId, TILE};
@@ -48,6 +49,9 @@ entry_points! {
     Shrink: "shrink",
     ShrinkMask: "shrink_mask",
     Encode: "encode",
+    Resample: "resample",
+    ResampleMask: "resample_mask",
+    Keep: "keep",
     Tone: "tone",
     ToneMask: "tone_mask",
     LimitAlpha: "limit_alpha",
@@ -370,6 +374,19 @@ fn op_codes(op: &Op) -> Option<Settings> {
     })
 }
 
+/// The settings of the kernels `Resample` and `ResampleMask`. `more`: `float` as 0 or 1, or `outside`.
+fn job_settings(job: &Job, from: Rect, more: f32) -> Settings {
+    let [[ux, uy, u1], [vx, vy, v1], [wx, wy, w1]] = job.matrix;
+    Settings {
+        covers: from,
+        codes: [job.middle.0, job.middle.1, job.origin.0, job.origin.1].map(|v| v as u32),
+        u: [ux, uy, u1, job.reach],
+        v: [vx, vy, v1, more],
+        w: [wx, wy, w1, 0.0],
+        ..Default::default()
+    }
+}
+
 impl Kernels for Recorder {
     type Picture = Picture;
     type Mask = Mask;
@@ -407,8 +424,10 @@ impl Kernels for Recorder {
         out
     }
 
-    fn copy(&self, onto: &mut Picture, from: &Picture) {
-        self.note(Kernel::Copy, onto.rect.and(from.rect), onto.at(), &[from.at()], Settings::default());
+    fn copy(&self, onto: &mut Picture, from: &Picture, by: (i32, i32)) {
+        let (buffer, [x, y, width, _]) = from.at();
+        let there = (buffer, [x + by.0, y + by.1, width, 0]);
+        self.note(Kernel::Copy, onto.rect.and(from.rect.moved(by)), onto.at(), &[there], Settings::default());
     }
 
     fn decode(&self, cache: &Cache<Recorder>, onto: &mut Picture, tile: Raw) {
@@ -445,6 +464,26 @@ impl Kernels for Recorder {
 
     fn read_mask(&self, onto: &mut Mask, view: &Pixels<0>) {
         self.note(Kernel::CopyMask, onto.rect.and(view.rect), onto.at(), &[view.at()], Settings::default());
+    }
+
+    fn resample(&self, onto: &mut Picture, from: &Picture, job: &Job, float: bool) {
+        self.note(Kernel::Resample, job.rect, onto.at(), &[from.at()], job_settings(job, from.rect, f32::from(u8::from(float))));
+    }
+
+    fn resample_mask(&self, onto: &mut Mask, from: &Mask, job: &Job, outside: f32) {
+        self.note(Kernel::ResampleMask, job.rect, onto.at(), &[from.at()], job_settings(job, from.rect, outside));
+    }
+
+    fn keep(&self, picture: Picture, depth: Depth) -> Pixels<0> {
+        let kept = kept(depth);
+        let out = Pixels { buffer: self.buffer((picture.rect.area() * 4 * kept.sample_bytes()) as u64), rect: picture.rect };
+        let settings = Settings { codes: [kept as u32, 0, 0, 0], ..Default::default() };
+        self.note(Kernel::Keep, picture.rect, out.at(), &[picture.at()], settings);
+        out
+    }
+
+    fn keep_mask(&self, mask: Mask) -> Pixels<0> {
+        Pixels { buffer: mask.buffer, rect: mask.rect }
     }
 
     fn run(&self, op: &Op, input: &Picture, level: u8, float: bool) -> Picture {

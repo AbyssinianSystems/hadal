@@ -10,6 +10,7 @@
 use crate::formulas::unit;
 use crate::model::{BlendMode, BlendRange, Composite, Content, Input, Layer, MaskSource, MaskStep, Op};
 use crate::op::blur_reach;
+use crate::place::Placed;
 use crate::region::Px;
 use crate::{Depth, PlaneId};
 
@@ -18,7 +19,13 @@ pub struct Program {
     pub scopes: Vec<Scope>,
     /// The document's.
     pub root: Option<usize>,
+    /// Steps whose picture below is worth keeping, by scope.
+    kept: Vec<(usize, usize)>,
 }
+
+/// Fewer steps than this are as fast to run again as a kept picture is to read: that one takes twice
+/// the memory of a layer.
+const WORTH_KEEPING: usize = 2;
 
 #[derive(Default)]
 pub struct Scope {
@@ -36,14 +43,17 @@ pub enum Step {
     Leave { enter: usize, how: How },
 }
 
+#[derive(PartialEq)]
 pub enum Source {
-    Pixels,
+    /// The layer's own, at this place.
+    Pixels(Placed),
     /// Premultiplied.
     Fill(Px),
     Scope(usize),
 }
 
 /// How a layer joins what is below it.
+#[derive(PartialEq)]
 pub struct How {
     pub id: u64,
     pub blend: BlendMode,
@@ -152,8 +162,59 @@ impl Program {
                 self.siblings(layers, depth, &mut scope);
                 Source::Scope(self.add(scope))
             }
-            _ => Source::Pixels,
+            Content::Pixels { offset, transform, repeat } => {
+                Source::Pixels(Placed { offset: *offset, outside: 0.0, transform: *transform, repeat: *repeat })
+            }
+            Content::Adjustment(_) => unreachable!("an adjustment has no picture of its own"),
         }
+    }
+
+    /// Has what is below these layers kept from now on, and nothing else.
+    pub fn keep_below(&mut self, layers: &[u64]) {
+        let first = |scope| (scope, layers.iter().filter_map(|&id| self.first_step_of(scope, id)).min());
+        let steps = (0..self.scopes.len()).map(first).filter_map(|(scope, step)| Some((scope, step?)));
+        self.kept = steps.filter(|(_, step)| *step >= WORTH_KEEPING).collect();
+    }
+
+    /// The first step of a scope that a change to a layer changes.
+    fn first_step_of(&self, scope: usize, layer: u64) -> Option<usize> {
+        self.scopes[scope].steps.iter().position(|s| match s {
+            Step::Enter => false,
+            Step::Leave { how, .. } | Step::Adjust { how, .. } => how.id == layer,
+            Step::Paint { source: Source::Scope(inner), how, .. } => how.id == layer || self.first_step_of(*inner, layer).is_some(),
+            Step::Paint { how, .. } => how.id == layer,
+        })
+    }
+
+    /// The steps whose picture below is kept, with their scopes.
+    pub fn kept(&self) -> &[(usize, usize)] {
+        &self.kept
+    }
+
+    /// The step of a scope whose picture below is kept.
+    pub fn kept_step(&self, scope: usize) -> Option<usize> {
+        self.kept.iter().find(|(s, _)| *s == scope).map(|(_, step)| *step)
+    }
+
+    /// Whether the picture before `step` of `scope` is made the same way in `other`, from the same
+    /// planes. What is painted on them is not compared.
+    pub fn same_before(&self, other: &Program, scope: usize, step: usize) -> bool {
+        let long_enough = |p: &Program| p.scopes.get(scope).is_some_and(|s| s.steps.len() >= step);
+        long_enough(self)
+            && long_enough(other)
+            && self.scopes[scope].steps[..step].iter().zip(&other.scopes[scope].steps[..step]).all(|pair| match pair {
+                (Step::Enter, Step::Enter) => true,
+                (Step::Leave { enter: a, how: x }, Step::Leave { enter: b, how: y }) => a == b && x == y,
+                (Step::Adjust { op: a, how: x, clip: c }, Step::Adjust { op: b, how: y, clip: d }) => a == b && x == y && c == d,
+                (Step::Paint { source: a, how: x, clip: c }, Step::Paint { source: b, how: y, clip: d }) => {
+                    let inside = |inner: usize| {
+                        let steps = self.scopes[inner].steps.len();
+                        other.scopes[inner].steps.len() == steps && self.same_before(other, inner, steps)
+                    };
+                    a == b && x == y && c == d && if let Source::Scope(inner) = a { inside(*inner) } else { true }
+                }
+                _ => false,
+            })
     }
 
     /// Whether the picture before `step` of `scope` has anything of `plane` in it.

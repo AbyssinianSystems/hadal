@@ -4,6 +4,7 @@
 //! Rectangles of canvas pixels, and the pixels in them.
 
 use crate::TILE;
+use crate::buffer::Buffer;
 
 /// A premultiplied pixel.
 pub(crate) type Px = [f32; 4];
@@ -44,6 +45,12 @@ impl Rect {
         Rect::new(x0, y0, self.x1.saturating_add(by), self.y1.saturating_add(by)).and(bounds)
     }
 
+    /// Moved by `by`, without what would get a negative position.
+    pub(crate) fn moved(&self, by: (i32, i32)) -> Rect {
+        let (x, y) = (|v: u32| v.saturating_add_signed(by.0), |v: u32| v.saturating_add_signed(by.1));
+        Rect::new(x(self.x0), y(self.y0), x(self.x1), y(self.y1))
+    }
+
     /// What both cover. May be empty.
     pub(crate) fn and(&self, other: Rect) -> Rect {
         Rect::new(self.x0.max(other.x0), self.y0.max(other.y0), self.x1.min(other.x1), self.y1.min(other.y1))
@@ -66,25 +73,25 @@ impl Rect {
     }
 }
 
-/// A value for each pixel of a rectangle, row by row.
+/// A number for each pixel of a rectangle, row by row.
 #[derive(Clone, Debug)]
-pub struct Region<T> {
+pub struct Region {
     pub rect: Rect,
-    pub px: Vec<T>,
+    pub px: Buffer,
 }
 
-impl<T: Copy> Region<T> {
-    pub fn filled(rect: Rect, value: T) -> Region<T> {
-        Region { rect, px: vec![value; rect.area()] }
+impl Region {
+    pub fn filled(rect: Rect, value: f32) -> Region {
+        Region { rect, px: Buffer::filled(rect.area(), value) }
     }
 
     /// The pixels of canvas row `y` that `rect` covers.
-    pub fn row(&self, rect: Rect, y: u32) -> &[T] {
+    pub fn row(&self, rect: Rect, y: u32) -> &[f32] {
         let start = (y - self.rect.y0) as usize * self.rect.width() + (rect.x0 - self.rect.x0) as usize;
         &self.px[start..start + rect.width()]
     }
 
-    pub fn row_mut(&mut self, rect: Rect, y: u32) -> &mut [T] {
+    pub fn row_mut(&mut self, rect: Rect, y: u32) -> &mut [f32] {
         let start = (y - self.rect.y0) as usize * self.rect.width() + (rect.x0 - self.rect.x0) as usize;
         &mut self.px[start..start + rect.width()]
     }
@@ -94,12 +101,17 @@ impl<T: Copy> Region<T> {
 #[derive(Clone, Debug)]
 pub struct Picture {
     pub rect: Rect,
-    pub channels: [Vec<f32>; 4],
+    pub channels: [Buffer; 4],
 }
 
 impl Picture {
     pub fn filled(rect: Rect, value: Px) -> Picture {
-        Picture { rect, channels: value.map(|v| vec![v; rect.area()]) }
+        Picture { rect, channels: value.map(|v| Buffer::filled(rect.area(), v)) }
+    }
+
+    /// Pixels of any value, for a caller that writes them all.
+    pub fn of_any(rect: Rect) -> Picture {
+        Picture { rect, channels: [(); 4].map(|()| Buffer::of_any(rect.area())) }
     }
 
     /// Where the pixels of canvas row `y` that `rect` covers are in each channel.
@@ -118,11 +130,12 @@ impl Picture {
         self.channels.each_mut().map(|c| &mut c[span.clone()])
     }
 
-    /// Copies the pixels both have from `from`.
-    pub fn copy(&mut self, from: &Picture) {
-        let both = self.rect.and(from.rect);
-        for y in both.y0..both.y1 {
-            self.row_mut(both, y).into_iter().zip(from.row(both, y)).for_each(|(to, from)| to.copy_from_slice(from));
+    /// Copies the pixels both have from `from`, once that is moved by `by`.
+    pub fn copy(&mut self, from: &Picture, by: (i32, i32)) {
+        let both = self.rect.and(from.rect.moved(by));
+        let there = both.moved((-by.0, -by.1));
+        for (y, from_y) in (both.y0..both.y1).zip(there.y0..) {
+            self.row_mut(both, y).into_iter().zip(from.row(there, from_y)).for_each(|(to, from)| to.copy_from_slice(from));
         }
     }
 }

@@ -65,10 +65,19 @@ pub fn whole(v: f32) -> u32 {
 
 /// What 1 is in 16 bits.
 pub const FULL: f32 = 65535.0;
+/// How far a smaller copy's values lean down before they are rounded, in steps. The average of two
+/// pixels is often exactly between two steps, where a rounding error, or how a GPU rounds, would choose.
+pub const LEAN: f32 = 1.0 / 32.0;
 
 #[inline(always)]
 pub fn to_whole(v: f32) -> u16 {
     whole(min(max(v, 0.0), 1.0) * FULL) as u16
+}
+
+/// As a smaller copy keeps it.
+#[inline(always)]
+pub fn to_kept(v: f32) -> u16 {
+    whole(crate::formulas::kept_steps(v)) as u16
 }
 
 #[inline(always)]
@@ -101,5 +110,18 @@ mod tests {
     fn whole_rounds() {
         assert_eq!([0.0, 0.49, 0.51, 254.6, 65535.0].map(whole), [0, 0, 1, 255, 65535]);
         assert!((0..=65535).all(|v| whole(v as f32 / 65535.0 * 65535.0) == v));
+    }
+
+    #[test]
+    fn a_rounding_error_does_not_choose_what_a_copy_keeps() {
+        for v in 0..65535_u16 {
+            let (low, high) = (from_whole(v), from_whole(v + 1));
+            assert_eq!([to_kept(low), to_kept(high)], [v, v + 1]);
+            let half = (low + high) * 0.5;
+            for off in -3..=3 {
+                let half = f32::from_bits(half.to_bits().wrapping_add_signed(off));
+                assert_eq!(to_kept(half), v, "{off} from the middle");
+            }
+        }
     }
 }

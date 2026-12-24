@@ -9,11 +9,12 @@ use crate::context::{AppEntry, Context};
 use crate::docs::{DocId, Document, Documents};
 use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Job};
+use crate::journal::{self, Recovery, Syncer};
 use crate::recipe;
 use crate::reply::{CommandResult, Reply};
 use crate::settings::DeviceSetting;
-use crate::ui::{Ui, default_layout, with_new_panels};
-use command_registry::{CommandError, HistoryEntry, Invocation, Registry};
+use crate::ui::{RECOVERIES, Ui, default_layout, with_new_panels};
+use command_registry::{CommandError, HistoryEntry, Invocation, Registry, Value};
 use dock_layout::Layout;
 use port_harness::device::{DeviceChoice, DeviceStatus};
 use std::collections::BTreeMap;
@@ -34,6 +35,12 @@ pub struct Config {
     pub queue_dir: Option<PathBuf>,
     /// The user's font library (ADR-024); `None` leaves the `font.*` commands refusing.
     pub fonts_dir: Option<PathBuf>,
+    /// Where open documents keep their working folders (ADR-056); `None` leaves saving and opening
+    /// Hadal documents refusing.
+    pub documents_dir: Option<PathBuf>,
+    /// Journal every edit in `documents_dir`, and look there for what a crash left. The GUI does. A
+    /// headless run does not: its command file can run again.
+    pub journal: bool,
     /// Opens image files no app claims; `None` leaves `file.open` refusing them.
     pub images: Option<Arc<dyn ImageOpener>>,
     /// The GUI's frame watchdog (ADR-030); `None` (no window) leaves `app.save_frame_times` refusing.
@@ -68,6 +75,15 @@ impl Shell {
                     panic!("apps `{}` and `{id}` both open .{t} files", other.id);
                 }
             }
+            let document_type = app.document_type();
+            if let Some(t) = document_type {
+                let taken = file_types.contains(&t) || entries.iter().any(|a| a.file_types.contains(&t) || a.document_type == Some(t));
+                assert!(!taken, "app `{id}` saves .{t} documents, which something else already opens");
+            }
+            assert!(
+                !entries.iter().any(|a| a.document_type.is_some_and(|t| file_types.contains(&t))),
+                "app `{id}` opens another app's documents"
+            );
             let set = registry.command_set(id, app.commands_version());
             app.commands(&mut AppCommands { app: id, set });
             let mut ports = vec![];
@@ -79,7 +95,7 @@ impl Shell {
                     v.insert(EngineSlot::start(e));
                 }
             }
-            entries.push(AppEntry { app, id, file_types, ports });
+            entries.push(AppEntry { app, id, file_types, document_type, ports });
         }
         // `version` in a `command` block is an error that points at the file's pins (ADR-007).
         if let Some(s) = registry.specs().find(|s| s.params.iter().any(|p| p.name == "version")) {
@@ -105,6 +121,12 @@ impl Shell {
             (Some(a), Some(b)) => Some(format!("{a}; {b}")),
             (a, b) => a.or(b),
         };
+        let journalling = config.documents_dir.as_ref().filter(|_| config.journal).map(|dir| (Syncer::start(), dir));
+        let (syncer, recoveries, warning) = match journalling {
+            None => (None, vec![], warning),
+            Some((Ok(s), dir)) => (Some(s), journal::recoveries(dir), warning),
+            Some((Err(e), _)) => (None, vec![], Some(format!("edits will not survive a crash: cannot start a thread: {e}"))),
+        };
         let ctx = Context {
             registry: Arc::new(registry),
             apps: entries,
@@ -116,6 +138,11 @@ impl Shell {
             frames: config.frames,
             engines,
             histories: BTreeMap::new(),
+            documents_dir: config.documents_dir,
+            syncer,
+            journals: BTreeMap::new(),
+            recoveries,
+            saving: Default::default(),
             status: None,
             jobs: vec![],
             status_after: None,
@@ -213,6 +240,14 @@ impl Shell {
             // A refused command queues nothing it would have loaded.
             self.ctx.jobs.retain(|j| !j.is_load());
         }
+        // Before the command counts as done (ADR-045).
+        let r = match self.ctx.record() {
+            Ok(()) => r,
+            Err(e) => {
+                tracing::warn!("cannot write a crash journal: {e}");
+                r.map(|msg| format!("{msg}. Unsaved edits would not survive a crash: {e}"))
+            }
+        };
         (r, self.ctx.pump(true))
     }
 
@@ -294,6 +329,10 @@ impl Shell {
 
     /// The valid values of the list named `source` (`ParamSpec::choices`), for pickers.
     pub fn choices(&self, source: &str) -> Vec<crate::Choice> {
+        if source == RECOVERIES {
+            let choice = |r: &Recovery| crate::Choice { value: Value::Text(r.id.clone()), label: r.name.clone() };
+            return self.ctx.recoveries.iter().map(choice).collect();
+        }
         self.ctx.ui.choices(source)
     }
 
@@ -317,6 +356,23 @@ impl Shell {
         self.ctx.out_of_sync(doc)
     }
 
+    /// Whether the document has edits that no Hadal document holds, so that closing it loses them.
+    /// `false` where its app has no documents of its own to save.
+    pub fn unsaved(&self, doc: DocId) -> bool {
+        self.document_type(doc).is_some() && self.ctx.docs.get(doc).is_some_and(|d| d.saved != Some(self.ctx.position(doc)))
+    }
+
+    /// The extension the document saves with ([`App::document_type`]).
+    pub fn document_type(&self, doc: DocId) -> Option<&'static str> {
+        self.ctx.app(self.ctx.docs.get(doc)?.app)?.document_type
+    }
+
+    /// Unsaved edits an earlier run left when it crashed, oldest first: found at start if edits are
+    /// journalled, and again by `doc.recover` and `doc.discard_recovery`.
+    pub fn recoveries(&self) -> &[Recovery] {
+        &self.ctx.recoveries
+    }
+
     /// The linked apps' ids and the file types each opens, in link order.
     pub fn file_types(&self) -> Vec<(&'static str, &'static [&'static str])> {
         self.ctx.apps.iter().map(|a| (a.id, a.file_types)).collect()
@@ -333,8 +389,8 @@ impl Shell {
     }
 
     /// The asset browser: the open folder, its files and the filter.
-    pub fn harbor(&self) -> &crate::Browser {
-        &self.ctx.ui.harbor
+    pub fn remora(&self) -> &crate::Browser {
+        &self.ctx.ui.remora
     }
 
     pub fn palette_open(&self) -> bool {

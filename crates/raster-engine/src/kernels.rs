@@ -10,8 +10,9 @@
 use crate::cache::Cache;
 use crate::model::{Band, Combine, Op};
 use crate::paint::Style;
+use crate::place::Job;
 use crate::region::{Px, Rect};
-use crate::{Depth, Lost, PlaneId};
+use crate::{Depth, Lost, PlaneId, TILE};
 
 /// A tile of a plane as it was written, where it lies on the canvas.
 #[cfg_attr(not(feature = "wgpu"), allow(dead_code))] // The CPU decodes it in place and needs no name for it.
@@ -24,6 +25,17 @@ pub struct Raw<'a> {
     /// The canvas position of its first pixel.
     pub origin: (i32, i32),
     pub samples: &'a [u8],
+}
+
+impl Raw<'_> {
+    /// Whether it has every pixel of `rect`.
+    pub fn covers(&self, rect: Rect) -> bool {
+        let along = |origin: i32, from: u32, to: u32| {
+            let (origin, edge) = (i64::from(origin), i64::from(TILE));
+            origin <= i64::from(from) && i64::from(to) <= origin + edge
+        };
+        along(self.origin.0, rect.x0, rect.x1) && along(self.origin.1, rect.y0, rect.y1)
+    }
 }
 
 /// How the last column and the last row of a smaller copy are made: the share of the second of the
@@ -45,8 +57,8 @@ pub trait Bytes {
 pub trait Kernels: Sized {
     type Picture: Bytes;
     type Mask;
-    /// A plane shrunk to some level, on one canvas tile. `U8` and `U16` documents keep theirs in 16
-    /// bits.
+    /// A plane on one tile, shrunk to some level or resampled. `U8` and `U16` documents keep pixels,
+    /// and masks that were shrunk, in 16 bits.
     type View: Bytes;
     /// A copy of a written tile that decoding needs.
     type Tile: Bytes;
@@ -59,10 +71,14 @@ pub trait Kernels: Sized {
 
     fn rect(picture: &Self::Picture) -> Rect;
     fn filled(&self, rect: Rect, value: Px) -> Self::Picture;
+    /// Pixels of any value, for a caller that writes them all.
+    fn unwritten(&self, rect: Rect) -> Self::Picture {
+        self.filled(rect, [0.0; 4])
+    }
     fn filled_mask(&self, rect: Rect, value: f32) -> Self::Mask;
     fn duplicate(&self, picture: &Self::Picture) -> Self::Picture;
-    /// Copies the pixels both have.
-    fn copy(&self, onto: &mut Self::Picture, from: &Self::Picture);
+    /// Copies the pixels both have, once `from` is moved by `by`.
+    fn copy(&self, onto: &mut Self::Picture, from: &Self::Picture, by: (i32, i32));
 
     /// Puts a tile's pixels, or a painted shape's values, where they lie.
     fn decode(&self, cache: &Cache<Self>, onto: &mut Self::Picture, tile: Raw);
@@ -73,6 +89,14 @@ pub trait Kernels: Sized {
     /// Copies the pixels both have.
     fn read(&self, onto: &mut Self::Picture, view: &Self::View);
     fn read_mask(&self, onto: &mut Self::Mask, view: &Self::View);
+
+    /// Fills the pixels of a job from the copy it reads, of which `from` has every pixel that is not
+    /// empty. `float`: keep colours outside 0 to 1.
+    fn resample(&self, onto: &mut Self::Picture, from: &Self::Picture, job: &Job, float: bool);
+    /// The same for a painted shape, which is `outside` where `from` has nothing.
+    fn resample_mask(&self, onto: &mut Self::Mask, from: &Self::Mask, job: &Job, outside: f32);
+    fn keep(&self, picture: Self::Picture, depth: Depth) -> Self::View;
+    fn keep_mask(&self, mask: Self::Mask) -> Self::View;
 
     /// `float`: keep colours outside 0 to 1.
     fn run(&self, op: &Op, input: &Self::Picture, level: u8, float: bool) -> Self::Picture;

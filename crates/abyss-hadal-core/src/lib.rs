@@ -17,20 +17,23 @@ mod commands;
 mod context;
 mod docs;
 pub mod frames;
-mod harbor;
 pub mod ipc;
 mod jobs;
+mod journal;
 pub mod paths;
 pub mod queue;
 pub mod recipe;
+mod remora;
 pub mod reply;
+mod saved;
+mod saving;
 pub mod schema;
 mod settings;
 mod shell;
 pub mod steps;
 mod ui;
 
-pub use abyss_hadal_harbor::{Asset, Listing, MAX_RATING};
+pub use abyss_hadal_remora::{Asset, Listing, MAX_RATING};
 pub use app::{
     App, AppCommands, EngineDocs, EngineHealth, EngineState, ImageOpener, OpenedImage, PortEngine, SHELL_DOCS, SHELL_GROUPS, SHELL_SET,
     SHELL_SET_VERSION,
@@ -41,9 +44,10 @@ pub use command_registry::{
 pub use context::Context;
 pub use docs::{DocId, DocState, Document, Documents, Image, Zoom};
 pub use gpu_canvas::{Pyramid, View};
-pub use harbor::{Browser, Filter};
 pub use jobs::{Done, EngineDoc, Job};
+pub use journal::Recovery;
 pub use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceStatus};
+pub use remora::{Browser, Filter};
 pub use settings::DeviceSetting;
 pub use shell::{Config, EngineStatus, Shell};
-pub use ui::{Choice, DEVICES, GROUPS, PANELS, default_layout, panel_title};
+pub use ui::{Choice, DEVICES, GROUPS, PANELS, RECOVERIES, default_layout, panel_title};

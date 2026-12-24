@@ -4,6 +4,7 @@
 //! The open documents and the memory they may use.
 
 use crate::convert;
+use crate::strokes::OpenStroke;
 use abyss_hadal_port_raster::{DocSpec, Graph, GraphDelta, LayerId, Plane, Rect, check_canvas_tile, check_tile_position};
 use port_harness::PortError;
 use raster_engine::gpu::Gpu;
@@ -25,14 +26,17 @@ pub struct Documents {
     open: Mutex<HashMap<u64, Arc<RwLock<Doc>>>>,
     /// What new documents run on. `None`: the CPU.
     gpu: Mutex<Option<Arc<Gpu>>>,
-    used: Arc<AtomicU64>,
-    max_tile_bytes: u64,
+    /// The brush kernels on that GPU, from the first stroke on.
+    pub(crate) brushes: Mutex<Option<Arc<brush_engine::gpu::Gpu>>>,
+    pub(crate) used: Arc<AtomicU64>,
+    pub(crate) max_tile_bytes: u64,
 }
 
 pub struct Doc {
-    spec: DocSpec,
-    graph: Graph,
-    engine: Document,
+    pub(crate) spec: DocSpec,
+    pub(crate) graph: Graph,
+    pub(crate) engine: Document,
+    pub(crate) stroke: Option<OpenStroke>,
     /// This document's share of `used`.
     bytes: u64,
     used: Arc<AtomicU64>,
@@ -52,7 +56,7 @@ impl Default for Documents {
 
 impl Documents {
     pub fn with_limit(max_tile_bytes: u64) -> Documents {
-        Documents { open: Mutex::default(), gpu: Mutex::default(), used: Arc::default(), max_tile_bytes }
+        Documents { open: Mutex::default(), gpu: Mutex::default(), brushes: Mutex::default(), used: Arc::default(), max_tile_bytes }
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<u64, Arc<RwLock<Doc>>>> {
@@ -69,7 +73,7 @@ impl Documents {
             None => Document::new(size, depth, CACHE_BYTES),
         };
         engine.set_layers(convert::layers(&graph), &[]);
-        let doc = Doc { spec, graph, engine, bytes: 0, used: self.used.clone() };
+        let doc = Doc { spec, graph, engine, stroke: None, bytes: 0, used: self.used.clone() };
         self.lock().insert(id, Arc::new(RwLock::new(doc)));
         self.share_cache();
         Ok(())
@@ -89,6 +93,7 @@ impl Documents {
     /// Moves to a GPU, or to the CPU, and closes every document.
     pub fn move_to(&self, gpu: Option<Arc<Gpu>>) {
         *self.gpu.lock().unwrap_or_else(|e| e.into_inner()) = gpu;
+        *self.brushes.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let gone = std::mem::take(&mut *self.lock());
         drop(gone);
     }
@@ -109,6 +114,7 @@ impl Documents {
     pub fn apply(&self, id: u64, deltas: &[GraphDelta]) -> Result<Vec<Rect>, PortError> {
         let doc = self.get(id)?;
         let doc = &mut *write(&doc);
+        doc.check_not_painting()?;
         let graph = doc.graph.applied(deltas)?;
         let touched: Vec<u64> = deltas
             .iter()
@@ -128,6 +134,7 @@ impl Documents {
         check_tile_position(at.0, at.1)?;
         let doc = self.get(id)?;
         let doc = &mut *write(&doc);
+        doc.check_not_painting()?;
         if !doc.graph.has_plane(layer, plane) {
             return Err(PortError::InvalidRequest(format!("{layer:?} has no {plane:?} plane")));
         }
@@ -159,20 +166,24 @@ impl Documents {
 }
 
 impl Doc {
+    pub(crate) fn check_not_painting(&self) -> Result<(), PortError> {
+        if self.stroke.is_some() { Err(PortError::InvalidRequest("a stroke is open".into())) } else { Ok(()) }
+    }
+
     /// Brings the shared count up to date.
-    fn count(&mut self) {
-        let now = self.engine.tile_bytes();
+    pub(crate) fn count(&mut self) {
+        let now = self.engine.tile_bytes() + self.stroke.as_ref().map_or(0, OpenStroke::bytes);
         self.used.fetch_add(now, Ordering::Relaxed);
         self.used.fetch_sub(self.bytes, Ordering::Relaxed);
         self.bytes = now;
     }
 }
 
-fn write(doc: &RwLock<Doc>) -> std::sync::RwLockWriteGuard<'_, Doc> {
+pub(crate) fn write(doc: &RwLock<Doc>) -> std::sync::RwLockWriteGuard<'_, Doc> {
     doc.write().unwrap_or_else(|e| e.into_inner())
 }
 
-fn rect(r: raster_engine::Rect) -> Rect {
+pub(crate) fn rect(r: raster_engine::Rect) -> Rect {
     [r.x0, r.y0, r.x1, r.y1]
 }
 
@@ -186,7 +197,7 @@ mod tests {
         let tile = vec![255; Plane::Pixels.tile_bytes(Depth::U8)];
         let docs = Documents::with_limit(2 * tile.len() as u64);
         let spec = DocSpec { width: 900, height: 900, depth: Depth::U8, color_space: ColorSpace::Srgb };
-        let layer = Layer::new(LayerId(1), Content::Pixels { offset: [0, 0] });
+        let layer = Layer::new(LayerId(1), Content::pixels([0, 0]));
         let graph = Graph { layers: vec![layer] };
         docs.open(1, spec.clone(), graph.clone()).unwrap();
         docs.open(2, spec, graph).unwrap();

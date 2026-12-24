@@ -13,8 +13,13 @@
 mod convert;
 mod devices;
 mod documents;
+mod strokes;
 
-use abyss_hadal_port_raster::{BLEND_IF, BlendMode, Composite, DebugOp, Depth, LIVE_MASK, MASK_FILTER, RasterPort, Reply, Request};
+use abyss_hadal_port_raster::{
+    BLEND_IF, BRUSH, BlendMode, Composite, DebugOp, Depth, ImageLease, LIVE_MASK, MASK_FILTER, REPEAT, RasterPort, Reply, Request,
+    TRANSFORM,
+};
+use brush_engine::Image;
 use documents::Documents;
 use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
 use port_harness::device::{DeviceReply, DeviceRequest};
@@ -139,7 +144,8 @@ struct SlotState {
     limit: u32,
 }
 
-struct Slot<'a>(&'a Slots);
+/// Threads taken, given back when dropped.
+struct Slot<'a>(&'a Slots, u32);
 
 impl Slots {
     fn lock(&self) -> MutexGuard<'_, SlotState> {
@@ -155,14 +161,22 @@ impl Slots {
     fn take(&self) -> Slot<'_> {
         let mut state = self.freed.wait_while(self.lock(), |s| s.busy >= s.limit).unwrap_or_else(|e| e.into_inner());
         state.busy += 1;
-        Slot(self)
+        Slot(self, 1)
+    }
+
+    /// Every thread that is free, at least one.
+    fn take_free(&self) -> Slot<'_> {
+        let mut state = self.freed.wait_while(self.lock(), |s| s.busy >= s.limit).unwrap_or_else(|e| e.into_inner());
+        let free = state.limit - state.busy;
+        state.busy += free;
+        Slot(self, free)
     }
 }
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        self.0.lock().busy -= 1;
-        self.0.freed.notify_one();
+        self.0.lock().busy -= self.1;
+        self.0.freed.notify_all();
     }
 }
 
@@ -172,6 +186,13 @@ fn pool<'a>(ctx: &RequestCtx<'a, RasterPort>) -> Result<&'a AdapterPool, PortErr
 
 fn want(lease: Lease, access: Access) -> Result<Lease, PortError> {
     if lease.access == access { Ok(lease) } else { Err(PortError::InvalidRequest(format!("{lease:?} is not a {access:?} lease"))) }
+}
+
+fn brush_image(image: ImageLease, ctx: &RequestCtx<'_, RasterPort>) -> Result<Image, PortError> {
+    let slot = pool(ctx)?.read(want(image.px, Access::Read)?)?;
+    let bytes = usize::try_from(u64::from(image.width) * u64::from(image.height)).ok().and_then(|n| slot.get(..n));
+    let bytes = bytes.ok_or_else(|| PortError::InvalidRequest("the lease is too small for the image".into()))?;
+    Image::new(image.width, image.height, bytes.to_vec()).map_err(PortError::InvalidRequest)
 }
 
 impl Handler<RasterPort> for RasterEngine {
@@ -190,7 +211,13 @@ impl Handler<RasterPort> for RasterEngine {
             engine: "raster-engine".into(),
             engine_version: version,
             engine_licence: "GPL-3.0-or-later".into(),
-            capabilities: modes.chain(OPS).chain([BLEND_IF, LIVE_MASK, MASK_FILTER]).chain(depths).chain(debug).map(String::from).collect(),
+            capabilities: modes
+                .chain(OPS)
+                .chain([BLEND_IF, BRUSH, LIVE_MASK, MASK_FILTER, TRANSFORM, REPEAT])
+                .chain(depths)
+                .chain(debug)
+                .map(String::from)
+                .collect(),
             max_concurrency: threads(),
             manifest_id: "hadal.adapter.raster".into(),
             manifest_hash: self.manifest_hash,
@@ -220,6 +247,29 @@ impl Handler<RasterPort> for RasterEngine {
                     return Err(PortError::Cancelled);
                 }
                 Ok(self.documents.render_tile(doc, level, (tx, ty), buf)?.map_or_else(lost, |()| Reply::Rendered { out }))
+            }
+            Request::StrokeBegin { doc, stroke, layer, plane, setup, images } => {
+                let mut read = [None, None, None];
+                for (to, image) in read.iter_mut().zip(images) {
+                    *to = image.map(|i| brush_image(i, ctx)).transpose()?;
+                }
+                Ok(self.documents.begin_stroke((doc, stroke), layer, plane, &setup, read)?.map_or_else(lost, |()| Reply::Done))
+            }
+            Request::StrokeAdd { doc, stroke, points } => {
+                let slot = self.slots.take_free();
+                let done = self.documents.add_to_stroke((doc, stroke), &points, slot.1 as usize)?;
+                Ok(done.map_or_else(lost, |dirty| Reply::Applied { dirty }))
+            }
+            Request::StrokeEnd { doc, stroke } => {
+                let slot = self.slots.take_free();
+                let done = self.documents.end_stroke((doc, stroke), slot.1 as usize)?;
+                Ok(done.map_or_else(lost, |(dirty, tiles)| Reply::Painted { dirty, tiles }))
+            }
+            Request::StrokeCancel { doc, stroke } => self.documents.cancel_stroke((doc, stroke)).map(|dirty| Reply::Applied { dirty }),
+            Request::ReadTile { doc, layer, plane, tx, ty, out } => {
+                let buf = pool(ctx)?.write(want(out, Access::Write)?)?;
+                let there = self.documents.read_tile(doc, layer, plane, (tx, ty), buf)?;
+                Ok(if there { Reply::Rendered { out } } else { Reply::Done })
             }
             Request::Close { doc } => {
                 self.documents.close(doc);

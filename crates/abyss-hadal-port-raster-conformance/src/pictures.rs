@@ -82,7 +82,7 @@ fn positions(tx: i32, ty: i32) -> impl Iterator<Item = (i32, i32)> {
 pub const COVER: [(i32, i32); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
 
 pub fn pixels(id: u64) -> Layer {
-    Layer::new(LayerId(id), Content::Pixels { offset: [0, 0] })
+    Layer::new(LayerId(id), Content::pixels([0, 0]))
 }
 
 pub fn all_tiles(size: (u32, u32), level: u8) -> Vec<(u32, u32)> {
@@ -159,7 +159,7 @@ impl<'a> Shown<'a> {
         self.apply(vec![GraphDelta::Set(layer)]).await
     }
 
-    fn forget(&mut self, dirty: &[Rect]) {
+    pub fn forget(&mut self, dirty: &[Rect]) {
         for at in tiles_under(self.doc.size(), 0, dirty) {
             self.tiles.remove(&at);
         }
@@ -172,9 +172,33 @@ impl<'a> Shown<'a> {
 
     /// Renders what is missing and compares the whole canvas with the reference.
     pub async fn check(&mut self, what: &str) -> Result<(), String> {
+        self.update(what).await?;
+        self.compare(0, &self.tiles, tolerance(self.doc.spec().depth)).map_err(|e| format!("{what}: {e}"))
+    }
+
+    /// Renders what is missing.
+    pub async fn update(&mut self, what: &str) -> Result<(), String> {
         let missing: Vec<_> = all_tiles(self.doc.size(), 0).into_iter().filter(|at| !self.tiles.contains_key(at)).collect();
         self.tiles.extend(self.rc.render(&mut self.doc, 0, &missing).await.map_err(err(what))?);
-        self.compare(0, &self.tiles, tolerance(self.doc.spec().depth)).map_err(|e| format!("{what}: {e}"))
+        Ok(())
+    }
+
+    /// Every pixel shown, row by row, premultiplied. Missing ones are transparent.
+    pub fn shown(&self) -> Vec<[f64; 4]> {
+        let (w, h) = self.doc.size();
+        let depth = self.doc.spec().depth;
+        let tiles: BTreeMap<_, _> = self.tiles.iter().map(|(at, t)| (*at, reference::decode(depth, t))).collect();
+        let pixel = |x: u32, y: u32| {
+            let tile = tiles.get(&(x / TILE, y / TILE))?;
+            let &[r, g, b, a] = tile[((y % TILE * TILE + x % TILE) * 4) as usize..].first_chunk()?;
+            Some(reference::premultiply(([r, g, b], a)))
+        };
+        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| pixel(x, y).unwrap_or_default()).collect()
+    }
+
+    /// The same, as far as a preview has to agree.
+    pub async fn check_roughly(&mut self, what: &str) -> Result<(), String> {
+        self.check_preview(0).await.map_err(|e| format!("{what}: {e}"))
     }
 
     pub async fn check_preview(&mut self, level: u8) -> Result<(), String> {

@@ -3,6 +3,7 @@
 
 //! The document model: open documents, each owned by one app and holding that app's state.
 
+use crate::journal::{Folder, Stamp};
 use gpu_canvas::{Pyramid, View};
 use std::any::Any;
 use std::fmt::Debug;
@@ -111,6 +112,14 @@ pub struct Document {
     pub(crate) center: Option<[f64; 2]>,
     /// `None` until an engine renders the document, or for documents without pixels.
     pub(crate) image: Option<Image>,
+    /// The Hadal document it was opened from or last saved to.
+    pub(crate) file: Option<PathBuf>,
+    /// The history position (`History::position`) that is safe on disk; `None` if none is.
+    pub(crate) saved: Option<u64>,
+    /// The source file as it was when opened. `None` for a source in `folder`, which is ours.
+    pub(crate) stamp: Option<Stamp>,
+    /// Holds the source of a document that has a `file`, and the crash journal.
+    pub(crate) folder: Option<Arc<Folder>>,
 }
 
 impl Clone for Document {
@@ -124,6 +133,10 @@ impl Clone for Document {
             zoom: self.zoom,
             center: self.center,
             image: self.image.clone(),
+            file: self.file.clone(),
+            saved: self.saved,
+            stamp: self.stamp,
+            folder: self.folder.clone(),
         }
     }
 }
@@ -138,6 +151,8 @@ impl PartialEq for Document {
             && self.zoom == o.zoom
             && self.center == o.center
             && self.image == o.image
+            && self.file == o.file
+            && self.saved == o.saved
     }
 }
 
@@ -145,8 +160,18 @@ impl Document {
     pub fn id(&self) -> DocId {
         self.id
     }
+    /// The file its engines read: the one the user opened, or a copy Hadal keeps while a document
+    /// that has a [`Document::file`] is open.
     pub fn source(&self) -> &Path {
         &self.source
+    }
+    /// The Hadal document it was opened from or last saved to.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+    /// The file the user knows it by.
+    pub fn path(&self) -> &Path {
+        self.file().unwrap_or(&self.source)
     }
     pub fn name(&self) -> &str {
         &self.name
@@ -258,7 +283,21 @@ impl Documents {
     pub(crate) fn add(&mut self, source: PathBuf, name: String, app: &'static str, state: Box<dyn DocState>) -> DocId {
         let id = DocId(self.next_id);
         self.next_id += 1;
-        self.docs.push(Document { id, source, name, app, state, zoom: Zoom::Fit, center: None, image: None });
+        let stamp = Stamp::of(&source).ok();
+        self.docs.push(Document {
+            id,
+            source,
+            name,
+            app,
+            state,
+            zoom: Zoom::Fit,
+            center: None,
+            image: None,
+            file: None,
+            saved: Some(0),
+            stamp,
+            folder: None,
+        });
         self.active = Some(id);
         id
     }

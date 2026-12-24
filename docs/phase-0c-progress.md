@@ -8,10 +8,10 @@ Met, for stub files. The plan names no owner check for this gate.
 
 - Test: `gate_0c_a_watch_folder_starts_a_workflow_that_exports_through_a_policy` in `crates/abyss-hadal-tide/tests/queue.rs`, with real `tide`, `hadal` and stub adapter processes. A file that breaks the policy exports nothing and the next one still runs. The export is compared with the CPU reference renderer.
 - It runs `examples/workflows/watch.tide.hcl` as shipped. The steps to try it by hand are at the top of that file.
-- Linux and Windows run it before a merge into `release/next`; macOS runs it after, and again before `main` (ADR-034).
+- Linux and Windows run it on every pull request; macOS runs it before anything reaches `main` (ADR-060).
 
 Second looks:
-- The gate covers the queue, watch folders and policies. It uses neither Harbor nor the font library.
+- The gate covers the queue, watch folders and policies. It uses neither Remora nor the font library.
 - The gate test is headless. In the GUI, a watch is registered from the palette (`queue.watch`) and its runs show in the Queue panel, but the runner is started from a terminal.
 
 ## Export queue (issue #14, ADR-020, 2026-12-20)
@@ -87,25 +87,25 @@ Second looks:
 Not on the design board, for Claude Design to confirm or replace: the whole settings page (a palette-style panel with list rows) and the status bar cells.
 
 Second looks:
-- The layer engine (#188) runs on a GPU, tested on software ones only. The other engine with devices is a fake.
+- The layer engine (#188) runs on a GPU, tested on an RTX 5060 Ti in Windows, on software ones and on the virtual one of the macOS CI machine. The other engine with devices is a fake.
 - Opening the page starts every engine that has devices, to ask for its list.
 - The CPU row shows a processor's threads, but the stub engine does not use the limit: it renders on one thread.
 
-## Harbor (issue #13, ADR-025, 2026-12-21)
+## Remora (issue #13, ADR-025, 2026-12-21)
 
-Built: library, `harbor` command line, shell commands, Tide source and a list-style GUI panel. Thumbnails are not built; the image codec port they waited for is (#72).
+Built: library, `remora` command line, shell commands, Tide source and a list-style GUI panel. Thumbnails are not built; the image codec port they waited for is (#72).
 
 ```sh
-harbor find shots -min-rating 4 -tag final     # RATING TAGS PATH; -r, -name, -type, -paths
-harbor show shots/a.jpg
-harbor rate 5 shots/a.jpg shots/b.jpg
-harbor tag final shots/a.jpg                   # harbor untag final shots/a.jpg
+remora find shots -min-rating 4 -tag final     # RATING TAGS PATH; -r, -name, -type, -paths
+remora show shots/a.jpg
+remora rate 5 shots/a.jpg shots/b.jpg
+remora tag final shots/a.jpg                   # remora untag final shots/a.jpg
 ```
 
 - Ratings and tags are in an XMP sidecar, `a.jpg.xmp` (or an existing, unambiguous `a.xmp`). Other tools' fields stay as they are.
-- Shell commands: `harbor.browse`, `harbor.refresh`, `harbor.filter`, `harbor.rate`, `harbor.tag`, `harbor.untag`. Tide: `source "harbor"` (`workflow-language.md`).
-- Panel: a Harbor tab beside History, Layers and Queue. Lists the folder, filters it, rates, tags and opens files. A layout saved before the panel existed keeps its arrangement and gains the tab.
-- Tests: `crates/abyss-hadal-harbor` (XMP edits, folders), `crates/abyss-hadal-harbor-cli` (command line), `shell/tests.rs` (commands, stale reads, old layouts), Tide's `plan.rs` (source), the GUI's `harbor_panel_drives_the_commands`.
+- Shell commands: `remora.browse`, `remora.refresh`, `remora.filter`, `remora.rate`, `remora.tag`, `remora.untag`. Tide: `source "remora"` (`workflow-language.md`).
+- Panel: a Remora tab beside History, Layers and Queue. Lists the folder, filters it, rates, tags and opens files. A layout saved before the panel existed keeps its arrangement and gains the tab.
+- Tests: `crates/abyss-hadal-remora` (XMP edits, folders), `crates/abyss-hadal-remora-cli` (command line), `shell/tests.rs` (commands, stale reads, old layouts), Tide's `plan.rs` (source), the GUI's `remora_panel_drives_the_commands`.
 
 For Claude Design (nothing on the board covers these; the panel uses existing tokens and the layer-row states):
 - The panel's layout, the star control, removable tag chips, and the "sidecar unreadable" row state.
@@ -189,3 +189,18 @@ Second looks:
 - Nothing detects a changed command that should have bumped its set. That is on review, with the rules in ADR-007.
 - A file pinned at an old version may use a command added later: only the ids and arguments after the upgrade are checked.
 - A step's `recipe` file is still not checked until it is applied, its pins included.
+
+## Document history (issue #67, ADR-045, ADR-056, 2026-12-23)
+
+Built: documents save with their undo history, unsaved edits survive a crash, and the window asks before edits are lost.
+
+- Code: `History::restore`, `position` and `changes` in `command-registry`; `saved.rs` (the container), `journal.rs` (working folders, journals) and `saving.rs` (the commands) in `abyss-hadal-core`; `gui/unsaved.rs` in the shell.
+- Commands: `file.save`, `file.save_as`, `doc.recover`, `doc.discard_recovery`. `file.open` opens Hadal documents. An app opts in with `App::document_type`.
+- Tests: `crates/abyss-hadal-stub/tests/saving.rs` kills a process with unsaved edits and recovers every one, and saves, closes and reopens a document with undo and redo intact. `gui/unsaved.rs` clicks through both questions. A journal cut at any byte still reads.
+- Tried by hand in the real window on Linux (Xvfb): the window's close button asks, and a start after `kill -9` offers the edits.
+
+Second looks:
+- Autosave (ADR-045) is not built.
+- Edits that carry pixels need a place in the container and the journal before the first app makes any.
+- The native file dialog of Save as was not driven by a test, and nothing was tried by hand on Windows or macOS.
+- Only documents of an app with `document_type` can be saved. That is the stub for now, since images open as shell documents that no app edits.

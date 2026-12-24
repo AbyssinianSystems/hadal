@@ -1,13 +1,13 @@
 # Design: raster port
 
-Status: built, 2026-12-22 (Cuttle issue #3), extended 2026-12-23 with the layer engine (issue #188). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
+Status: built, 2026-12-22 (`tyrian` issue #3), extended 2026-12-23 with the layer engine (issue #188), strokes (issue #199) and transforms (issue #189). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension), ADR-058 (transforms), ADR-059 (strokes). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
 
-One port composites layered documents for Cuttle. Out of scope: files (the image codec port), colour conversion (the host, ADR-043), brushes (their messages come with our own brush engine, `raster-engine.md` step 4) and selections.
+One port composites layered documents for Tyrian. Out of scope: files (the image codec port), colour conversion (the host, ADR-043) and selections.
 
 | Crate | Holds |
 | --- | --- |
 | `abyss-hadal-port-raster` | Layer graph, messages, descriptor, limits, host client (`RasterClient`) |
-| `abyss-hadal-adapter-raster` | The adapter on our own engine, `raster-engine` (binary `hadal-adapter-raster`), on CPU and GPU |
+| `abyss-hadal-adapter-raster` | The adapter on our own engines, `raster-engine` and `brush-engine` (binary `hadal-adapter-raster`), on CPU and GPU |
 | `abyss-hadal-port-raster-conformance` | The suite any adapter must pass, the reference compositor, a fake adapter (`hadal-raster-fake`, tests only) |
 
 Exact types and value ranges are in the code: `graph.rs` and `messages.rs`, and `device.rs` in `port-harness`.
@@ -24,6 +24,11 @@ Port name `raster`, version 1.0.0.
 | `ApplyDelta` | Applies a list of graph edits, all or none |
 | `WriteTile` | Replaces or clears one tile of a layer's pixels or mask |
 | `RenderTile` | Composites one 256 px canvas tile at a level (1/2^level of full size) |
+| `StrokeBegin` | Starts a stroke on a layer's pixels or mask: brush, symmetry, seed and images |
+| `StrokeAdd` | Paints on through more points |
+| `StrokeEnd` | Ends the stroke and lists the tiles it changed |
+| `StrokeCancel` | Ends the stroke and puts the layer back |
+| `ReadTile` | Copies one tile of a layer out, for the host to keep |
 | `Close` | Drops a document |
 | `Debug` | Tests only |
 
@@ -50,6 +55,17 @@ The types and messages are `port_harness::device`, the same for every port, beca
 - Rendered tiles are transparent black past the canvas edge.
 - In `F32`, a sample that is not finite counts as 0, and alpha and masks are clamped to 0 to 1.
 
+### Strokes
+
+Brushes and points are the types of `brush-model`. Capability: `raster.brush`.
+
+- `RenderTile` shows an open stroke as far as it is painted, under the layers above it.
+- A document has one stroke at a time, and takes no edits until it ends.
+- The result depends on the points in order, not on how they were split into requests. The same stroke gives the same pixels on the same device.
+- A stroke has an id, so that a late request of one given up cannot reach the next.
+- A layer or mask that is transformed or repeats takes no strokes (`InvalidRequest`): the points are canvas positions, and dabs are only moved from there. The app applies the transform first.
+- `StrokeAdd` and `StrokeEnd` have 120 seconds: a request can hold hundreds of large dabs.
+
 ### Limits
 
 | Limit | Value | Over it |
@@ -61,14 +77,17 @@ The types and messages are `port_harness::device`, the same for every port, beca
 | Steps in a mask | 32 | `InvalidRequest` |
 | Blend ranges on a layer | 8 | `InvalidRequest` |
 | Operations in a document that read past a pixel | 256 | `ResourceLimit` |
-| Offsets, and tiles from their origin | 2^23 pixels | `InvalidRequest` |
+| Offsets, tiles from their origin, and the sides of a `repeat` | 2^23 pixels | `InvalidRequest` |
+| Numbers in a transform | 10^9, and the matrix needs an inverse | `InvalidRequest` |
 | Preview level | 10 (1/1024) | `InvalidRequest` |
+| Image of a brush | 1024 pixels each way | `InvalidRequest` |
+| Length of a stroke | The engine's (`raster-engine.md`, "The brush engine") | `ResourceLimit`, and the stroke is gone |
 
 An adapter that runs out of memory for tiles answers `ResourceLimit`. An ICC profile without a valid header is `EngineError`.
 
 ### Capabilities
 
-`Normal`, `U8`, groups, masks, clipping and previews always work. Everything else has a name the adapter declares (`raster.blend.multiply`, `raster.op.invert`, `raster.depth.f32`, `raster.blend_if`). Using something undeclared is `Unsupported`.
+`Normal`, `U8`, groups, masks, clipping and previews always work. Everything else has a name the adapter declares (`raster.blend.multiply`, `raster.op.invert`, `raster.depth.f32`, `raster.blend_if`, `raster.transform`, `raster.repeat`). Using something undeclared is `Unsupported`.
 
 ## Compositing
 
@@ -95,6 +114,15 @@ Colours outside 0 to 1 exist only in `F32`. Normal, Multiply, Darken, Lighten, D
 
 Operations so far: Invert, Levels, Box Blur, Slope/Offset/Power, Clamp Alpha. Any of them works as a layer and in groups, and all but Clamp Alpha on masks. The rest arrive with the batches in `raster-engine.md`.
 
+## Transforms
+
+A pixel layer and a painted mask can have a `transform`: a 3 x 3 matrix that takes a position in the plane to one on the canvas, before `offset` is added, and a sampling. Exact definitions are on `Transform` and `Sampling` in `graph.rs`.
+
+- The tiles stay as painted. Changing a transform sends a matrix, not pixels.
+- Nearest, Linear and Cubic, on premultiplied colour. The filter widens when the picture shrinks. Where it shrinks to half or less, adapters may use smaller copies and are held to the preview tolerance.
+- A layer's transform does not move its mask: each has its own.
+- `repeat` shows the layer's pixels from its origin to a width and height side by side everywhere, before the transform.
+
 ## Host client
 
 `RasterClient` hides the sync rules. A `RasterDoc` holds the graph and all tiles.
@@ -103,6 +131,8 @@ Operations so far: Invert, Levels, Box Blur, Slope/Offset/Power, Clamp Alpha. An
 - `use_device` works with documents open: each is sent again when it is next used.
 - The client moves to the CPU when the GPU is lost, does not come back after a restart, or takes the adapter down twice. `device()` says which device is in use, and why the client left the GPU. It stays on the CPU until the next `use_device`. These rules are `port_harness::device_client`, shared by every port.
 - `follow_device` is `use_device` for the user's setting: a device this machine lacks becomes Automatic, and one that does not work becomes the CPU. `device()` says why.
+- `begin_stroke`, `add_points` and `end_stroke` paint; `paint` does all three. Tiles of an open stroke are only in the adapter. The host keeps the points and sends them again after a restart, and has the tiles once the stroke ends.
+- If the engine refuses a stroke, the document is as it was before it.
 - A clone of a `RasterDoc` is a snapshot to go back to, and shares its tiles.
 - If the engine refuses an edit the port allows, `RasterDoc` keeps it. The caller keeps it too or goes back to a clone, so both answers to refused edits work: commands roll back, the GUI keeps the edit.
 
@@ -111,8 +141,9 @@ Operations so far: Invert, Levels, Box Blur, Slope/Offset/Power, Clamp Alpha. An
 An adapter's test calls `all_cases` with its launchers, as `tests/conformance.rs` does for the fake.
 
 - Every picture case runs once per listed device, on a fresh adapter. It fails if the client had to leave the device. A device the machine lacks is not tested, so a GPU needs a machine with one.
-- Pictures are compared premultiplied with the reference: one 8-bit step in `U8`, 4 of 65,535 in `U16`, 0.0001 in `F32`, 0.03 in previews.
+- Pictures are compared premultiplied with the reference: one 8-bit step in `U8`, 4 of 65,535 in `U16`, 0.0001 in `F32`, 0.03 in previews and for layers that shrink to half or less.
 - Every edit case keeps old tiles outside the reported area, so a report that is too small fails.
+- Strokes are checked for what the host relies on, and one plain dab against a circle. How brushes look is tested in `brush-engine`. The fake paints with that engine too, on the CPU.
 - `tests/faults.rs` breaks the fake in one way at a time (`Fault`) and checks that the case meant for each one fails, at the expected step.
 
 ## Adding an operation
@@ -128,8 +159,9 @@ An adapter's test calls `all_cases` with its launchers, as `tests/conformance.rs
 - The four modes beyond W3C and the clamping rule are Claude's picks.
 - Darker and Lighter Color compare brightness (0.3, 0.59, 0.11). Adobe's documentation speaks of the sum of the channels.
 - A range on what is below allows a transparent backdrop, while a mask that follows it is 0 there.
+- Cubic (Catmull-Rom) and averaging in Linear when shrinking are Claude's picks. GEGL does neither (`raster-engine.md`, "Batch 2").
 - Dissolve noise depends on the layer's id, so a copied layer dissolves differently.
-- `raster-engine.md` puts more in Cuttle 0.1 than this version carries. Paint simulation (issue #202) changes tiles without an edit, so the adapter must report them itself: the harness has events for that, and this port's `Event` type is still empty. Adding any of these changes the message types, which is fine while host and adapter are built together (ADR-048).
+- `raster-engine.md` puts more in Tyrian 0.1 than this version carries. Paint simulation (issue #202) changes tiles without an edit, so the adapter must report them itself: the harness has events for that, and this port's `Event` type is still empty. Adding any of these changes the message types, which is fine while host and adapter are built together (ADR-048).
 - The suite has run on software GPUs only, not on a real one.
 - `n` in a GPU's id follows PCI addresses. An engine whose graphics API does not report them could swap two identical cards.
 - One tolerance serves all devices. Real GPUs may need a wider one for some filters.

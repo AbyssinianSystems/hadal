@@ -172,6 +172,15 @@ impl Gpu {
         Ok(gpu)
     }
 
+    /// For kernels of others, on the same device as the documents.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
     fn pipeline(&self, kernel: Kernel) -> &wgpu::ComputePipeline {
         self.pipelines[kernel as usize].get_or_init(|| {
             self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -224,7 +233,7 @@ fn draw_sample(mut doc: Document) -> Result<Vec<u8>, Lost> {
         clipped: vec![],
     };
     let levels = Op::Levels { in_black: 0.1, in_white: 0.9, gamma: 1.4, out_black: 0.0, out_white: 1.0 };
-    let pixels = || Content::Pixels { offset: [0, 0] };
+    let pixels = || Content::pixels([0, 0]);
     doc.set_layers(
         vec![
             layer(1, BlendMode::Normal, pixels()),
@@ -250,8 +259,15 @@ fn draw_sample(mut doc: Document) -> Result<Vec<u8>, Lost> {
 /// The kernels, then the formulas they use.
 pub(crate) fn source() -> String {
     let blur = |value: &str, ty: &str| include_str!("blur.wgsl").replace("VALUE", value).replace("TYPE", ty);
-    let tip = format!("const TIP: f32 = {:?};\n", crate::TIP);
-    [include_str!("kernels.wgsl"), &blur("px", "vec4f"), &blur("mask", "f32"), &tip, formulas::WGSL, &blend::wgsl()].concat()
+    let consts = [
+        ("TIP", crate::TIP),
+        ("WIDEST", crate::place::MOST),
+        ("NEAREST_TIP", crate::place::NEAREST_TIP),
+        ("FULL", crate::maths::FULL),
+        ("LEAN", crate::maths::LEAN),
+    ];
+    let consts: String = consts.iter().map(|(name, value)| format!("const {name}: f32 = {value:?};\n")).collect();
+    [include_str!("kernels.wgsl"), &blur("px", "vec4f"), &blur("mask", "f32"), &consts, formulas::WGSL, &blend::wgsl()].concat()
 }
 
 #[cfg(test)]

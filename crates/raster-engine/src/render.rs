@@ -12,12 +12,13 @@ use crate::model::{Input, MaskSource, MaskStep};
 use crate::paint::{Kind, Style};
 use crate::program::{How, Program, Source, Step};
 use crate::region::Rect;
-use crate::store::Reader;
+use crate::store::{Reader, Seen, Space};
 use crate::{Depth, Document, Lost, TILE};
 use std::sync::Arc;
 
 pub fn tile<K: Kernels>(doc: &Document, k: &K, cache: &Cache<K>, level: u8, at: (u32, u32), out: &mut [u8]) -> Result<(), Lost> {
-    let reader = Reader { planes: &doc.planes, cache, depth: doc.depth, size: doc.size, level };
+    let seen = Seen::<K>::default();
+    let reader = Reader { planes: &doc.planes, cache, depth: doc.depth, size: doc.size, level, space: Space::Canvas, seen: &seen };
     let whole = Rect::of_tile(at);
     let rect = whole.and(reader.canvas());
     assert!(!rect.is_empty(), "tile {at:?} is not on the canvas at level {level}");
@@ -46,7 +47,8 @@ pub fn tile<K: Kernels>(doc: &Document, k: &K, cache: &Cache<K>, level: u8, at: 
 /// The canvas at `level` in one pass: no cached tiles, no bands.
 #[cfg(test)]
 pub fn one_pass<K: Kernels>(doc: &Document, k: &K, cache: &Cache<K>, level: u8) -> K::Picture {
-    let reader = Reader { planes: &doc.planes, cache, depth: doc.depth, size: doc.size, level };
+    let seen = Seen::<K>::default();
+    let reader = Reader { planes: &doc.planes, cache, depth: doc.depth, size: doc.size, level, space: Space::Canvas, seen: &seen };
     let (rect, root) = (reader.canvas(), doc.program.root.expect("a document with layers"));
     let eval = Eval { reader, program: &doc.program, tiled: false };
     eval.run(k, root, doc.program.scopes[root].steps.len(), rect)
@@ -64,8 +66,11 @@ impl<K: Kernels> Eval<'_, K> {
     /// What the first `upto` steps of a scope make, in `rect`.
     fn run(&self, k: &K, scope: usize, upto: usize, rect: Rect) -> K::Picture {
         let steps = &self.program.scopes[scope].steps[..upto];
-        // Everything under the last step that reads further comes from the cache.
-        let from = steps.iter().rposition(|s| s.reach(self.reader.level) > 0).unwrap_or(0);
+        // Everything under the last step that reads further comes from the cache, and so does what is
+        // below a layer that is being changed.
+        let spreads = steps.iter().rposition(|s| s.reach(self.reader.level) > 0).unwrap_or(0);
+        let kept = self.program.kept_step(scope).filter(|step| *step < upto).unwrap_or(0);
+        let from = spreads.max(kept);
         let mut open = vec![];
         for (i, step) in steps[..from].iter().enumerate() {
             match step {
@@ -85,19 +90,20 @@ impl<K: Kernels> Eval<'_, K> {
 
     /// The same, from cached tiles.
     fn cached(&self, k: &K, scope: usize, step: usize, rect: Rect) -> K::Picture {
-        let mut out = k.filled(rect, [0.0; 4]);
         if step == 0 {
-            return out;
+            return k.filled(rect, [0.0; 4]);
         }
+        // The tiles cover all of it.
+        let mut out = k.unwritten(rect);
         #[cfg(test)]
         if !self.tiled {
-            k.copy(&mut out, &self.run(k, scope, step, self.reader.canvas()));
+            k.copy(&mut out, &self.run(k, scope, step, self.reader.canvas()), (0, 0));
             return out;
         }
         for at in rect.tiles() {
             let make = || Value::Below(Arc::new(k.apart(|k| self.run(k, scope, step, Rect::of_tile(at).and(self.reader.canvas())))));
-            match self.reader.cache.get(Key::Below { scope, step, level: self.reader.level, at }, make) {
-                Value::Below(tile) => k.copy(&mut out, &tile),
+            match self.reader.kept(Key::Below { scope, step, level: self.reader.level, at }, make) {
+                Value::Below(tile) => k.copy(&mut out, &tile, (0, 0)),
                 _ => unreachable!("a picture's key holds a picture"),
             }
         }
@@ -149,7 +155,7 @@ impl<K: Kernels> Eval<'_, K> {
     /// A layer's own picture. `None` if it is empty. `shared`: other tiles will want the same pixels.
     fn source(&self, k: &K, source: &Source, layer: u64, rect: Rect, shared: bool) -> Option<K::Picture> {
         match source {
-            Source::Pixels => self.reader.pixels(k, layer, rect),
+            Source::Pixels(_) => self.reader.pixels(k, layer, rect),
             Source::Fill(c) => Some(k.filled(rect, *c)),
             Source::Scope(scope) => {
                 let steps = self.program.scopes[*scope].steps.len();

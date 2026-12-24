@@ -5,12 +5,14 @@
 //!
 //! With no GPU the tests record SKIPPED and pass, unless `HADAL_REQUIRE_GPU=1` (CI sets it).
 
+use crate::buffer::Buffer;
 use crate::cache::Cache;
 use crate::cpu::Cpu;
 use crate::gpu::{Gpu, Recorder, adapters};
 use crate::kernels::{Kernels, Raw, Shares};
 use crate::model::*;
 use crate::paint::{Kind, Style};
+use crate::place::Job;
 use crate::program::How;
 use crate::region::{Picture, Px, Rect, Region};
 use crate::tests::{CACHE, CHANNELS, MODES, OPERATORS, Rng, edit, fill, layer, random, seeds, tiles};
@@ -56,16 +58,16 @@ trait Open: Kernels {
 
 impl Open for Cpu {
     fn put(&self, rect: Rect, px: &[Px]) -> Picture {
-        Picture { rect, channels: std::array::from_fn(|c| px.iter().map(|p| p[c]).collect()) }
+        Picture { rect, channels: std::array::from_fn(|c| Buffer::copy_of(&px.iter().map(|p| p[c]).collect::<Vec<_>>())) }
     }
-    fn put_mask(&self, rect: Rect, values: &[f32]) -> Region<f32> {
-        Region { rect, px: values.to_vec() }
+    fn put_mask(&self, rect: Rect, values: &[f32]) -> Region {
+        Region { rect, px: Buffer::copy_of(values) }
     }
     fn get(&self, picture: &Picture) -> Vec<f32> {
         (0..picture.rect.area()).flat_map(|i| [0, 1, 2, 3].map(|c| picture.channels[c][i])).collect()
     }
-    fn get_mask(&self, mask: &Region<f32>) -> Vec<f32> {
-        mask.px.clone()
+    fn get_mask(&self, mask: &Region) -> Vec<f32> {
+        mask.px.to_vec()
     }
 }
 
@@ -128,6 +130,22 @@ fn near(want: f32, got: f32, most: f32) -> bool {
     (want - got).abs() <= most * want.abs().max(1.0)
 }
 
+/// Turned and smaller, larger and slanted, and in perspective, with each filter. They read past the
+/// picture too.
+fn jobs() -> Vec<(f32, Job)> {
+    let mut out = vec![];
+    for matrix in [
+        [[1.4, -1.9, 11.3], [0.8, 1.3, 9.7], [0.0, 0.0, 1.0]],
+        [[0.23, 0.1, 40.6], [0.0, 0.31, 30.2], [0.0, 0.0, 1.0]],
+        [[1.2, 0.3, 21.3], [0.1, 1.7, 29.7], [0.011, -0.013, 1.0]],
+    ] {
+        for reach in [0.0, 1.0, 2.0] {
+            out.push((reach, Job { rect: RECT, shrink: 0, from: WIDE, matrix, middle: (80, 270), origin: (55, 240), reach }));
+        }
+    }
+    out
+}
+
 /// Everything in [`Kernels`], with a name for each result.
 fn operations<K: Open>(k: &K, input: &Inputs, depth: Depth) -> Vec<(String, Vec<f32>)> {
     let float = depth == Depth::F32;
@@ -139,7 +157,8 @@ fn operations<K: Open>(k: &K, input: &Inputs, depth: Depth) -> Vec<(String, Vec<
     plain("filled", &k.filled(RECT, [0.1, 0.2, 0.3, 0.4]));
     plain("duplicate", &k.duplicate(&below()));
     let mut onto = below();
-    k.copy(&mut onto, &k.filled(Rect::new(0, 260, 60, 280), [0.4, 0.3, 0.2, 0.9]));
+    k.copy(&mut onto, &k.filled(Rect::new(0, 260, 60, 280), [0.4, 0.3, 0.2, 0.9]), (0, 0));
+    k.copy(&mut onto, &own, (30, -9));
     plain("copy", &onto);
     let cache = Cache::new(1 << 24);
     let raw = |id, samples| Raw { depth, id, at: (0, 0), origin: (-181, 262), samples };
@@ -169,6 +188,15 @@ fn operations<K: Open>(k: &K, input: &Inputs, depth: Depth) -> Vec<(String, Vec<
         }
     }
 
+    for (reach, job) in jobs() {
+        let mut onto = below();
+        k.resample(&mut onto, &own, &job, float);
+        plain(&format!("resample, reach {reach}"), &onto);
+        let mut kept = k.filled(RECT, [0.0; 4]);
+        k.read(&mut kept, &k.keep(onto, depth));
+        plain("resample, keep and read", &kept);
+    }
+
     let mut masks = |what: String, mask: &K::Mask| out.push((what, k.get_mask(mask)));
     let mut painted = k.filled_mask(WIDE, 0.3);
     masks("filled mask".into(), &painted);
@@ -178,6 +206,14 @@ fn operations<K: Open>(k: &K, input: &Inputs, depth: Depth) -> Vec<(String, Vec<
     let larger = k.put_mask(from, &input.mask[..from.area()]);
     k.read_mask(&mut whole, &k.shrink_mask(&larger, small, shares, depth));
     masks("shrink and read mask".into(), &whole);
+    for (reach, job) in jobs() {
+        let mut onto = k.filled_mask(RECT, 0.0);
+        k.resample_mask(&mut onto, &mask, &job, 0.3);
+        masks(format!("resample mask, reach {reach}"), &onto);
+        let mut kept = k.filled_mask(RECT, 0.0);
+        k.read_mask(&mut kept, &k.keep_mask(onto));
+        masks("resample, keep and read mask".into(), &kept);
+    }
     for op in [
         Op::Invert,
         Op::Levels { in_black: 0.1, in_white: 0.9, gamma: 2.0, out_black: 0.05, out_white: 0.9 },
@@ -236,11 +272,35 @@ fn every_operation_gives_the_same_on_both() {
         let (cpu, gpu) = (operations(&Cpu, &input, depth), operations(&Recorder::new(gpu), &input, depth));
         for ((what, want), (_, got)) in cpu.iter().zip(&gpu) {
             assert_eq!(want.len(), got.len(), "{what}");
-            let off = want.iter().zip(got).position(|(w, g)| !near(*w, *g, 2e-5));
+            // A place in a picture carries the rounding error of a matrix, times how steep the picture is.
+            let most = if what.starts_with("resample") { 1e-4 } else { 2e-5 };
+            let off = want.iter().zip(got).position(|(w, g)| !near(*w, *g, most));
             wrong.extend(off.map(|i| format!("{depth:?} {what}: value {i} is {}, on the GPU {}", want[i], got[i])));
         }
     }
     assert!(wrong.is_empty(), "{} operations differ:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Opaque pixels average to exactly half a step again and again, and a steep mask shows a single step.
+#[test]
+fn smaller_copies_are_the_same_on_both() {
+    fn copies<K: Open>(k: &K, px: &[Px], mask: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let (large, small) = (Rect::new(0, 0, 256, 256), Rect::new(0, 0, 128, 128));
+        let shares = Shares { across: 0.5, down: 0.5 };
+        let (mut onto, mut onto_mask) = (k.filled(small, [0.0; 4]), k.filled_mask(small, 0.0));
+        k.read(&mut onto, &k.shrink(&k.put(large, px), small, shares, Depth::U16));
+        k.read_mask(&mut onto_mask, &k.shrink_mask(&k.put_mask(large, mask), small, shares, Depth::U16));
+        (k.get(&onto), k.get_mask(&onto_mask))
+    }
+    let Some(gpu) = gpu("smaller_copies_are_the_same_on_both") else { return };
+    let mut rng = Rng::new(3);
+    let mut value = || rng.below(65536) as f32 / 65535.0;
+    let px: Vec<Px> = (0..256 * 256).map(|_| [value(), value(), value(), 1.0]).collect();
+    let mask: Vec<f32> = (0..256 * 256).map(|_| value()).collect();
+    let steps = |v: Vec<f32>| v.into_iter().map(|v| (v * 65535.0).round() as u32).collect::<Vec<_>>();
+    let ((want, want_mask), (got, got_mask)) = (copies(&Cpu, &px, &mask), copies(&Recorder::new(gpu), &px, &mask));
+    let differ = |want: Vec<f32>, got: Vec<f32>| steps(want).iter().zip(&steps(got)).filter(|(w, g)| w != g).count();
+    assert_eq!((differ(want, got), differ(want_mask, got_mask)), (0, 0), "pixels and masks that differ");
 }
 
 /// The same document on the GPU, with nothing kept there yet.
@@ -334,7 +394,7 @@ fn a_tile_written_again_replaces_its_copy_on_the_gpu() {
     let Some(gpu) = gpu("a_tile_written_again_replaces_its_copy_on_the_gpu") else { return };
     let id = PlaneId::Pixels(1);
     let mut doc = Document::on_gpu(gpu.clone(), (TILE, TILE), Depth::U8, CACHE);
-    let at = |offset| vec![layer(1, Content::Pixels { offset })];
+    let at = |offset| vec![layer(1, Content::pixels(offset))];
     let full = |v: u8| vec![v; id.tile_bytes(Depth::U8)];
     let first = |doc: &Document| tiles(doc, 0)[0];
     doc.set_layers(at([0, 0]), &[1]);
