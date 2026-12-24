@@ -20,7 +20,7 @@ Docs, by question:
 - Why was it decided? `adr/` (one file per decision, rules and when to write one in `adr/README.md`). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
 - Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`. Raster port: `docs/design-raster-port.md`. Raster engine scope and build order: `docs/raster-engine.md`.
 - Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
-- User guides: `docs/guide/` (Markdown whose steps run in Hadal, ADR-038). `scripts/build-guides` builds the site. `docs-site.yml` publishes it from `main` to `AbyssinianSystems/hadal-docs`, which is generated: never edit it there (ADR-039).
+- User guides: `docs/guide/` (Markdown whose steps run in Hadal, ADR-038). `scripts/build-guides` builds the site. `docs-site.yml` publishes the latest release's guides to `AbyssinianSystems/hadal-docs`, which is generated: never edit it there (ADR-039).
 - Names and trademark checks: `docs/names.md`. Adobe vs open source: `docs/research.md`. Agreed but unscheduled work: `docs/backlog.md`.
 - Issue and PR numbers: plain `#N` is this repo. `archive issue #N` / `archive PR #N` is the private `AbyssinianSystems/hadal-archive` (everything before the repo went public on 2026-12-20).
 
@@ -44,21 +44,23 @@ Org repos (Abyssinian Systems, private):
 
 ## Working on an issue
 
-The flow and why: ADR-060.
+The flow and why: ADR-061.
 
-- Branch from the open `release/X.Y` branch and open the pull request against it.
-- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch. Release branches and Dependabot are exempt.
-- Only a new or fixed file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. Name the branch `hotfix/...` (a required check refuses other names into `main`, except the release workflow's `release/vX.Y.Z`), open it as a draft, wait for Rihoj, and use `merge_method=merge`. Until the release app exists, do not open one unless Rihoj also allows a one-time merge of `main` into the release branch.
-- Before pushing, run `scripts/preflight`: fmt, clippy and tests for the crates changed since the release branch and the crates that depend on them (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). CI runs the whole workspace, so do not repeat that locally.
-- The pull request title is a conventional commit and the branch a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks both in CI. Pull requests are squash merged: the title becomes the commit, sets the next version and is the release note, so write it for users and mark a breaking change with `!`.
-- Turn on auto-merge when the pull request opens. From a cloud session: `gh api -X PUT repos/AbyssinianSystems/hadal/pulls/N/ccr/auto_merge -f merge_method=squash`. Leave it off on a draft.
-- A pull request that adds or supersedes an ADR opens as a draft and waits for Rihoj, unless Rihoj already made that choice in chat or on a card.
-- Never force-push. A work branch does not have to be up to date. To resolve a conflict, merge the release branch into it.
-- After the merge, check CI on the release branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- Branch from `main` and open the pull request against `main`. A fix for the version being finished branches from `release/X.Y` and targets that instead.
+- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
+- Before pushing, run `scripts/preflight`: fmt, clippy and tests for the crates changed since `main` (or the release branch) and the crates that depend on them (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). CI runs the whole workspace, so do not repeat that locally.
+- The pull request title is a conventional commit and the branch a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks both in CI. Pull requests are squash merged: the title becomes the commit, sets the next version and is the release note, so write it for users and mark a breaking change with `!`.
+- Everything on `main` ships in the next version. Merge complete changes, or keep them switched off.
+- Turn on auto-merge when the pull request opens. From a cloud session: `gh api -X PUT repos/AbyssinianSystems/hadal/pulls/N/ccr/auto_merge -f merge_method=squash`. Only a merge up uses `merge_method=merge`. Leave auto-merge off on a draft, on a pull request Rihoj has to read, and on one that somebody else opened (Dependabot is fine).
+- Open as a draft and wait for Rihoj: a change to `release.yml`, `merge-up.yml`, `docs-site.yml`, `scripts/release`, `scripts/package-release` or `tools/release`; and a pull request that adds or supersedes an ADR, unless Rihoj already made that choice in chat or on a card.
+- Never force-push. Never rebase `main` or a release branch. A work branch does not have to be up to date. To resolve a conflict, merge the target branch into it.
+- After the merge, check CI on that branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- After a fix on `release/X.Y`, follow the pull request that merges it up into `main` until it has merged. If it conflicts or is red, fix it on `merge-up/X.Y` (`docs/releasing.md`, "Merging up"). Never merge `main` into a release branch, and never cherry-pick.
 - Do not stack pull requests.
-- Put "Part of #N" in the pull request text. The release pull request lists "Closes #N" for each issue.
-- macOS does not run on work pull requests. Do not add it. Windows tests run on every work pull request and are required.
-- Only Rihoj starts the `release` workflow. Never run it, tag or create a GitHub release without Rihoj's explicit word. How it works: `docs/releasing.md`.
+- Put "Closes #N" in the pull request text, or "Part of #N" if it doesn't finish the issue. In a pull request into a release branch too: the merge up repeats it.
+- macOS does not run on pull requests. Do not add it. Windows tests run on every pull request and are required.
+- Never use `pull_request_target`.
+- Only Rihoj starts the `release` workflow. Never run it, cut a release branch, tag, approve or create a GitHub release without Rihoj's explicit word. A dry run needs it too. How it works: `docs/releasing.md`.
 - Docs: change a status row in `docs/phase-0b-progress.md` only when an item's status changes. A change that settles nothing new needs no ADR; say so in the PR (the PR template has the checklist).
 
 ## Hard rules
@@ -75,7 +77,7 @@ The flow and why: ADR-060.
 - Licence: Hadal's own code is GPL-3.0-or-later; docs are CC-BY-SA-4.0. SPDX copyright text is `2026 Abyssinian Systems`. Record each dependency's and engine's licence as you add it. A GPL-3.0-only dependency makes the combined work GPLv3-only; flag any before adding.
 - Provenance: follow REUSE. Every file carries SPDX licence and copyright headers, licence texts live in `LICENSES/`, and any code copied from another project (for example from iced) is logged in `PROVENANCE.md` with upstream repo, commit, files, licence and changes. `reuse lint` runs in CI.
 - UI toolkit: iced. Accessibility (AccessKit) and wgpu upgrades come later through an iced fork, ours or an existing AccessKit fork, under GPL-3.0-or-later.
-- Targets: macOS, Windows, Linux. CI tests all three before anything reaches `main` and builds all three there (unsigned).
+- Targets: macOS, Windows, Linux. CI tests Linux and Windows on every pull request. A release is built (unsigned) and tested on all three.
 - Org sync: when a product name, app roster, repo layout or product-level posture changes here (`docs/names.md`, `docs/decisions.md`), open a matching PR in `AbyssinianSystems/AbyssinianSystems` (product doc, service entry, matrix row, BDR if the decision is org-level). Mark unconfirmed items `Unverified`. Hadal names intentionally break the `Abyss<Name>` pattern.
 - Contracts: any interface that crosses repository or product boundaries (for example the shell-to-app wire protocol once apps move to their own repos) needs an entry in `AbyssinianContracts` `docs/governance/product-scope-catalog.md` and a domain under `contracts/` before it is relied on. Ask before creating one.
 

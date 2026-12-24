@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Asks semantic-release for a branch's next version and notes (ADR-026, ADR-060). It runs as a dry
+// Asks semantic-release for a branch's next version and notes (ADR-026, ADR-061). It runs as a dry
 // run and nothing more: left to itself it would tag before anything is built.
 // Usage: node tools/release/version.mjs CHECKOUT BRANCH NOTES_FILE
 // Prints the version, or nothing if no commit since the last tag makes a release.

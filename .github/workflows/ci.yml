@@ -2,20 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Shell 0.1 CI (docs/plan.md, "Builds"). Nothing here signs, packages or publishes; the artifacts
-# are for internal feasibility testing only. What runs where (ADR-060):
-#   pull request into release/X.Y: checks, tests on Linux and Windows
-#   push to release/X.Y: the same, because nothing tests a pull request together with the ones
-#     that merged after it opened
-#   pull request into main: checks, tests on Linux, Windows and macOS
-#   push to main: checks, tests on Linux and Windows
-#   release.yml, and a run by hand: all of it on all three, plus the unsigned builds. release.yml
-#     then posts the test results on the version commit, so the release pull request skips `test`
+# are for internal feasibility testing only. What runs where (ADR-061):
+#   pull request, and push to main or release/X.Y: checks, tests on Linux and Windows. The push runs
+#     them again because nothing tests a pull request together with the ones that merged after it opened
+#   the push that creates release/X.Y: also the tests on macOS, as an early warning
+#   release.yml, and a run by hand: checks, tests and the unsigned builds on all three. macOS starts
+#     last, because its runners are the ones that keep a run waiting
 
 name: ci
 
 on:
   push:
-    # A digit after the slash: the release/vX.Y.Z branches of the release workflow do not match.
     branches: [main, "release/[0-9]*"]
   pull_request:
   workflow_dispatch:
@@ -111,23 +108,12 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
-    # The release pull request only: release.yml has tested this very commit. A skipped matrix does
-    # not report `test (macos-latest)` and the others by name, so without posted results the pull
-    # request stays blocked.
-    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')) }}
     strategy:
       fail-fast: false
       matrix:
-        # GitHub cancels a job that gets no macOS runner within 15 minutes, so macOS gates only what
-        # goes into main (and runs when asked for by hand).
-        os: >-
-          ${{ fromJSON(
-            ((github.event_name == 'pull_request' && github.base_ref == 'main') || github.event_name == 'workflow_dispatch')
-              && '["ubuntu-latest", "windows-latest", "macos-latest"]'
-            || '["ubuntu-latest", "windows-latest"]'
-          ) }}
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha }}
@@ -143,7 +129,7 @@ jobs:
         with:
           # Only main and release/X.Y write caches: a pull request reads those of its base. Its own
           # would be read by nothing else and push them out of the 10 GB repository limit.
-          save-if: ${{ github.event_name == 'push' }}
+          save-if: ${{ github.event_name == 'push' && github.job == 'test' }}
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
@@ -246,6 +232,23 @@ jobs:
           timeout 300 xvfb-run -a -s "-screen 0 3400x2200x24" ./target/debug/hadal-guide build docs/guide out/guides
           test -s out/guides/src/images/first-edit/open.png
 
+  # A job of its own, so that it waits for everything else. A failure anywhere skips it.
+  test-macos:
+    name: test (macos-latest)
+    needs: [reuse, deny, lint, test, build]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps: *test-steps
+
+  # Pull requests do not run on macOS, so a break there would first show in the release run. This runs
+  # once, when a release branch is cut. It is a warning: it does not turn the run red.
+  early-macos:
+    name: early macOS tests (warning only)
+    if: github.event.created && startsWith(github.ref, 'refs/heads/release/')
+    continue-on-error: true
+    runs-on: macos-latest
+    steps: *test-steps
+
   # Runs alongside the checks instead of after them: a failing check still fails the run.
   build:
     name: unsigned build (${{ matrix.os }})
@@ -255,12 +258,12 @@ jobs:
       matrix:
         # Linux builds on a pinned image, not `ubuntu-latest`: the binaries need the glibc of the
         # machine that links them, so the label's moves must not raise the floor (ADR-041).
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    env:
+    env: &build-env
       # The oldest glibc a Linux binary may need (ADR-041). Raise it only with a new ADR.
       GLIBC_FLOOR: "2.39"
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha }}
@@ -340,3 +343,11 @@ jobs:
           name: hadal-0.1-symbols-${{ runner.os }}-${{ env.SHA }}
           path: symbols
           retention-days: 14
+
+  build-macos:
+    name: unsigned build (macos-latest)
+    needs: [reuse, deny, lint, test, build]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    env: *build-env
+    steps: *build-steps

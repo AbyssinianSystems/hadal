@@ -41,15 +41,24 @@ pub struct Adapter {
     wgpu: wgpu::Adapter,
 }
 
-/// The GPUs that can run the engine, the likely fastest first, each once.
-pub fn adapters() -> Vec<Adapter> {
-    use wgpu::{Backend, Backends};
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: Backends::PRIMARY,
+fn instance() -> wgpu::Instance {
+    wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::PRIMARY,
         // No validation layers: they are the developer's tools, not always there, and slow.
         flags: wgpu::InstanceFlags::empty(),
         ..Default::default()
-    });
+    })
+}
+
+/// The GPUs that can run the engine, the likely fastest first, each once.
+pub fn adapters() -> Vec<Adapter> {
+    use wgpu::{Backend, Backends};
+    // The system unloads the drivers with the last instance, and NVIDIA's for Linux loads only about 20
+    // times in one process. So one instance is never dropped.
+    static KEEPS_DRIVERS_LOADED: OnceLock<wgpu::Instance> = OnceLock::new();
+    KEEPS_DRIVERS_LOADED.get_or_init(instance);
+    // Not that one: an instance may go on listing the GPUs that were there when it was made.
+    let instance = instance();
     let mut found: Vec<Adapter> = vec![];
     // Windows shows a GPU through both.
     for backends in [Backends::METAL | Backends::VULKAN, Backends::DX12] {

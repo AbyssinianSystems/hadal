@@ -9,7 +9,7 @@
 # federation policy, which trusts this file, on main, for the events `issues` and `workflow_dispatch`.
 # Renaming the file or adding an event means changing the policy too. The repository variable
 # DOCS_APP_CLIENT_ID names the App; it is not a secret. Issues events run the
-# copy of this file on the default branch, so a fix to it goes straight to main (ADR-060).
+# copy of this file on the default branch, so a fix to it takes effect once it is on main.
 #
 # Nothing here checks out code or runs project code, and issue text never reaches a shell: only the
 # issue's node id does, through the environment.

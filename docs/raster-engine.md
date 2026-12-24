@@ -20,7 +20,7 @@ All of it is Tyrian 0.1.
 
 | Step | Contents |
 | --- | --- |
-| 1. GPU check | Done, also on an NVIDIA card in Windows: the GPU works inside the sandbox, and how kernels are written is settled (`gpu-sandbox.md`, ADR-050, ADR-054) |
+| 1. GPU check | Done, also on NVIDIA cards in Windows and Linux: the GPU works inside the sandbox, and how kernels are written is settled (`gpu-sandbox.md`, ADR-050, ADR-054) |
 | 2. Port | Built (`tyrian` issue #3): messages, limits, device list and choice, conformance suite, strokes |
 | 3. Layer engine | Built for CPU and GPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | Built for CPU and GPU, see "The brush engine" |
@@ -68,6 +68,7 @@ To add an operation:
 - It gives the same pixels tile by tile as in one pass, bit for bit on one device. Against the CPU it keeps the port's tolerances.
 - A blur adds up 16 pixels at a time where it can, so a window 1,001 pixels wide takes about 100 reads each way, not 1,001.
 - Before use, a GPU has to composite a small document as the CPU does. One that fails is not used.
+- Graphics drivers stay loaded from the first device listing until the process ends. NVIDIA's for Linux stops loading after about 20 times in one process (#237). Each listing still asks the system again.
 - Anything that goes wrong on the GPU, running out of its memory included, counts as losing it. The host then goes on with the CPU and says so.
 - Graphics drivers that only compute on the CPU are not offered to users: here one took 14 times as long as our own CPU code. The tests use them.
 
@@ -165,11 +166,29 @@ The table's CPU figures led to these changes: buffers used again, four-row strip
 - With 4 threads the 4K preview is just within its 50 ms. A slower or busier machine still misses it, and so do many layers.
 - On the desktop the CPU is now faster than the GPU's 21 ms for the 4K preview.
 
+#### On a laptop card in Linux
+
+2026-12-24, commit 99312ec, Fedora 45: Ryzen 5 3600 (12 threads), GTX 1660 Ti mobile with NVIDIA's driver 620.85.02, mains power. The CPU column has the changes above. Median milliseconds for layer 2 from the bottom, the middle of three runs of 20:
+
+| Document | CPU | GPU |
+| --- | --- | --- |
+| 5 layers and Levels, 3840 x 2160 | 25 | 27 |
+| 20 layers and Levels, 3840 x 2160 | 74 | 63 |
+| 5 layers and Levels, 33 MP, previewed at 3840 x 2160 | 23 | 31 |
+| The same, previewed at 1920 x 1080 | 6 | 8 |
+| 5 layers under a 20 px blur, 3840 x 2160 | 84 | 46 |
+| One layer turned (cubic), 4K preview | 97 | 39 |
+
+- The CPU is level or faster on small stacks. The card is faster with a blur, a turned layer or 20 layers.
+- Both keep the 4K preview within 50 ms, except the CPU with a turned layer.
+- Runs were at most 2 ms apart, except two on the card: 30 to 39 ms for the 4K preview and 38 to 41 for the turned layer.
+- Background load was 2.4 to 5.2 (one-minute average), so the CPU figures may be a little high.
+
 ### Left to do
 
 - Blurs: 5 layers under one take about 120 ms at 4K on 20 cores, hardly less than on 4.
 - Find out whether Automatic should prefer the GPU where the CPU is faster.
-- Measure on AMD, Intel and Apple cards, and on a real card in Linux.
+- Measure on AMD, Intel and Apple cards.
 - Send several tiles to the GPU at once. Now each tile waits for its own answer.
 - `weighted-blend`, and comparing with GEGL's reference images.
 
@@ -262,11 +281,25 @@ A stroke past them ends with `ResourceLimit`, and the layer is as it was before.
 - These have a dab every 25 px, the default spacing. With one every 5 px at 6000 px/s, grain and pigment miss the budget: 21 to 23 ms at p50.
 - At 6000 px/s single frames took up to 23 ms.
 - The app's own upload to the screen comes on top.
-- **No graphics card has run it.** `--gpu 0` measures one. The software GPU here took 37 to 50 ms.
+- `--gpu 0` measures a graphics card. The software GPU here took 37 to 50 ms.
+
+On the laptop described under [On a laptop card in Linux](#on-a-laptop-card-in-linux), 2026-12-24, p50 / p95, the middle of three runs of 200 frames:
+
+| Brush | CPU, 1500 px/s | GPU, 1500 px/s | CPU, 6000 px/s | GPU, 6000 px/s |
+| --- | --- | --- | --- | --- |
+| Hard round | 3.1 / 5.1 | 1.8 / 2.7 | 3.5 / 6.4 | 2.3 / 3.9 |
+| Soft round | 2.9 / 3.8 | 1.8 / 2.4 | 3.0 / 4.7 | 2.0 / 3.3 |
+| Paper grain | 4.2 / 5.8 | 1.8 / 2.4 | 6.2 / 8.5 | 2.0 / 3.4 |
+| Smudge | 2.9 / 4.3 | 1.9 / 2.6 | 3.7 / 5.4 | 2.5 / 3.7 |
+| Pigment | 3.8 / 4.8 | 1.8 / 2.4 | 4.7 / 6.6 | 2.1 / 3.4 |
+| Pigment in the wet | 3.4 / 4.7 | 2.0 / 2.6 | 5.6 / 7.4 | 2.7 / 4.0 |
+
+- The card is faster for every brush. Single frames on it still took up to 20.7 ms, over the budget. The CPU's worst was 12.1 ms.
+- On the card the bench crashed on exit in all 6 runs, after printing its results (#238).
 
 ### Left to do
 
-- Measure on a graphics card, and compare with the CPU there.
+- Find out why single frames on a graphics card go over the budget.
 - Commands reach users with Tyrian's editor (`tyrian` issue #4), which also has to load the images that brushes name.
 - A smudge that drags pixels, not one colour. Dabs that go on while the pen rests, as an airbrush does. Neither is in the list above.
 - Compare with libmypaint's reference strokes from the `tyrian` repo's spike, by output only.
