@@ -7,7 +7,7 @@ Rules:
 - Status: `Draft`, `Approved`, `Superseded`, `Deprecated`.
 - Each record has: status, decision date, owners and approvers, context, decision, consequences and tradeoffs, open questions, related records.
 - A superseded record names the record that replaces it, and the replacement names what it supersedes.
-- Every new decision gets an ADR. Decisions settled before 2026-12-19 stay as rows in `docs/decisions.md`; that table is frozen except for marking a row superseded and pointing to the ADR that replaced it. Open questions stay in `docs/decisions.md`, "Open", until settled by an ADR.
+- Write an ADR only when undoing the decision would be expensive (ADR-060). Otherwise say in the pull request that it settles nothing new. Decisions settled before 2026-12-19 stay as rows in `docs/decisions.md`; that table is frozen except for marking a row superseded and pointing to the ADR that replaced it. Open questions stay in `docs/decisions.md`, "Open", until settled by an ADR.
 
 | ADR | Title | Status |
 | --- | --- | --- |
@@ -36,15 +36,15 @@ Rules:
 | [ADR-023](ADR-023-queue-panel-reads-the-store.md) | The Queue panel reads the store and never starts or probes a runner | Approved |
 | [ADR-024](ADR-024-font-library.md) | Fonts come from one exact-match index, read in process | Approved |
 | [ADR-025](ADR-025-harbor-sidecars-no-index.md) | Harbor reads folders live and keeps ratings and tags in XMP sidecars | Approved |
-| [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved (no-binaries clause superseded by ADR-032, squash merging by ADR-034) |
+| [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved (no-binaries clause superseded by ADR-032; commit check, version bump and merging by ADR-060) |
 | [ADR-027](ADR-027-watch-folders.md) | The queue runner watches folders and runs each batch on its own | Approved |
 | [ADR-028](ADR-028-serve-handshake-and-engine-keys.md) | hadal serve opens with a versioned handshake, answers in JSON, and its build is in Tide's cache key | Approved (protocol version, result fields and key format amended by ADR-035) |
 | [ADR-029](ADR-029-engine-tile-path.md) | Engine tiles are canvas-sized, cross in a small pool, and edits report what they changed | Approved (open question on earlier output settled by ADR-048) |
 | [ADR-030](ADR-030-frame-watchdog.md) | The frame watchdog is always on and times wgpu through its own profiling scopes | Approved |
 | [ADR-031](ADR-031-image-codec-engine.md) | The image codec port uses Rust crates and keeps each file's pixel depth | Approved (open question on untagged float files settled by ADR-043) |
-| [ADR-032](ADR-032-unsigned-builds-on-releases.md) | Releases carry the unsigned CI builds | Approved |
+| [ADR-032](ADR-032-unsigned-builds-on-releases.md) | Releases carry the unsigned CI builds | Approved (where the builds come from superseded by ADR-060) |
 | [ADR-033](ADR-033-export-policies.md) | An export reaches its path only after its policies pass | Approved |
-| [ADR-034](ADR-034-release-branch-and-merge-queue.md) | Work merges through a queue into release/next; macOS gates only the merge into main | Approved |
+| [ADR-034](ADR-034-release-branch-and-merge-queue.md) | Work merges through a queue into release/next; macOS gates only the merge into main | Superseded by ADR-060 |
 | [ADR-035](ADR-035-tide-pins-its-own-commands.md) | Tide pins the commands it writes itself, and results carry no version | Approved |
 | [ADR-036](ADR-036-shared-cpu-pool.md) | One CPU pool with strict priorities, and one port runtime | Approved |
 | [ADR-037](ADR-037-step-files.md) | Step files drive screenshots, and what only a screenshot needs is not a command | Approved |
@@ -70,3 +70,4 @@ Rules:
 | [ADR-057](ADR-057-keep-what-is-below-a-changing-layer.md) | The layer engine keeps what is below a layer that keeps changing | Approved |
 | [ADR-058](ADR-058-transforms-belong-to-the-layer.md) | A transform is part of a layer's place, not a filter | Approved |
 | [ADR-059](ADR-059-brush-engine.md) | Strokes are stored as points and settings, and painted by our own brush engine | Approved |
+| [ADR-060](ADR-060-one-branch-per-release.md) | Each release has one branch, work is squashed into it, and a release waits for approval | Approved |
