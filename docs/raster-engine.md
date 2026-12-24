@@ -39,7 +39,7 @@ Crate `raster-engine`, whose only dependencies are for the GPU (feature `wgpu`, 
 - An operation that reads past its pixel takes what is below from a cache of whole tiles, so neighbours do not work it out twice.
 - What is below a layer that keeps changing is kept too, from the second change in a row (`adr/ADR-057-keep-what-is-below-a-changing-layer.md`).
 - Where nothing reads past its pixel, the CPU works through a tile four rows at a time, so the pictures in use fit in the first cache. Each thread uses the memory of finished pictures again.
-- Previews use smaller copies of each layer, made when first needed. Copies and cache share a limit: 2 GiB for all documents of an adapter.
+- Previews use smaller copies of each layer, made when first needed. In 16 bits, a value exactly between two steps goes to the lower one, on the CPU and on every GPU. Copies and cache share a limit: 2 GiB for all documents of an adapter.
 
 ### Kernels
 

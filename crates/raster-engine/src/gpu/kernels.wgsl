@@ -154,6 +154,15 @@ fn pack(i: u32, p: vec4f) {
     }
 }
 
+// What a smaller copy has: in 16 bits rounded here, for GPUs differ in how they round halves.
+fn rounded(value: f32) -> f32 {
+    return select(value, round(kept_steps(value)) / FULL, P.codes.x == U16);
+}
+
+fn pack_kept(i: u32, p: vec4f) {
+    pack(i, vec4f(rounded(p.x), rounded(p.y), rounded(p.z), rounded(p.w)));
+}
+
 // codes.y: 1 if the samples are premultiplied already.
 @compute @workgroup_size(8, 8)
 fn decode(@builtin(global_invocation_id) id: vec3u) {
@@ -197,7 +206,7 @@ fn shrink(@builtin(global_invocation_id) id: vec3u) {
     let u = under(p);
     let top = lerp(a_px[at(P.a_at, u.first)], a_px[at(P.a_at, vec2i(u.last.x, u.first.y))], u.share.x);
     let bottom = lerp(a_px[at(P.a_at, vec2i(u.first.x, u.last.y))], a_px[at(P.a_at, u.last)], u.share.x);
-    pack(at(P.out_at, p), lerp(top, bottom, u.share.y));
+    pack_kept(at(P.out_at, p), lerp(top, bottom, u.share.y));
 }
 
 // A mask's copy has a word for each value, rounded as if it had 16 bits.
@@ -208,8 +217,7 @@ fn shrink_mask(@builtin(global_invocation_id) id: vec3u) {
     let u = under(p);
     let top = mix(a_mask[at(P.a_at, u.first)], a_mask[at(P.a_at, vec2i(u.last.x, u.first.y))], u.share.x);
     let bottom = mix(a_mask[at(P.a_at, vec2i(u.first.x, u.last.y))], a_mask[at(P.a_at, u.last)], u.share.x);
-    let value = mix(top, bottom, u.share.y);
-    out_mask[at(P.out_at, p)] = select(value, round(unit(value) * 65535.0) / 65535.0, P.codes.x == U16);
+    out_mask[at(P.out_at, p)] = rounded(mix(top, bottom, u.share.y));
 }
 
 // A finished tile. covers: the picture; what it does not cover becomes 0.
@@ -231,7 +239,7 @@ fn encode(@builtin(global_invocation_id) id: vec3u) {
 fn keep(@builtin(global_invocation_id) id: vec3u) {
     let p = pixel(id);
     if outside(p) { return; }
-    pack(at(P.out_at, p), a_px[at(P.a_at, p)]);
+    pack_kept(at(P.out_at, p), a_px[at(P.a_at, p)]);
 }
 
 // The pixels of the picture along one axis that a place is made from, how much each counts, and all of
