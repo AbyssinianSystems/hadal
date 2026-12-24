@@ -158,6 +158,8 @@ const GPU_READ: &[&str] = &[
     "/etc/drirc",
     "/usr/share/libdrm",
     "/usr/share/nvidia",
+    // NVIDIA's driver reads it while it loads, also for Vulkan, and hides the card if it cannot.
+    "/usr/share/glvnd/egl_vendor.d",
     "/proc/driver/nvidia",
     "/sys/dev/char",
     "/sys/devices",
