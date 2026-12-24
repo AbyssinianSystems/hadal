@@ -68,6 +68,7 @@ To add an operation:
 - It gives the same pixels tile by tile as in one pass, bit for bit on one device. Against the CPU it keeps the port's tolerances.
 - A blur adds up 16 pixels at a time where it can, so a window 1,001 pixels wide takes about 100 reads each way, not 1,001.
 - Before use, a GPU has to composite a small document as the CPU does. One that fails is not used.
+- Graphics drivers stay loaded from the first device listing until the process ends. NVIDIA's for Linux stops loading after about 20 times in one process (#237). Each listing still asks the system again.
 - Anything that goes wrong on the GPU, running out of its memory included, counts as losing it. The host then goes on with the CPU and says so.
 - Graphics drivers that only compute on the CPU are not offered to users: here one took 14 times as long as our own CPU code. The tests use them.
 
@@ -188,7 +189,6 @@ The table's CPU figures led to these changes: buffers used again, four-row strip
 - Blurs: 5 layers under one take about 120 ms at 4K on 20 cores, hardly less than on 4.
 - Find out whether Automatic should prefer the GPU where the CPU is faster.
 - Measure on AMD, Intel and Apple cards.
-- Keep NVIDIA's Linux driver loaded between device listings: it fails after about 20 (#237).
 - Send several tiles to the GPU at once. Now each tile waits for its own answer.
 - `weighted-blend`, and comparing with GEGL's reference images.
 
