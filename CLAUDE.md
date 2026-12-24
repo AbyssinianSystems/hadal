@@ -58,7 +58,7 @@ The flow and why: ADR-060.
 - Do not stack pull requests.
 - Put "Part of #N" in the pull request text. The release pull request lists "Closes #N" for each issue.
 - macOS does not run on work pull requests. Do not add it. Windows tests run on every work pull request and are required.
-- Only Rihoj starts the `release` workflow. Never run it, tag or create a GitHub release without Rihoj's explicit word.
+- Only Rihoj starts the `release` workflow. Never run it, tag or create a GitHub release without Rihoj's explicit word. How it works: `docs/releasing.md`.
 - Docs: change a status row in `docs/phase-0b-progress.md` only when an item's status changes. A change that settles nothing new needs no ADR; say so in the PR (the PR template has the checklist).
 
 ## Hard rules
