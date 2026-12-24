@@ -195,6 +195,15 @@ def pull_request_problems(pulls, version, sha):
     return []
 
 
+def origin_problems(run_, main_since_run, ref):
+    """`main_since_run`: how main compares with the first run's commit, `ahead` or `identical` if main has it."""
+    # Another branch's copy of the workflow could have skipped anything. For a run started from a tag
+    # `head_branch` is the tag's name, so a tag called main needs the commit check.
+    if run_["head_branch"] == "main" and main_since_run in ("ahead", "identical") and ref == "refs/heads/main":
+        return []
+    return ["both runs of a release must use the workflow on main"]
+
+
 def output(**values):
     for key, value in values.items():
         print(f"{key}={value}")
@@ -224,9 +233,9 @@ def verify_release(run_id, folder):
     refuse(release_file_problems(folder))
     url = ""
     if mode == "release":
-        # Another branch's copy of the workflow could have skipped anything.
-        if api(f"actions/runs/{run_id}")["head_branch"] != "main" or os.environ["GITHUB_REF"] != "refs/heads/main":
-            raise Refused("both runs of a release must use the workflow on main")
+        first = api(f"actions/runs/{run_id}")
+        status = api(f"compare/{first['head_sha']}...refs/heads/main")["status"]
+        refuse(origin_problems(first, status, os.environ["GITHUB_REF"]))
         owner = os.environ["GITHUB_REPOSITORY"].split("/")[0]
         pulls = api(f"pulls?state=all&base=main&head={owner}:release/v{version}&sort=created&direction=desc")
         refuse(pull_request_problems(pulls, version, sha))
@@ -252,6 +261,10 @@ def self_test():
     assert run_problems(first, [*passed, {"name": "ci / new", "conclusion": "failure"}]) == ["ci / new: failure"]
     assert run_problems({**first, "path": ".github/workflows/ci.yml"}, passed)
     assert run_problems({**first, "status": "in_progress"}, passed)
+
+    assert origin_problems({"head_branch": "main"}, "ahead", "refs/heads/main") == []
+    for branch, status, ref in (("x", "ahead", "refs/heads/main"), ("main", "diverged", "refs/heads/main"), ("main", "ahead", "refs/tags/main")):
+        assert origin_problems({"head_branch": branch}, status, ref)
 
     reviewer = {"type": "required_reviewers", "reviewers": [{}]}
     assert gate_problems([{"name": "release", "protection_rules": [reviewer]}]) == []
