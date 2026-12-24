@@ -56,7 +56,7 @@ Whoever can change the workflow on `main`, or is signed in as the reviewer, can 
 
 The release app, in the organization's settings, Developer settings, GitHub Apps:
 
-1. The app is private ("Only on this account"), with the webhook off. Repository permissions: Contents, Pull requests and Issues, read and write. No private key.
+1. The app is private ("Only on this account"), with the webhook off. Repository permissions: Contents, Pull requests, Issues and Workflows, read and write. No private key.
 2. Install it on `AbyssinianSystems/hadal`.
 3. Add two workload federation policies, both for the repository `AbyssinianSystems/hadal` and the branch `main`:
 
@@ -66,7 +66,7 @@ The release app, in the organization's settings, Developer settings, GitHub Apps
    | `.github/workflows/merge-up.yml` | `workflow_run` |
 
 4. Save its client ID as the repository variable `RELEASE_APP_CLIENT_ID`.
-5. Only if a merge up is refused over workflow files: give the app the repository permission Workflows, read and write, accept it on the installation, and add `permission-workflows: write` to the app step in `merge-up.yml`, in that order.
+5. Changing the app's permissions later: change them on the app, then accept them on the installation, and only then ask for them in a workflow. The app step fails while it asks for a permission the app does not have.
 
 The label `merge-up` has to exist.
 

@@ -260,6 +260,9 @@ jobs:
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           permission-contents: write
+          # GitHub can refuse a tag without it when the commit's workflow files are not the ones on main,
+          # and main is usually ahead.
+          permission-workflows: write
       - name: A dry run stops here
         if: inputs.mode != 'release'
         env:

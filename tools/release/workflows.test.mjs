@@ -67,3 +67,7 @@ test("merging up ignores forks and never runs a branch's code", () => {
   assert.doesNotMatch(text.split(/^    steps:$/m)[1], /github\.event\./);
   assert.match(text, /persist-credentials: false/);
 });
+
+test("the release app's token can tag and merge commits that change workflow files", () => {
+  for (const name of ["release.yml", "merge-up.yml"]) assert.match(read(name), /^          permission-workflows: write$/m, name);
+});
