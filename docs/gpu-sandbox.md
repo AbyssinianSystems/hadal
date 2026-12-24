@@ -1,19 +1,25 @@
 # GPU in the adapter sandbox: results
 
-Measured 2026-12-22 (build machines) and 2026-12-23 (graphics card) for issue #198 with `spikes/gpu-sandbox`. Decision: `adr/ADR-050-gpu-in-the-sandbox.md`.
+Measured 2026-12-22 (build machines), 2026-12-23 (graphics card in Windows) and 2026-12-24 (graphics card in Linux) for issue #198 with `spikes/gpu-sandbox`. Decision: `adr/ADR-050-gpu-in-the-sandbox.md`.
 
 ## Does it work?
 
-Yes on all three systems, with every sandbox layer required, on the devices below. The one real graphics card is an NVIDIA in Windows.
+Yes on all three systems, with every sandbox layer required, with one exception: **NVIDIA's own driver on Linux does not work in the sandbox yet** (#236).
 
 | System | Device | Sandbox as it was | With `gpu = true` |
 | --- | --- | --- | --- |
 | Linux, cloud machine | llvmpipe (software) | No device found | Works |
+| Linux, Fedora 45 laptop | NVIDIA GTX 1660 Ti mobile, open source driver (nouveau/NVK, Mesa 26.2.3) | No device found | Works |
+| Linux, the same laptop | The same card, NVIDIA's driver 620.85.02 | No device found | **Card hidden**, only llvmpipe (software) found |
 | Windows 11 desktop | NVIDIA RTX 5060 Ti (driver 610.88), Vulkan and DX12 | Device listed, not computed on | Works, nothing extra opened |
 | Windows, CI | Microsoft Basic Render Driver (software) | Works | Works, nothing extra opened |
 | macOS, CI | Apple Paravirtual device (the Mac's GPU, through a virtual machine) | No device found | Works |
 
-With `gpu = true` the adapter was still refused a user's file, that file's folder, a write next to it, a network connection and starting a program, on the build machines. Two notes from the desktop:
+With `gpu = true` the adapter was still refused a user's file, that file's folder, a write next to it, a network connection and starting a program, on the build machines and on the laptop with both drivers.
+
+NVIDIA's Linux driver reads the folder `/usr/share/glvnd/egl_vendor.d` while it loads. The sandbox refuses that, and the driver gives up before it opens the card. With the same file rules plus that folder, in a script outside Hadal, the card opened 3 times out of 3. The fix is not made or tried in Hadal's own sandbox.
+
+Two notes from the desktop:
 
 - The folder could be listed there, though its files could not be read or written. The probe had put its test file next to its own program, and the Windows sandbox lets an adapter read the folder its program is in (`relaunch` in `sandbox_windows.rs`). The build machine ran it from another folder. The probe now uses a folder of its own; the desktop was not run again.
 - Starting a program was refused with the sandbox off too, by the process limit every adapter has. So that line says nothing about the AppContainer itself.
@@ -38,6 +44,9 @@ Five half-float layers at 3840 x 2160, drawn, copied back and read by the host t
 | Windows, RTX 5060 Ti, Vulkan | 135, 8-bit | 1.0 | 10.3 | 11.5 |
 | Windows, RTX 5060 Ti, Vulkan | 4, half float | 1.1 | 0.4 | 1.6 |
 | Windows, RTX 5060 Ti, DX12 | 135, half float | 1.3 | 18.9 | 20.4 |
+| Linux, GTX 1660 Ti, NVIDIA's driver, **no sandbox** | 135, half float | | | 20.0 |
+| Linux, GTX 1660 Ti, NVIDIA's driver, **no sandbox** | 135, 8-bit | | | 13.7 |
+| Linux, GTX 1660 Ti, NVIDIA's driver, **no sandbox** | 4, half float | | | 2.1 |
 | macOS, CI | 135, half float | 11.4 | 11.9 | 24.7 |
 | macOS, CI | 135, 8-bit | 10.3 | 8.4 | 19.3 |
 | macOS, CI | 4, half float | 10.3 | 1.3 | 11.9 |
@@ -45,7 +54,8 @@ Five half-float layers at 3840 x 2160, drawn, copied back and read by the host t
 | Linux, software | 135, half float | 34.8 | 31.4 | 66.0 |
 
 - "Bring back" is copy and map, tiles into the pool, and the host reading the pool. Columns are medians of their own, so they do not add up exactly.
-- On the graphics card nearly all the time goes into bringing the frame back, not drawing it. The worst of 50 whole frames took 23.9 ms.
+- On the RTX 5060 Ti nearly all the time goes into bringing the frame back, not drawing it. The worst of 50 whole frames took 23.9 ms.
+- On the GTX 1660 Ti the worst of 50 whole half-float frames took 30.4 ms. Only the totals were kept. The open source driver was not timed.
 - Software devices draw on the CPU, so their draw times say nothing about a GPU.
 - The sandbox made no difference beyond the noise between runs.
 - Highest memory use: 2.6 GB of address space on Linux, which is what its limit counts, and 1.1 GB on Windows with one device. It reached 3.6 GB on the desktop, where one adapter went through three devices in turn. A GPU adapter needs a higher `memory_mb` than the 512 the stub has.
@@ -82,7 +92,8 @@ What was chosen: two sources, with formulas for a single pixel written once (`ad
 
 ## Not tested
 
-- An AMD or Intel card, on any system, and any real card on Linux.
+- An AMD or Intel card, on any system.
+- NVIDIA's Linux driver in the sandbox with the missing folder opened (#236).
 - Whether an adapter without `gpu = true` can compute on the card in Windows. It can list it, and nothing there would stop it.
 - A Mac outside a virtual machine.
 - Linux systems that keep drivers outside `/usr` and `/lib`, such as NixOS.
