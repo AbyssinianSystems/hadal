@@ -2,11 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Checks that a pull request title is a Conventional Commits header (conventionalcommits.org), that a
-# branch name follows Conventional Branch 1.1.0 (conventionalbranch.org), and which branches may merge
-# into main. Commit messages are not checked: a squash merge replaces them with the title. The rules
-# and why are in ADR-026 and ADR-060. Used by .github/workflows/conventions.yml and scripts/preflight.
-# Usage: scripts/check-conventions [--branch NAME [--base NAME]] [--title TEXT] [--self-test]
+# Checks that a pull request title is a Conventional Commits header (conventionalcommits.org) and that
+# a branch name follows Conventional Branch 1.1.0 (conventionalbranch.org). Commit messages are not
+# checked: a squash merge replaces them with the title. The rules and why are in ADR-026 and ADR-061.
+# Used by .github/workflows/conventions.yml and scripts/preflight.
+# Usage: scripts/check-conventions [--branch NAME] [--title TEXT] [--self-test]
 set -euo pipefail
 
 types='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
@@ -14,17 +14,11 @@ header_re="^($types)(\([^()]+\))?!?: [^ ].*$"
 branch_types='feature|feat|bugfix|fix|hotfix|release|chore|ai|claude|codex|copilot|cursor'
 branch_re="^($branch_types)/[a-z0-9]+([.-][a-z0-9]+)*$"
 failed=0
-branch=''
-base=''
 
 header_ok() { [[ "$1" =~ $header_re ]]; }
-# Dependabot names its own branches and cannot be told to follow the spec.
-branch_ok() { [[ "$1" == main || "$1" == dependabot/* || "$1" =~ $branch_re ]]; }
-# main takes the release workflow's release/vX.Y.Z, and hotfix/ for a fix to a file that only takes
-# effect from main.
-base_ok() { # branch, base
-  [[ "$2" != main || "$1" == hotfix/* || "$1" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-}
+# Dependabot names its own branches and cannot be told to follow the spec. merge-up/X.Y is the release
+# app's branch that brings a release branch to main.
+branch_ok() { [[ "$1" == main || "$1" == dependabot/* || "$1" =~ ^merge-up/[0-9]+\.[0-9]+$ || "$1" =~ $branch_re ]]; }
 
 check_header() { # what, header
   header_ok "$2" && return
@@ -41,32 +35,18 @@ check_branch() {
   failed=1
 }
 
-check_base() {
-  base_ok "$1" "$2" && return
-  echo "$1 cannot merge into main: only release/vX.Y.Z and hotfix/ branches do." >&2
-  echo "  want: the open release/X.Y branch as the pull request's base" >&2
-  failed=1
-}
-
 self_test() {
   local s
-  for s in release/v0.3.0 hotfix/dependabot-branch; do
-    base_ok "$s" main || { echo "self-test: refused $s into main" >&2; failed=1; }
-  done
-  for s in feat/a release/next claude/project-thread-kw8ikp dependabot/cargo/a-1 release/0.3 release/v0.3; do
-    ! base_ok "$s" main || { echo "self-test: accepted $s into main" >&2; failed=1; }
-    base_ok "$s" release/0.4 || { echo "self-test: refused $s into release/0.4" >&2; failed=1; }
-  done
   for s in 'feat: x' 'fix(core): x' 'feat(api)!: x' 'chore!: x' 'chore(deps): Bump a from 1 to 2'; do
     header_ok "$s" || { echo "self-test: refused header: $s" >&2; failed=1; }
   done
   for s in 'x' 'feat x' 'feat:x' 'feat:  x' 'feat: ' 'Feat: x' 'feature: x' 'feat(): x' 'fixup! feat: x' 'Revert "feat: x"'; do
     ! header_ok "$s" || { echo "self-test: accepted header: $s" >&2; failed=1; }
   done
-  for s in main feat/a feature/issue-12-new-panel release/v1.2.0 release/0.3 claude/project-thread-kw8ikp dependabot/github_actions/a-1; do
+  for s in main feat/a feature/issue-12-new-panel release/0.3 merge-up/0.3 claude/project-thread-kw8ikp dependabot/github_actions/a-1; do
     branch_ok "$s" || { echo "self-test: refused branch: $s" >&2; failed=1; }
   done
-  for s in panel docs/a feat/ feat/A feat/a_b feat/a--b feat/-a feat/a- feat/a.-b feat/a/b; do
+  for s in panel docs/a feat/ feat/A feat/a_b feat/a--b feat/-a feat/a- feat/a.-b feat/a/b merge-up/a; do
     ! branch_ok "$s" || { echo "self-test: accepted branch: $s" >&2; failed=1; }
   done
 }
@@ -75,15 +55,13 @@ self_test() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --self-test) self_test; shift; continue ;;
-    --branch | --base | --title) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;
+    --branch | --title) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   case "$1" in
-    --branch) branch=$2; check_branch "$2" ;;
-    --base) base=$2 ;;
+    --branch) check_branch "$2" ;;
     --title) check_header "PR title" "$2" ;;
   esac
   shift 2
 done
-[ -z "$base" ] || check_base "$branch" "$base"
 exit "$failed"

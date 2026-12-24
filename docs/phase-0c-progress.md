@@ -8,7 +8,7 @@ Met, for stub files. The plan names no owner check for this gate.
 
 - Test: `gate_0c_a_watch_folder_starts_a_workflow_that_exports_through_a_policy` in `crates/abyss-hadal-tide/tests/queue.rs`, with real `tide`, `hadal` and stub adapter processes. A file that breaks the policy exports nothing and the next one still runs. The export is compared with the CPU reference renderer.
 - It runs `examples/workflows/watch.tide.hcl` as shipped. The steps to try it by hand are at the top of that file.
-- Linux and Windows run it on every pull request; macOS runs it before anything reaches `main` (ADR-060).
+- Linux and Windows run it on every pull request; macOS runs it when a release branch is cut and in every release (ADR-061).
 
 Second looks:
 - The gate covers the queue, watch folders and policies. It uses neither Remora nor the font library.

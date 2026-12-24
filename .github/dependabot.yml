@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Weekly update PRs for pinned GitHub Actions (SHA plus version comment) and Cargo dependencies.
-# They go to the open release branch like every other change (ADR-060). GitHub reads this file from main
-# only, so a new release branch needs a pull request to main that names it here. Security updates
-# ignore target-branch and open against main: redo them on the release branch. Version updates are
-# grouped to keep the PR count low; security updates open on their own.
+# They go into main like every other change (ADR-061). Version updates are grouped to keep the PR
+# count low; security updates open on their own.
 # The Rust toolchain (rust-toolchain.toml, RUST_TOOLCHAIN) and CARGO_DENY_VERSION in ci.yml are
 # bumped by hand.
 
@@ -13,7 +11,6 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
-    target-branch: release/0.3
     schedule:
       interval: weekly
     commit-message:
@@ -25,7 +22,6 @@ updates:
   # semantic-release, used only by release.yml.
   - package-ecosystem: npm
     directory: /tools/release
-    target-branch: release/0.3
     schedule:
       interval: weekly
     commit-message:
@@ -36,7 +32,6 @@ updates:
 
   - package-ecosystem: cargo
     directory: /
-    target-branch: release/0.3
     schedule:
       interval: weekly
     commit-message:
