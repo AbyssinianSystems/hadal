@@ -18,6 +18,15 @@ body:
       label: Proposal
       description: Hadal rules apply. Every user action is a registered command, and engines sit behind ports.
   - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: What must be true for this to be done, one checkable line each. Work stops when these are met.
+      placeholder: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
     id: alternatives
     attributes:
       label: Alternatives considered
