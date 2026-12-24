@@ -13,7 +13,7 @@
 #   approve  waits for the reviewer of the `release` environment
 #   publish  the release app tags that commit and publishes those files. Nothing is built again
 #   guides   starts docs-site.yml, which publishes the release's user guides
-#   cleanup  deletes refs/cut/<run id>
+#   cleanup  deletes refs/cut/<run id> once publish has passed, in a dry run too
 #
 # main is not touched and does not have to be green: merge-up.yml brings the tag to main afterwards.
 # If a job fails or gets no runner, re-run the failed jobs of the same run.
@@ -307,10 +307,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run docs-site.yml --repo "$GITHUB_REPOSITORY" --ref main
 
-  # Kept after a failure, because re-running the failed jobs needs the commit.
+  # Not after a failure, in a dry run either: re-running the failed jobs needs the commit.
   cleanup:
-    needs: [cut, publish]
-    if: always() && needs.cut.outputs.sha != '' && (needs.publish.result == 'success' || inputs.mode == 'dry-run')
+    needs: publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
