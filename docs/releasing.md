@@ -20,7 +20,7 @@ A patch uses the same `release/X.Y` name, cut again from `main`, and takes fixes
 
 - **No runner, or a failed download:** re-run the failed jobs of the same run. The commit and the run ID stay the same.
 - **The code is broken:** nothing was merged or tagged. Fix it on `release/X.Y` and start again. The new run replaces the old branch and its pull request.
-- **The version does not belong to the branch**, such as 0.3.1 or 0.4.0 where the branch says otherwise: the run stops. Rihoj decides what to do.
+- **The version does not belong to the branch**, such as 0.4.0 on `release/0.3`: the run stops. Rihoj decides what to do.
 - **`publish` failed after the merge:** re-run its failed jobs. Do not start a new release; it refuses while a merged version has no tag.
 
 Never push to `release/vX.Y.Z` and never merge its pull request by hand: the second run stops if the commit is not the one that was tested.
