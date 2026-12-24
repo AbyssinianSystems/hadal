@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Conventional pull request titles and branch names (ADR-060). A pull request is squash merged, so its
-# title becomes the commit that semantic-release reads. The job's name is a required check: renaming
-# it blocks merges.
+# title becomes the commit that semantic-release reads. Pull requests into main must come from the
+# release workflow or a hotfix/ branch. The job's name is a required check: renaming it blocks merges.
 # Separate from ci.yml so that editing a title reruns this check and not the test matrix.
 
 name: conventions
@@ -27,8 +27,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: scripts/check-conventions --self-test
       # Titles and branch names are untrusted text: pass them through the environment only.
-      - name: Check the PR title and branch name
+      - name: Check the PR title, branch name and base
         env:
+          BASE: ${{ github.event.pull_request.base.ref }}
           TITLE: ${{ github.event.pull_request.title }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
-        run: scripts/check-conventions --title "$TITLE" --branch "$BRANCH"
+        run: scripts/check-conventions --title "$TITLE" --branch "$BRANCH" --base "$BASE"
