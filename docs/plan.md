@@ -96,7 +96,7 @@ Shell 0.1 must prove:
 - Workflow orchestrator v0: parses one workflow file, prints a plan, applies it against the headless shell with a stub app.
 - Engine port harness: the port pattern, one stub adapter out of process, the conformance runner.
 - GPU viewport: pans and zooms a 100-megapixel image at 60 fps.
-- Builds: CI produces unsigned builds for macOS, Windows, Linux on every merge.
+- Builds: CI produces unsigned builds for macOS, Windows, Linux on every merge to `main`.
 
 Gate: a stub app opens a file, runs one command from the GUI and the same command from a workflow file, and exports, on all three OSes.
 

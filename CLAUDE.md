@@ -17,7 +17,7 @@ Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase
 Docs, by question:
 - What are we building, in what order, and what are the gates? `docs/plan.md`
 - What is built and its status? `docs/phase-0b-progress.md` (short status file). Dated notes and measurements: `docs/phase-0b-notes.md` (long: open one section, add new work as a new dated section). Departures from design: `docs/phase-0b-deviations.md`. Phase 0c (shell services, export queue): `docs/phase-0c-progress.md`.
-- Why was it decided? `adr/` (one file per decision, rules in `adr/README.md`; every new decision gets one). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
+- Why was it decided? `adr/` (one file per decision, rules and when to write one in `adr/README.md`). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
 - Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`. Raster port: `docs/design-raster-port.md`. Raster engine scope and build order: `docs/raster-engine.md`.
 - Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
 - User guides: `docs/guide/` (Markdown whose steps run in Hadal, ADR-038). `scripts/build-guides` builds the site. `docs-site.yml` publishes it from `main` to `AbyssinianSystems/hadal-docs`, which is generated: never edit it there (ADR-039).
@@ -44,13 +44,20 @@ Org repos (Abyssinian Systems, private):
 
 ## Working on an issue
 
-- Before pushing run `scripts/preflight`: fmt, clippy and tests for the crates changed since `release/next` and the crates that depend on them (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). It is a local check only: CI runs the whole workspace, so do not repeat that locally.
-- Every commit and PR title is a conventional commit; every branch is a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks this in CI (ADR-026).
-- Branch from `release/next` and open PRs against it, never `main` (ADR-034). A merge queue rebase merges them; macOS does not gate it. Turn auto-merge on and the PR queues itself when green.
-- Every commit in a PR lands on `main` as written, sets the next version and appears in the release notes. Before queueing, fold fixups into the commit they fix, give each commit the right type (`!` if breaking) and put `Closes #N` in a commit message, not only in the PR. Update a branch by rebasing it, never by merging into it.
-- Work that depends on an open PR is a stack: branch from that PR's branch, open the PR against it, then link them bottom to top with `gh api -X POST repos/AbyssinianSystems/hadal/stacks -F 'pull_requests[]=N' -F 'pull_requests[]=M'`.
-- `release/next` goes to `main` in one PR titled `chore(release): ...`, merged with a merge commit once macOS passes. Open it only when Rihoj asks. Nothing else merges to `main`, hotfixes included. A failed macOS run on `release/next` blocks nothing but must be fixed before that PR.
-- Releases: only Rihoj starts the `release` workflow. Never run it, tag or create a GitHub release without Rihoj's explicit word.
+The flow and why: ADR-060.
+
+- Branch from the open `release/X.Y` branch and open the pull request against it. Use a new branch name for every pull request: never reuse one after a squash merge.
+- Only a fix to a file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. Name its branch `hotfix/...` (the naming check refuses anything else there), open it as a draft, wait for Rihoj, and use `merge_method=merge`.
+- Before pushing, run `scripts/preflight`: fmt, clippy and tests for the crates changed since the release branch and the crates that depend on them (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). CI runs the whole workspace, so do not repeat that locally.
+- The pull request title is a conventional commit and the branch a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks both in CI. Pull requests are squash merged: the title becomes the commit, sets the next version and is the release note, so write it for users and mark a breaking change with `!`.
+- Turn on auto-merge when the pull request opens. From a cloud session: `gh api -X PUT repos/AbyssinianSystems/hadal/pulls/N/ccr/auto_merge -f merge_method=squash`. Leave it off on a draft.
+- A pull request that adds or supersedes an ADR opens as a draft and waits for Rihoj, unless Rihoj already made that choice in chat or on a card.
+- Never force-push. A work branch does not have to be up to date. To resolve a conflict, merge the release branch into it.
+- After the merge, check CI on the release branch for your commit. If it is red, fix or revert it and tell the coordinator.
+- Do not stack pull requests.
+- Put "Part of #N" in the pull request text. The release pull request lists "Closes #N" for each issue.
+- macOS does not run on work pull requests. Do not add it. Windows tests run on every work pull request and are required.
+- Only Rihoj starts the `release` workflow. Never run it, tag or create a GitHub release without Rihoj's explicit word.
 - Docs: change a status row in `docs/phase-0b-progress.md` only when an item's status changes. A change that settles nothing new needs no ADR; say so in the PR (the PR template has the checklist).
 
 ## Hard rules

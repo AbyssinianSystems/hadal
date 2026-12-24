@@ -2,30 +2,31 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Shell 0.1 CI (docs/plan.md, "Builds"). Nothing here signs, packages or publishes; the artifacts
-# are for internal feasibility testing only. What runs where (ADR-034):
-#   pull request or merge queue into release/next: checks, tests on Linux and Windows
-#   push to release/next: tests on macOS only, which block nothing
+# are for internal feasibility testing only. What runs where (ADR-060):
+#   pull request into release/X.Y: checks, tests on Linux and Windows
+#   push to release/X.Y: the same, because nothing tests a pull request together with the ones
+#     that merged after it opened
 #   pull request into main: checks, tests on Linux, Windows and macOS
-#   push to main: the same, plus the unsigned builds on all three
+#   push to main: checks, tests on Linux and Windows, and the unsigned builds on all three, which
+#     release.yml still takes from here. The release workflow that replaces it builds them itself.
 
 name: ci
 
 on:
   push:
-    branches: [main, release/next]
+    # A digit after the slash: the release/vX.Y.Z branches of the release workflow do not match.
+    branches: [main, "release/[0-9]*"]
   pull_request:
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # On release/next a macOS run can wait minutes for a runner. Let it finish: cancelling it on each
-  # merge could leave a busy branch with no macOS result at all.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/release/next' }}
+  # A new push to a pull request replaces its run. Every other run finishes: whoever merged a commit
+  # needs its result, and a cancelled run saves no cache.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
   # Same toolchain as development: must match rust-toolchain.toml. Bump both deliberately, in one
@@ -47,8 +48,6 @@ env:
 jobs:
   reuse:
     name: REUSE licensing
-    # The merge queue already ran the Linux checks on the commit it pushes to release/next.
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +55,6 @@ jobs:
 
   deny:
     name: cargo-deny (advisories, licences, bans, sources)
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,7 +73,6 @@ jobs:
 
   lint:
     name: fmt and clippy
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,9 +84,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Only main writes caches. PR caches are scoped to their branch, so nothing else can
-          # read them, and they push main's caches out of the 10 GB repository limit.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only main and release/X.Y write caches: a pull request reads those of its base. Its own
+          # would be read by nothing else and push them out of the 10 GB repository limit.
+          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Doc tests run here, off the test matrix's critical path: nextest does not run them, and
@@ -102,15 +99,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # GitHub cancels a job that gets no macOS runner within 15 minutes, so macOS gates only the
-        # pull request into main. A stacked pull request's base is never main either.
+        # GitHub cancels a job that gets no macOS runner within 15 minutes, so macOS gates only what
+        # goes into main (and runs when asked for by hand).
         os: >-
           ${{ fromJSON(
-            (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.base_ref != 'main'))
-              && '["ubuntu-latest", "windows-latest"]'
-            || (github.event_name == 'push' && github.ref == 'refs/heads/release/next')
-              && '["macos-latest"]'
-            || '["ubuntu-latest", "windows-latest", "macos-latest"]'
+            ((github.event_name == 'pull_request' && github.base_ref == 'main') || github.event_name == 'workflow_dispatch')
+              && '["ubuntu-latest", "windows-latest", "macos-latest"]'
+            || '["ubuntu-latest", "windows-latest"]'
           ) }}
     runs-on: ${{ matrix.os }}
     steps:
@@ -125,9 +120,9 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Only main writes caches. PR caches are scoped to their branch, so nothing else can
-          # read them, and they push main's caches out of the 10 GB repository limit.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only main and release/X.Y write caches: a pull request reads those of its base. Its own
+          # would be read by nothing else and push them out of the 10 GB repository limit.
+          save-if: ${{ github.event_name == 'push' }}
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
@@ -230,8 +225,8 @@ jobs:
           timeout 300 xvfb-run -a -s "-screen 0 3400x2200x24" ./target/debug/hadal-guide build docs/guide out/guides
           test -s out/guides/src/images/first-edit/open.png
 
-  # Runs alongside the checks instead of after them: main only receives release/next, whose pull
-  # request already ran them, and a failing check still fails the run.
+  # Runs alongside the checks instead of after them: the pull request into main already ran them, and
+  # a failing check still fails the run.
   build:
     name: unsigned build (${{ matrix.os }})
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
@@ -255,9 +250,9 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Only main writes caches. PR caches are scoped to their branch, so nothing else can
-          # read them, and they push main's caches out of the 10 GB repository limit.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only main and release/X.Y write caches: a pull request reads those of its base. Its own
+          # would be read by nothing else and push them out of the 10 GB repository limit.
+          save-if: ${{ github.event_name == 'push' }}
       # Line tables only, kept out of the artifact (issue #51): the binaries ship without debug
       # info, and it goes to a second artifact for the same commit, so a backtrace from an
       # artifact can be given file and line afterwards. Embedded DWARF made the Linux binaries
