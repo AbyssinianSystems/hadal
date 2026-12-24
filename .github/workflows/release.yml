@@ -1,100 +1,439 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Runs semantic-release on main, by hand only (ADR-026): it picks the next version from the
-# conventional commits since the last tag, then pushes the tag and publishes a GitHub release with
-# notes and the unsigned builds ci.yml made of the same commit (ADR-032). Settings:
-# release.config.mjs. Pinned tool: tools/release.
+# Releases a release/X.Y branch in two runs, both by hand on main, with a stop between them for
+# Rihoj (ADR-060). How to use it: docs/releasing.md.
+#
+# Mode `release`, the first run:
+#   sync          merges main into the branch if it is behind
+#   cut           works out the version and commits it on top of the branch
+#   ci            ci.yml tests and builds that commit, macOS included
+#   package       makes the release files from those builds
+#   smoke         unpacks and runs them on each platform
+#   ready         posts the test results on the commit
+#   pull-request  opens the draft pull request into main. The run ends here
+# Mode `publish`, the second run, with the first run's ID:
+#   verify        the first run passed, and its files and pull request are unchanged
+#   approve       waits for the reviewer of the `release` environment
+#   merge         merges the pull request, which keeps the tested commit
+#   publish       tags that commit and drafts the GitHub release with the first run's files
+#
+# Mode `dry-run` is the first run without sync and the pull request. `publish` accepts its ID and
+# stops after the approval. Mode `merge-main` is `sync` alone.
+#
+# All in one file, because the release app trusts only this file on main. No key is stored: the
+# repository variable RELEASE_APP_CLIENT_ID names the app.
 
 name: release
 
 on:
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: Show the next version and its notes without releasing
-        type: boolean
-        default: false
-      attach_to:
-        description: Add builds to this existing release (a tag such as v0.1.0) instead of releasing
+      mode:
+        description: What to do. release builds, tests and stops; publish finishes that run
+        type: choice
+        options: [dry-run, release, publish, merge-main]
+        default: dry-run
+      branch:
+        description: The branch to release, such as release/0.3 (not for publish)
+        type: string
+        default: ""
+      run_id:
+        description: For publish, the ID of the first run
+        type: string
+        default: ""
+      pull_request:
+        description: For merge-main after a conflict, the number of the pull request that resolved it
         type: string
         default: ""
 
 permissions:
   contents: read
 
+# One release at a time. The other modes neither wait for one nor hold one up.
 concurrency:
-  group: release
+  group: release-${{ (inputs.mode == 'release' || inputs.mode == 'publish') && 'one' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: semantic-release
-    if: github.ref == 'refs/heads/main'
+  # A job of its own: nothing else in the first run that touches the branch's files can sign in as
+  # the app.
+  sync:
+    if: github.ref == 'refs/heads/main' && (inputs.mode == 'release' || inputs.mode == 'merge-main')
     runs-on: ubuntu-latest
     permissions:
-      contents: write # the tag and the GitHub release
-      actions: read # the builds from ci.yml
+      contents: read
+      id-token: write # the workflow identity that the app trusts
+      checks: read # whether a pull request is green
+      pull-requests: read
+      statuses: read
     env:
-      DRY_RUN: ${{ inputs.dry_run }}
-      ATTACH_TO: ${{ inputs.attach_to }}
+      BRANCH: ${{ inputs.branch }}
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          permission-contents: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+      # The branch gets a folder of its own, so the script that runs is main's.
+      - run: git worktree add --quiet -B "$BRANCH" "$RUNNER_TEMP/tree" "refs/remotes/origin/$BRANCH"
+      - name: Merge main into the branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ inputs.mode == 'merge-main' && inputs.pull_request || '' }}
+          GIT_AUTHOR_NAME: ${{ steps.app.outputs.app-slug }}[bot]
+          GIT_AUTHOR_EMAIL: ${{ steps.app.outputs.app-slug }}[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: ${{ steps.app.outputs.app-slug }}[bot]
+          GIT_COMMITTER_EMAIL: ${{ steps.app.outputs.app-slug }}[bot]@users.noreply.github.com
+        run: |
+          cd "$RUNNER_TEMP/tree"
+          python3 "$GITHUB_WORKSPACE/scripts/release" merge-main "$BRANCH" "$PULL_REQUEST"
+
+  cut:
+    needs: sync
+    # A dry run skips `sync`, and may run from another branch to try a change to this file.
+    if: >-
+      !cancelled() && !failure()
+      && (inputs.mode == 'dry-run' || (inputs.mode == 'release' && needs.sync.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the version commit
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.commit.outputs.version }}
+    env:
+      BRANCH: ${{ inputs.branch }}
+      MODE: ${{ inputs.mode }}
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - if: inputs.attach_to == ''
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - run: git worktree add --quiet -B "$BRANCH" "$RUNNER_TEMP/tree" "refs/remotes/origin/$BRANCH"
+      - name: Can this branch be released?
+        run: |
+          cd "$RUNNER_TEMP/tree"
+          if ! python3 "$GITHUB_WORKSPACE/scripts/release" check "$BRANCH"; then
+            [ "$MODE" = dry-run ] || exit 1
+            echo "::warning::A real release would stop here. The dry run goes on."
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.15.1"
-      # Without an earlier tag semantic-release starts at 1.0.0. This one makes the first release
-      # 0.1.0. It sits on the last commit whose #N numbers mean the archive repo, so the notes link
-      # only to this repo's issues. A real run pushes it with the release tag; a dry run does not.
-      - name: Baseline tag, first release only
-        if: inputs.attach_to == ''
+      # package.json overrides @semantic-release/npm with a tiny package already in the tree. Nothing
+      # here loads that plugin, and it bundles a whole npm CLI with its advisories.
+      - run: npm ci --ignore-scripts --prefix tools/release
+      - name: Version and notes
+        id: version
         run: |
-          if [ -z "$(git tag --list 'v*')" ]; then
-            git tag v0.0.0 a413869ec21ac1ef0c06922c99575324bc9239e0
-          fi
-      # The builds that passed CI for this exact commit, not a rebuild. They expire after 14 days;
-      # running the ci workflow on main makes them again for its newest commit only.
-      - name: Fetch and package the commit's CI builds
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          commit=$GITHUB_SHA
-          if [ -n "$ATTACH_TO" ]; then commit=$(git rev-parse --verify "refs/tags/$ATTACH_TO^{commit}"); fi
-          run=$(gh run list --workflow ci.yml --branch main --commit "$commit" --status success \
-            --limit 1 --json databaseId --jq '.[].databaseId')
-          if [ -z "$run" ]; then
-            echo "::error::No successful ci run on main for $commit. Wait for it or fix it, then run this again."
+          version=$(node tools/release/version.mjs "$RUNNER_TEMP/tree" "$BRANCH" "$RUNNER_TEMP/notes.md")
+          if [ -z "$version" ]; then
+            echo "::error::Nothing to release: no feat, fix, perf, revert or breaking change since the last tag."
             exit 1
           fi
-          gh run download "$run" --dir "$RUNNER_TEMP/builds" --pattern "hadal-0.1-*-$commit"
-          # The version the builds were compiled with. semantic-release stops unless it is also the
-          # version it is about to release.
-          version=$(git show "$commit:Cargo.toml" |
-            python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])')
-          if [ -n "$ATTACH_TO" ] && [ "$ATTACH_TO" != "v$version" ]; then
-            echo "::error::$ATTACH_TO was built as $version"
-            exit 1
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          { echo "## $version from $BRANCH"; cat "$RUNNER_TEMP/notes.md"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+          overwrite: true
+      - name: Commit the version
+        id: commit
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          cd "$RUNNER_TEMP/tree"
+          sha=$(python3 "$GITHUB_WORKSPACE/scripts/release" commit "$BRANCH" "$VERSION")
+          if [ "$MODE" = dry-run ]; then
+            # Not a branch: it starts no workflow. `cleanup` deletes it.
+            git push --quiet origin "$sha:refs/dry-run/$GITHUB_RUN_ID"
+          else
+            # Left by a release that was started and dropped. Deleting it closes its pull request.
+            old="refs/heads/release/v$VERSION"
+            if [ -n "$(git ls-remote origin "$old")" ]; then git push --quiet origin --delete "$old"; fi
+            git push --quiet origin "$sha:$old"
           fi
-          scripts/package-release "$version" "$commit" "$RUNNER_TEMP/builds" release-assets
-      # Fails rather than replace a file the release already has.
-      - name: Attach to the existing release
-        if: inputs.attach_to != '' && !inputs.dry_run
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  # The same jobs a pull request gets, plus macOS and the builds.
+  ci:
+    needs: cut
+    if: ${{ !cancelled() && needs.cut.result == 'success' }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      sha: ${{ needs.cut.outputs.sha }}
+
+  package:
+    needs: [cut, ci]
+    if: ${{ !cancelled() && needs.ci.result == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      SHA: ${{ needs.cut.outputs.sha }}
+      VERSION: ${{ needs.cut.outputs.version }}
+      MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: hadal-0.1-*-${{ needs.cut.outputs.sha }}
+          path: builds
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: release
+      # release.json tells the second run what this one built: outputs do not cross runs.
+      - run: |
+          scripts/package-release "$VERSION" "$SHA" builds release/files
+          jq -n --arg sha "$SHA" --arg version "$VERSION" --arg mode "$MODE" \
+            '{sha: $sha, version: $version, mode: $mode}' > release/release.json
+          { echo '```'; cat release/files/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          overwrite: true
+          if-no-files-found: error
+          # An approval can take weeks.
+          retention-days: 90
+
+  # What a user does: unpack the file and run it, on a machine that built nothing.
+  smoke:
+    name: smoke (${{ matrix.os }})
+    needs: [cut, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Unpack it and run a command file
+        shell: bash
+        env:
+          SHA: ${{ needs.cut.outputs.sha }}
+          VERSION: ${{ needs.cut.outputs.version }}
+        run: |
+          case "$RUNNER_OS" in
+            Linux) tar -xzf "release/files/hadal-$VERSION-linux-x86_64.tar.gz" ;;
+            macOS) tar -xzf "release/files/hadal-$VERSION-macos-arm64.tar.gz" ;;
+            Windows) 7z x -y "release/files/hadal-$VERSION-windows-x86_64.zip" > /dev/null ;;
+          esac
+          cd "hadal-$VERSION"-*/
+          for b in hadal tide remora hadal-adapter-stub hadal-adapter-image; do
+            line=$("./$b" --version)
+            echo "$line"
+            grep -qF "$VERSION" <<<"$line"
+            grep -q "(commit $SHA, " <<<"$line"
+          done
+          run=$(./hadal run examples/stub/edit.hcl)
+          echo "$run"
+          grep -q '^ok   file.export: Exported ' <<<"$run"
+          test -s out/stub/photo.out.hstb
+
+  ready:
+    needs: [cut, smoke]
+    if: ${{ !cancelled() && needs.smoke.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      # ci.yml does not repeat the platform tests on the release pull request, so their results are
+      # posted here, under the names the ruleset on main requires. As commit statuses: GitHub does
+      # not reliably count a check run that a workflow made through the API.
+      - name: Post the test results on the version commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$ATTACH_TO" release-assets/*
-      # package.json overrides @semantic-release/npm with a tiny package already in the tree. The
-      # config never loads that plugin, and it bundles a whole npm CLI with its advisories. Adding
-      # it to release.config.mjs means removing the override first.
-      - if: inputs.attach_to == ''
-        run: npm ci --ignore-scripts --prefix tools/release
-      - name: semantic-release
-        if: inputs.attach_to == ''
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.cut.outputs.sha }}
+          MODE: ${{ inputs.mode }}
         run: |
-          args=()
-          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
-          tools/release/node_modules/.bin/semantic-release "${args[@]}"
+          for os in ubuntu-latest windows-latest macos-latest; do
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" --silent -f state=success \
+              -f context="test ($os)" -f description="Passed in the release run" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          done
+          what="To publish"
+          [ "$MODE" = release ] || what="To try the second run, which publishes nothing after a dry run"
+          echo "$what, run this workflow with mode \`publish\` and run_id \`$GITHUB_RUN_ID\`." >> "$GITHUB_STEP_SUMMARY"
+
+  pull-request:
+    needs: [cut, ready]
+    if: ${{ !cancelled() && needs.ready.result == 'success' && inputs.mode == 'release' }}
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      # Opened by the app: a pull request opened with the workflow's own token starts no checks.
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          permission-contents: read
+          permission-pull-requests: write
+      - name: Open the draft pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
+          VERSION: ${{ needs.cut.outputs.version }}
+        run: |
+          body="Releases $VERSION from \`$BRANCH\`. Built and tested in [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+
+          Do not merge it by hand, squash it or push to it: the tag goes on the commit that was tested. The \`release\` workflow merges it in \`publish\` mode, with run ID $GITHUB_RUN_ID.
+
+          Add a \`Closes #N\` line for each issue in this release."
+          url=$(gh pr create --draft --base main --head "release/v$VERSION" \
+            --title "chore(release): $VERSION" --body "$body")
+          echo "Draft pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    needs: [cut, ready]
+    if: ${{ always() && inputs.mode == 'dry-run' && needs.cut.outputs.sha != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the dry run's commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/dry-run/$GITHUB_RUN_ID"
+
+  verify:
+    if: inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
+      version: ${{ steps.verify.outputs.version }}
+      mode: ${{ steps.verify.outputs.mode }}
+      pr: ${{ steps.verify.outputs.pr }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # GitHub counts a skipped job as passed, so the run's own green tick is not enough.
+      - run: python3 scripts/release verify-run "$RUN_ID"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - id: verify
+        run: python3 scripts/release verify-release "$RUN_ID" release
+
+  # A job of its own: naming an environment changes the identity a job shows, and the app has to
+  # recognize `merge`.
+  approve:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions: {}
+    steps:
+      - env:
+          MODE: ${{ needs.verify.outputs.mode }}
+        run: |
+          echo "Approved."
+          [ "$MODE" = release ] || echo "That was a dry run: nothing is merged, tagged or published." >> "$GITHUB_STEP_SUMMARY"
+
+  merge:
+    needs: [verify, approve]
+    if: needs.verify.outputs.mode == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Merge the release pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ needs.verify.outputs.pr }}
+          SHA: ${{ needs.verify.outputs.sha }}
+        run: |
+          state() { gh pr view "$PR" --json state --jq .state; }
+          [ "$(state)" != MERGED ] || exit 0
+          gh pr ready "$PR"
+          # GitHub needs a moment to see that a draft is ready. If a check still runs, --auto merges
+          # when it passes. Refused if the branch moved since `verify`.
+          for _ in 1 2 3 4 5; do
+            sleep 10
+            if gh pr merge "$PR" --auto --merge --match-head-commit "$SHA"; then exit 0; fi
+          done
+          [ "$(state)" = MERGED ]
+
+  publish:
+    needs: [verify, merge]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: read # the first run's files
+      contents: write # the tag and the draft release
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.verify.outputs.sha }}
+      TAG: v${{ needs.verify.outputs.version }}
+      PR: ${{ needs.verify.outputs.pr }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - run: cd release/files && sha256sum --check --strict SHA256SUMS
+      - name: Wait until the tested commit is on main
+        run: |
+          for _ in $(seq 120); do
+            case "$(gh api "repos/$GH_REPO/compare/$SHA...main" --jq .status || true)" in
+              ahead | identical) exit 0 ;;
+            esac
+            if [ "$(gh pr view "$PR" --json state --jq .state || true)" = CLOSED ]; then
+              echo "::error::$PR was closed without merging. Nothing was tagged."
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "::error::$SHA is not on main after an hour. Nothing was tagged. See why $PR did not merge, then re-run the failed jobs."
+          exit 1
+      # Both steps below can run again after a failure halfway.
+      - name: Tag it
+        run: |
+          at=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")
+          if [ -z "$at" ]; then
+            gh api "repos/$GH_REPO/git/refs" --silent -f ref="refs/tags/$TAG" -f sha="$SHA"
+          elif [ "$at" != "$SHA" ]; then
+            echo "::error::$TAG already exists at $at"
+            exit 1
+          fi
+      - name: Draft the release
+        run: |
+          case "$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || true)" in
+            false) echo "::error::$TAG is already published. Its files were left alone."; exit 1 ;;
+            true) gh release upload "$TAG" release/files/* --clobber ;;
+            *) gh release create "$TAG" release/files/* --draft --verify-tag --title "$TAG" --notes-file release/notes.md ;;
+          esac
+          echo "Check the files of $TAG on each platform, then publish the draft: $GITHUB_SERVER_URL/$GH_REPO/releases" >> "$GITHUB_STEP_SUMMARY"

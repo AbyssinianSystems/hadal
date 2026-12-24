@@ -7,8 +7,9 @@
 #   push to release/X.Y: the same, because nothing tests a pull request together with the ones
 #     that merged after it opened
 #   pull request into main: checks, tests on Linux, Windows and macOS
-#   push to main: checks, tests on Linux and Windows, and the unsigned builds on all three, which
-#     release.yml still takes from here. The release workflow that replaces it builds them itself.
+#   push to main: checks, tests on Linux and Windows
+#   release.yml, and a run by hand: all of it on all three, plus the unsigned builds. release.yml
+#     then posts the test results on the version commit, so the release pull request skips `test`
 
 name: ci
 
@@ -18,6 +19,13 @@ on:
     branches: [main, "release/[0-9]*"]
   pull_request:
   workflow_dispatch:
+  # release.yml: the jobs run on the version commit and keep the caller's event, workflow_dispatch.
+  workflow_call:
+    inputs:
+      sha:
+        description: The commit to test and build
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -29,6 +37,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  SHA: ${{ inputs.sha || github.sha }}
   # Same toolchain as development: must match rust-toolchain.toml. Bump both deliberately, in one
   # commit with any fixes the new version needs.
   RUST_TOOLCHAIN: "1.100.1"
@@ -51,6 +60,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
 
   deny:
@@ -58,6 +69,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -76,6 +89,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - name: Linux GUI build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -96,6 +111,10 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
+    # The release pull request only: release.yml has tested this very commit. A skipped matrix does
+    # not report `test (macos-latest)` and the others by name, so without posted results the pull
+    # request stays blocked.
+    if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'release/v')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -110,6 +129,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       # mesa-vulkan-drivers gives the Linux runner lavapipe, a CPU Vulkan driver, so the GPU tests
       # (colour gate, dirty tiles) run there too (#56). Windows and macOS runners have an adapter.
       - name: Linux GUI build dependencies and software Vulkan
@@ -225,11 +246,10 @@ jobs:
           timeout 300 xvfb-run -a -s "-screen 0 3400x2200x24" ./target/debug/hadal-guide build docs/guide out/guides
           test -s out/guides/src/images/first-edit/open.png
 
-  # Runs alongside the checks instead of after them: the pull request into main already ran them, and
-  # a failing check still fails the run.
+  # Runs alongside the checks instead of after them: a failing check still fails the run.
   build:
     name: unsigned build (${{ matrix.os }})
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -242,6 +262,8 @@ jobs:
       GLIBC_FLOOR: "2.39"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - name: Linux GUI build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev
@@ -261,7 +283,7 @@ jobs:
       # HADAL_COMMIT is compiled in: `--version`, the log's start line and crash reports show it.
       - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-tide -p abyss-hadal-remora-cli
         env:
-          HADAL_COMMIT: ${{ github.sha }}
+          HADAL_COMMIT: ${{ env.SHA }}
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: ${{ runner.os == 'Linux' && 'off' || 'packed' }}
       - name: Stage binaries and debug symbols
@@ -297,7 +319,7 @@ jobs:
           for b in hadal hadal-adapter-stub hadal-adapter-image tide remora; do
             line=$("dist/$b$ext" --version)
             echo "$line"
-            grep -q "(commit $GITHUB_SHA, " <<<"$line"
+            grep -q "(commit $SHA, " <<<"$line"
           done
           cp crates/abyss-hadal-adapter-stub/stub.toml dist/hadal-adapter-stub.toml
           cp crates/abyss-hadal-adapter-image/image.toml dist/hadal-adapter-image.toml
@@ -306,15 +328,15 @@ jobs:
           # for the fonts compiled in (gui/style.rs), and every linked crate's licence (issue #55).
           cp LICENSES/GPL-3.0-or-later.txt LICENSES/OFL-1.1.txt dist/
           python3 scripts/third-party-notices dist/THIRD-PARTY-NOTICES.txt
-          printf 'Hadal shell 0.1, %s, commit %s. Unsigned internal build: not for distribution.\n' "$RUNNER_OS" "$GITHUB_SHA" > dist/README.txt
-          printf 'Debug symbols for the Hadal shell 0.1 %s build of commit %s. Not for distribution.\n' "$RUNNER_OS" "$GITHUB_SHA" > symbols/README.txt
+          printf 'Hadal shell 0.1, %s, commit %s. Unsigned internal build: not for distribution.\n' "$RUNNER_OS" "$SHA" > dist/README.txt
+          printf 'Debug symbols for the Hadal shell 0.1 %s build of commit %s. Not for distribution.\n' "$RUNNER_OS" "$SHA" > symbols/README.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: hadal-0.1-${{ runner.os }}-${{ github.sha }}
+          name: hadal-0.1-${{ runner.os }}-${{ env.SHA }}
           path: dist
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: hadal-0.1-symbols-${{ runner.os }}-${{ github.sha }}
+          name: hadal-0.1-symbols-${{ runner.os }}-${{ env.SHA }}
           path: symbols
           retention-days: 14
