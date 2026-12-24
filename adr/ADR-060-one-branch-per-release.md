@@ -1,6 +1,6 @@
 # ADR-060: Each Release Has One Branch, Work Is Squashed Into It, and a Release Waits for Approval
 
-Status: Approved
+Status: Superseded by ADR-061
 Date: 2026-12-23
 Owners: Rihoj
 Approvers: Rihoj

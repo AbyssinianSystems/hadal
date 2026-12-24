@@ -7,7 +7,7 @@ Rules:
 - Status: `Draft`, `Approved`, `Superseded`, `Deprecated`.
 - Each record has: status, decision date, owners and approvers, context, decision, consequences and tradeoffs, open questions, related records.
 - A superseded record names the record that replaces it, and the replacement names what it supersedes.
-- Write an ADR only when undoing the decision would be expensive (ADR-060). Otherwise say in the pull request that it settles nothing new. Decisions settled before 2026-12-19 stay as rows in `docs/decisions.md`; that table is frozen except for marking a row superseded and pointing to the ADR that replaced it. Open questions stay in `docs/decisions.md`, "Open", until settled by an ADR.
+- Write an ADR only when undoing the decision would be expensive (ADR-061). Otherwise say in the pull request that it settles nothing new. Decisions settled before 2026-12-19 stay as rows in `docs/decisions.md`; that table is frozen except for marking a row superseded and pointing to the ADR that replaced it. Open questions stay in `docs/decisions.md`, "Open", until settled by an ADR.
 
 | ADR | Title | Status |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ Rules:
 | [ADR-036](ADR-036-shared-cpu-pool.md) | One CPU pool with strict priorities, and one port runtime | Approved |
 | [ADR-037](ADR-037-step-files.md) | Step files drive screenshots, and what only a screenshot needs is not a command | Approved |
 | [ADR-038](ADR-038-guides-and-docs-site.md) | User guides are Markdown whose steps run, built into a site with mdBook | Approved |
-| [ADR-039](ADR-039-docs-site-repo.md) | The docs site is published from its own repo, hadal-docs, by a GitHub App | Approved (private key and environment superseded by ADR-040) |
+| [ADR-039](ADR-039-docs-site-repo.md) | The docs site is published from its own repo, hadal-docs, by a GitHub App | Approved (private key and environment superseded by ADR-040; publishing from `main` by ADR-061) |
 | [ADR-040](ADR-040-docs-app-workload-federation.md) | The docs App trusts the workflow's identity instead of a stored key | Approved |
 | [ADR-041](ADR-041-linux-glibc-floor.md) | Linux binaries are built on ubuntu-24.04 and CI enforces glibc 2.39 as the floor | Approved |
 | [ADR-042](ADR-042-engine-licences.md) | Engines ship without GPL-3.0-only parts | Approved (shipping GEGL superseded by ADR-047) |
@@ -70,4 +70,5 @@ Rules:
 | [ADR-057](ADR-057-keep-what-is-below-a-changing-layer.md) | The layer engine keeps what is below a layer that keeps changing | Approved |
 | [ADR-058](ADR-058-transforms-belong-to-the-layer.md) | A transform is part of a layer's place, not a filter | Approved |
 | [ADR-059](ADR-059-brush-engine.md) | Strokes are stored as points and settings, and painted by our own brush engine | Approved |
-| [ADR-060](ADR-060-one-branch-per-release.md) | Each release has one branch, work is squashed into it, and a release waits for approval | Approved |
+| [ADR-060](ADR-060-one-branch-per-release.md) | Each release has one branch, work is squashed into it, and a release waits for approval | Superseded by ADR-061 |
+| [ADR-061](ADR-061-main-is-the-next-version.md) | Main is the next version, and a release is finished on a short-lived branch | Draft |
