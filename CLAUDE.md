@@ -46,7 +46,8 @@ Org repos (Abyssinian Systems, private):
 
 The flow and why: ADR-060.
 
-- Branch from the open `release/X.Y` branch and open the pull request against it. Use a new branch name for every pull request: never reuse one after a squash merge.
+- Branch from the open `release/X.Y` branch and open the pull request against it.
+- Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. Release branches and Dependabot are exempt.
 - Only a fix to a file that takes effect from `main` goes straight to `main`: the release and review workflows, `dependabot.yml`, and workflows started by issues, a schedule or by hand. Name its branch `hotfix/...` (the naming check refuses anything else there), open it as a draft, wait for Rihoj, and use `merge_method=merge`.
 - Before pushing, run `scripts/preflight`: fmt, clippy and tests for the crates changed since the release branch and the crates that depend on them (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). CI runs the whole workspace, so do not repeat that locally.
 - The pull request title is a conventional commit and the branch a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `release/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks both in CI. Pull requests are squash merged: the title becomes the commit, sets the next version and is the release note, so write it for users and mark a breaking change with `!`.
