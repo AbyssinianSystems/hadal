@@ -473,6 +473,10 @@ impl App {
 
     /// Asks for the file `id` reads or writes.
     fn file_dialog(&self, id: &'static str) -> Task<Message> {
+        // macOS has no dialogs outside a running app: rfd panics as soon as it is asked for one.
+        if cfg!(test) {
+            return Task::none();
+        }
         let ext = self.shell.active_doc().and_then(|d| Some((d, self.shell.document_type(d.id())?)));
         match ext {
             // Beside the file it came from, under the same name.
