@@ -17,6 +17,7 @@
 // WGSL could take `a < b, c > d` for a list of types, so comparisons stay in parentheses.
 #![allow(unused_parens)]
 
+use crate::maths::{FULL, LEAN};
 use crate::model::TIP;
 use crate::vector::*;
 
@@ -71,6 +72,11 @@ formulas! {
 
     fn lerp(a: vec4f, b: vec4f, t: f32) -> vec4f {
         return a + (b - a) * t;
+    }
+
+    /// `v` in the steps of 16 bits, for a smaller copy to round. Halves go down.
+    fn kept_steps(v: f32) -> f32 {
+        return unit(v) * FULL - LEAN;
     }
 
     // ---- Resampling. `t`: how far a pixel is from the place shown, in pixels of the filter.

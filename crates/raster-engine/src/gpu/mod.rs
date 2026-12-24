@@ -259,9 +259,15 @@ fn draw_sample(mut doc: Document) -> Result<Vec<u8>, Lost> {
 /// The kernels, then the formulas they use.
 pub(crate) fn source() -> String {
     let blur = |value: &str, ty: &str| include_str!("blur.wgsl").replace("VALUE", value).replace("TYPE", ty);
-    let (tip, most, nearest) = (crate::TIP, crate::place::MOST, crate::place::NEAREST_TIP);
-    let tip = format!("const TIP: f32 = {tip:?};\nconst WIDEST: f32 = {most:?};\nconst NEAREST_TIP: f32 = {nearest:?};\n");
-    [include_str!("kernels.wgsl"), &blur("px", "vec4f"), &blur("mask", "f32"), &tip, formulas::WGSL, &blend::wgsl()].concat()
+    let consts = [
+        ("TIP", crate::TIP),
+        ("WIDEST", crate::place::MOST),
+        ("NEAREST_TIP", crate::place::NEAREST_TIP),
+        ("FULL", crate::maths::FULL),
+        ("LEAN", crate::maths::LEAN),
+    ];
+    let consts: String = consts.iter().map(|(name, value)| format!("const {name}: f32 = {value:?};\n")).collect();
+    [include_str!("kernels.wgsl"), &blur("px", "vec4f"), &blur("mask", "f32"), &consts, formulas::WGSL, &blend::wgsl()].concat()
 }
 
 #[cfg(test)]

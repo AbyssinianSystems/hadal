@@ -6,7 +6,7 @@
 use crate::cache::{Cache, Key, Value};
 use crate::formulas::unit;
 use crate::kernels::{Kernels, Raw, Shares};
-use crate::maths::{from_whole, to_whole};
+use crate::maths::{from_whole, to_kept};
 use crate::place::{AROUND, BIAS, DIRECT, Job, Placed, SPACE, biased, repeat_at, shrink_job, shrunk};
 use crate::region::Rect;
 use crate::{Depth, PlaneId, TILE};
@@ -289,7 +289,7 @@ impl<K: Kernels> Reader<'_, K> {
     /// a tile without one must not differ from its neighbour with one.
     fn outside(&self, plane: &Plane) -> f32 {
         let rounded = self.level > 0 && !self.resamples(plane) && self.depth != Depth::F32;
-        if rounded { from_whole(to_whole(plane.placed.outside)) } else { plane.placed.outside }
+        if rounded { from_whole(to_kept(plane.placed.outside)) } else { plane.placed.outside }
     }
 
     /// A plane on tile `at` of this level: resampled, or from the level below. `None` if nothing is

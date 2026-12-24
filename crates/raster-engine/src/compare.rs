@@ -281,6 +281,28 @@ fn every_operation_gives_the_same_on_both() {
     assert!(wrong.is_empty(), "{} operations differ:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// Opaque pixels average to exactly half a step again and again, and a steep mask shows a single step.
+#[test]
+fn smaller_copies_are_the_same_on_both() {
+    fn copies<K: Open>(k: &K, px: &[Px], mask: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let (large, small) = (Rect::new(0, 0, 256, 256), Rect::new(0, 0, 128, 128));
+        let shares = Shares { across: 0.5, down: 0.5 };
+        let (mut onto, mut onto_mask) = (k.filled(small, [0.0; 4]), k.filled_mask(small, 0.0));
+        k.read(&mut onto, &k.shrink(&k.put(large, px), small, shares, Depth::U16));
+        k.read_mask(&mut onto_mask, &k.shrink_mask(&k.put_mask(large, mask), small, shares, Depth::U16));
+        (k.get(&onto), k.get_mask(&onto_mask))
+    }
+    let Some(gpu) = gpu("smaller_copies_are_the_same_on_both") else { return };
+    let mut rng = Rng::new(3);
+    let mut value = || rng.below(65536) as f32 / 65535.0;
+    let px: Vec<Px> = (0..256 * 256).map(|_| [value(), value(), value(), 1.0]).collect();
+    let mask: Vec<f32> = (0..256 * 256).map(|_| value()).collect();
+    let steps = |v: Vec<f32>| v.into_iter().map(|v| (v * 65535.0).round() as u32).collect::<Vec<_>>();
+    let ((want, want_mask), (got, got_mask)) = (copies(&Cpu, &px, &mask), copies(&Recorder::new(gpu), &px, &mask));
+    let differ = |want: Vec<f32>, got: Vec<f32>| steps(want).iter().zip(&steps(got)).filter(|(w, g)| w != g).count();
+    assert_eq!((differ(want, got), differ(want_mask, got_mask)), (0, 0), "pixels and masks that differ");
+}
+
 /// The same document on the GPU, with nothing kept there yet.
 fn on_gpu(doc: &Document, gpu: &Arc<Gpu>, cache_bytes: usize) -> Document {
     fill(doc, Document::on_gpu(gpu.clone(), doc.size, doc.depth, cache_bytes))

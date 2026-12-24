@@ -7,7 +7,7 @@ use crate::buffer::Buffer;
 use crate::cache::Cache;
 use crate::formulas::*;
 use crate::kernels::{Bytes, Kernels, Raw, Shares};
-use crate::maths::{FULL, from_whole, to_whole, whole};
+use crate::maths::{FULL, from_whole, to_kept, to_whole, whole};
 use crate::model::{Band, Combine, Op};
 use crate::op::box_blur;
 use crate::paint::{Row, Style};
@@ -255,8 +255,7 @@ impl Bytes for View {
 
 impl View {
     fn new(rect: Rect, depth: Depth, channels: impl Iterator<Item = Vec<f32>>) -> View {
-        let keep =
-            |c: Vec<f32>| if depth == Depth::F32 { Samples::Float(c) } else { Samples::Whole(c.into_iter().map(to_whole).collect()) };
+        let keep = |c: Vec<f32>| if depth == Depth::F32 { Samples::Float(c) } else { Samples::Whole(c.into_iter().map(to_kept).collect()) };
         View { rect, channels: channels.map(keep).collect() }
     }
 
