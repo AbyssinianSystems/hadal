@@ -1,9 +1,9 @@
 # ADR-061: Main Is the Next Version, and a Release Is Finished on a Short-Lived Branch
 
-Status: Draft
+Status: Approved
 Date: 2026-12-24
 Owners: Rihoj
-Approvers: Rihoj (pending)
+Approvers: Rihoj
 
 ## Context
 
