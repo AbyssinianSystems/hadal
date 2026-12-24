@@ -20,7 +20,7 @@ All of it is Tyrian 0.1.
 
 | Step | Contents |
 | --- | --- |
-| 1. GPU check | Done, also on an NVIDIA card in Windows: the GPU works inside the sandbox, and how kernels are written is settled (`gpu-sandbox.md`, ADR-050, ADR-054) |
+| 1. GPU check | Done, also on NVIDIA cards in Windows and Linux: the GPU works inside the sandbox, and how kernels are written is settled (`gpu-sandbox.md`, ADR-050, ADR-054) |
 | 2. Port | Built (`tyrian` issue #3): messages, limits, device list and choice, conformance suite, strokes |
 | 3. Layer engine | Built for CPU and GPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | Built for CPU and GPU, see "The brush engine" |

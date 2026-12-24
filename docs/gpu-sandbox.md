@@ -4,20 +4,20 @@ Measured 2026-12-22 (build machines), 2026-12-23 (graphics card in Windows) and 
 
 ## Does it work?
 
-Yes on all three systems, with every sandbox layer required, with one exception: **NVIDIA's own driver on Linux does not work in the sandbox yet** (#236).
+Yes on all three systems, with every sandbox layer required.
 
 | System | Device | Sandbox as it was | With `gpu = true` |
 | --- | --- | --- | --- |
 | Linux, cloud machine | llvmpipe (software) | No device found | Works |
 | Linux, Fedora 45 laptop | NVIDIA GTX 1660 Ti mobile, open source driver (nouveau/NVK, Mesa 26.2.3) | No device found | Works |
-| Linux, the same laptop | The same card, NVIDIA's driver 620.85.02 | No device found | **Card hidden**, only llvmpipe (software) found |
+| Linux, the same laptop | The same card, NVIDIA's driver 620.85.02 | No device found | Works, since the driver's folder below was opened (#236) |
 | Windows 11 desktop | NVIDIA RTX 5060 Ti (driver 610.88), Vulkan and DX12 | Device listed, not computed on | Works, nothing extra opened |
 | Windows, CI | Microsoft Basic Render Driver (software) | Works | Works, nothing extra opened |
 | macOS, CI | Apple Paravirtual device (the Mac's GPU, through a virtual machine) | No device found | Works |
 
 With `gpu = true` the adapter was still refused a user's file, that file's folder, a write next to it, a network connection and starting a program, on the build machines and on the laptop with both drivers.
 
-NVIDIA's Linux driver reads the folder `/usr/share/glvnd/egl_vendor.d` while it loads. The sandbox refuses that, and the driver gives up before it opens the card. With the same file rules plus that folder, in a script outside Hadal, the card opened 3 times out of 3. The fix is not made or tried in Hadal's own sandbox.
+NVIDIA's Linux driver reads the folder `/usr/share/glvnd/egl_vendor.d` while it loads. Until 2026-12-24 the sandbox refused that, the driver gave up before it opened the card, and only llvmpipe (software) was found (#236). The folder is now open, read only. The raster adapter's out-of-process test compares the GPUs found inside the sandbox with those found outside it, and with `HADAL_REQUIRE_GPU=1` fails when one is hidden.
 
 Two notes from the desktop:
 
@@ -28,7 +28,7 @@ Two notes from the desktop:
 
 | System | Opened | Cost |
 | --- | --- | --- |
-| Linux | Read: system libraries, Vulkan driver lists and settings, `/sys/devices`, `/sys/dev/char`, `/proc/driver/nvidia`. Read, write and device calls: `/dev/dri`, `/dev/nvidia*`, `/dev/dxg` | A hijacked adapter can attack the graphics driver in the kernel, and can read which hardware the machine has |
+| Linux | Read: system libraries, Vulkan driver lists and settings, `/usr/share/glvnd/egl_vendor.d` (NVIDIA's driver needs it), `/sys/devices`, `/sys/dev/char`, `/proc/driver/nvidia`. Read, write and device calls: `/dev/dri`, `/dev/nvidia*`, `/dev/dxg` | A hijacked adapter can attack the graphics driver in the kernel, and can read which hardware the machine has |
 | macOS | The GPU's kernel service, shared surfaces, Apple's shader compiler service, `/Library/GPUBundles` | The same, plus Apple's compiler service |
 | Windows | Nothing | An AppContainer can already reach the graphics driver, so every adapter there can, GPU or not |
 
@@ -44,9 +44,9 @@ Five half-float layers at 3840 x 2160, drawn, copied back and read by the host t
 | Windows, RTX 5060 Ti, Vulkan | 135, 8-bit | 1.0 | 10.3 | 11.5 |
 | Windows, RTX 5060 Ti, Vulkan | 4, half float | 1.1 | 0.4 | 1.6 |
 | Windows, RTX 5060 Ti, DX12 | 135, half float | 1.3 | 18.9 | 20.4 |
-| Linux, GTX 1660 Ti, NVIDIA's driver, **no sandbox** | 135, half float | | | 20.0 |
-| Linux, GTX 1660 Ti, NVIDIA's driver, **no sandbox** | 135, 8-bit | | | 13.7 |
-| Linux, GTX 1660 Ti, NVIDIA's driver, **no sandbox** | 4, half float | | | 2.1 |
+| Linux, GTX 1660 Ti, NVIDIA's driver | 135, half float | 1.7 | 16.6 | 18.4 |
+| Linux, GTX 1660 Ti, NVIDIA's driver | 135, 8-bit | 1.6 | 11.5 | 13.2 |
+| Linux, GTX 1660 Ti, NVIDIA's driver | 4, half float | 1.6 | 0.4 | 2.1 |
 | macOS, CI | 135, half float | 11.4 | 11.9 | 24.7 |
 | macOS, CI | 135, 8-bit | 10.3 | 8.4 | 19.3 |
 | macOS, CI | 4, half float | 10.3 | 1.3 | 11.9 |
@@ -55,7 +55,7 @@ Five half-float layers at 3840 x 2160, drawn, copied back and read by the host t
 
 - "Bring back" is copy and map, tiles into the pool, and the host reading the pool. Columns are medians of their own, so they do not add up exactly.
 - On the RTX 5060 Ti nearly all the time goes into bringing the frame back, not drawing it. The worst of 50 whole frames took 23.9 ms.
-- On the GTX 1660 Ti the worst of 50 whole half-float frames took 30.4 ms. Only the totals were kept. The open source driver was not timed.
+- On the GTX 1660 Ti the worst of 50 whole half-float frames took 18.5 ms. Without the sandbox the medians were 18.8, 12.7 and 2.2 ms. Its "bring back" is the sum of the medians of its steps. The open source driver was not timed.
 - Software devices draw on the CPU, so their draw times say nothing about a GPU.
 - The sandbox made no difference beyond the noise between runs.
 - Highest memory use: 2.6 GB of address space on Linux, which is what its limit counts, and 1.1 GB on Windows with one device. It reached 3.6 GB on the desktop, where one adapter went through three devices in turn. A GPU adapter needs a higher `memory_mb` than the 512 the stub has.
@@ -70,6 +70,8 @@ One blend mode (multiply) and one blur (41 taps each way, two passes) on a 4K fl
 | Blur | Windows, RTX 5060 Ti, Vulkan | 43.5 | 46.8 | 2.29 | 3.26 |
 | Multiply | Windows, RTX 5060 Ti, DX12 | 14.8 | 20.7 | 1.14 | 1.12 |
 | Blur | Windows, RTX 5060 Ti, DX12 | 43.3 | 46.8 | 4.40 | 4.45 |
+| Multiply | Linux, GTX 1660 Ti, Vulkan | 15.3 | not run | 1.54 | 1.62 |
+| Blur | Linux, GTX 1660 Ti, Vulkan | 133 | not run | 19.4 | 14.0 |
 | Multiply | macOS | 10.7 | 40.2 | 9.8 | 11.5 |
 | Blur | macOS | 182 | 354 | 24.4 | 56.8 |
 | Multiply | Windows, software GPU | 10.4 | 21.6 | 49.4 | 119 |
@@ -79,9 +81,9 @@ One blend mode (multiply) and one blur (41 taps each way, two passes) on a 4K fl
 
 All four agree within 3e-7 per channel.
 
-CubeCL 0.11.4 does what it says: one source ran on both. **On the graphics card speed does not decide it:** CubeCL matched WGSL except for the blur on Vulkan, and its CPU side was about level with plain Rust on the blur. What speaks against it here:
+CubeCL 0.11.4 does what it says: one source ran on both. **On the graphics cards speed does not decide it:** CubeCL matched WGSL except for the blur on Vulkan, where it was slower on one card and faster on the other, and its CPU side was about level with plain Rust on the blur. What speaks against it here:
 
-- Multiply is 1.4 to 4 times slower than plain Rust on the CPU. The blur is 1.4 times slower than WGSL on the card with Vulkan and 2.3 times slower on the Mac. Neither CubeCL kernel was tuned, and neither was the plain Rust.
+- Multiply is 1.4 to 4 times slower than plain Rust on the CPU. The blur is 1.4 times slower than WGSL on the RTX 5060 Ti with Vulkan and 2.3 times slower on the Mac. Neither CubeCL kernel was tuned, and neither was the plain Rust.
 - Its CPU side fails in our Linux sandbox: it sizes its memory from `/proc/meminfo`, which is closed, and then refuses to allocate. Opening `/proc` fixed it.
 - Its CPU side did not build as published: a newer `llvm-sys` breaks it, so the spike pins 231.0.0. The build downloads a prebuilt LLVM.
 - It took the stripped adapter from 40 MB to 112 MB, CPU side against none.
@@ -93,7 +95,6 @@ What was chosen: two sources, with formulas for a single pixel written once (`ad
 ## Not tested
 
 - An AMD or Intel card, on any system.
-- NVIDIA's Linux driver in the sandbox with the missing folder opened (#236).
 - Whether an adapter without `gpu = true` can compute on the card in Windows. It can list it, and nothing there would stop it.
 - A Mac outside a virtual machine.
 - Linux systems that keep drivers outside `/usr` and `/lib`, such as NixOS.

@@ -34,7 +34,7 @@ Amended by: ADR-054 (formulas for a single pixel are written once; the other ker
 
 ## Open Questions
 
-- Behaviour on real cards on Linux, above all NVIDIA's driver, whose files the spike could name but not try. In Windows an RTX 5060 Ti works.
+- Behaviour on real cards on Linux, above all NVIDIA's driver, whose files the spike could name but not try. Settled 2026-12-24: a GTX 1660 Ti works on Linux with NVIDIA's driver and with the open source one, once one more folder is open (issue #236). In Windows an RTX 5060 Ti works.
 - Whether CubeCL is worth another look once it is past alpha.
 
 ## Related
