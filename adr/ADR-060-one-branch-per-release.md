@@ -21,7 +21,7 @@ Branches:
 - Work pull requests are squash merged. The title becomes the commit, sets the next version and is the release note. CI checks the title and the branch name, not each commit message.
 - A pull request does not have to be up to date, and pull requests are not stacked. Every pull request gets a new branch.
 - `main` takes merge commits only, from two sources: the release workflow's `release/vX.Y.Z` branch, and a direct fix: a new or changed file that only takes effect from `main`. Both wait for Rihoj. The release app then merges `main` into the open release branch.
-- Direct fixes use a `hotfix/` branch name by convention. CI does not require it. There are none until Hadal has the release app, because the release workflow refuses a branch that lacks commits from `main`. An urgent one needs Rihoj to also allow a one-time merge of `main` into the release branch.
+- Direct fixes use a `hotfix/` branch. A required check refuses a pull request into `main` from any other branch, except the release workflow's `release/vX.Y.Z`, and `release/next` until its last promotion. There are no direct fixes until Hadal has the release app, because the release workflow refuses a branch that lacks commits from `main`. An urgent one needs Rihoj to also allow a one-time merge of `main` into the release branch.
 - A patch reuses the `release/X.Y` name, cut again from `main`. Only the newest released version gets patches.
 
 Checks:
@@ -45,7 +45,7 @@ This supersedes ADR-034. It also supersedes these parts of ADR-026: the check on
 - A macOS break is found only at the release, or by a run started by hand. ADR-034's early warning on each push is gone. Of the last 30 of those runs, 14 never got a runner (reported in the playbook).
 - `main` moves only at a release or a direct fix, so the published guides (ADR-039) and board intake (ADR-046) change only then.
 - A new release branch needs a small pull request to `main` that points Dependabot at it.
-- CI no longer refuses a work pull request that targets `main` by mistake, as it did under ADR-034. Drafts and Rihoj's review catch it instead.
+- The check on pull requests into `main` catches mistakes, not intent: any thread can name a branch `hotfix/`. Dependabot security updates open against `main` and fail it, so they are redone on the release branch.
 - The approval stop is a rule and a workflow step. Someone who can change the workflow on `main` can remove it.
 - Until the release workflow is rewritten and has passed a full dry run, ADR-034's flow stays in use.
 
