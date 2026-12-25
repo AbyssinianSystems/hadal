@@ -163,6 +163,24 @@ jobs:
         env:
           HADAL_REQUIRE_GPU: "1"
         run: cargo nextest run --workspace --locked --no-fail-fast --run-ignored all -E 'not test(/sleeper$/)'
+      - name: TEMPORARY compare main and this branch on one runner
+        if: runner.os == 'Windows' && github.event_name == 'pull_request' && always()
+        shell: bash
+        env:
+          HADAL_REQUIRE_GPU: "1"
+          OLD: 1fa988fa8768d5f1ef820366c4aa8dbe9c0c387a
+        run: |
+          new=$(git rev-parse HEAD)
+          git fetch -q --depth 1 origin "$OLD"
+          for c in "$OLD" "$new" "$OLD" "$new"; do
+            git checkout -q -f --detach "$c"
+            [ "$c" = "$new" ] && n=new || n=old
+            cargo nextest run --workspace --locked --run-ignored all -E 'not test(/sleeper$/)' --no-run > build.txt 2>&1 || tail -40 build.txt
+            echo "=== $n"
+            cargo nextest run --workspace --locked --no-fail-fast --run-ignored all -E 'not test(/sleeper$/)' > out.txt 2>&1 || echo "$n FAILED"
+            grep -E ' (FAIL|PASS) \[|Summary' out.txt | sort -u || true
+          done
+          git checkout -q -f --detach "$new"
       - name: Headless smoke (no window system)
         shell: bash
         run: |
