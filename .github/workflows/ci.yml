@@ -163,6 +163,17 @@ jobs:
         env:
           HADAL_REQUIRE_GPU: "1"
         run: cargo nextest run --workspace --locked --no-fail-fast --run-ignored all -E 'not test(/sleeper$/)'
+      - name: TEMPORARY measure the raster-suites limit
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          HADAL_REQUIRE_GPU: "1"
+        run: |
+          for p in r3 r4 r3 r4; do
+            echo "=== $p"
+            cargo nextest run --profile $p --workspace --locked --no-fail-fast --run-ignored all -E 'not test(/sleeper$/)' > out.txt 2>&1 || echo "$p FAILED"
+            grep -E 'FAIL|Summary|PASS.*(conforms_|hides_no|broken|large|sandbox)|AdapterLost|watchdog|no progress' out.txt | sort -u || true
+          done
       - name: Headless smoke (no window system)
         shell: bash
         run: |
