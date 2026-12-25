@@ -356,7 +356,25 @@ fn export_writes_rendered_image_with_progress() {
     assert_eq!((image.width, image.height), (W, H));
     let state = StubState { invert: true, tint: None };
     assert_eq!(px(&image.rgba, W, W - 1, TILE), reference(px(&src, W, W - 1, TILE), &state));
-    assert_eq!(ctx.progress.into_inner(), vec![(50, 120), (100, 120), (120, 120), (120, 120)]);
+    // 120 ms of sleep, then one block: the image is smaller than a block.
+    assert_eq!(ctx.progress.into_inner(), vec![(50, 121), (100, 121), (120, 121), (121, 121)]);
+}
+
+/// Issue #280: with no sleep the export reported nothing, so the whole write of a large image
+/// had to fit inside the 1 s watchdog.
+#[test]
+fn export_reports_progress_after_each_block_written() {
+    let dir = temp_dir("export-blocks");
+    // 2.5 blocks of pixels.
+    let (w, h) = (1024, 640);
+    let (path, _) = fixture(&dir, "a.hstb", w, h);
+    let engine = StubEngine::new(false, None);
+    let doc = open(&engine, &path);
+    let out = dir.join("out.hstb");
+    let ctx = FakeCtx::granting(std::fs::File::create(&out).unwrap());
+    let r = engine.run(Request::Export { doc, file: FileRef(0), sleep_ms: 0 }, &ctx).unwrap();
+    assert_eq!(r, Reply::Exported { bytes: file::HEADER_LEN as u64 + w as u64 * h as u64 * 4 });
+    assert_eq!(ctx.progress.into_inner(), vec![(1, 3), (2, 3), (3, 3)]);
 }
 
 #[test]

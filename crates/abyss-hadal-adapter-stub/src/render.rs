@@ -70,14 +70,25 @@ pub fn render_tile(src: &[u8], width: u32, height: u32, luts: &Luts, tx: u32, ty
     }
 }
 
+/// Bytes of pixels [`write_image`] maps and writes between two calls of `wrote`.
+pub const WRITE_BLOCK: usize = 1 << 20;
+
+/// How many blocks [`write_image`] writes for `pixel_bytes` of pixels.
+pub fn write_blocks(pixel_bytes: usize) -> u64 {
+    pixel_bytes.div_ceil(WRITE_BLOCK) as u64
+}
+
 /// Writes the whole image with the state applied, a block at a time (for export): a second copy
-/// of a large image would not fit the adapter's memory limit.
-pub fn write_image(src: &[u8], luts: &Luts, out: &mut impl std::io::Write) -> std::io::Result<()> {
-    let mut block = vec![0u8; 1 << 20];
-    for part in src.chunks(block.len()) {
+/// of a large image would not fit the adapter's memory limit. Calls `wrote` after each block with
+/// the blocks written so far, so the caller can report progress: a slow disk must not look like a
+/// hung export (issue #280).
+pub fn write_image(src: &[u8], luts: &Luts, out: &mut impl std::io::Write, mut wrote: impl FnMut(u64)) -> std::io::Result<()> {
+    let mut block = vec![0u8; WRITE_BLOCK];
+    for (i, part) in src.chunks(WRITE_BLOCK).enumerate() {
         let mapped = &mut block[..part.len()];
         luts.row(part, mapped);
         out.write_all(mapped)?;
+        wrote(i as u64 + 1);
     }
     Ok(())
 }
