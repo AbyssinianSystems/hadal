@@ -28,6 +28,7 @@ abyss-hadal-port-image-host.workspace = true
 abyss-hadal-log.workspace = true
 tracing.workspace = true
 command-registry.workspace = true
+brush-model.workspace = true
 design-tokens.workspace = true
 design-components.workspace = true
 colour-widgets = { workspace = true, features = ["wgpu"] }

@@ -5,9 +5,14 @@
 //! each command does to the pixels is tested in Tyrian's own repository.
 
 use abyss_hadal_core::schema::Schema;
+use abyss_hadal_core::{Config, Invocation, Job, Shell, Value};
+use abyss_hadal_port_image_host::ImageHost;
+use abyss_hadal_tyrian::{EngineLaunch, Tyrian};
+use brush_model::Point;
 use port_harness::conformance::AdapterBinary;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 const W: u32 = 300;
 const H: u32 = 270;
@@ -33,7 +38,7 @@ fn hadal(dir: &Path, args: &[&str]) -> String {
 }
 
 fn run(dir: &Path, commands: &str) -> String {
-    let file = "hadal {\n  required_commands {\n    hadal  = 1\n    tyrian = 1\n  }\n}\n".to_string() + commands;
+    let file = "hadal {\n  required_commands {\n    hadal  = 1\n    tyrian = 1\n    brush  = 1\n  }\n}\n".to_string() + commands;
     std::fs::write(dir.join("run.hcl"), file).unwrap();
     hadal(dir, &["run", "run.hcl"])
 }
@@ -147,6 +152,81 @@ fn a_blank_canvas_is_created_and_exported() {
     let png = read(d.path().join("new.png"));
     assert_eq!((png.size, png.depth, png.srgb), ((40, 30), png::BitDepth::Eight, true));
     assert!(png.bytes.as_chunks::<4>().0.iter().all(|px| *px == [0x30, 0x80, 0xC0, 255]));
+}
+
+#[test]
+fn strokes_are_exported_and_undone() {
+    let d = tempfile::tempdir().unwrap();
+    let stroke = |brush: &str| {
+        format!("command \"brush.stroke\" {{\n  layer  = \"2\"\n  brush  = \"{brush}\"\n  points = \"10,15,1 30,15,1\"\n}}\n")
+    };
+    let file = [
+        "command \"tyrian.new\" {\n  width  = 40\n  height = 30\n}\ncommand \"tyrian.add_layer\" {}\n",
+        &stroke("size=10 hardness=1 color=1,0,0"),
+        &stroke("size=4 hardness=1 mode=erase"),
+        "command \"file.export\" {\n  path = \"both.png\"\n}\ncommand \"history.undo\" {}\ncommand \"file.export\" {\n  path = \"one.png\"\n}\n",
+    ];
+    run(d.path(), &file.concat());
+    let at = |file: &str, x: usize, y: usize| read(d.path().join(file)).bytes.as_chunks::<4>().0[y * 40 + x];
+    assert_eq!((at("one.png", 20, 15), at("one.png", 20, 18), at("one.png", 20, 25)), ([255, 0, 0, 255], [255, 0, 0, 255], [0; 4]));
+    assert_eq!((at("both.png", 20, 15)[3], at("both.png", 20, 18)), (0, [255, 0, 0, 255]));
+}
+
+/// Runs jobs and those that follow, as the window's threads do.
+fn finish(s: &mut Shell, mut jobs: Vec<Job>) {
+    while let Some(job) = jobs.pop() {
+        let (r, more) = s.finish(job.run());
+        r.unwrap();
+        jobs.extend(more);
+    }
+}
+
+fn kill(pid: u32) {
+    let pid = pid.to_string();
+    let mut c = if cfg!(windows) { Command::new("taskkill") } else { Command::new("kill") };
+    let out = c.args(if cfg!(windows) { ["/F", "/PID", &pid] } else { ["-s", "KILL", &pid] }).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// What the canvas shows after a stroke of the pointer, in whose middle the engine may die.
+fn painted(adapters: &Path, documents: &Path, killed: bool) -> Vec<[u8; 4]> {
+    let manifest = |name: &str| adapters.join(name).with_extension("toml");
+    let images = Arc::new(ImageHost::from_manifest(manifest("hadal-adapter-image")));
+    let tyrian = Tyrian::new(EngineLaunch::Manifest(manifest("hadal-adapter-raster")), images);
+    let config = Config { documents_dir: Some(documents.into()), ..Config::default() };
+    let (mut s, warning) = Shell::new(config, vec![Box::new(tyrian)]);
+    assert_eq!(warning, None);
+    s.run(&Invocation::new("tyrian.new").arg("width", Value::Int(600)).arg("height", Value::Int(300))).unwrap();
+    s.run(&Invocation::new("brush.use").arg("brush", Value::Text("size=60 smudge=0.3 color=1,0,0".into()))).unwrap();
+    let point = |i: u8| Point::new(f32::from(i) * 25.0, 150.0, f32::from(i) * 8.0);
+    let jobs = s.begin_stroke(point(0), 7).unwrap();
+    finish(&mut s, jobs);
+    for i in 1..24 {
+        if i == 12 && killed {
+            kill(s.engine_pid("raster").unwrap());
+        }
+        let jobs = s.add_to_stroke(&[point(i)]);
+        finish(&mut s, jobs);
+    }
+    let (r, jobs) = s.end_stroke().unwrap();
+    r.unwrap();
+    finish(&mut s, jobs);
+    assert_eq!(s.engines().iter().find(|e| e.port == "raster").unwrap().health.restarts, u32::from(killed));
+    assert_eq!(s.history().0.len(), 1);
+    let image = s.active_doc().unwrap().image().unwrap();
+    (0..300).flat_map(|y| (0..600).map(move |x| (x, y))).map(|(x, y)| image.pyramid.pixel(0, x, y)).collect()
+}
+
+#[test]
+fn an_engine_that_dies_during_a_stroke_loses_none_of_it() {
+    let d = tempfile::tempdir().unwrap();
+    // Writes the manifests next to the adapters.
+    hadal(d.path(), &["commands"]);
+    let adapter = RASTER.path().unwrap();
+    let dir = adapter.parent().unwrap();
+    let whole = painted(dir, d.path(), false);
+    assert!(whole[150 * 600 + 550][0] > 200, "the stroke is there");
+    assert!(painted(dir, d.path(), true) == whole);
 }
 
 /// Tide's cache key has to change with either engine (ADR-028).

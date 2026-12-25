@@ -3,18 +3,20 @@
 
 //! The canvas: `gpu_canvas` drawn through iced's shader widget.
 //!
-//! Input becomes commands: a left drag runs `view.pan`, the wheel runs `view.zoom_at`. The view
-//! itself lives in the document (core); this module only reads it.
+//! Input becomes commands: a drag runs `view.pan`, the wheel runs `view.zoom_at`. The view itself lives
+//! in the document (core); this module only reads it. With a painting tool a left drag is a stroke
+//! ([`painting`]), and the middle button, or the left one with Space held, still pans.
 
-use super::Message;
+use super::{Message, painting};
 use abyss_hadal_core::frames::Frames;
 use abyss_hadal_core::{Image, Invocation, Value, View};
 use abyss_hadal_log::TIMING_TARGET;
 use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer, Checker, FrameInfo};
 use iced::widget::shader;
-use iced::{Rectangle, mouse};
+use iced::{Rectangle, keyboard, mouse, window};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// One `prepare` call, for `--bench`: when it started, how long it took on the render thread,
 /// and the renderer's numbers.
@@ -30,6 +32,10 @@ pub type FrameLog = Arc<Mutex<Vec<Prepared>>>;
 
 pub struct Canvas {
     pub image: Image,
+    /// Whether a left drag paints.
+    pub paints: bool,
+    /// Something lies over the window. It lets the middle button through.
+    pub covered: bool,
     /// In logical pixels.
     pub view: View,
     /// Linear RGBA.
@@ -49,7 +55,9 @@ pub struct Canvas {
 /// iced keeps one per canvas on screen, from frame to frame, so it carries the canvas's id.
 pub struct State {
     id: CanvasId,
-    drag: Option<iced::Point>,
+    drag: Option<Drag>,
+    /// The Space bar is down.
+    space: bool,
     size: Option<[f32; 2]>,
     /// Image, its pyramid's generation (it counts edits that keep the image id) and view of the
     /// last frame seen, to ask for one more frame after a change (the frame that shows the
@@ -57,12 +65,22 @@ pub struct State {
     seen: Option<(u64, u64, View)>,
 }
 
+/// A button is down that went down on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drag {
+    /// With which button, and where the pointer was last.
+    Pan(mouse::Button, iced::Point),
+    Paint,
+}
+
 impl Default for State {
     fn default() -> State {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        State { id: CanvasId(NEXT.fetch_add(1, Ordering::Relaxed)), drag: None, size: None, seen: None }
+        State { id: CanvasId(NEXT.fetch_add(1, Ordering::Relaxed)), drag: None, space: false, size: None, seen: None }
     }
 }
+
+const SPACE: keyboard::Key = keyboard::Key::Named(keyboard::key::Named::Space);
 
 fn run(id: &str, args: &[(&str, f64)]) -> Message {
     Message::Run(args.iter().fold(Invocation::new(id), |i, (k, v)| i.arg(k, Value::Float(*v))))
@@ -91,21 +109,55 @@ impl shader::Program<Message> for Canvas {
             }
             return again.then(shader::Action::request_redraw);
         }
-        let iced::Event::Mouse(ev) = event else { return None };
-        match ev {
-            mouse::Event::ButtonPressed(mouse::Button::Left) => {
-                state.drag = cursor.position_in(bounds);
-                state.drag.map(|_| shader::Action::capture())
+        let ev = match event {
+            iced::Event::Mouse(ev) => ev,
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key: SPACE, .. }) => {
+                state.space = true;
+                return None;
             }
-            mouse::Event::ButtonReleased(mouse::Button::Left) => {
-                state.drag = None;
+            iced::Event::Keyboard(keyboard::Event::KeyReleased { key: SPACE, .. }) => {
+                state.space = false;
+                return None;
+            }
+            // The window that has the focus now hears of the releases.
+            iced::Event::Window(window::Event::Unfocused) => {
+                (state.space, state.drag) = (false, None);
+                return None;
+            }
+            _ => return None,
+        };
+        // The document's view was computed for the last reported size, which is this one by now.
+        let on_image = |p: iced::Point| self.view.screen_to_image([p.x.into(), p.y.into()]);
+        let paint = |msg| Some(shader::Action::publish(Message::Paint(msg)).and_capture());
+        match ev {
+            mouse::Event::ButtonPressed(button @ (mouse::Button::Left | mouse::Button::Middle)) => {
+                if self.covered || state.drag.is_some() {
+                    return None;
+                }
+                let at = cursor.position_in(bounds)?;
+                if self.paints && *button == mouse::Button::Left && !state.space {
+                    state.drag = Some(Drag::Paint);
+                    return paint(painting::Msg::Begin(on_image(at), Instant::now()));
+                }
+                state.drag = Some(Drag::Pan(*button, at));
+                Some(shader::Action::capture())
+            }
+            mouse::Event::ButtonReleased(button) => {
+                let with = match state.drag? {
+                    Drag::Pan(with, _) => with,
+                    Drag::Paint => mouse::Button::Left,
+                };
+                state.drag.take_if(|_| with == *button);
                 None
             }
             mouse::Event::CursorMoved { .. } => {
-                let from = state.drag?;
-                // Keep panning when the cursor leaves the canvas mid-drag.
+                let drag = state.drag?;
+                // A drag goes on when the cursor leaves the canvas.
                 let to = cursor.position()? - iced::Vector::new(bounds.x, bounds.y);
-                state.drag = Some(to);
+                let Drag::Pan(button, from) = drag else {
+                    return paint(painting::Msg::Move(on_image(to), Instant::now()));
+                };
+                state.drag = Some(Drag::Pan(button, to));
                 Some(
                     shader::Action::publish(run("view.pan", &[("dx", (to.x - from.x) as f64), ("dy", (to.y - from.y) as f64)]))
                         .and_capture(),
@@ -124,6 +176,16 @@ impl shader::Program<Message> for Canvas {
                 )
             }
             _ => None,
+        }
+    }
+
+    fn mouse_interaction(&self, state: &State, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
+        match state.drag {
+            Some(Drag::Pan(..)) => mouse::Interaction::Grabbing,
+            Some(Drag::Paint) => mouse::Interaction::Crosshair,
+            None if self.covered || !self.paints || !cursor.is_over(bounds) => mouse::Interaction::default(),
+            None if state.space => mouse::Interaction::Grab,
+            None => mouse::Interaction::Crosshair,
         }
     }
 
@@ -210,6 +272,8 @@ mod tests {
     fn canvas(image: Image) -> Canvas {
         Canvas {
             image,
+            paints: true,
+            covered: false,
             view: View { center: [2.0, 2.0], zoom: 1.0, size: [64.0, 64.0] },
             surround: [0.0; 4],
             checker: Checker { light: [0.0; 3], dark: [0.0; 3], size: 8.0 },
@@ -253,6 +317,68 @@ mod tests {
         let after = canvas(Image::new(1, pyr));
         assert!(wants_frame(&after, &mut state));
         assert!(!wants_frame(&after, &mut state));
+    }
+
+    /// What the canvas does with each event at a place in the window: `begin` or `move` and where on the
+    /// image, or the command it runs.
+    fn does(c: &Canvas, state: &mut State, at: [f32; 2], event: iced::Event) -> Option<String> {
+        let cursor = mouse::Cursor::Available(at.into());
+        match c.update(state, &event, BOUNDS, cursor)?.into_inner().0? {
+            Message::Paint(painting::Msg::Begin(at, _)) => Some(format!("begin {at:?}")),
+            Message::Paint(painting::Msg::Move(at, _)) => Some(format!("move {at:?}")),
+            Message::Run(inv) => Some(inv.id),
+            m => panic!("{m:?}"),
+        }
+    }
+
+    #[test]
+    fn a_left_drag_paints_and_the_others_pan() {
+        use mouse::Button::{self, Left, Middle};
+        let press = |b: Button| iced::Event::Mouse(mouse::Event::ButtonPressed(b));
+        let release = |b: Button| iced::Event::Mouse(mouse::Event::ButtonReleased(b));
+        let moved = || iced::Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::ORIGIN });
+        let key = |down: bool| {
+            let (key, location) = (SPACE, keyboard::Location::Standard);
+            let physical_key = keyboard::key::Physical::Code(keyboard::key::Code::Space);
+            let modifiers = keyboard::Modifiers::empty();
+            iced::Event::Keyboard(if down {
+                keyboard::Event::KeyPressed { modified_key: key.clone(), key, physical_key, location, modifiers, text: None, repeat: false }
+            } else {
+                keyboard::Event::KeyReleased { modified_key: key.clone(), key, physical_key, location, modifiers }
+            })
+        };
+        let mut c = canvas(Image::new(1, Pyramid::from_rgba8(4, 4, &[0; 64])));
+        c.view.zoom = 2.0;
+        let mut state = State { size: Some([64.0, 64.0]), ..State::default() };
+        let s = &mut state;
+        assert_eq!(does(&c, s, [32.0, 32.0], press(Left)).unwrap(), "begin [2.0, 2.0]");
+        assert_eq!(does(&c, s, [32.0, 32.0], press(Middle)), None, "one drag at a time");
+        assert_eq!(does(&c, s, [32.0, 32.0], release(Middle)), None);
+        assert_eq!(does(&c, s, [34.0, 70.0], moved()).unwrap(), "move [3.0, 21.0]", "also outside the canvas");
+        assert_eq!(does(&c, s, [34.0, 70.0], release(Left)), None);
+        assert_eq!(does(&c, s, [34.0, 34.0], moved()), None);
+
+        does(&c, s, [9.0, 9.0], press(Middle));
+        assert_eq!(does(&c, s, [10.0, 9.0], moved()).unwrap(), "view.pan");
+        does(&c, s, [9.0, 9.0], release(Middle));
+
+        does(&c, s, [9.0, 9.0], key(true));
+        does(&c, s, [9.0, 9.0], press(Left));
+        does(&c, s, [9.0, 9.0], key(false));
+        assert_eq!(does(&c, s, [10.0, 9.0], moved()).unwrap(), "view.pan", "until the button is up");
+        does(&c, s, [9.0, 9.0], release(Left));
+
+        does(&c, s, [9.0, 9.0], key(true));
+        does(&c, s, [9.0, 9.0], iced::Event::Window(window::Event::Unfocused));
+        assert!(does(&c, s, [9.0, 9.0], press(Left)).unwrap().starts_with("begin"), "Space was let go in another window");
+        does(&c, s, [9.0, 9.0], release(Left));
+
+        c.covered = true;
+        does(&c, s, [9.0, 9.0], press(Middle));
+        assert_eq!(does(&c, s, [10.0, 9.0], moved()), None);
+        (c.covered, c.paints) = (false, false);
+        does(&c, s, [9.0, 9.0], press(Left));
+        assert_eq!(does(&c, s, [10.0, 9.0], moved()).unwrap(), "view.pan", "the hand tool");
     }
 
     /// iced makes one state per canvas widget. Two on screen need different ids, or the second

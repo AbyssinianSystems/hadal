@@ -4,7 +4,7 @@
 //! `hadal`: the shell. One binary, two front ends over the same commands.
 //!
 //! ```text
-//! hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench]   GUI
+//! hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--bench-paint]   GUI
 //! hadal --gallery DIR                                               GUI: save an image of each section of the component sheet, then exit
 //! hadal --steps FILE --out DIR                                      GUI: run a step file, save a screenshot after each step, exit
 //! hadal run FILE                                                    headless: run a command file
@@ -132,7 +132,7 @@ fn tokens() -> Result<Tokens, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--components] [--gallery DIR]\n  hadal --steps FILE --out DIR\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands [--json [--engines]]\n  hadal fonts list [--project DIR]\n  hadal fonts show FAMILY [--project DIR]\n  hadal fonts find FAMILY [--weight N] [--style STYLE] [--width WIDTH] [--project DIR]\n  hadal fonts check FILE\n  hadal paths\n  hadal --version"
+        "usage:\n  hadal [--open FILE] [--run FILE] [--palette QUERY] [--menu NAME] [--shot PNG] [--bench] [--bench-paint] [--components] [--gallery DIR]\n  hadal --steps FILE --out DIR\n  hadal run FILE\n  hadal serve [NAME] [--exit-on-stdin-eof]\n  hadal send [--to NAME] FILE\n  hadal check FILE\n  hadal commands [--json [--engines]]\n  hadal fonts list [--project DIR]\n  hadal fonts show FAMILY [--project DIR]\n  hadal fonts find FAMILY [--weight N] [--style STYLE] [--width WIDTH] [--project DIR]\n  hadal fonts check FILE\n  hadal paths\n  hadal --version"
     );
     ExitCode::from(2)
 }
@@ -246,6 +246,10 @@ fn main() -> ExitCode {
                         opts.bench = true;
                         Ok(())
                     }
+                    "--bench-paint" => {
+                        opts.bench_paint = true;
+                        Ok(())
+                    }
                     "--components" => {
                         opts.components = true;
                         Ok(())
@@ -266,7 +270,7 @@ fn main() -> ExitCode {
             // Reports from earlier runs: say once where they are (issue #51).
             opts.crash_reports = abyss_hadal_log::take_unseen_crash_reports(&paths);
             // A capture or a bench ends by itself, with edits nobody means to keep.
-            let journal = opts.shot.is_none() && !opts.bench && opts.gallery.is_none();
+            let journal = opts.shot.is_none() && !opts.bench && !opts.bench_paint && opts.gallery.is_none();
             match gui::run(Config { frames, device: DeviceChoice::Auto, journal, ..config() }, tokens, opts) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
