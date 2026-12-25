@@ -3,15 +3,24 @@
 
 //! Which of a file's colour data describes its pixels (ADR-043).
 
-use abyss_hadal_port_image::{Depth, ImageInfo};
+use abyss_hadal_port_image::{Colour, Depth, ImageInfo};
 use colour_convert::{Sample, Space, ToSrgb};
 
-/// The conversion for an image, and what to tell the user about it, if anything.
+/// How an image's samples are read.
+pub struct Picked {
+    pub to_srgb: ToSrgb,
+    /// The file's colour data that describes them, without the rest. Empty if none does.
+    pub used: Colour,
+    /// What to tell the user about it, if anything.
+    pub notice: Option<String>,
+}
+
+/// The conversion for an image, and the colour data behind it.
 ///
 /// The first usable colour data wins, in the PNG specification's order: cICP, ICC, sRGB, gAMA
 /// with cHRM. A file without any holds sRGB, or linear light with sRGB primaries if its samples
 /// are float.
-pub fn pick(info: &ImageInfo) -> (ToSrgb, Option<String>) {
+pub fn pick(info: &ImageInfo) -> Picked {
     let (sample, untagged) = match info.depth {
         Depth::U8 => (Sample::U8, Space::Srgb),
         Depth::U16 => (Sample::U16, Space::Srgb),
@@ -27,26 +36,38 @@ pub fn pick(info: &ImageInfo) -> (ToSrgb, Option<String>) {
     let mut refused = None;
     for (name, space) in spaces.into_iter().filter_map(|(name, space)| Some((name, space?))) {
         match ToSrgb::new(space, sample) {
-            Ok(to) => {
+            Ok(to_srgb) => {
                 let hdr = || space.is_hdr().then(|| "It is an HDR image: highlights brighter than white are clipped.".to_string());
-                return (to, refused.map(|why| format!("{why}, so its {name} is used instead.")).or_else(hdr));
+                let notice = refused.map(|why| format!("{why}, so its {name} is used instead.")).or_else(hdr);
+                return Picked { to_srgb, used: only(c, space), notice };
             }
             // The first is the one that should have described the image.
             Err(why) => refused = refused.or_else(|| Some(format!("Its {name} cannot be used ({why})"))),
         }
     }
-    let to = ToSrgb::new(untagged, sample).expect("needs no colour data");
-    (to, refused.map(|why| format!("{why}, so its colours are shown as sRGB.")))
+    let to_srgb = ToSrgb::new(untagged, sample).expect("needs no colour data");
+    Picked { to_srgb, used: Colour::default(), notice: refused.map(|why| format!("{why}, so its colours are shown as sRGB.")) }
+}
+
+/// `c` with only what `space` was made from.
+fn only(c: &Colour, space: Space<'_>) -> Colour {
+    let none = Colour::default();
+    match space {
+        Space::Cicp(_) => Colour { cicp: c.cicp, ..none },
+        Space::Icc(_) => Colour { icc: c.icc.clone(), ..none },
+        Space::Srgb | Space::LinearSrgb => Colour { srgb_intent: c.srgb_intent, ..none },
+        Space::Gamma { .. } => Colour { gama: c.gama, chrm: c.chrm, ..none },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use abyss_hadal_port_image::{Channels, Colour, Format};
+    use abyss_hadal_port_image::{Channels, Format};
 
     fn shown(depth: Depth, colour: Colour, px: [f32; 4]) -> ([u8; 4], Option<String>) {
         let info = ImageInfo { format: Format::Png, width: 1, height: 1, depth, channels: Channels::Rgba, colour, orientation: 1 };
-        let (to, notice) = pick(&info);
+        let Picked { to_srgb: to, notice, .. } = pick(&info);
         let bytes: Vec<u8> = match depth {
             Depth::U8 => px.map(|v| (v * 255.0).round() as u8).to_vec(),
             Depth::U16 => px.map(|v| ((v * 65535.0).round() as u16).to_ne_bytes()).concat(),
@@ -88,6 +109,28 @@ mod tests {
         let (px, notice) = shown(Depth::U8, Colour { gama: Some(100_000), ..bad }, HALF);
         assert_eq!(px, [188, 188, 188, 128]);
         assert!(notice.unwrap().ends_with("so its gamma tag is used instead."));
+    }
+
+    #[test]
+    fn only_the_colour_data_in_use_is_named() {
+        let used = |colour: &Colour| {
+            let info = ImageInfo {
+                format: Format::Png,
+                width: 1,
+                height: 1,
+                depth: Depth::U8,
+                channels: Channels::Rgb,
+                colour: colour.clone(),
+                orientation: 1,
+            };
+            pick(&info).used
+        };
+        let gamma = Colour { gama: Some(80_000), chrm: None, ..Colour::default() };
+        let tagged = Colour { srgb_intent: Some(1), ..Colour::default() };
+        let broken = Colour { icc: Some(vec![1; 200]), ..Colour::default() };
+        assert_eq!(used(&Colour { srgb_intent: Some(1), ..gamma.clone() }), tagged);
+        assert_eq!(used(&Colour { icc: broken.icc.clone(), ..gamma.clone() }), gamma, "a broken profile is not in use");
+        assert_eq!(used(&broken), Colour::default());
     }
 
     #[test]

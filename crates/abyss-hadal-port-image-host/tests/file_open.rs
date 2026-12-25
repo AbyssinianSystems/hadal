@@ -4,7 +4,7 @@
 //! `file.open` on image files: the shell, the image host and the adapter together.
 
 use abyss_hadal_core::{Config, EngineState, ImageOpener, Invocation, Shell, Value};
-use abyss_hadal_port_image::{ImagePort, Request};
+use abyss_hadal_port_image::{Colour, Depth, ImagePort, Request};
 use abyss_hadal_port_image_conformance::launch::{in_process_launch, process_launch};
 use abyss_hadal_port_image_host::ImageHost;
 use port_harness::supervisor::Launch;
@@ -139,4 +139,25 @@ fn a_file_with_colour_data_opens_in_its_own_colours() {
     let said = open(&mut s, &write("broken.png", 1)).unwrap();
     assert!(said.starts_with("Opened broken.png. Its gamma tag cannot be used"), "{said}");
     assert_eq!(shown(&s), [128, 0, 255, 255]);
+}
+
+#[test]
+fn an_app_reads_the_pixels_as_the_file_has_them() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("deep.png");
+    deep_png(&p);
+    let host = in_process();
+    let image = host.read(&p).unwrap();
+    assert_eq!((image.info.width, image.info.height, image.info.depth), (300, 270, Depth::U16));
+    assert_eq!((image.tiles.len(), &image.colour, &image.notice), (4, &Colour::default(), &None));
+    let sample = |x: usize, y: usize, c: usize| {
+        let at = ((y % 256 * 256 + x % 256) * 4 + c) * 2;
+        let tile = &image.tiles[y / 256 * 2 + x / 256];
+        u16::from_ne_bytes([tile[at], tile[at + 1]])
+    };
+    for (x, y) in [(0, 0), (255, 0), (256, 3), (299, 269), (17, 263)] {
+        assert_eq!([0, 1, 2, 3].map(|c| sample(x, y, c)), [x as u16 * 200, y as u16 * 200, 0x1234, 65535], "pixel {x},{y}");
+    }
+    assert_eq!(sample(299, 270, 3), 0, "nothing past the edge");
+    assert!(host.read(&d.path().join("none.png")).is_err());
 }

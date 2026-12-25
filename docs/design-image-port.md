@@ -9,7 +9,7 @@ One port reads and writes flat image files for every app and for the shell's `fi
 | `abyss-hadal-port-image` | Messages, descriptor, limits, host client (`ImageClient`) |
 | `abyss-hadal-adapter-image` | The engine; binary `hadal-adapter-image` |
 | `abyss-hadal-port-image-conformance` | The suite any adapter for this port must pass |
-| `abyss-hadal-port-image-host` | `ImageHost`: opens files for the shell and apps (ADR-005) |
+| `abyss-hadal-port-image-host` | `ImageHost`: opens files for the viewport (`open`), or with their own depth and colours for an app that edits them (`read`) (ADR-005) |
 
 ## Contract
 
