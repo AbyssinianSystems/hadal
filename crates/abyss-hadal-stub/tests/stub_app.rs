@@ -60,13 +60,17 @@ fn stub_commands_keep_their_ids_and_edit_with_undo() {
 }
 
 fn engine_shell() -> Shell {
+    engine_shell_with(Config::default())
+}
+
+fn engine_shell_with(config: Config) -> Shell {
     let launch = EngineLaunch::Custom(Arc::new(|| {
         port_harness::supervisor::Launch::InProcess(Arc::new(|| {
             Box::new(abyss_hadal_adapter_stub::StubEngine::new(false, None))
                 as Box<dyn port_harness::adapter::Handler<abyss_hadal_port_stub::Stub>>
         }))
     }));
-    let (s, warn) = Shell::new(Config::default(), vec![Box::new(StubApp::new(launch))]);
+    let (s, warn) = Shell::new(config, vec![Box::new(StubApp::new(launch))]);
     assert!(warn.is_none());
     s
 }
@@ -95,6 +99,35 @@ fn read_stub(p: &Path) -> (u32, u32, Vec<u8>) {
     let w = u32::from_le_bytes(b[4..8].try_into().unwrap());
     let h = u32::from_le_bytes(b[8..12].try_into().unwrap());
     (w, h, b[12..].to_vec())
+}
+
+#[test]
+fn stub_commands_apply_only_to_stub_documents() {
+    let d = TempDir::new("applies");
+    let src = stub_file(&d.0);
+    let saved = d.0.join("kept.hstubdoc");
+    // Saving keeps a working folder per document.
+    let mut s = engine_shell_with(Config { documents_dir: Some(d.0.join("documents")), ..Config::default() });
+    let ids = ["stub.invert", "stub.set_tint", "stub.clear_tint"];
+    let enabled = |s: &Shell| ids.map(|id| s.ready(id).is_ok());
+
+    // A test image is the shell's own document, as an opened PNG is.
+    s.run(&inv("doc.new_test")).unwrap();
+    assert_eq!(enabled(&s), [false; 3]);
+    let said = "Invert works on .hstb and .hstubdoc files, not on `Colour chart`";
+    assert_eq!(s.ready("stub.invert").unwrap_err().to_string(), said);
+    assert_eq!(s.run(&inv("stub.invert")).unwrap_err().to_string(), said);
+    let file = "hadal {\n  required_commands {\n    stub = 1\n  }\n}\ncommand \"stub.invert\" {}\n";
+    let e = s.run_text(file, None).unwrap_err();
+    assert!(e.contains(said), "{e}");
+    assert!(s.history().0.is_empty());
+
+    s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
+    assert_eq!(enabled(&s), [true; 3]);
+    s.run(&with("file.save_as", "path", saved.to_str().unwrap())).unwrap();
+    s.run(&inv("file.close")).unwrap();
+    s.run(&with("file.open", "path", saved.to_str().unwrap())).unwrap();
+    assert_eq!(enabled(&s), [true; 3]);
 }
 
 #[test]
