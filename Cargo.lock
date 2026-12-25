@@ -62,6 +62,7 @@ version = "0.2.0"
 dependencies = [
  "abyss-hadal-remora",
  "atomic-file",
+ "brush-model",
  "command-registry",
  "dock-layout",
  "font-library",
@@ -72,6 +73,7 @@ dependencies = [
  "port-harness",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
  "tracing",
  "widestring",

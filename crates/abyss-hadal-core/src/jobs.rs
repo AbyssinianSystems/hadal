@@ -14,6 +14,7 @@
 use crate::app::{EngineDocs, EngineHealth, NewPixels, OpenedImage, PortEngine};
 use crate::docs::{DocId, DocState, Documents};
 use crate::journal::Folder;
+use crate::painting::LiveStroke;
 use crate::saved;
 use abyss_hadal_remora::Listing;
 use port_harness::device::{Device, DeviceChoice};
@@ -37,6 +38,7 @@ pub struct EngineDoc {
     pub(crate) state: Box<dyn DocState>,
     /// Keeps a source Hadal owns on disk until no request needs it.
     pub(crate) folder: Option<Arc<Folder>>,
+    pub(crate) stroke: Option<LiveStroke>,
 }
 
 impl Clone for EngineDoc {
@@ -48,13 +50,14 @@ impl Clone for EngineDoc {
             app: self.app,
             state: self.state.clone_box(),
             folder: self.folder.clone(),
+            stroke: self.stroke.clone(),
         }
     }
 }
 
 impl PartialEq for EngineDoc {
     fn eq(&self, o: &EngineDoc) -> bool {
-        self.id == o.id && self.source == o.source && self.app == o.app && self.state.eq_dyn(&*o.state)
+        self.id == o.id && self.source == o.source && self.app == o.app && self.stroke == o.stroke && self.state.eq_dyn(&*o.state)
     }
 }
 
@@ -79,8 +82,14 @@ impl EngineDoc {
     pub fn state_as<S: std::any::Any>(&self) -> Option<&S> {
         self.state.as_any().downcast_ref()
     }
+    /// The stroke under the pointer, if it is on this document. Its state gets the same stroke when it is
+    /// finished.
+    pub fn stroke(&self) -> Option<&LiveStroke> {
+        self.stroke.as_ref()
+    }
 }
 
+/// Without the stroke under the pointer: [`Context::pump`](crate::Context) adds it.
 pub(crate) fn snapshot(docs: &Documents) -> Vec<EngineDoc> {
     docs.iter()
         .map(|d| EngineDoc {
@@ -90,6 +99,7 @@ pub(crate) fn snapshot(docs: &Documents) -> Vec<EngineDoc> {
             app: d.app,
             state: d.state.clone_box(),
             folder: d.folder.clone(),
+            stroke: None,
         })
         .collect()
 }
@@ -178,6 +188,7 @@ pub(crate) struct EngineDone {
     pub(crate) port: &'static str,
     pub(crate) pixels: Vec<NewPixels>,
     pub(crate) refused: Vec<DocId>,
+    pub(crate) refused_stroke: Option<u64>,
     /// What to tell the user.
     pub(crate) notices: Vec<String>,
     /// The sync's result. An export only runs if its sync succeeded.
@@ -306,6 +317,7 @@ fn stopped(port: &'static str, export: Option<Export>) -> Done {
         port,
         pixels: vec![],
         refused: vec![],
+        refused_stroke: None,
         notices: vec![],
         synced: Err(why.clone()),
         export: export.map(|e| (e, Err(why))),
@@ -479,7 +491,7 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: 
 }
 
 fn sync(engine: &mut dyn PortEngine, docs: Vec<EngineDoc>, export: Option<Export>) -> EngineDone {
-    let mut ed = EngineDocs { docs, pixels: vec![], refused: vec![], notices: vec![] };
+    let mut ed = EngineDocs { docs, pixels: vec![], refused: vec![], refused_stroke: None, notices: vec![] };
     let synced = engine.sync(&mut ed);
     let export = export.map(|e| {
         let r = match &synced {
@@ -488,5 +500,6 @@ fn sync(engine: &mut dyn PortEngine, docs: Vec<EngineDoc>, export: Option<Export
         };
         (e, r)
     });
-    EngineDone { port: engine.port(), pixels: ed.pixels, refused: ed.refused, notices: ed.notices, synced, export, devices: None }
+    let EngineDocs { pixels, refused, refused_stroke, notices, .. } = ed;
+    EngineDone { port: engine.port(), pixels, refused, refused_stroke, notices, synced, export, devices: None }
 }
