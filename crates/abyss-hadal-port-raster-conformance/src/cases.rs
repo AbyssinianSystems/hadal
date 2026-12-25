@@ -11,12 +11,13 @@ use abyss_hadal_port_raster::{
     REPEAT, RasterClient, RasterPort, Reply, Request, Sampling, Shape, TILE, TRANSFORM, Transform,
 };
 use brush_model::Setup;
-use port_harness::conformance::{CASE_TIMEOUT, Case, CaseKind, Env, Outcome, SHUTDOWN_GRACE};
+use port_harness::conformance::{CASE_TIMEOUT, Case, CaseKind, Env, Outcome, SHUTDOWN_GRACE, Transport};
 use port_harness::device::{Device, DeviceChoice, DeviceReply, DeviceRequest};
 use port_harness::pool::Lease;
 use port_harness::supervisor::CallOptions;
 use port_harness::{BoxFuture, PortError};
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 type Done<'a> = BoxFuture<'a, Result<(), String>>;
@@ -29,7 +30,32 @@ struct Functional {
     crashes: u32,
     /// Runs once on every device the adapter lists. The others choose their devices themselves.
     each_device: bool,
+    devices: Arc<Listed>,
     body: Body,
+}
+
+/// The devices of the adapter under test, by transport. The cases of one suite share it: a start costs
+/// Windows half a second, and "devices are listed and chosen" checks that the list stays the same.
+#[derive(Default)]
+struct Listed(Mutex<Vec<(Transport, Vec<Device>)>>);
+
+impl Listed {
+    async fn get(&self, env: &Env<RasterPort>) -> Result<Vec<Device>, String> {
+        let known = |l: &Listed| l.lock().iter().find(|(t, _)| *t == env.transport).map(|(_, d)| d.clone());
+        if let Some(devices) = known(self) {
+            return Ok(devices);
+        }
+        let rc = RasterClient::start((env.launch)()).await.map_err(err("start"))?;
+        let devices = rc.devices().await;
+        rc.client.shutdown(SHUTDOWN_GRACE).await;
+        let devices = devices.map_err(err("list devices"))?;
+        self.lock().push((env.transport, devices.clone()));
+        Ok(devices)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<(Transport, Vec<Device>)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Case<RasterPort> for Functional {
@@ -67,10 +93,7 @@ impl Functional {
         if !self.each_device {
             return self.run_once(env, None).await;
         }
-        let rc = RasterClient::start((env.launch)()).await.map_err(err("start"))?;
-        let devices = rc.devices().await;
-        rc.client.shutdown(SHUTDOWN_GRACE).await;
-        for device in devices.map_err(err("list devices"))? {
+        for device in self.devices.get(env).await? {
             self.run_once(env, Some(&device)).await.map_err(|e| format!("on {}: {e}", device.name))?;
         }
         Ok(())
@@ -123,9 +146,17 @@ const SLOPE: &str = "raster.op.slope-offset-power";
 const CLAMP_ALPHA: &str = "raster.op.clamp-alpha";
 
 pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
+    let devices = Arc::<Listed>::default();
     let mut cases: Vec<Functional> = vec![];
     let mut add = |name: &str, requires: &[&'static str], body: Body| {
-        cases.push(Functional { name: name.into(), requires: requires.to_vec(), crashes: 0, each_device: true, body });
+        cases.push(Functional {
+            name: name.into(),
+            requires: requires.to_vec(),
+            crashes: 0,
+            each_device: true,
+            devices: devices.clone(),
+            body,
+        });
     };
     for mode in BlendMode::ALL {
         let requires: Vec<_> = mode.capability().into_iter().collect();
@@ -182,6 +213,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
         requires: vec![BRUSH, "debug.ops"],
         crashes: 2,
         each_device: true,
+        devices: devices.clone(),
         body: Box::new(|rc| Box::pin(strokes::crash(rc))),
     });
     cases.push(Functional {
@@ -189,6 +221,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
         requires: vec!["debug.ops"],
         crashes: 2,
         each_device: true,
+        devices: devices.clone(),
         body: Box::new(|rc| Box::pin(crash(rc))),
     });
     cases.push(Functional {
@@ -196,6 +229,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
         requires: vec![],
         crashes: 0,
         each_device: false,
+        devices: devices.clone(),
         body: Box::new(|rc| Box::pin(choose_devices(rc))),
     });
     cases.push(Functional {
@@ -203,6 +237,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
         requires: vec!["debug.ops"],
         crashes: 0,
         each_device: false,
+        devices: devices.clone(),
         body: Box::new(|rc| Box::pin(lose_devices(rc))),
     });
     cases.into_iter().map(|c| Box::new(c) as Box<dyn Case<_>>).collect()

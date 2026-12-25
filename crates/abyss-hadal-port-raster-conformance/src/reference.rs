@@ -9,7 +9,9 @@ use abyss_hadal_port_raster::{
     Band, BlendMode, Channel, Combine, Composite, Content, Depth, DocSpec, Graph, Layer, LayerId, MAX_LEVEL, MaskInput, MaskSource,
     MaskStep, Op, Painted, Plane, Sampling, Shape, TILE, TIP, Transform, dissolve_threshold, level_size,
 };
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 type Rgb = [f64; 3];
 
@@ -27,7 +29,7 @@ pub struct Image {
 }
 
 /// One plane's tiles by position, decoded to 0..=1 samples.
-type Decoded = HashMap<(i32, i32), Vec<f64>>;
+type Decoded = HashMap<(i32, i32), Arc<[f64]>>;
 
 /// Every written tile.
 #[derive(Clone, Default)]
@@ -39,19 +41,13 @@ impl Tiles {
         let tiles = self.0.entry((layer, plane)).or_default();
         match tile {
             None => drop(tiles.remove(&at)),
-            Some(bytes) => {
-                let mut samples = decode(depth, bytes);
-                for (i, s) in samples.iter_mut().enumerate() {
-                    if !s.is_finite() {
-                        *s = 0.0;
-                    }
-                    if plane != Plane::Pixels || i % 4 == 3 {
-                        *s = s.clamp(0.0, 1.0);
-                    }
-                }
-                tiles.insert(at, samples);
-            }
+            Some(bytes) => drop(tiles.insert(at, stored(depth, plane, bytes))),
         }
+    }
+
+    /// Puts in a tile that [`stored`] has decoded.
+    pub fn insert(&mut self, layer: LayerId, plane: Plane, at: (i32, i32), tile: Arc<[f64]>) {
+        self.0.entry((layer, plane)).or_default().insert(at, tile);
     }
 
     /// The tiles of a plane as the port carries them.
@@ -65,12 +61,8 @@ impl Tiles {
         self.0.retain(|&(layer, plane), _| graph.has_plane(layer, plane));
     }
 
-    /// The samples at a pixel of a plane. `None` where no tile was written.
-    fn own<const N: usize>(&self, layer: LayerId, plane: Plane, px: i32, py: i32) -> Option<[f64; N]> {
-        let edge = TILE as i32;
-        let tile = self.0.get(&(layer, plane))?.get(&(px.div_euclid(edge), py.div_euclid(edge)))?;
-        let i = (py.rem_euclid(edge) * edge + px.rem_euclid(edge)) as usize * N;
-        tile[i..].first_chunk().copied()
+    fn plane(&self, layer: LayerId, plane: Plane) -> Samples<'_> {
+        Samples { tiles: self.0.get(&(layer, plane)), last: Cell::new(None) }
     }
 
     /// What a plane that is transformed shows at each pixel of the canvas, by the text on [`Sampling`].
@@ -88,7 +80,8 @@ impl Tiles {
             let [u, v, w] = m.map(|[a, b, c]| a * x + b * y + c);
             (u / w, v / w, w)
         };
-        let one = |x: u32, y: u32| {
+        let (mut across, mut down) = (vec![], vec![]);
+        let mut one = |x: u32, y: u32| {
             let (u, v, w) = place(x, y);
             if w <= 0.0 {
                 return outside;
@@ -101,11 +94,13 @@ impl Tiles {
             // The quotient rule.
             let step = |k: usize, at: f64| (((m[k][0] - at * m[2][0]) / w).hypot((m[k][1] - at * m[2][1]) / w)).max(1.0);
             let (a, b) = (step(0, u), step(1, v));
-            let near = |at: f64, by: f64| -> Vec<(i32, f64)> {
+            let near = |to: &mut Vec<(i32, f64)>, at: f64, by: f64| {
                 let all = (at - reach * by).floor() as i32..=(at + reach * by).ceil() as i32;
-                all.map(|p| (p, kernel((f64::from(p) + 0.5 - at) / by))).filter(|&(_, weight)| weight != 0.0).collect()
+                to.clear();
+                to.extend(all.map(|p| (p, kernel((f64::from(p) + 0.5 - at) / by))).filter(|&(_, weight)| weight != 0.0));
             };
-            let (across, down) = (near(u, a), near(v, b));
+            near(&mut across, u, a);
+            near(&mut down, v, b);
             let (mut sum, mut all) = ([0.0; N], 0.0);
             for &(py, wy) in &down {
                 for &(px, wx) in &across {
@@ -118,6 +113,47 @@ impl Tiles {
         };
         (0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y))).map(|(x, y)| one(x, y)).collect()
     }
+}
+
+/// One plane's samples by pixel. Remembers the tile it read last: pixels are asked for in runs, and
+/// looking the tile up for each one took most of the suite's time.
+struct Samples<'a> {
+    tiles: Option<&'a Decoded>,
+    last: Cell<Option<LastTile<'a>>>,
+}
+
+type LastTile<'a> = ((i32, i32), Option<&'a [f64]>);
+
+impl Samples<'_> {
+    /// `None` where no tile was written.
+    fn at<const N: usize>(&self, px: i32, py: i32) -> Option<[f64; N]> {
+        let edge = TILE as i32;
+        let at = (px.div_euclid(edge), py.div_euclid(edge));
+        let tile = match self.last.get() {
+            Some((last, tile)) if last == at => tile,
+            _ => {
+                let tile = self.tiles.and_then(|t| t.get(&at)).map(|t| &t[..]);
+                self.last.set(Some((at, tile)));
+                tile
+            }
+        };
+        let i = (py.rem_euclid(edge) * edge + px.rem_euclid(edge)) as usize * N;
+        tile?[i..].first_chunk().copied()
+    }
+}
+
+/// A plane's tile as the port carries it, as an engine has to take it.
+pub fn stored(depth: Depth, plane: Plane, bytes: &[u8]) -> Arc<[f64]> {
+    let mut samples = decode(depth, bytes);
+    for (i, s) in samples.iter_mut().enumerate() {
+        if !s.is_finite() {
+            *s = 0.0;
+        }
+        if plane != Plane::Pixels || i % 4 == 3 {
+            *s = s.clamp(0.0, 1.0);
+        }
+    }
+    samples.into()
 }
 
 /// Samples as the port stores them, 0..=1 for whole-number depths.
@@ -305,9 +341,10 @@ impl Compositor<'_> {
         let mut out = Image::transparent(self.size);
         match &layer.content {
             Content::Pixels { offset, transform, repeat } => {
+                let samples = self.tiles.plane(layer.id, Plane::Pixels);
                 let pixel = |x: i32, y: i32| {
                     let (x, y) = repeat.map_or((x, y), |[w, h]| (x.rem_euclid(w as i32), y.rem_euclid(h as i32)));
-                    let [r, g, b, a] = self.tiles.own(layer.id, Plane::Pixels, x, y).unwrap_or([0.0; 4]);
+                    let [r, g, b, a] = samples.at(x, y).unwrap_or([0.0; 4]);
                     premultiply(([r, g, b], a))
                 };
                 match transform {
@@ -368,12 +405,13 @@ impl Compositor<'_> {
         match *source {
             MaskSource::Painted(Painted { id, offset, transform, outside }) => {
                 let (w, h) = self.size;
-                let own = |x, y| self.tiles.own(layer, Plane::Mask(id), x, y).unwrap_or([f64::from(outside)]);
+                let samples = self.tiles.plane(layer, Plane::Mask(id));
+                let own = |x, y| samples.at(x, y).unwrap_or([f64::from(outside)]);
                 if let Some(t) = transform {
                     let values = Tiles::resampled(self.size, offset, t, [f64::from(outside)], own);
                     return values.into_iter().map(|[v]| v.clamp(0.0, 1.0)).collect();
                 }
-                (0..h).flat_map(|y| (0..w).map(move |x| own(x as i32 - offset[0], y as i32 - offset[1])[0])).collect()
+                (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| own(x as i32 - offset[0], y as i32 - offset[1])[0]).collect()
             }
             MaskSource::Brightness { of: input, band } => {
                 let value = |&p: &Premul| {
