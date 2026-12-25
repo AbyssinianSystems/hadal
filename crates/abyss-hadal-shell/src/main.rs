@@ -25,7 +25,7 @@
 //! log filter; `HADAL_TOKENS` loads a token file from disk instead of the built-in dark set;
 //! `HADAL_TRACE` names a file for a timeline of a GUI run (Chrome trace JSON, ADR-030);
 //! `HADAL_ADAPTER_DIR` is where the adapter binaries (`hadal-adapter-stub`,
-//! `hadal-adapter-image`) live, by default next to `hadal`.
+//! `hadal-adapter-image`, `hadal-adapter-raster`) live, by default next to `hadal`.
 //!
 //! Diagnostics go through `tracing` to stderr (warnings and up by default, plus `hadal serve`'s
 //! stop line, ADR-013) and to a daily log
@@ -41,7 +41,8 @@ mod stage;
 use abyss_hadal_core::{App, Config, DeviceChoice, Shell, steps};
 use abyss_hadal_log::Paths;
 use abyss_hadal_port_image_host::ImageHost;
-use abyss_hadal_stub::{EngineLaunch, StubApp};
+use abyss_hadal_stub::StubApp;
+use abyss_hadal_tyrian::Tyrian;
 use design_tokens::Tokens;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -55,6 +56,8 @@ const STUB_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-stub/stub
 const STUB_MANIFEST_NAME: &str = "hadal-adapter-stub.toml";
 const IMAGE_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-image/image.toml");
 const IMAGE_MANIFEST_NAME: &str = "hadal-adapter-image.toml";
+const RASTER_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-raster/raster.toml");
+const RASTER_MANIFEST_NAME: &str = "hadal-adapter-raster.toml";
 
 fn config(paths: &Paths) -> Config {
     Config {
@@ -65,24 +68,32 @@ fn config(paths: &Paths) -> Config {
         fonts_dir: paths.fonts_dir(),
         documents_dir: paths.documents_dir(),
         journal: false,
-        images: Some(Arc::new(images())),
+        // `shell` gives it the one the apps have.
+        images: None,
         frames: None,
     }
 }
 
+/// The shell with every app of the suite. They share one image adapter with it.
+fn shell(config: Config) -> (Shell, Option<String>) {
+    let images = Arc::new(images());
+    Shell::new(Config { images: Some(images.clone()), ..config }, apps(images))
+}
+
 /// Every app the suite links, in link order (ADR-003). App 0 is the stub.
-fn apps() -> Vec<Box<dyn App>> {
-    vec![Box::new(StubApp::new(engine()))]
+fn apps(images: Arc<ImageHost>) -> Vec<Box<dyn App>> {
+    let stub = match adapter_manifest(STUB_MANIFEST_NAME, STUB_MANIFEST) {
+        Ok(manifest) => abyss_hadal_stub::EngineLaunch::Manifest(manifest),
+        Err(why) => abyss_hadal_stub::EngineLaunch::Off(why),
+    };
+    let raster = match adapter_manifest(RASTER_MANIFEST_NAME, RASTER_MANIFEST) {
+        Ok(manifest) => abyss_hadal_tyrian::EngineLaunch::Manifest(manifest),
+        Err(why) => abyss_hadal_tyrian::EngineLaunch::Off(why),
+    };
+    vec![Box::new(StubApp::new(stub)), Box::new(Tyrian::new(raster, images))]
 }
 
-fn engine() -> EngineLaunch {
-    match adapter_manifest(STUB_MANIFEST_NAME, STUB_MANIFEST) {
-        Ok(manifest) => EngineLaunch::Manifest(manifest),
-        Err(why) => EngineLaunch::Off(why),
-    }
-}
-
-/// The image codec port, for `file.open` on image files no app claims.
+/// The image codec port, for the apps and for `file.open` on image files none of them claims.
 fn images() -> ImageHost {
     match adapter_manifest(IMAGE_MANIFEST_NAME, IMAGE_MANIFEST) {
         Ok(manifest) => ImageHost::from_manifest(manifest),
@@ -135,7 +146,7 @@ fn starts_gui(args: &[String]) -> bool {
 fn capture_steps(file: &Path, out: &Path) -> Result<(), String> {
     let src = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     let parsed = steps::parse(&src)?;
-    let steps = parsed.current(Shell::new(Config::default(), apps()).0.registry())?;
+    let steps = parsed.current(shell(Config::default()).0.registry())?;
     let tokens = tokens()?;
     let base = file.parent().unwrap_or(Path::new(""));
     let files: Vec<PathBuf> = parsed.files.iter().map(|f| base.join(f)).collect();

@@ -144,21 +144,25 @@ jobs:
       # target/debug/hadal on each of those builds, even when nothing changed, so a test could
       # start hadal while another test's build had removed it (macOS, 2026-12-20, PR 113's merge).
       # Build them once here, copy them where cargo never writes, and point the helpers at the
-      # copies; HADAL_BIN and HADAL_ADAPTER_{STUB,IMAGE}_BIN skip the nested builds.
+      # copies; HADAL_BIN and HADAL_ADAPTER_{STUB,IMAGE,RASTER}_BIN skip the nested builds.
       - name: Prebuild hadal and the adapters for the tests
         shell: bash
         run: |
           cargo build --locked -p abyss-hadal-shell --bin hadal -p abyss-hadal-adapter-stub --bin hadal-adapter-stub
-          cargo build --locked -p abyss-hadal-adapter-image --bin hadal-adapter-image
+          cargo build --locked -p abyss-hadal-adapter-image --bin hadal-adapter-image -p abyss-hadal-adapter-raster --bin hadal-adapter-raster
           exe=""; if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
           rm -rf target/test-bins && mkdir -p target/test-bins
-          cp "target/debug/hadal$exe" "target/debug/hadal-adapter-stub$exe" "target/debug/hadal-adapter-image$exe" target/test-bins/
+          cp "target/debug/hadal$exe" "target/debug/hadal-adapter-stub$exe" "target/debug/hadal-adapter-image$exe" "target/debug/hadal-adapter-raster$exe" target/test-bins/
+          # hadal writes a manifest that is missing. Many start at once here, so one could read what
+          # another is still writing.
+          for a in stub image raster; do cp "crates/abyss-hadal-adapter-$a/$a.toml" "target/test-bins/hadal-adapter-$a.toml"; done
           # Git Bash's $PWD is /d/a/...; the tests need a path Windows can open.
           bins="$PWD/target/test-bins"
           if [ "$RUNNER_OS" = "Windows" ]; then bins=$(cygpath -m "$bins"); fi
           echo "HADAL_BIN=$bins/hadal$exe" >> "$GITHUB_ENV"
           echo "HADAL_ADAPTER_STUB_BIN=$bins/hadal-adapter-stub$exe" >> "$GITHUB_ENV"
           echo "HADAL_ADAPTER_IMAGE_BIN=$bins/hadal-adapter-image$exe" >> "$GITHUB_ENV"
+          echo "HADAL_ADAPTER_RASTER_BIN=$bins/hadal-adapter-raster$exe" >> "$GITHUB_ENV"
       - name: Unit, gate and conformance tests
         env:
           HADAL_REQUIRE_GPU: "1"
@@ -178,14 +182,19 @@ jobs:
           grep -q '^doc 1 photo.hstb (stub): invert=true tint=#FF8800 ' <<<"$run"
           test -s out/stub/photo.out.hstb
           test -s out/stub/photo.recipe.hcl
-          # An image file through the image adapter, with the manifest hadal ships for it.
-          cargo build --locked -p abyss-hadal-adapter-image --bin hadal-adapter-image
+          # An image file in Tyrian, through both adapters, with the manifests hadal ships for them.
+          cargo build --locked -p abyss-hadal-adapter-image --bin hadal-adapter-image -p abyss-hadal-adapter-raster --bin hadal-adapter-raster
+          rm -rf out/image
           mkdir -p out/image
           base64 -d <<<"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" > out/image/dot.png
-          printf 'hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand "file.open" {\n  path = "dot.png"\n}\n' > out/image/open.hcl
-          image=$(./target/debug/hadal run out/image/open.hcl)
+          printf '%s\n' 'hadal {' '  required_commands {' '    hadal  = 1' '    tyrian = 1' '  }' '}' \
+            'command "file.open" {' '  path = "dot.png"' '}' \
+            'command "tyrian.add_fill_layer" {' '  color = "#3080C080"' '}' \
+            'command "file.export" {' '  path = "edited.png"' '}' > out/image/edit.hcl
+          image=$(./target/debug/hadal run out/image/edit.hcl)
           echo "$image"
-          grep -q '^doc 1 dot.png (shell): .* pixels=1x1$' <<<"$image"
+          grep -q '^doc 1 dot.png (tyrian): .* pixels=1x1$' <<<"$image"
+          test -s out/image/edited.png
           # Own state file, so the first build starts from nothing and the second from the first.
           wf=examples/workflows/stub.tide.hcl
           state="$RUNNER_TEMP/smoke.tide.state.json"
@@ -222,6 +231,14 @@ jobs:
           cat out/bad.txt
           grep -q 'step 4 "Tint it": FAIL history.redo' out/bad.txt
           test ! -e out/guide-bad/tint.png
+      # Tyrian in the window: the smoke step's command file has to export the same file there.
+      - name: Tyrian in the window (virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          mv out/image/edited.png out/image/headless.png
+          timeout 120 xvfb-run -a -s "-screen 0 1920x1200x24" ./target/debug/hadal --run out/image/edit.hcl --shot out/image/window.png
+          test -s out/image/window.png
+          cmp out/image/headless.png out/image/edited.png
       # The `guides` test already ran every guide's commands. This finds what only the window can: a
       # label a guide outlines, or a panel it crops to, that is gone (ADR-038).
       - name: Guide screenshots (virtual display)
@@ -284,7 +301,7 @@ jobs:
       # about 10x larger. Windows writes a .pdb and macOS a .dSYM (`packed`); Linux embeds the
       # DWARF (`off`) and the next step splits it out.
       # HADAL_COMMIT is compiled in: `--version`, the log's start line and crash reports show it.
-      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-tide -p abyss-hadal-remora-cli
+      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-adapter-raster -p abyss-hadal-tide -p abyss-hadal-remora-cli
         env:
           HADAL_COMMIT: ${{ env.SHA }}
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
@@ -294,7 +311,7 @@ jobs:
         run: |
           mkdir -p dist symbols
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
-          for b in hadal hadal-adapter-stub hadal-adapter-image tide remora; do
+          for b in hadal hadal-adapter-stub hadal-adapter-image hadal-adapter-raster tide remora; do
             case "$RUNNER_OS" in
               Linux)
                 objcopy --only-keep-debug "target/release/$b" "symbols/$b.debug"
@@ -311,7 +328,7 @@ jobs:
           done
           # No Linux binary may need a newer glibc than the floor (ADR-041, issue #165).
           if [ "$RUNNER_OS" = Linux ]; then
-            for b in hadal hadal-adapter-stub hadal-adapter-image tide remora; do
+            for b in hadal hadal-adapter-stub hadal-adapter-image hadal-adapter-raster tide remora; do
               need=$(objdump -T "dist/$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
               echo "$b needs glibc ${need:-none}"
               [ -z "$need" ] || [ "$(printf '%s\n%s\n' "$need" "$GLIBC_FLOOR" | sort -V | tail -n 1)" = "$GLIBC_FLOOR" ] \
@@ -319,13 +336,14 @@ jobs:
             done
           fi
           # The build must name its own commit.
-          for b in hadal hadal-adapter-stub hadal-adapter-image tide remora; do
+          for b in hadal hadal-adapter-stub hadal-adapter-image hadal-adapter-raster tide remora; do
             line=$("dist/$b$ext" --version)
             echo "$line"
             grep -q "(commit $SHA, " <<<"$line"
           done
           cp crates/abyss-hadal-adapter-stub/stub.toml dist/hadal-adapter-stub.toml
           cp crates/abyss-hadal-adapter-image/image.toml dist/hadal-adapter-image.toml
+          cp crates/abyss-hadal-adapter-raster/raster.toml dist/hadal-adapter-raster.toml
           cp -r examples dist/
           # Licence texts and notices travel with the binaries: Hadal's own licence, the OFL-1.1 text
           # for the fonts compiled in (gui/style.rs), and every linked crate's licence (issue #55).

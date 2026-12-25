@@ -66,7 +66,7 @@ struct Answer {
 /// `hadal serve [NAME] [--exit-on-stdin-eof]`: serves until `app.quit`, or, with the flag,
 /// until stdin reaches end of file (the parent holding the pipe has gone).
 pub fn serve(config: Config, socket: &str, exit_on_stdin_eof: bool) -> ExitCode {
-    let (mut shell, warning) = Shell::new(config, crate::apps());
+    let (mut shell, warning) = crate::shell(config);
     if let Some(w) = warning {
         tracing::warn!("{w}");
     }

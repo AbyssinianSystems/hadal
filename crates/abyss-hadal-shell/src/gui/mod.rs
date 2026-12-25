@@ -233,7 +233,7 @@ struct Bench {
 impl App {
     fn boot(config: Config, look: Look, opts: Options) -> (App, Task<Message>) {
         let frame_times = config.frames.clone().unwrap_or_default();
-        let (shell, warning) = Shell::new(config, crate::apps());
+        let (shell, warning) = crate::shell(config);
         let synced = shell.layout().clone();
         let mut app = App {
             panes: dock::to_panes(&synced),
@@ -1677,7 +1677,7 @@ mod tests {
     /// command fails here instead of at a click.
     #[test]
     fn every_command_the_gui_names_is_registered() {
-        let (shell, _) = Shell::new(Config::default(), crate::apps());
+        let (shell, _) = crate::shell(Config::default());
         let mut seen = 0;
         for (file, src) in SOURCES {
             // The GUI code only: each file's own tests name files and made-up ids.

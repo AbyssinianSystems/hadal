@@ -70,6 +70,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 
 | Crate | Version | Licence | Used by |
 | --- | --- | --- | --- |
+| abyss-hadal-tyrian | git, pinned | GPL-3.0-or-later | abyss-hadal-shell. Hadal's own raster app, from `AbyssinianSystems/tyrian` (ADR-003), not third-party. |
 | serde | 1 | MIT OR Apache-2.0 | all |
 | serde_json | 1 | MIT OR Apache-2.0 | abyss-hadal-core (IPC replies, `hadal commands --json`) |
 | toml | 1.2 | MIT OR Apache-2.0 | design-tokens, dock-layout, port-harness (manifests), stub conformance, abyss-hadal-tide (state) |
@@ -85,7 +86,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | iced_test | 0.14 | MIT | abyss-hadal-shell, dev-dependency only (headless GUI interaction tests, #62). Brings `nom` (MIT). Not in the shipped binary. |
 | dirs | 7 | MIT OR Apache-2.0 | abyss-hadal-log (directory layout); port-harness (Windows: profile folders for the AppContainer relaunch) |
 | rfd | 0.18 | MIT | abyss-hadal-shell (file dialogs) |
-| png | 0.18 | MIT OR Apache-2.0 | abyss-hadal-shell (`--shot` screenshots); abyss-hadal-adapter-image (PNG); image port conformance and host tests |
+| png | 0.18 | MIT OR Apache-2.0 | abyss-hadal-shell (`--shot` screenshots, tests); abyss-hadal-adapter-image (PNG); image port conformance and host tests |
 | image | 0.25 | MIT OR Apache-2.0 | abyss-hadal-adapter-image (JPEG, TIFF, WebP decoding; ADR-031). Features `jpeg`, `tiff`, `webp` only. |
 | image-webp | 0.2 | MIT OR Apache-2.0 | abyss-hadal-adapter-image (WebP encoding). Already in the tree through image. |
 | tiff | 0.11 | MIT | abyss-hadal-adapter-image (TIFF tags). Already in the tree through image. |
@@ -104,7 +105,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | tracing-appender | 0.2 | MIT | abyss-hadal-log (daily rolling log file, background writer) |
 | tracing-chrome | 0.7 | MIT | abyss-hadal-log (`HADAL_TRACE` timeline files, ADR-030). Brings serde_json (MIT OR Apache-2.0). |
 | profiling | 1 | MIT OR Apache-2.0 | abyss-hadal-shell, for its `profile-with-tracing` feature only (wgpu's scopes as spans, ADR-030). Already in the tree through wgpu. |
-| tempfile | 3 | MIT OR Apache-2.0 | atomic-file (random temp names, archive issue #84); port-harness (private adapter temp dirs, archive issue #72). Already in the tree. |
+| tempfile | 3 | MIT OR Apache-2.0 | abyss-hadal-shell tests; atomic-file (random temp names, archive issue #84); port-harness (private adapter temp dirs, archive issue #72). Already in the tree. |
 | getrandom | 0.4 | MIT OR Apache-2.0 | port-harness (random port link names, archive issue #72). Already in the tree. |
 | widestring | 1 | MIT OR Apache-2.0 | abyss-hadal-core, port-harness (Windows: wide strings for Win32 calls, SDDL and AppContainer names) |
 

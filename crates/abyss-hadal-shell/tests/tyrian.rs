@@ -1,0 +1,160 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Tyrian in the suite, end to end: `hadal run` with the real adapters, each in its own process. What
+//! each command does to the pixels is tested in Tyrian's own repository.
+
+use abyss_hadal_core::schema::Schema;
+use port_harness::conformance::AdapterBinary;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const W: u32 = 300;
+const H: u32 = 270;
+const GAMMA: u32 = 80_000;
+
+static IMAGE: AdapterBinary =
+    AdapterBinary::new("abyss-hadal-adapter-image", "hadal-adapter-image", "HADAL_ADAPTER_IMAGE_BIN", env!("CARGO_MANIFEST_DIR"));
+static RASTER: AdapterBinary =
+    AdapterBinary::new("abyss-hadal-adapter-raster", "hadal-adapter-raster", "HADAL_ADAPTER_RASTER_BIN", env!("CARGO_MANIFEST_DIR"));
+
+/// Runs `hadal` in `dir`, which also holds its state, and returns what it printed.
+fn hadal(dir: &Path, args: &[&str]) -> String {
+    let (image, raster) = (IMAGE.path().unwrap(), RASTER.path().unwrap());
+    assert_eq!(image.parent(), raster.parent(), "hadal looks for its adapters in one folder");
+    let state = dir.join("state");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hadal"));
+    c.current_dir(dir).args(args).env("HADAL_ADAPTER_DIR", image.parent().unwrap());
+    c.env("HADAL_CONFIG_DIR", &state).env("HADAL_STATE_DIR", &state).env("HADAL_CACHE_DIR", &state);
+    let out = c.env_remove("HADAL_LOG").env_remove("RUST_LOG").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{args:?}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    text
+}
+
+fn run(dir: &Path, commands: &str) -> String {
+    let file = "hadal {\n  required_commands {\n    hadal  = 1\n    tyrian = 1\n  }\n}\n".to_string() + commands;
+    std::fs::write(dir.join("run.hcl"), file).unwrap();
+    hadal(dir, &["run", "run.hcl"])
+}
+
+/// An opaque 16-bit picture, bigger than one tile each way.
+fn sample(x: u32, y: u32) -> [u16; 3] {
+    [(x * 218) as u16, (y * 242) as u16, ((x ^ y) * 100) as u16]
+}
+
+fn picture(path: &Path) {
+    let mut info = png::Info::with_size(W, H);
+    info.color_type = png::ColorType::Rgb;
+    info.bit_depth = png::BitDepth::Sixteen;
+    info.source_gamma = Some(png::ScaledFloat::from_scaled(GAMMA));
+    let px: Vec<u8> = (0..H).flat_map(|y| (0..W).flat_map(move |x| sample(x, y))).flat_map(u16::to_be_bytes).collect();
+    let e = png::Encoder::with_info(std::fs::File::create(path).unwrap(), info).unwrap();
+    e.write_header().unwrap().write_image_data(&px).unwrap();
+}
+
+struct Png {
+    size: (u32, u32),
+    depth: png::BitDepth,
+    gamma: Option<u32>,
+    srgb: bool,
+    bytes: Vec<u8>,
+}
+
+fn read(path: PathBuf) -> Png {
+    let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
+    let mut r = png::Decoder::new(file).read_info().unwrap();
+    let mut bytes = vec![0; r.output_buffer_size().unwrap()];
+    r.next_frame(&mut bytes).unwrap();
+    let info = r.info();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    Png {
+        size: (info.width, info.height),
+        depth: info.bit_depth,
+        gamma: info.gama_chunk.map(|g| g.into_scaled()),
+        srgb: info.srgb.is_some(),
+        bytes,
+    }
+}
+
+#[test]
+fn an_image_opens_is_edited_in_layers_and_exports_the_right_pixels() {
+    let d = tempfile::tempdir().unwrap();
+    picture(&d.path().join("in.png"));
+    let out = run(
+        d.path(),
+        r##"
+command "file.open" {
+  path = "in.png"
+}
+command "tyrian.add_fill_layer" {
+  color = "#3080C0"
+}
+command "tyrian.set_layer_opacity" {
+  layer   = 2
+  opacity = 0.5
+}
+command "tyrian.add_fill_layer" {
+  color = "#FF8040"
+}
+command "tyrian.set_layer_blend" {
+  layer = 3
+  mode  = "multiply"
+}
+command "tyrian.add_fill_layer" {
+  color = "#00FF00"
+}
+command "tyrian.set_layer_visible" {
+  layer   = 4
+  visible = false
+}
+command "file.export" {
+  path = "out/edited.png"
+}
+command "app.engine_status" {}
+"##,
+    );
+    assert!(out.contains("doc 1 in.png (tyrian): layers=4 ") && out.contains(&format!("pixels={W}x{H}")), "{out}");
+    let status = out.lines().find(|l| l.contains("app.engine_status")).unwrap();
+    for port in ["raster", "image"] {
+        assert!(status.contains(&format!("{port}: up, pid ")), "each engine has its own process: {status}");
+    }
+
+    let png = read(d.path().join("out/edited.png"));
+    assert_eq!((png.size, png.depth, png.gamma, png.srgb), ((W, H), png::BitDepth::Sixteen, Some(GAMMA), false));
+    let half = [0x30, 0x80, 0xC0].map(|v| f64::from(v) / 255.0);
+    let times = [0xFF, 0x80, 0x40].map(|v| f64::from(v) / 255.0);
+    for (i, px) in png.bytes.as_chunks::<8>().0.iter().enumerate() {
+        let (x, y) = (i as u32 % W, i as u32 / W);
+        let got = [0, 2, 4, 6].map(|c| f64::from(u16::from_be_bytes([px[c], px[c + 1]])));
+        let from = sample(x, y).map(|v| f64::from(v) / 65535.0);
+        for c in 0..3 {
+            let want = (from[c] * 0.5 + half[c] * 0.5) * times[c] * 65535.0;
+            assert!((got[c] - want).abs() <= 1.0, "pixel {x},{y} channel {c} is {}, not {want}", got[c]);
+        }
+        assert_eq!(got[3], 65535.0);
+    }
+}
+
+#[test]
+fn a_blank_canvas_is_created_and_exported() {
+    let d = tempfile::tempdir().unwrap();
+    let out = run(
+        d.path(),
+        "command \"tyrian.new\" {\n  width  = 40\n  height = 30\n}\ncommand \"tyrian.add_fill_layer\" {\n  color = \"#3080C0\"\n}\ncommand \"file.export\" {\n  path = \"new.png\"\n}\n",
+    );
+    assert!(out.contains("doc 1 Untitled (tyrian): layers=2 "), "{out}");
+    let png = read(d.path().join("new.png"));
+    assert_eq!((png.size, png.depth, png.srgb), ((40, 30), png::BitDepth::Eight, true));
+    assert!(png.bytes.as_chunks::<4>().0.iter().all(|px| *px == [0x30, 0x80, 0xC0, 255]));
+}
+
+/// Tide's cache key has to change with either engine (ADR-028).
+#[test]
+fn the_raster_engine_names_the_image_engine_too() {
+    let d = tempfile::tempdir().unwrap();
+    let schema = Schema::parse(&hadal(d.path(), &["commands", "--json", "--engines"])).unwrap();
+    let raster = schema.engines.iter().find(|e| e.port == "raster").unwrap();
+    let version = raster.version.as_deref().unwrap_or_else(|| panic!("{raster:?}"));
+    assert!(version.contains("hadal-adapter-raster") && version.contains("hadal-adapter-image"), "{version}");
+}
