@@ -48,6 +48,9 @@ struct Selection {
     lost: Option<String>,
     /// How often the adapter went down on this GPU since it was chosen.
     crashes: u32,
+    /// The adapter's restart count up to which `crashes` has them. It can be ahead of the count in
+    /// `using`, which only moves when a device is set.
+    counted: u32,
     fell_back: Option<String>,
     /// Why `choice` is not what [`DeviceClient::follow`] was given.
     replaced: Option<String>,
@@ -81,6 +84,7 @@ impl<P: DevicePort> DeviceClient<P> {
             in_doubt: false,
             lost: None,
             crashes: 0,
+            counted: 0,
             fell_back: None,
             replaced: None,
         };
@@ -213,6 +217,7 @@ impl<P: DevicePort> DeviceClient<P> {
         match reply? {
             DeviceReply::Using { device } => {
                 s.using = Some((device.clone(), restarts));
+                s.counted = restarts;
                 s.lost = None;
                 Ok(device)
             }
@@ -229,9 +234,11 @@ impl<P: DevicePort> DeviceClient<P> {
             let mut s = lock(&self.selection);
             let restarted = match &s.using {
                 Some((_, at)) if *at == restarts && s.lost.is_none() && !s.in_doubt => return Ok(Epoch { restarts, device: s.generation }),
-                Some((device, at)) => *at != restarts && device.kind.is_gpu(),
+                Some((device, _)) => s.counted != restarts && device.kind.is_gpu(),
                 None => false,
             };
+            // Once for each restart: this call may be dropped before the device is set again.
+            s.counted = restarts;
             if restarted {
                 s.crashes += 1;
             }
@@ -391,9 +398,9 @@ mod tests {
         }
     }
 
-    /// A client on the CPU whose choice of the GPU was abandoned while the adapter works on it.
-    async fn abandoned() -> (DeviceClient<T>, UnboundedReceiver<DeviceChoice>, mpsc::Sender<()>) {
-        let (started, mut uses) = unbounded_channel();
+    /// A client with no device set, the choices its adapter was sent, and what lets `Auto` go on.
+    async fn slow_gpu() -> (DeviceClient<T>, UnboundedReceiver<DeviceChoice>, mpsc::Sender<()>) {
+        let (started, uses) = unbounded_channel();
         let (go, wait) = mpsc::channel();
         let wait = Arc::new(Mutex::new(wait));
         let make = move || -> Box<dyn Handler<T>> {
@@ -401,7 +408,12 @@ mod tests {
         };
         let launch = Launch::InProcess(Arc::new(make));
         let client = Supervisor::start(launch, None, RestartPolicy::default(), HealthConfig::default(), None).await.unwrap();
-        let dc = DeviceClient::new(client);
+        (DeviceClient::new(client), uses, go)
+    }
+
+    /// A client on the CPU whose choice of the GPU was abandoned while the adapter works on it.
+    async fn abandoned() -> (DeviceClient<T>, UnboundedReceiver<DeviceChoice>, mpsc::Sender<()>) {
+        let (dc, mut uses, go) = slow_gpu().await;
         dc.use_device(DeviceChoice::CPU).await.unwrap();
         assert_eq!(uses.recv().await, Some(DeviceChoice::CPU));
         tokio::select! {
@@ -446,5 +458,50 @@ mod tests {
         assert_eq!(dc.client.restarts(), 1);
         assert_eq!(dc.devices().await.unwrap(), [device(DeviceKind::Cpu)]);
         assert_eq!(dc.status().unwrap().fell_back, None);
+    }
+
+    #[tokio::test]
+    async fn a_crash_is_counted_once_if_the_wait_for_ready_is_abandoned() {
+        let (dc, mut uses, go) = slow_gpu().await;
+        go.send(()).unwrap();
+        assert_eq!(dc.use_device(DeviceChoice::Auto).await.unwrap(), device(DeviceKind::DiscreteGpu));
+        assert_eq!(uses.recv().await, Some(DeviceChoice::Auto));
+
+        // One loss: a choice that runs past its deadline.
+        assert!(dc.use_device(DeviceChoice::Auto).await.is_err());
+        assert_eq!(uses.recv().await, Some(DeviceChoice::Auto));
+        tokio::select! {
+            r = dc.ready() => panic!("it was answered: {r:?}"),
+            u = uses.recv() => assert_eq!(u, Some(DeviceChoice::Auto)),
+        }
+        // For the handler that hung, the abandoned choice, and the one `ready` sends after it.
+        for _ in 0..3 {
+            go.send(()).unwrap();
+        }
+        let epoch = dc.ready().await.unwrap();
+        assert!(dc.still(epoch));
+        assert_eq!(dc.client.restarts(), 1);
+        assert_eq!(dc.status().unwrap(), DeviceStatus { device: device(DeviceKind::DiscreteGpu), fell_back: None });
+        assert_eq!(dc.devices().await.unwrap(), [device(DeviceKind::DiscreteGpu)]);
+    }
+
+    #[tokio::test]
+    async fn a_second_crash_on_a_gpu_moves_to_the_cpu() {
+        let (dc, _uses, go) = slow_gpu().await;
+        go.send(()).unwrap();
+        dc.use_device(DeviceChoice::Auto).await.unwrap();
+
+        assert!(dc.use_device(DeviceChoice::Auto).await.is_err());
+        // For the handler that hung, and the choice `ready` sends.
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        dc.ready().await.unwrap();
+        assert_eq!(dc.status().unwrap(), DeviceStatus { device: device(DeviceKind::DiscreteGpu), fell_back: None });
+
+        assert!(dc.use_device(DeviceChoice::Auto).await.is_err());
+        dc.ready().await.unwrap();
+        assert_eq!(dc.client.restarts(), 2);
+        let fell_back = Some("the engine went down 2 times on it".to_string());
+        assert_eq!(dc.status().unwrap(), DeviceStatus { device: device(DeviceKind::Cpu), fell_back });
     }
 }
