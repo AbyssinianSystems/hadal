@@ -7,8 +7,8 @@
 //!
 //! An adapter's own test passes its launchers to [`all_cases`] and
 //! [`run`](port_harness::conformance::run), in the parts of [`suite_in_parts`]; `tests/conformance.rs`
-//! does it for the [`fake`] adapter. Pictures are compared with [`reference`], and generated: no fixtures live in
-//! the repo.
+//! does it for the [`fake`] adapter. Pictures are compared with [`reference`], and generated: no
+//! fixtures live in the repo.
 
 mod cases;
 pub mod fake;
@@ -22,12 +22,6 @@ use port_harness::pool::{HostPool, Lease};
 use port_harness::supervisor::Launch;
 use port_harness::{BoxFuture, PortError};
 use std::sync::Arc;
-
-/// TEMPORARY: where the time goes, in ms: start, use_device, body, shutdown, reference.
-pub static SPENT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
-pub(crate) fn spent(i: usize, t: std::time::Instant) {
-    SPENT[i].fetch_add(t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
-}
 
 struct RasterFixtures {
     wrong_major: Launcher<RasterPort>,

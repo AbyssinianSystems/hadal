@@ -5,18 +5,7 @@
 # them on a CI runner, down to an adapter that misses its 1 s watchdog (Windows, PR 219).
 [test-groups]
 raster-suites = { max-threads = 2 }
-raster-3 = { max-threads = 3 }
-raster-4 = { max-threads = 4 }
 
 [[profile.default.overrides]]
 filter = "binary_id(abyss-hadal-adapter-raster::conformance) | binary_id(abyss-hadal-port-raster-conformance::conformance)"
 test-group = "raster-suites"
-success-output = "immediate"
-
-[[profile.r3.overrides]]
-filter = "binary_id(abyss-hadal-adapter-raster::conformance) | binary_id(abyss-hadal-port-raster-conformance::conformance)"
-test-group = "raster-3"
-
-[[profile.r4.overrides]]
-filter = "binary_id(abyss-hadal-adapter-raster::conformance) | binary_id(abyss-hadal-port-raster-conformance::conformance)"
-test-group = "raster-4"

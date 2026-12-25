@@ -76,15 +76,7 @@ impl Case<RasterPort> for Functional {
         CASE_TIMEOUT * 4
     }
     fn run<'a>(&'a self, env: &'a Env<RasterPort>) -> BoxFuture<'a, Outcome> {
-        Box::pin(async move {
-            for s in &crate::SPENT {
-                s.store(0, std::sync::atomic::Ordering::Relaxed);
-            }
-            let r = self.run_all(env).await;
-            let s = crate::SPENT.each_ref().map(|s| s.load(std::sync::atomic::Ordering::Relaxed) / 1000);
-            println!("SPENT {} | start {} use {} body {} stop {} reference {}", self.name, s[0], s[1], s[2], s[3], s[4]);
-            Outcome::from_result(r)
-        })
+        Box::pin(async move { Outcome::from_result(self.run_all(env).await) })
     }
 }
 
@@ -101,25 +93,17 @@ impl Functional {
 
     /// Runs the case on a fresh adapter.
     async fn run_once(&self, env: &Env<RasterPort>, device: Option<&Device>) -> Result<(), String> {
-        let t = std::time::Instant::now();
         let rc = RasterClient::start((env.launch)()).await.map_err(err("start"))?;
-        crate::spent(0, t);
         let r = self.run_with(&rc, device).await;
-        let t = std::time::Instant::now();
         rc.client.shutdown(SHUTDOWN_GRACE).await;
-        crate::spent(3, t);
         r
     }
 
     async fn run_with(&self, rc: &RasterClient, device: Option<&Device>) -> Result<(), String> {
-        let t = std::time::Instant::now();
         if let Some(device) = device {
             rc.use_device(choose(device)).await.map_err(err("use the device"))?;
         }
-        crate::spent(1, t);
-        let t = std::time::Instant::now();
         (self.body)(rc).await?;
-        crate::spent(2, t);
         let restarts = rc.client.restarts();
         if restarts != self.crashes {
             return Err(format!("the case cost {restarts} adapter restart(s), expected {}", self.crashes));

@@ -33,8 +33,12 @@ fn launch(transport: Transport, wrong_major: bool) -> Launch<RasterPort> {
 fn process(wrong_major: bool) -> Launch<RasterPort> {
     let (name, manifest) = if wrong_major { ("major-2", MANIFEST_FAKE_MAJOR) } else { ("debug", MANIFEST_DEBUG) };
     let path = Path::new(env!("CARGO_BIN_EXE_hadal-adapter-raster")).with_file_name(format!("hadal-adapter-raster.{name}.toml"));
-    if std::fs::read(&path).ok().as_deref() != Some(manifest) {
-        atomic_file::write(&path, manifest).expect("write the manifest next to the binary");
+    let written = || std::fs::read(&path).ok().as_deref() == Some(manifest);
+    // Windows can refuse to replace a file that another part of the suite has just written and is reading.
+    if !written()
+        && let Err(e) = atomic_file::write(&path, manifest)
+    {
+        assert!(written(), "write the manifest next to the binary: {e}");
     }
     Launch::Process(Box::new(LoadedManifest::load(&path).expect("the manifest loads")))
 }
