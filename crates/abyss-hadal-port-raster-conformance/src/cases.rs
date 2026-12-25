@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The port's functional cases. Each starts its own adapter through [`RasterClient`].
+//! The port's functional cases. They run on adapters started through [`RasterClient`], one per
+//! device for all cases that leave it running.
 
 use crate::pictures::{COVER, SIZE, Shown, all_tiles, err, flat, mask_tile, noise, pixel_tile, pixels, smooth};
 use crate::strokes;
@@ -19,6 +20,7 @@ use port_harness::{BoxFuture, PortError};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tokio::runtime::{Handle, RuntimeFlavor};
 
 type Done<'a> = BoxFuture<'a, Result<(), String>>;
 type Body = Box<dyn for<'a> Fn(&'a RasterClient) -> Done<'a> + Send + Sync>;
@@ -30,31 +32,90 @@ struct Functional {
     crashes: u32,
     /// Runs once on every device the adapter lists. The others choose their devices themselves.
     each_device: bool,
-    devices: Arc<Listed>,
+    shared: Arc<Shared>,
     body: Body,
 }
 
-/// The devices of the adapter under test, by transport. The cases of one suite share it, because a start
-/// costs Windows half a second. Each case checks it against the list of an adapter it starts anyway.
+/// What the cases of one suite share, because on Windows an adapter takes half a second to start and
+/// about as long to open a software GPU. So a suite is for one launcher.
 #[derive(Default)]
-struct Listed(Mutex<Vec<(Transport, Vec<Device>)>>);
+struct Shared {
+    listed: Mutex<Vec<(Transport, Vec<Device>)>>,
+    /// Adapters that passed their last case, each with the device it uses. A case takes one out while it
+    /// runs, and only puts it back if it passes.
+    idle: Mutex<Vec<(Transport, String, RasterClient)>>,
+}
 
-impl Listed {
-    async fn get(&self, env: &Env<RasterPort>) -> Result<Vec<Device>, String> {
-        let known = |l: &Listed| l.lock().iter().find(|(t, _)| *t == env.transport).map(|(_, d)| d.clone());
-        if let Some(devices) = known(self) {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    /// The devices of the adapter under test. Every adapter started later has to list the same.
+    async fn devices(&self, env: &Env<RasterPort>) -> Result<Vec<Device>, String> {
+        let known = lock(&self.listed).iter().find(|(t, _)| *t == env.transport).map(|(_, d)| d.clone());
+        if let Some(devices) = known {
             return Ok(devices);
         }
-        let rc = RasterClient::start((env.launch)()).await.map_err(err("start"))?;
+        let rc = start(env).await?;
         let devices = rc.devices().await;
         rc.client.shutdown(SHUTDOWN_GRACE).await;
         let devices = devices.map_err(err("list devices"))?;
-        self.lock().push((env.transport, devices.clone()));
+        lock(&self.listed).push((env.transport, devices.clone()));
         Ok(devices)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Vec<(Transport, Vec<Device>)>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn take(&self, transport: Transport, device: &Device) -> Option<RasterClient> {
+        let mut idle = lock(&self.idle);
+        let i = idle.iter().position(|(t, id, _)| (*t, id) == (transport, &device.id))?;
+        Some(idle.swap_remove(i).2)
+    }
+
+    fn put(&self, transport: Transport, device: &Device, rc: RasterClient) {
+        lock(&self.idle).push((transport, device.id.clone(), rc));
+    }
+}
+
+impl Drop for Shared {
+    /// Without this the test could end before the adapters have, and leave their temporary directories.
+    fn drop(&mut self) {
+        let idle = std::mem::take(&mut *lock(&self.idle));
+        let Ok(runtime) = Handle::try_current() else { return };
+        // On a runtime with one thread nothing else runs while this waits.
+        if idle.is_empty() || runtime.runtime_flavor() == RuntimeFlavor::CurrentThread {
+            return;
+        }
+        tokio::task::block_in_place(|| {
+            runtime.block_on(async {
+                for (_, _, rc) in &idle {
+                    rc.client.shutdown(SHUTDOWN_GRACE).await;
+                }
+            });
+        });
+    }
+}
+
+async fn start(env: &Env<RasterPort>) -> Result<RasterClient, String> {
+    RasterClient::start((env.launch)()).await.map_err(err("start"))
+}
+
+/// A fresh adapter on `device`, which has to list the devices in `listed`. Or a device missing from the
+/// shared list would go untested in every case.
+async fn start_on(env: &Env<RasterPort>, device: &Device, listed: &[Device]) -> Result<RasterClient, String> {
+    let rc = start(env).await?;
+    let ready = async {
+        let now = rc.devices().await.map_err(err("list devices"))?;
+        if now != listed {
+            return Err(format!("one adapter lists {listed:?}, the next {now:?}"));
+        }
+        rc.use_device(choose(device)).await.map_err(err("use the device")).map(|_| ())
+    };
+    match ready.await {
+        Ok(()) => Ok(rc),
+        Err(e) => {
+            rc.client.shutdown(SHUTDOWN_GRACE).await;
+            Err(e)
+        }
     }
 }
 
@@ -83,35 +144,36 @@ impl Case<RasterPort> for Functional {
 impl Functional {
     async fn run_all(&self, env: &Env<RasterPort>) -> Result<(), String> {
         if !self.each_device {
-            return self.run_once(env, None, None).await;
+            let rc = start(env).await?;
+            let r = self.run_with(&rc, false).await;
+            rc.client.shutdown(SHUTDOWN_GRACE).await;
+            return r;
         }
-        let devices = self.devices.get(env).await?;
-        for (i, device) in devices.iter().enumerate() {
-            let listed = (i == 0).then_some(&devices[..]);
-            self.run_once(env, Some(device), listed).await.map_err(|e| format!("on {}: {e}", device.name))?;
+        let devices = self.shared.devices(env).await?;
+        for device in &devices {
+            self.run_on(env, device, &devices).await.map_err(|e| format!("on {}: {e}", device.name))?;
         }
         Ok(())
     }
 
-    /// Runs the case on a fresh adapter, which has to list the devices in `listed`.
-    async fn run_once(&self, env: &Env<RasterPort>, device: Option<&Device>, listed: Option<&[Device]>) -> Result<(), String> {
-        let rc = RasterClient::start((env.launch)()).await.map_err(err("start"))?;
-        let r = match listed {
-            Some(listed) => same_devices(&rc, listed).await,
-            None => Ok(()),
+    async fn run_on(&self, env: &Env<RasterPort>, device: &Device, listed: &[Device]) -> Result<(), String> {
+        // A case that brings the adapter down gets its own.
+        let idle = if self.crashes == 0 { self.shared.take(env.transport, device) } else { None };
+        let rc = match idle {
+            Some(rc) => rc,
+            None => start_on(env, device, listed).await?,
         };
-        let r = match r {
-            Ok(()) => self.run_with(&rc, device).await,
-            Err(e) => Err(e),
-        };
-        rc.client.shutdown(SHUTDOWN_GRACE).await;
+        let r = self.run_with(&rc, true).await;
+        if r.is_ok() && self.crashes == 0 {
+            self.shared.put(env.transport, device, rc);
+        } else {
+            rc.client.shutdown(SHUTDOWN_GRACE).await;
+        }
         r
     }
 
-    async fn run_with(&self, rc: &RasterClient, device: Option<&Device>) -> Result<(), String> {
-        if let Some(device) = device {
-            rc.use_device(choose(device)).await.map_err(err("use the device"))?;
-        }
+    /// `stay`: the adapter must not have left its device.
+    async fn run_with(&self, rc: &RasterClient, stay: bool) -> Result<(), String> {
         (self.body)(rc).await?;
         let restarts = rc.client.restarts();
         if restarts != self.crashes {
@@ -119,16 +181,10 @@ impl Functional {
         }
         // Or a GPU that fails would pass on the CPU's work. Crashing twice is a reason to leave it.
         match rc.device().and_then(|d| d.fell_back) {
-            Some(why) if device.is_some() && self.crashes == 0 => Err(format!("the device failed: {why}")),
+            Some(why) if stay && self.crashes == 0 => Err(format!("the device failed: {why}")),
             _ => Ok(()),
         }
     }
-}
-
-/// Or a device missing from the shared list would go untested in every case.
-async fn same_devices(rc: &RasterClient, listed: &[Device]) -> Result<(), String> {
-    let now = rc.devices().await.map_err(err("list devices"))?;
-    if now == listed { Ok(()) } else { Err(format!("one adapter lists {listed:?}, the next {now:?}")) }
 }
 
 /// The choice that names `device`.
@@ -145,7 +201,7 @@ const SLOPE: &str = "raster.op.slope-offset-power";
 const CLAMP_ALPHA: &str = "raster.op.clamp-alpha";
 
 pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
-    let devices = Arc::<Listed>::default();
+    let shared = Arc::<Shared>::default();
     let mut cases: Vec<Functional> = vec![];
     let mut add = |name: &str, requires: &[&'static str], body: Body| {
         cases.push(Functional {
@@ -153,7 +209,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
             requires: requires.to_vec(),
             crashes: 0,
             each_device: true,
-            devices: devices.clone(),
+            shared: shared.clone(),
             body,
         });
     };
@@ -212,7 +268,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
         requires: vec![BRUSH, "debug.ops"],
         crashes: 2,
         each_device: true,
-        devices: devices.clone(),
+        shared: shared.clone(),
         body: Box::new(|rc| Box::pin(strokes::crash(rc))),
     });
     cases.push(Functional {
@@ -220,7 +276,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
         requires: vec!["debug.ops"],
         crashes: 2,
         each_device: true,
-        devices: devices.clone(),
+        shared: shared.clone(),
         body: Box::new(|rc| Box::pin(crash(rc))),
     });
     cases.push(Functional {
@@ -228,7 +284,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
         requires: vec![],
         crashes: 0,
         each_device: false,
-        devices: devices.clone(),
+        shared: shared.clone(),
         body: Box::new(|rc| Box::pin(choose_devices(rc))),
     });
     cases.push(Functional {
@@ -236,7 +292,7 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
         requires: vec!["debug.ops"],
         crashes: 0,
         each_device: false,
-        devices: devices.clone(),
+        shared: shared.clone(),
         body: Box::new(|rc| Box::pin(lose_devices(rc))),
     });
     cases.into_iter().map(|c| Box::new(c) as Box<dyn Case<_>>).collect()

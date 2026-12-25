@@ -15,7 +15,7 @@ use port_harness::device::DeviceReply;
 use port_harness::supervisor::Launch;
 use port_harness::wire::Hello;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// The case that must notice, and the step in it: failing earlier or by a timeout proves nothing.
 fn caught_by(fault: Fault) -> (&'static str, &'static str) {
@@ -102,4 +102,31 @@ async fn a_gpu_missing_from_the_first_list_is_noticed() {
     for case in &report.cases {
         assert!(matches!(&case.outcome, Outcome::Fail(why) if why.contains("one adapter lists")), "{case:?}");
     }
+}
+
+/// How many adapters the cases called `names` start, in the order of the suite, and which of them pass.
+async fn starts(names: &[&str], fault: Option<Fault>) -> (usize, Vec<bool>) {
+    let mut cases = port_cases();
+    cases.retain(|c| names.contains(&c.name()));
+    assert_eq!(cases.len(), names.len(), "{names:?}");
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = started.clone();
+    let launch = move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        common::in_process(fault, false)
+    };
+    let report = run(&cases, &(Arc::new(launch) as _), &[Transport::InProcess]).await;
+    println!("{}", report.to_text());
+    let passed = report.cases.iter().map(|c| c.outcome == Outcome::Pass).collect();
+    (started.load(Ordering::Relaxed), passed)
+}
+
+/// Cases share an adapter per device, but never one on which a case has failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_case_does_not_pass_its_adapter_on() {
+    let names = ["masks", "clipping", "levels adjustment"];
+    // One for the capabilities, one for the list of devices, and one each for the CPU and the GPU.
+    assert_eq!(starts(&names, None).await, (4, vec![true; 3]));
+    // "clipping" stops at the first device, whose adapter "levels adjustment" has to start again.
+    assert_eq!(starts(&names, Some(Fault::IgnoresClip)).await, (5, vec![true, false, true]));
 }
