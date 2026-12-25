@@ -22,7 +22,7 @@ brush-model.workspace = true
 # Paints for the fake adapter, on the CPU.
 brush-engine = { path = "../brush-engine", default-features = false }
 raster-engine = { path = "../raster-engine", default-features = false }
+tokio.workspace = true
 
 [dev-dependencies]
 atomic-file.workspace = true
-tokio.workspace = true

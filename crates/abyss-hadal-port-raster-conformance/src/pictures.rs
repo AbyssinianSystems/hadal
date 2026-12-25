@@ -5,11 +5,12 @@
 
 use crate::reference::{self, Tiles};
 use abyss_hadal_port_raster::{
-    Content, Depth, DocSpec, Graph, GraphDelta, Layer, LayerId, Plane, RasterClient, RasterDoc, Rect, TILE, tile_grid, tiles_under,
+    Content, Depth, DocSpec, Graph, GraphDelta, Layer, LayerId, Plane, RasterClient, RasterDoc, Rect, Request, TILE, tile_grid, tiles_under,
 };
 use port_harness::PortError;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use port_harness::supervisor::CallOptions;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Not a multiple of the tile edge, so edge tiles are partial.
 pub const SIZE: (u32, u32) = (300, 270);
@@ -109,12 +110,24 @@ pub struct Shown<'a> {
     pub rc: &'a RasterClient,
     pub doc: RasterDoc,
     tiles: BTreeMap<(u32, u32), Arc<[u8]>>,
+    /// The document's tiles decoded for the reference, each with the tile it was made from.
+    decoded: Mutex<Decoded>,
+}
+
+type Decoded = HashMap<(LayerId, Plane, (i32, i32)), (Arc<[u8]>, Arc<[f64]>)>;
+
+impl Drop for Shown<'_> {
+    /// Closes the document: the next case may run on the same adapter, whose cache open documents share.
+    fn drop(&mut self) {
+        // Sent now, and nobody waits for the reply.
+        drop(self.rc.client.start_call(Request::Close { doc: self.doc.id() }, CallOptions::default()));
+    }
 }
 
 impl<'a> Shown<'a> {
     pub async fn open(rc: &'a RasterClient, spec: DocSpec, layers: Vec<Layer>) -> Result<Shown<'a>, String> {
         let doc = rc.create(spec, Graph { layers }).await.map_err(err("create"))?;
-        Ok(Shown { rc, doc, tiles: BTreeMap::new() })
+        Ok(Shown { rc, doc, tiles: BTreeMap::new(), decoded: Mutex::default() })
     }
 
     /// Fills the canvas on one layer. Meant for before the first check.
@@ -210,10 +223,18 @@ impl<'a> Shown<'a> {
     fn compare(&self, level: u8, got: &BTreeMap<(u32, u32), Arc<[u8]>>, tolerance: f64) -> Result<(), String> {
         let (spec, graph) = (self.doc.spec(), self.doc.graph());
         let mut tiles = Tiles::default();
+        let mut decoded = self.decoded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut before = std::mem::take(&mut *decoded);
         for layer in &graph.layers {
             for plane in layer.planes() {
                 for (at, tile) in self.doc.tiles(layer.id, plane).into_iter().flatten() {
-                    tiles.write(spec.depth, layer.id, plane, *at, Some(tile));
+                    let key = (layer.id, plane, *at);
+                    let samples = match before.remove(&key) {
+                        Some((of, samples)) if Arc::ptr_eq(&of, tile) => samples,
+                        _ => reference::stored(spec.depth, plane, tile),
+                    };
+                    tiles.insert(layer.id, plane, *at, samples.clone());
+                    decoded.insert(key, (tile.clone(), samples));
                 }
             }
         }

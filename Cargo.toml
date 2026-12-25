@@ -109,6 +109,12 @@ widestring = "1"
 [profile.dev.package.abyss-hadal-port-raster-conformance]
 opt-level = 2
 
+# They fill and copy every tile byte by byte: unoptimised, that took a third of the raster suites.
+[profile.dev.package.abyss-hadal-port-raster]
+opt-level = 2
+[profile.dev.package.port-harness]
+opt-level = 2
+
 # Builds and runs a table per image: unoptimised, colour tests take ten times as long.
 [profile.dev.package.moxcms]
 opt-level = 2

@@ -138,9 +138,9 @@ A pixel layer and a painted mask can have a `transform`: a 3 x 3 matrix that tak
 
 ## Conformance
 
-An adapter's test calls `all_cases` with its launchers, as `tests/conformance.rs` does for the fake.
+An adapter's test calls `all_cases` with its launchers and runs them in the parts of `suite_in_parts`, as `tests/conformance.rs` does for the fake.
 
-- Every picture case runs once per listed device, on a fresh adapter. It fails if the client had to leave the device. A device the machine lacks is not tested, so a GPU needs a machine with one.
+- Every picture case runs once per listed device. In process each gets a fresh adapter. Out of process the cases of a part share one per device, and one that fails is followed by a fresh adapter, so every case runs both on a new adapter and on a used one. Cases that crash the adapter or choose devices start their own. A case fails if the client had to leave the device. A device the machine lacks is not tested, so a GPU needs a machine with one.
 - Pictures are compared premultiplied with the reference: one 8-bit step in `U8`, 4 of 65,535 in `U16`, 0.0001 in `F32`, 0.03 in previews and for layers that shrink to half or less.
 - Every edit case keeps old tiles outside the reported area, so a report that is too small fails.
 - Strokes are checked for what the host relies on, and one plain dab against a circle. How brushes look is tested in `brush-engine`. The fake paints with that engine too, on the CPU.

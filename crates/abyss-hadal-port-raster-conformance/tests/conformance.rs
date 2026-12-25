@@ -5,22 +5,16 @@
 
 mod common;
 
+use abyss_hadal_port_raster_conformance::{all_cases, part, suite_in_parts};
 use port_harness::conformance::{Transport, run};
 use std::sync::Arc;
 
-async fn passes(transport: Transport) {
-    let cases = abyss_hadal_port_raster_conformance::all_cases(Arc::new(|t| common::launch(t, true)));
+async fn passes(transport: Transport, n: usize) {
+    let cases = part(all_cases(Arc::new(|t| common::launch(t, true))), n);
     let report = run(&cases, &(Arc::new(|t| common::launch(t, false)) as _), &[transport]).await;
     println!("{}", report.to_text());
     assert!(report.passed(), "conformance failed:\n{}", report.to_text());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_fake_conforms_out_of_process() {
-    passes(Transport::Process).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_fake_conforms_in_process() {
-    passes(Transport::InProcess).await;
-}
+suite_in_parts!(the_fake_conforms_out_of_process, super::passes, port_harness::conformance::Transport::Process);
+suite_in_parts!(the_fake_conforms_in_process, super::passes, port_harness::conformance::Transport::InProcess);

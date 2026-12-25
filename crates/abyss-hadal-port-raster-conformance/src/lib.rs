@@ -6,9 +6,9 @@
 //! adapter may leave out is gated by its declared capabilities.
 //!
 //! An adapter's own test passes its launchers to [`all_cases`] and
-//! [`run`](port_harness::conformance::run); `tests/conformance.rs` does it for the
-//! [`fake`] adapter. Pictures are compared with [`reference`], and generated: no fixtures live in
-//! the repo.
+//! [`run`](port_harness::conformance::run), in the parts of [`suite_in_parts`]; `tests/conformance.rs`
+//! does it for the [`fake`] adapter. Pictures are compared with [`reference`], and generated: no
+//! fixtures live in the repo.
 
 mod cases;
 pub mod fake;
@@ -84,4 +84,60 @@ pub fn all_cases(wrong_major: Launcher<RasterPort>) -> Vec<Box<dyn Case<RasterPo
 /// Only the port's own.
 pub fn port_cases() -> Vec<Box<dyn Case<RasterPort>>> {
     cases::functional()
+}
+
+/// How many tests [`suite_in_parts`] makes.
+pub const PARTS: usize = 4;
+
+/// Part `n` of the cases, counted from 0. Takes every [`PARTS`]th one, so that slow cases that stand
+/// together are spread.
+pub fn part<T>(cases: Vec<T>, n: usize) -> Vec<T> {
+    assert!(n < PARTS, "there is no part {n}");
+    cases.into_iter().skip(n).step_by(PARTS).collect()
+}
+
+/// Tests that run the whole suite in [`PARTS`] parts, so that they can run side by side: a module
+/// `$name` with a test per part, each calling `$run($transport, part)`. The caller needs tokio.
+#[macro_export]
+macro_rules! suite_in_parts {
+    ($name:ident, $run:path, $transport:expr) => {
+        mod $name {
+            const _: () = assert!($crate::PARTS == 4, "one test per part");
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn part_1() {
+                $run($transport, 0).await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn part_2() {
+                $run($transport, 1).await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn part_3() {
+                $run($transport, 2).await;
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn part_4() {
+                $run($transport, 3).await;
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_parts_are_the_whole_suite() {
+        let names = |cases: Vec<Box<dyn Case<RasterPort>>>| cases.iter().map(|c| c.name().to_string()).collect::<Vec<_>>();
+        let mut whole = names(port_cases());
+        let mut parts: Vec<_> = (0..PARTS).flat_map(|n| names(part(port_cases(), n))).collect();
+        whole.sort();
+        parts.sort();
+        assert_eq!(parts, whole);
+    }
 }

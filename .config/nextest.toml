@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The raster suites keep several cores busy for minutes. All four at once starve the tests beside
-# them on a CI runner, down to an adapter that misses its 1 s watchdog (Windows, PR 219).
+# The raster suites keep several cores busy for minutes. All four at once starved the tests beside
+# them on a CI runner, down to an adapter that missed its 1 s watchdog (Windows, PR 219). Since then
+# they do less work and run in parts, but a higher limit gained nothing: on one Windows runner the whole
+# run took 362 s with 2 at a time, 348 and 372 s with 3, and 366 and 386 s with 4 (issue #240).
 [test-groups]
 raster-suites = { max-threads = 2 }
 
