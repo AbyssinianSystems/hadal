@@ -153,6 +153,9 @@ jobs:
           exe=""; if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
           rm -rf target/test-bins && mkdir -p target/test-bins
           cp "target/debug/hadal$exe" "target/debug/hadal-adapter-stub$exe" "target/debug/hadal-adapter-image$exe" "target/debug/hadal-adapter-raster$exe" target/test-bins/
+          # hadal writes a manifest that is missing. Many start at once here, so one could read what
+          # another is still writing.
+          for a in stub image raster; do cp "crates/abyss-hadal-adapter-$a/$a.toml" "target/test-bins/hadal-adapter-$a.toml"; done
           # Git Bash's $PWD is /d/a/...; the tests need a path Windows can open.
           bins="$PWD/target/test-bins"
           if [ "$RUNNER_OS" = "Windows" ]; then bins=$(cygpath -m "$bins"); fi

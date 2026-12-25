@@ -10,7 +10,9 @@
 import hashlib, json, pathlib, subprocess, sys
 
 PREFIXES = ("LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE")
-OWN_REPOS = "git+https://github.com/AbyssinianSystems/"  # the apps, which are not third-party
+# The apps' own repositories, which are not third-party: the ones in deny.toml's allow-git. A fork of
+# somebody else's code does not belong here.
+OWN_REPOS = ("git+https://github.com/AbyssinianSystems/tyrian?",)
 DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-adapter-stub", "abyss-hadal-adapter-image", "abyss-hadal-adapter-raster", "abyss-hadal-tide", "abyss-hadal-remora-cli"]
 
 
