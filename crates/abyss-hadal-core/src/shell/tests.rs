@@ -439,6 +439,36 @@ fn closing_a_document_drops_its_history() {
     assert!(s.ctx.histories.is_empty());
 }
 
+/// #259: a command file closes documents by tab, active or not, and older files still run.
+#[test]
+fn a_command_file_closes_documents_by_tab() {
+    let d = TempDir::new("close-tabs");
+    let file = |version: u32, commands: &str| format!("hadal {{\n  required_commands {{\n    hadal = {version}\n  }}\n}}\n{commands}");
+    let at = |id: &str, i: usize| format!("command \"{id}\" {{\n  index = {i}\n}}\n");
+    let open: String = ["a", "b", "c", "d"]
+        .map(|n| {
+            std::fs::write(d.0.join(format!("{n}.tdoc")), "").unwrap();
+            format!("command \"file.open\" {{\n  path = \"{n}.tdoc\"\n}}\n")
+        })
+        .concat();
+    let names = |s: &Shell| s.docs().iter().map(|d| d.name().to_string()).collect::<Vec<_>>();
+    let active = |s: &Shell| s.active_doc().unwrap().name().to_string();
+    let (mut s, _) = new_shell(Config::default());
+    s.run_text(&file(4, &(open + &at("doc.select", 2))), Some(&d.0)).unwrap();
+    s.run(&inv("test.toggle")).unwrap();
+
+    s.run_text(&file(5, &at("doc.close", 0)), None).unwrap();
+    assert_eq!((names(&s), active(&s)), (vec!["b.tdoc".into(), "c.tdoc".into(), "d.tdoc".into()], "c.tdoc".into()));
+    let e = s.run_text(&file(5, &at("doc.close", 3)), None).unwrap_err().to_string();
+    assert!(e.contains("no document tab 3") && s.docs().len() == 3, "{e}");
+    s.run_text(&file(5, &at("doc.close_others", 0)), None).unwrap();
+    assert_eq!((names(&s), active(&s)), (vec!["b.tdoc".into()], "b.tdoc".into()));
+    assert!(s.ctx.histories.is_empty(), "closed documents leave no history");
+    s.run_text(&file(5, &at("doc.close_others", 0)), None).unwrap();
+    s.run_text(&file(5, &at("doc.close", 0)), None).unwrap();
+    assert!(s.docs().is_empty());
+}
+
 fn float(id: &str, args: &[(&str, f64)]) -> Invocation {
     args.iter().fold(inv(id), |i, (k, v)| i.arg(k, Value::Float(*v)))
 }

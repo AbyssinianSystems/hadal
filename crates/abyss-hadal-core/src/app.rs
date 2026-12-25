@@ -23,7 +23,7 @@ pub const SHELL_SET: &str = "hadal";
 
 /// The version of [`SHELL_SET`]. A bump is a planned change: ADR-007, "Bumping a version", says what
 /// is one and what its pull request must hold. `docs/commands/hadal.md` lists them.
-pub const SHELL_SET_VERSION: u32 = 4;
+pub const SHELL_SET_VERSION: u32 = 5;
 
 /// The owner of documents the shell opens itself (image files, test images). Not an app id.
 pub const SHELL_DOCS: &str = "shell";

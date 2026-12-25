@@ -7,6 +7,7 @@
 
 mod colour;
 mod dock;
+mod doctabs;
 pub mod frames;
 mod gallery;
 mod loads;
@@ -114,6 +115,10 @@ pub enum Message {
     Noop,
     /// A menu item: run its command.
     MenuPick(&'static str),
+    /// A right click on a document tab: open its menu there.
+    TabMenu(doctabs::Menu),
+    /// An item of that menu.
+    TabMenuPick(Invocation),
     Dragged(pane_grid::DragEvent),
     /// The cursor entered (true) or left a panel tab.
     TabHover(String, bool),
@@ -175,6 +180,8 @@ struct App {
     /// The active document's tint when last looked at ([`App::follow_tint`]).
     tint_seen: Option<Rgba>,
     menu_open: Option<usize>,
+    /// The right-click menu of a document tab.
+    tab_menu: Option<doctabs::Menu>,
     shot: Option<PathBuf>,
     frames: u32,
     steps: Option<steps::Run>,
@@ -195,6 +202,15 @@ struct App {
     queue: queue::View,
     /// The frame watchdog (ADR-030), shared with the canvas and the present timing.
     frame_times: Arc<Frames>,
+}
+
+/// What a tab in a tab bar stands for.
+enum TabOf {
+    /// A panel, by id.
+    Panel(String),
+    Document(abyss_hadal_core::DocId),
+    /// Nothing: on the component sheet.
+    Sample,
 }
 
 /// `--bench` state: frame intervals, the cost of each `view.set` through the shell, and the
@@ -232,6 +248,7 @@ impl App {
             tint_picker: colour_widgets::Picker::new(colour_widgets::Space::srgb(), [1.0, 136.0 / 255.0, 0.0]),
             tint_seen: None,
             menu_open: None,
+            tab_menu: None,
             shot: opts.shot,
             frames: 0,
             steps: opts.steps.map(steps::Run::new),
@@ -317,6 +334,8 @@ impl App {
         let goal = match (inv.id.as_str(), self.shell.docs().active_id()) {
             _ if self.capturing() => None,
             ("file.close", Some(id)) => Some(unsaved::Goal::Close(id)),
+            ("doc.close", _) => self.tab_arg(&inv).map(unsaved::Goal::Close),
+            ("doc.close_others", _) => self.tab_arg(&inv).map(|id| unsaved::Goal::CloseOthers(id, vec![])),
             ("app.quit", _) => Some(unsaved::Goal::Quit(vec![])),
             _ => None,
         };
@@ -324,6 +343,17 @@ impl App {
             Some(goal) => unsaved::leave(self, goal),
             None => self.run_now(inv),
         }
+    }
+
+    /// A menu, a page or a question lies over the window.
+    fn covered(&self) -> bool {
+        self.asks.open() || self.shell.palette_open() || self.shell.settings_open() || self.menu_open.is_some() || self.tab_menu.is_some()
+    }
+
+    /// The document whose tab `inv` names by `index`; `None` leaves the error to the command.
+    fn tab_arg(&self, inv: &Invocation) -> Option<abyss_hadal_core::DocId> {
+        let Some(Value::Int(i)) = inv.args.get("index") else { return None };
+        self.shell.docs().iter().nth(usize::try_from(*i).ok()?).map(|d| d.id())
     }
 
     /// The one path to the shell. Everything the GUI does that changes state passes here.
@@ -522,11 +552,20 @@ impl App {
             Message::Noop => Task::none(),
             Message::MenuClose => {
                 self.menu_open = None;
+                self.tab_menu = None;
                 Task::none()
             }
             Message::MenuPick(id) => {
                 self.menu_open = None;
                 self.command(id)
+            }
+            Message::TabMenu(menu) => {
+                self.tab_menu = Some(menu);
+                Task::none()
+            }
+            Message::TabMenuPick(inv) => {
+                self.tab_menu = None;
+                self.run(inv)
             }
             Message::PathChosen(_, None) => {
                 self.asks.waiting = None;
@@ -567,12 +606,7 @@ impl App {
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 let Some(sc) = shortcut(&key, modifiers) else { return Task::none() };
                 // Navigation keys arrive through `NavKey` instead, captured or not.
-                if self.asks.open()
-                    || self.shell.palette_open()
-                    || self.shell.settings_open()
-                    || self.menu_open.is_some()
-                    || NAV_KEYS.contains(&sc.key.as_str())
-                {
+                if self.covered() || NAV_KEYS.contains(&sc.key.as_str()) {
                     return Task::none();
                 }
                 match self.shell.registry().by_shortcut(&sc) {
@@ -587,9 +621,9 @@ impl App {
                 if self.asks.open() {
                     return if k == "escape" { unsaved::update(self, unsaved::dismiss(self)) } else { Task::none() };
                 }
-                if self.menu_open.is_some() {
+                if self.menu_open.is_some() || self.tab_menu.is_some() {
                     if k == "escape" {
-                        self.menu_open = None;
+                        return self.update(Message::MenuClose);
                     }
                     return Task::none();
                 }
@@ -858,6 +892,9 @@ impl App {
             let catcher = mouse_area(container(dropdown).width(Length::Fill).height(Length::Fill)).on_press(Message::MenuClose);
             return stack![base, catcher].into();
         }
+        if let Some(menu) = doctabs::menu(self) {
+            return stack![base, menu].into();
+        }
         let run = |id: &str| Message::Run(Invocation::new(id));
         let page = if self.asks.open() {
             Some((unsaved::view(self), Message::Unsaved(unsaved::dismiss(self))))
@@ -890,25 +927,39 @@ impl App {
         text(s).size(spec.size).font(self.look.font(spec))
     }
 
-    /// A row of tabs: each label over its underline (accent when active), on a divider rule. A tab
-    /// with a panel id reports hover, so it can be dragged to another group. `insert` draws the
+    /// A row of tabs: each label over its underline (accent when active), on a divider rule. A panel
+    /// tab reports hover, so it can be dragged to another group; a document tab has a close button
+    /// and takes middle and right clicks. `insert` draws the
     /// insertion line with that many tabs before it.
     fn tab_bar<'a>(
         &'a self,
-        tabs: impl ExactSizeIterator<Item = (String, bool, Message, Option<String>)>,
+        tabs: impl ExactSizeIterator<Item = (String, bool, Message, TabOf)>,
         insert: Option<usize>,
     ) -> Element<'a, Message> {
         let l = &self.look;
         // Inactive tabs keep a transparent underline of the same thickness, so labels line up.
         let thick = l.tab_indicator(true).map(|(_, w)| w).unwrap_or(1.0);
         let count = tabs.len();
-        let items = tabs.enumerate().map(|(i, (name, active, msg, panel))| {
+        let items = tabs.enumerate().map(|(i, (name, active, msg, of))| {
             let (line, width) = l.tab_indicator(active).unwrap_or((iced::Color::TRANSPARENT, thick));
-            let tab = column![
-                button(self.label(name, &l.t.type_.ui)).padding([l.t.space.s2, l.t.space.s4]).style(l.tab(active)).on_press(msg),
-                container(Space::new()).width(Length::Fill).height(width).style(l.fill(line)),
-            ]
-            .width(Length::Shrink);
+            let mut pad = iced::Padding::from([l.t.space.s2, l.t.space.s4]);
+            if let TabOf::Document(_) = of {
+                pad.right = l.t.space.s2; // The close button belongs to this label, not the next.
+            }
+            let label = button(self.label(name, &l.t.type_.ui)).padding(pad).style(l.tab(active)).on_press(msg);
+            let label: Element<'_, Message> = match of {
+                TabOf::Panel(_) | TabOf::Sample => label.into(),
+                TabOf::Document(_) => {
+                    let close = button(self.label("×", &l.t.type_.ui))
+                        .padding([0.0, l.t.space.s2])
+                        .style(l.ghost())
+                        .on_press(Message::Run(doctabs::on_tab("doc.close", i)));
+                    // Tooltips draw over everything, an open menu included.
+                    let close = if self.covered() { close.into() } else { self.tip(close, "doc.close") };
+                    row![label, close, Space::new().width(l.t.space.s2)].align_y(Alignment::Center).into()
+                }
+            };
+            let tab = column![label, container(Space::new()).width(Length::Fill).height(width).style(l.fill(line)),].width(Length::Shrink);
             // Drawn over the tab, not beside it, so the tabs keep still under the cursor. The end
             // of the bar is the last tab's right edge.
             let (colour, width) = l.drop_line();
@@ -927,13 +978,16 @@ impl App {
             };
             // Always a stack, so the line does not rebuild the tab's widget state mid-drag.
             let tab = stack![tab, line];
-            match panel {
-                Some(p) => mouse_area(tab)
+            match of {
+                TabOf::Panel(p) => mouse_area(tab)
                     .on_enter(Message::TabHover(p.clone(), true))
                     .on_exit(Message::TabHover(p, false))
                     .interaction(if self.tab_drag.dragging() { mouse::Interaction::Grabbing } else { mouse::Interaction::Pointer })
                     .into(),
-                None => tab.into(),
+                // What lies over the window lets these clicks through.
+                TabOf::Document(_) if self.covered() => stack![tab].into(),
+                TabOf::Document(doc) => stack![tab, doctabs::Presses { index: i, doc }].into(),
+                TabOf::Sample => tab.into(),
             }
         });
         let divider = container(Space::new()).width(Length::Fill).height(1.0).style(l.fill(l.border_subtle));
@@ -998,30 +1052,47 @@ impl App {
     }
 
     fn menu_dropdown(&self, name: &str) -> Element<'_, Message> {
-        let l = &self.look;
-        let ty = &l.t.type_;
         let items = self.shell.registry().menu(name).into_iter().map(|s| {
             let dots = if s.params.iter().any(|p| p.default.is_none()) { "..." } else { "" };
             let sc = s.shortcut.as_ref().map(Shortcut::label).unwrap_or_default();
             let enabled = self.shell.ready(s.id).is_ok();
-            button(
-                row![
-                    self.label(format!("{}{dots}", s.title), &ty.body).color(if enabled { l.text } else { l.text_disabled }),
-                    Space::new().width(Length::Fill),
-                    self.label(sc, &ty.mono).color(l.text_muted),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding([l.t.space.s2, l.t.space.s4])
-            .style(l.menu_item())
-            .on_press_maybe(enabled.then_some(Message::MenuPick(s.id)))
-            .into()
+            self.menu_item(format!("{}{dots}", s.title), sc, enabled.then_some(Message::MenuPick(s.id)))
         });
-        // The panel swallows clicks so only clicks outside it close the menu.
-        mouse_area(container(column(items)).id(steps::region("menu")).width(l.t.space.s8 * 6.0).padding(l.t.space.s2).style(l.raised()))
-            .on_press(Message::Noop)
-            .into()
+        self.menu_panel(items.collect())
+    }
+
+    /// One line of a dropdown or right-click menu; greyed out without a message.
+    fn menu_item(&self, label: impl Into<String>, shortcut: String, msg: Option<Message>) -> Element<'_, Message> {
+        let l = &self.look;
+        let ty = &l.t.type_;
+        button(
+            row![
+                self.label(label.into(), &ty.body).color(if msg.is_some() { l.text } else { l.text_disabled }),
+                Space::new().width(Length::Fill),
+                self.label(shortcut, &ty.mono).color(l.text_muted),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([l.t.space.s2, l.t.space.s4])
+        .style(l.menu_item())
+        .on_press_maybe(msg)
+        .into()
+    }
+
+    fn menu_panel_width(&self) -> f32 {
+        self.look.t.space.s8 * 6.0
+    }
+
+    /// The raised panel around a menu's items. It swallows clicks, so only clicks outside it close
+    /// the menu.
+    fn menu_panel<'a>(&'a self, items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+        let l = &self.look;
+        mouse_area(
+            container(column(items)).id(steps::region("menu")).width(self.menu_panel_width()).padding(l.t.space.s2).style(l.raised()),
+        )
+        .on_press(Message::Noop)
+        .into()
     }
 
     fn status_bar(&self) -> Element<'_, Message> {
@@ -1097,7 +1168,7 @@ impl App {
             let tabs = self.tab_bar(
                 group.tabs.iter().map(|p| {
                     let msg = Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text(p.clone())));
-                    (panel_title(p).to_string(), p == active, msg, Some(p.clone()))
+                    (panel_title(p).to_string(), p == active, msg, TabOf::Panel(p.clone()))
                 }),
                 insert.filter(|(g, _)| Some(*g) == gi).map(|(_, at)| at),
             );
@@ -1202,7 +1273,7 @@ impl App {
                     ),
                     Some(d.id()) == docs.active_id(),
                     Message::Run(Invocation::new("doc.select").arg("index", Value::Int(i as i64))),
-                    None,
+                    TabOf::Document(d.id()),
                 )
             }),
             None,
@@ -1553,6 +1624,7 @@ mod tests {
         ("viewport.rs", include_str!("viewport.rs")),
         ("colour.rs", include_str!("colour.rs")),
         ("dock.rs", include_str!("dock.rs")),
+        ("doctabs.rs", include_str!("doctabs.rs")),
         ("frames.rs", include_str!("frames.rs")),
         ("gallery.rs", include_str!("gallery.rs")),
         ("tabdrag.rs", include_str!("tabdrag.rs")),

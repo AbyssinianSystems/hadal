@@ -381,7 +381,9 @@ fn controls(app: &App) -> Element<'_, Message> {
     .spacing(s.s4);
 
     let tabs = app.tab_bar(
-        [("Layers", true), ("History", false), ("Recipe", false)].into_iter().map(|(n, a)| (n.to_string(), a, Message::Noop, None)),
+        [("Layers", true), ("History", false), ("Recipe", false)]
+            .into_iter()
+            .map(|(n, a)| (n.to_string(), a, Message::Noop, super::TabOf::Sample)),
         None,
     );
     let chip = container(
@@ -433,7 +435,7 @@ fn drop_targets(app: &App) -> Element<'_, Message> {
     let l = &app.look;
     let s = &l.t.space;
     let bar = |insert| {
-        let tabs = [("Layers", true), ("History", false)].into_iter().map(|(n, a)| (n.to_string(), a, Message::Noop, None));
+        let tabs = [("Layers", true), ("History", false)].into_iter().map(|(n, a)| (n.to_string(), a, Message::Noop, super::TabOf::Sample));
         container(app.tab_bar(tabs, insert)).style(l.fill(l.bg_app))
     };
     let body = || {
