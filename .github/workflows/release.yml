@@ -196,7 +196,7 @@ jobs:
             Windows) 7z x -y "release/files/hadal-$VERSION-windows-x86_64.zip" > /dev/null ;;
           esac
           cd "hadal-$VERSION"-*/
-          for b in hadal tide remora hadal-adapter-stub hadal-adapter-image; do
+          for b in hadal tide remora hadal-adapter-stub hadal-adapter-image hadal-adapter-raster; do
             line=$("./$b" --version)
             echo "$line"
             grep -qF "$VERSION" <<<"$line"

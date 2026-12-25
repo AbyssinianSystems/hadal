@@ -17,7 +17,7 @@ package() { # runner OS, platform name, archive type, how to start an unsigned b
   local src="$builds/hadal-0.1-$1-$commit" name="hadal-$version-$2" ext="" b
   [ "$1" != Windows ] || ext=.exe
   cp -R "$src" "$work/$name"
-  for b in hadal tide remora hadal-adapter-stub hadal-adapter-image; do
+  for b in hadal tide remora hadal-adapter-stub hadal-adapter-image hadal-adapter-raster; do
     test -s "$work/$name/$b$ext"
   done
   for b in GPL-3.0-or-later.txt OFL-1.1.txt THIRD-PARTY-NOTICES.txt; do
@@ -28,7 +28,8 @@ package() { # runner OS, platform name, archive type, how to start an unsigned b
   cat > "$work/$name/README.txt" <<EOF
 Hadal $version for $2, commit $commit.
 
-Pre-alpha, for testing. No app is usable yet. Do not open untrusted files with it.
+Pre-alpha, for testing. Tyrian (raster) can open, layer and export images; no app is ready for real
+work yet. Do not open untrusted files with it.
 This build is unsigned. $4
 
 Licence: GPL-3.0-or-later (GPL-3.0-or-later.txt). Other licences: THIRD-PARTY-NOTICES.txt and
