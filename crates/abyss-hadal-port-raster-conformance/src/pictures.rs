@@ -208,6 +208,13 @@ impl<'a> Shown<'a> {
     }
 
     fn compare(&self, level: u8, got: &BTreeMap<(u32, u32), Arc<[u8]>>, tolerance: f64) -> Result<(), String> {
+        let t = std::time::Instant::now();
+        let r = self.compare_(level, got, tolerance);
+        crate::spent(4, t);
+        r
+    }
+
+    fn compare_(&self, level: u8, got: &BTreeMap<(u32, u32), Arc<[u8]>>, tolerance: f64) -> Result<(), String> {
         let (spec, graph) = (self.doc.spec(), self.doc.graph());
         let mut tiles = Tiles::default();
         for layer in &graph.layers {
