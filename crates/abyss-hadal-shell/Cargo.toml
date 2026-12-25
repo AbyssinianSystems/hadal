@@ -20,7 +20,8 @@ abyss-hadal-core.workspace = true
 font-library.workspace = true
 # App 0. Every app the suite links is a dependency here (ADR-003).
 abyss-hadal-stub.workspace = true
-# The image codec port, for image files no app claims (ADR-009).
+abyss-hadal-tyrian.workspace = true
+# The image codec port, for the apps, and for image files none of them claims (ADR-009).
 abyss-hadal-port-image-host.workspace = true
 abyss-hadal-log.workspace = true
 tracing.workspace = true
@@ -40,4 +41,7 @@ wgpu.workspace = true
 profiling.workspace = true
 
 [dev-dependencies]
+# Finds or builds the adapters for the end-to-end test.
+port-harness.workspace = true
+tempfile.workspace = true
 iced_test.workspace = true

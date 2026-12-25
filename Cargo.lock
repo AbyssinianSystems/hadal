@@ -215,6 +215,7 @@ dependencies = [
  "abyss-hadal-log",
  "abyss-hadal-port-image-host",
  "abyss-hadal-stub",
+ "abyss-hadal-tyrian",
  "colour-widgets",
  "command-registry",
  "design-components",
@@ -226,8 +227,10 @@ dependencies = [
  "iced_test",
  "interprocess",
  "png",
+ "port-harness",
  "profiling",
  "rfd",
+ "tempfile",
  "tracing",
  "wgpu",
 ]
@@ -268,6 +271,23 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "toml",
+ "tracing",
+]
+
+[[package]]
+name = "abyss-hadal-tyrian"
+version = "0.1.0"
+dependencies = [
+ "abyss-hadal-core",
+ "abyss-hadal-port-image",
+ "abyss-hadal-port-image-host",
+ "abyss-hadal-port-raster",
+ "colour-convert",
+ "cpu-pool",
+ "design-tokens",
+ "gpu-canvas",
+ "port-harness",
+ "tokio",
  "tracing",
 ]
 

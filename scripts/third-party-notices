@@ -10,7 +10,8 @@
 import hashlib, json, pathlib, subprocess, sys
 
 PREFIXES = ("LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE")
-DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-adapter-stub", "abyss-hadal-adapter-image", "abyss-hadal-tide", "abyss-hadal-remora-cli"]
+OWN_REPOS = "git+https://github.com/AbyssinianSystems/"  # the apps, which are not third-party
+DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-adapter-stub", "abyss-hadal-adapter-image", "abyss-hadal-adapter-raster", "abyss-hadal-tide", "abyss-hadal-remora-cli"]
 
 
 def host_triple():
@@ -38,7 +39,8 @@ def main():
         for d in nodes[i]["deps"]:
             if any(k["kind"] is None for k in d["dep_kinds"]):
                 stack.append(d["pkg"])
-    crates = sorted((pkgs[i] for i in seen if pkgs[i]["source"] is not None),
+    crates = sorted((pkgs[i] for i in seen
+                     if pkgs[i]["source"] is not None and not pkgs[i]["source"].startswith(OWN_REPOS)),
                     key=lambda p: (p["name"], p["version"]))
 
     texts = {}  # sha -> [text, [crate ids]]

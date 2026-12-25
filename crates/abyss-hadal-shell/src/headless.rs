@@ -4,14 +4,15 @@
 //! Headless front end. No window, no GPU.
 
 use abyss_hadal_core::schema::Schema;
-use abyss_hadal_core::{Config, Shell, recipe};
+use abyss_hadal_core::{Config, recipe};
 use abyss_hadal_stub::StubState;
+use abyss_hadal_tyrian::Layers;
 use std::path::Path;
 use std::process::ExitCode;
 
 /// Runs a command file and prints one line per command, then the state of each open document.
 pub fn run(config: Config, file: &Path) -> ExitCode {
-    let (mut shell, warning) = Shell::new(config, crate::apps());
+    let (mut shell, warning) = crate::shell(config);
     if let Some(w) = warning {
         tracing::warn!("{w}");
     }
@@ -28,10 +29,13 @@ pub fn run(config: Config, file: &Path) -> ExitCode {
     };
     for d in shell.docs().iter() {
         let size = d.image().map(|i| format!("{}x{}", i.pyramid.width, i.pyramid.height)).unwrap_or_else(|| "none".into());
-        // App state: the stub's fields, any other app's debug form.
-        let state = match d.state_as::<StubState>() {
-            Some(s) => format!("invert={} tint={}", s.invert, s.tint.map(|c| c.hex()).unwrap_or_else(|| "none".into())),
-            None => format!("state={:?}", d.state()),
+        // App state: the stub's fields, how many layers a Tyrian document has, any other's debug form.
+        let state = if let Some(s) = d.state_as::<StubState>() {
+            format!("invert={} tint={}", s.invert, s.tint.map(|c| c.hex()).unwrap_or_else(|| "none".into()))
+        } else if let Some(l) = d.state_as::<Layers>() {
+            format!("layers={}", l.entries().len())
+        } else {
+            format!("state={:?}", d.state())
         };
         println!("doc {} {} ({}): {state} zoom={} pixels={size}", d.id().0, d.name(), d.app(), d.zoom_label(shell.viewport()));
     }
@@ -63,7 +67,7 @@ pub fn check(config: Config, file: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (shell, _) = Shell::new(config, crate::apps());
+    let (shell, _) = crate::shell(config);
     let reg = shell.registry();
     let mut refused: Vec<String> =
         reg.check_pins(&file.pins, &file.commands).iter().map(|e| format!("pins: {}", recipe::pin_error(e))).collect();
@@ -81,7 +85,7 @@ pub fn check(config: Config, file: &str) -> ExitCode {
 /// `hadal commands --json [--engines]`: the shell's schema for other programs
 /// ([`abyss_hadal_core::schema`]). `--engines` starts every engine to report its version.
 pub fn list_json(config: Config, engines: bool) -> ExitCode {
-    let (shell, _) = Shell::new(config, crate::apps());
+    let (shell, _) = crate::shell(config);
     println!("{}", Schema::of(&shell, &abyss_hadal_log::build_id(), engines).to_json());
     ExitCode::SUCCESS
 }
@@ -89,7 +93,7 @@ pub fn list_json(config: Config, engines: bool) -> ExitCode {
 /// Prints every command: id, set, kind, shortcut, parameters. Then the header that pins every set at
 /// its current version, to paste into a file.
 pub fn list(config: Config) -> ExitCode {
-    let (shell, _) = Shell::new(config, crate::apps());
+    let (shell, _) = crate::shell(config);
     for s in shell.registry().specs() {
         let params: Vec<String> =
             s.params.iter().map(|p| format!("{}: {}{}", p.name, p.kind.name(), if p.default.is_some() { "?" } else { "" })).collect();

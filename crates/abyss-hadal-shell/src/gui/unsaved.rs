@@ -173,7 +173,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 mod tests {
     use super::super::tests::{app_with, click, shows};
     use super::*;
-    use abyss_hadal_core::{Config, Shell, Value};
+    use abyss_hadal_core::{Config, Value};
     use std::path::{Path, PathBuf};
 
     fn dir(name: &str) -> PathBuf {
@@ -294,7 +294,7 @@ mod tests {
         click(&mut app, "Discard the edits");
         assert!(app.shell.recoveries().is_empty());
         drop(app);
-        let headless = Shell::new(Config { journal: false, ..config(&d) }, crate::apps()).0;
+        let headless = crate::shell(Config { journal: false, ..config(&d) }).0;
         assert!(headless.recoveries().is_empty());
         let _ = std::fs::remove_dir_all(d);
     }

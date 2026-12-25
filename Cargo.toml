@@ -33,6 +33,8 @@ colour-widgets = { path = "crates/colour-widgets", default-features = false }
 gpu-canvas = { path = "crates/gpu-canvas", default-features = false }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
 abyss-hadal-stub = { path = "crates/abyss-hadal-stub" }
+# Tyrian, from its own repository (ADR-003). Moving it to a new revision ships what changed there.
+abyss-hadal-tyrian = { path = "../tyrian" }
 port-harness = { path = "crates/port-harness" }
 abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
 abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }
@@ -104,6 +106,19 @@ tracing-chrome = "0.7"
 profiling = { version = "1", default-features = false, features = ["profile-with-tracing"] }
 # Windows wide strings for named pipe security descriptors (interprocess takes `U16CStr`).
 widestring = "1"
+
+# Apps from other repositories get this repository's crates as they are here, not at the revision the
+# app pins, so the suite holds one copy of each (ADR-003). Every hadal crate an app names is listed.
+[patch."https://github.com/AbyssinianSystems/hadal"]
+abyss-hadal-core = { path = "crates/abyss-hadal-core" }
+abyss-hadal-port-image = { path = "crates/abyss-hadal-port-image" }
+abyss-hadal-port-image-host = { path = "crates/abyss-hadal-port-image-host" }
+abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
+colour-convert = { path = "crates/colour-convert" }
+cpu-pool = { path = "crates/cpu-pool" }
+design-tokens = { path = "crates/design-tokens" }
+gpu-canvas = { path = "crates/gpu-canvas" }
+port-harness = { path = "crates/port-harness" }
 
 # Compares whole pictures pixel by pixel: unoptimised, its tests take ten times as long.
 [profile.dev.package.abyss-hadal-port-raster-conformance]
