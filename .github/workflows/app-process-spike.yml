@@ -42,15 +42,19 @@ jobs:
       - run: cargo build --release --locked
       - name: Formats
         if: always()
+        timeout-minutes: 6
         run: target/release/app-process formats | tee formats.md | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Delay
         if: always()
+        timeout-minutes: 6
         run: target/release/app-process bench | tee bench.md | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Delay with every core busy
         if: always()
+        timeout-minutes: 6
         run: target/release/app-process bench --rounds 3 --load | tee bench-load.md | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Two apps in one window
         if: always()
+        timeout-minutes: 6
         run: |
           mkdir -p shots
           run=; [ "$RUNNER_OS" = Windows ] || run='xvfb-run -a -s "-screen 0 1400x700x24"'

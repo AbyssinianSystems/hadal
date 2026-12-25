@@ -2,8 +2,8 @@
 
 use crate::host::{App, Event, Shown};
 use crate::link::Format;
-use gpu_canvas::View;
 use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer};
+use gpu_canvas::{UploadBudget, View};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -16,6 +16,8 @@ const EVERY: Duration = Duration::from_micros(8333);
 const WARM_UP: u64 = 10;
 /// Every tile takes long enough that fewer drags will do.
 const WHOLE: u64 = 4;
+/// A round on a slow machine ends early.
+const ROUND: Duration = Duration::from_secs(12);
 
 /// A window's worth of GPU work without a window.
 struct Screen {
@@ -43,7 +45,9 @@ impl Screen {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        let renderer = CanvasRenderer::new(&device, TARGET);
+        let mut renderer = CanvasRenderer::new(&device, TARGET);
+        // The time limit spreads slow uploads over many frames, which is not what this measures.
+        renderer.uploads = UploadBudget::new(32, f64::INFINITY);
         Screen { target: texture.create_view(&Default::default()), device, queue, renderer }
     }
 
@@ -116,8 +120,11 @@ impl Running {
     }
 
     fn round(&mut self, screen: &mut Screen, zoom: f64, drags: u64) {
-        let mut next = Instant::now();
+        let (start, mut next) = (Instant::now(), Instant::now());
         for i in 0..WARM_UP + drags {
+            if start.elapsed() > ROUND && i > WARM_UP {
+                return;
+            }
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
             self.seq += 1;
             // Around the part of the canvas on screen, once in 3 seconds.
@@ -155,7 +162,7 @@ pub fn run(rounds: u64, drags: u64, load: bool) {
     let mut screen = Screen::new();
     println!("- Every core busy: {}", if load { "yes" } else { "no" });
     println!(
-        "- {rounds} rounds of {drags} brush moves and {} opacity moves each way, in turns. Canvas 3840 x 2160, window 1920 x 1080\n",
+        "- {rounds} rounds of up to {drags} brush moves and {} opacity moves each way, in turns. Canvas 3840 x 2160, window 1920 x 1080\n",
         drags / WHOLE
     );
     let stop = Arc::new(AtomicBool::new(false));
@@ -169,8 +176,10 @@ pub fn run(rounds: u64, drags: u64, load: bool) {
             });
         }
     }
-    println!("| Drag | App | Tiles a move | New tiles in hadal, p50 / p95 / p99 / worst (ms) | Drawn, p50 / p95 / p99 / worst (ms) |");
-    println!("| --- | --- | --- | --- | --- |");
+    println!(
+        "| Drag | App | Moves | Tiles a move | New tiles in hadal, p50 / p95 / p99 / worst (ms) | Drawn, p50 / p95 / p99 / worst (ms) |"
+    );
+    println!("| --- | --- | --- | --- | --- | --- |");
     let (mut starts, mut copying) = (vec![], vec![]);
     for (n, (kind, name, zoom, drags)) in
         [("paint", "Brush, 60 px", 1.0, drags), ("tyrian", "Layer opacity, whole canvas", 0.5, drags / WHOLE)].into_iter().enumerate()
@@ -186,21 +195,21 @@ pub fn run(rounds: u64, drags: u64, load: bool) {
             linked.round(&mut screen, zoom, drags);
             separate.round(&mut screen, zoom, drags);
         }
-        let count = (rounds * drags) as f64;
         let App::Separate(s) = &separate.app else { unreachable!() };
         // The rounds count their first drags here too, and the first picture.
-        let copies = (rounds * (drags + WARM_UP) + 1) as f64;
+        let copies = (separate.seq + 1) as f64;
         copying.push((name, s.copying.as_secs_f64() * 1e3 / copies));
         let mut all = vec![];
         for (place, r) in [("inside hadal", linked), ("own program", separate)] {
+            let count = r.drawn.len();
             let (a, d) = (quantiles(r.arrived), quantiles(r.drawn));
             let show = |q: [f64; 4]| q.map(|v| format!("{v:.2}")).join(" / ");
-            println!("| {name} | {place} | {:.1} | {} | {} |", r.tiles as f64 / count, show(a), show(d));
+            println!("| {name} | {place} | {count} | {:.1} | {} | {} |", r.tiles as f64 / count as f64, show(a), show(d));
             all.push((a, d));
         }
         let ((a, d), (b, e)) = (all[0], all[1]);
         let more = |x: [f64; 4], y: [f64; 4]| [0, 1, 2].map(|i| format!("{:+.2}", y[i] - x[i])).join(" / ");
-        println!("| {name} | **difference** | | {} | {} |", more(a, b), more(d, e));
+        println!("| {name} | **difference** | | | {} | {} |", more(a, b), more(d, e));
     }
     stop.store(true, Ordering::Relaxed);
     println!(
