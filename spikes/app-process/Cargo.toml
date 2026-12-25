@@ -1,0 +1,50 @@
+# Its own workspace: it builds hadal's crates and Tyrian the way the suite does (ADR-003), which the
+# other spikes do not need.
+[workspace]
+
+[package]
+name = "app-process"
+version = "0.1.0"
+edition = "2024"
+publish = false
+default-run = "app-process"
+
+[dependencies]
+abyss-hadal-core = { path = "../../crates/abyss-hadal-core" }
+abyss-hadal-stub = { path = "../../crates/abyss-hadal-stub" }
+abyss-hadal-tyrian = { git = "https://github.com/AbyssinianSystems/tyrian", rev = "6cda839" }
+abyss-hadal-port-image = { path = "../../crates/abyss-hadal-port-image" }
+abyss-hadal-port-image-host = { path = "../../crates/abyss-hadal-port-image-host" }
+abyss-hadal-port-raster = { path = "../../crates/abyss-hadal-port-raster" }
+abyss-hadal-port-stub = { path = "../../crates/abyss-hadal-port-stub" }
+abyss-hadal-adapter-image = { path = "../../crates/abyss-hadal-adapter-image" }
+abyss-hadal-adapter-raster = { path = "../../crates/abyss-hadal-adapter-raster" }
+abyss-hadal-adapter-stub = { path = "../../crates/abyss-hadal-adapter-stub" }
+brush-model = { path = "../../crates/brush-model" }
+gpu-canvas = { path = "../../crates/gpu-canvas", features = ["wgpu"] }
+port-harness = { path = "../../crates/port-harness" }
+iced = { version = "0.14", features = ["advanced", "tokio"] }
+wgpu = "27"
+pollster = "1"
+png = "0.18"
+interprocess = "2"
+serde = { version = "1", features = ["derive"] }
+# The message formats under test.
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde_json = "1"
+rmp-serde = "1"
+prost = "0.14"
+
+[patch."https://github.com/AbyssinianSystems/hadal"]
+abyss-hadal-core = { path = "../../crates/abyss-hadal-core" }
+abyss-hadal-port-image = { path = "../../crates/abyss-hadal-port-image" }
+abyss-hadal-port-image-host = { path = "../../crates/abyss-hadal-port-image-host" }
+abyss-hadal-port-raster = { path = "../../crates/abyss-hadal-port-raster" }
+colour-convert = { path = "../../crates/colour-convert" }
+cpu-pool = { path = "../../crates/cpu-pool" }
+design-tokens = { path = "../../crates/design-tokens" }
+gpu-canvas = { path = "../../crates/gpu-canvas" }
+port-harness = { path = "../../crates/port-harness" }
+
+[profile.release]
+debug = 1
