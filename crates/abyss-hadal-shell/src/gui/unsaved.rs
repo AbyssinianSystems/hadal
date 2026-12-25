@@ -5,8 +5,9 @@
 //! start after a crash. Every answer runs commands that a script could run; scripts are never asked.
 //! Not on the design canvas yet: built from the settings page's panel and the shared buttons.
 
+use super::doctabs::on_tab;
 use super::{App, Message};
-use abyss_hadal_core::{DocId, Invocation, Value};
+use abyss_hadal_core::{DocId, Invocation};
 use iced::widget::{Space, button, column, container, mouse_area, row};
 use iced::{Element, Length, Task};
 
@@ -14,6 +15,8 @@ use iced::{Element, Length, Task};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Goal {
     Close(DocId),
+    /// Every document but this one; then as for `Quit`.
+    CloseOthers(DocId, Vec<DocId>),
     /// With the documents whose edits the user has let go.
     Quit(Vec<DocId>),
 }
@@ -50,28 +53,34 @@ impl Asks {
 
 /// Runs `goal`, or asks about the first document that would lose edits by it.
 pub fn leave(app: &mut App, goal: Goal) -> Task<Message> {
-    let loses = |id: &DocId| app.shell.unsaved(*id);
-    let ask = match &goal {
-        Goal::Close(id) => Some(*id).filter(loses),
-        Goal::Quit(dropped) => app.shell.docs().iter().map(|d| d.id()).find(|id| loses(id) && !dropped.contains(id)),
+    let ask = app.shell.docs().iter().map(|d| d.id()).find(|id| {
+        app.shell.unsaved(*id)
+            && match &goal {
+                Goal::Close(closing) => id == closing,
+                Goal::CloseOthers(keep, dropped) => id != keep && !dropped.contains(id),
+                Goal::Quit(dropped) => !dropped.contains(id),
+            }
+    });
+    let Some(id) = ask else { return go(app, goal) };
+    // The one asked about is the one on screen, and the one `file.save` saves.
+    let show = (app.shell.docs().active_id() != ask).then(|| tab_command(app, "doc.select", id)).flatten();
+    app.asks.asking = Some((id, goal));
+    show.map_or_else(Task::none, |inv| app.run_now(inv))
+}
+
+/// `command` on the tab `id` has now; `None` once it has closed.
+fn tab_command(app: &App, command: &str, id: DocId) -> Option<Invocation> {
+    app.shell.docs().iter().position(|d| d.id() == id).map(|i| on_tab(command, i))
+}
+
+/// Runs `goal` without asking.
+fn go(app: &mut App, goal: Goal) -> Task<Message> {
+    let inv = match goal {
+        Goal::Close(id) => tab_command(app, "doc.close", id),
+        Goal::CloseOthers(keep, _) => tab_command(app, "doc.close_others", keep),
+        Goal::Quit(_) => Some(Invocation::new("app.quit")),
     };
-    // The one asked about or closed is the one on screen.
-    let show = ask.or(if let Goal::Close(id) = goal { Some(id) } else { None });
-    let mut task = Task::none();
-    if let Some(id) = show
-        && app.shell.docs().active_id() != show
-    {
-        let Some(i) = app.shell.docs().iter().position(|d| d.id() == id) else { return task };
-        task = app.run_now(Invocation::new("doc.select").arg("index", Value::Int(i as i64)));
-    }
-    task.chain(match (ask, goal) {
-        (Some(id), goal) => {
-            app.asks.asking = Some((id, goal));
-            Task::none()
-        }
-        (None, Goal::Close(_)) => app.run_now(Invocation::new("file.close")),
-        (None, Goal::Quit(_)) => app.run_now(Invocation::new("app.quit")),
-    })
+    inv.map_or_else(Task::none, |inv| app.run_now(inv))
 }
 
 pub fn update(app: &mut App, m: Msg) -> Task<Message> {
@@ -86,7 +95,11 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             dropped.push(id);
             leave(app, Goal::Quit(dropped))
         }
-        (Msg::Drop, Some((_, Goal::Close(_)))) => app.run_now(Invocation::new("file.close")),
+        (Msg::Drop, Some((id, Goal::CloseOthers(keep, mut dropped)))) => {
+            dropped.push(id);
+            leave(app, Goal::CloseOthers(keep, dropped))
+        }
+        (Msg::Drop, Some((_, goal @ Goal::Close(_)))) => go(app, goal),
         (Msg::Recover, _) if offered => app.command("doc.recover"),
         (Msg::Discard, _) if offered => app.command("doc.discard_recovery"),
         _ => Task::none(),
@@ -160,7 +173,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 mod tests {
     use super::super::tests::{app_with, click, shows};
     use super::*;
-    use abyss_hadal_core::{Config, Shell};
+    use abyss_hadal_core::{Config, Shell, Value};
     use std::path::{Path, PathBuf};
 
     fn dir(name: &str) -> PathBuf {

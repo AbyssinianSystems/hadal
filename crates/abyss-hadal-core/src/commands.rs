@@ -87,6 +87,12 @@ fn active_id(ctx: &Context) -> Result<DocId, String> {
     ctx.docs.active_id().ok_or_else(no_doc)
 }
 
+/// The document at the tab position `index` names.
+fn tab_arg(ctx: &Context, a: &Args) -> Result<DocId, String> {
+    let i = a.int("index") as usize;
+    ctx.docs.by_index(i).map(|d| d.id).ok_or_else(|| format!("no document tab {i}"))
+}
+
 pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
     use Kind::*;
     let path = |help| ParamSpec::required("path", ParamKind::Path, help);
@@ -168,9 +174,37 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             "Tab index, from 0",
         )),
         |ctx, a| {
-            let i = a.int("index") as usize;
-            let id = ctx.docs.by_index(i).ok_or_else(|| format!("no document tab {i}"))?.id;
+            let id = tab_arg(ctx, a)?;
             ctx.docs.set_active(Some(id));
+            Ok(Effect::Done)
+        },
+    );
+    // `file.close` for a tab that need not be the active one. Like it, these do not ask about unsaved
+    // edits: the GUI does, before it runs them.
+    let tab = |help| ParamSpec::required("index", ParamKind::Int { min: Some(0), max: None }, help);
+    r.register(
+        CommandSpec::new("doc.close", "Close document tab", App)
+            .needs_document()
+            .param(tab("Tab index, from 0"))
+            .help("Closes one document, active or not. Edits that are not saved are lost"),
+        |ctx, a| {
+            let id = tab_arg(ctx, a)?;
+            ctx.docs.remove(id);
+            Ok(Effect::Done)
+        },
+    );
+    r.register(
+        CommandSpec::new("doc.close_others", "Close other document tabs", App)
+            .needs_document()
+            .param(tab("Index of the tab to keep, from 0"))
+            .help("Closes every document but one, which becomes the active one. Edits that are not saved are lost"),
+        |ctx, a| {
+            let keep = tab_arg(ctx, a)?;
+            let others: Vec<DocId> = ctx.docs.iter().map(|d| d.id).filter(|id| *id != keep).collect();
+            for id in others {
+                ctx.docs.remove(id);
+            }
+            ctx.docs.set_active(Some(keep));
             Ok(Effect::Done)
         },
     );
