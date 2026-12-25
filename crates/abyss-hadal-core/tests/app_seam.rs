@@ -71,6 +71,9 @@ impl PortEngine for CounterEngine {
                 return Err("13 is unlucky".into());
             }
             if self.held.get(&id) != Some(&n) {
+                if n == 7 {
+                    docs.say("Seven is lucky.");
+                }
                 let v = (n % 256) as u8;
                 docs.set_pixels(id, Pyramid::from_rgba8(1, 1, &[v, v, v, 255]));
                 self.held.insert(id, n);
@@ -87,7 +90,7 @@ impl PortEngine for CounterEngine {
     }
 }
 
-/// App 2: notes in `.note` files, no engine. The state is a `String`.
+/// App 2: notes in `.note` files, no engine. The state is a `String`, which starts as the file's text.
 struct Notes;
 
 impl App for Notes {
@@ -110,12 +113,25 @@ impl App for Notes {
                 })
             },
         );
+        r.register(
+            CommandSpec::new("notes.new", "New note", Kind::App).param(ParamSpec::required("text", ParamKind::Text, "Text")),
+            |ctx, a| {
+                let text = a.text("text").to_string();
+                ctx.create("notes", "Untitled", "note", move |p| match text.as_str() {
+                    "" => Err("no text".into()),
+                    t => std::fs::write(p, t).map_err(|e| e.to_string()),
+                })
+            },
+        );
     }
     fn file_types(&self) -> &'static [&'static str] {
         &["note"]
     }
-    fn new_doc(&self, _: &Path) -> Box<dyn DocState> {
-        Box::new(String::new())
+    fn document_type(&self) -> Option<&'static str> {
+        Some("notedoc")
+    }
+    fn new_doc(&self, source: &Path) -> Box<dyn DocState> {
+        Box::new(std::fs::read_to_string(source).unwrap_or_default())
     }
 }
 
@@ -267,4 +283,56 @@ fn doc_next_and_previous_cycle_tabs_and_wrap() {
     assert_eq!(s.active_doc().unwrap().id(), last);
     s.run(&prev).unwrap();
     assert_ne!(s.active_doc().unwrap().id(), last);
+}
+
+#[test]
+fn an_engine_can_tell_the_user_something() {
+    let d = TempDir::new("say");
+    let c = d.0.join("a.cnt");
+    std::fs::write(&c, "7").unwrap();
+    let (mut s, _) = shell();
+    assert_eq!(s.run(&open(&c)).unwrap(), "Seven is lucky.");
+    assert_ne!(s.run(&bump(1)).unwrap(), "Seven is lucky.");
+}
+
+/// A document that comes from no file is edited, exported as a recipe, recovered and saved like any other.
+#[test]
+fn an_app_creates_a_document_without_a_file() {
+    let d = TempDir::new("create");
+    let state = d.0.join("state");
+    let shell = || {
+        let config = Config { documents_dir: Some(state.clone()), journal: true, ..Config::default() };
+        Shell::new(config, vec![Box::new(Notes)]).0
+    };
+    let with = |id: &str, name: &str, v: &str| Invocation::new(id).arg(name, Value::Text(v.into()));
+    let folders = || std::fs::read_dir(&state).unwrap().flatten().filter(|e| e.path().is_dir()).count();
+    let text = |s: &Shell| s.active_doc().unwrap().state_as::<String>().unwrap().clone();
+
+    let mut s = shell();
+    let e = s.run(&with("notes.new", "text", "")).unwrap_err().to_string();
+    assert_eq!((e.as_str(), s.docs().len(), folders()), ("Untitled: no text", 0, 0));
+    assert_eq!(s.run(&with("notes.new", "text", "a")).unwrap(), "Created Untitled");
+    s.run(&with("notes.append", "text", "b")).unwrap();
+    let doc = s.active_doc().unwrap();
+    assert_eq!((text(&s).as_str(), doc.is_new(), doc.path()), ("ab", true, Path::new("Untitled")));
+    let recipe = d.0.join("r.recipe.hcl");
+    s.run(&with("history.export_recipe", "path", recipe.to_str().unwrap())).unwrap();
+    assert!(!std::fs::read_to_string(&recipe).unwrap().contains("source"), "there is no file to name");
+    // Dropped without quitting, as after a crash.
+    drop(s);
+
+    let mut s = shell();
+    assert_eq!(s.run(&Invocation::new("doc.recover")).unwrap(), "Recovered Untitled");
+    assert_eq!((text(&s).as_str(), s.active_doc().unwrap().is_new()), ("ab", true));
+    let file = d.0.join("n.notedoc");
+    s.run(&with("file.save_as", "path", file.to_str().unwrap())).unwrap();
+    assert_eq!((s.active_doc().unwrap().is_new(), s.active_doc().unwrap().path()), (false, file.as_path()));
+    s.run(&Invocation::new("file.close")).unwrap();
+    assert_eq!(folders(), 0);
+    s.run(&open(&file)).unwrap();
+    assert_eq!((text(&s).as_str(), s.history().0.len()), ("ab", 1));
+
+    let mut none = Shell::new(Config::default(), vec![Box::new(Notes)]).0;
+    let e = none.run(&with("notes.new", "text", "a")).unwrap_err().to_string();
+    assert!(e.contains("no state folder"), "{e}");
 }

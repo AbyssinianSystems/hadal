@@ -520,7 +520,10 @@ impl App {
                     .set_file_name(name);
                 Task::perform(dialog.save_file(), move |h| Message::PathChosen(id, h.map(|h| h.path().to_path_buf())))
             }
-            _ => file_dialog(id, SAVE_DIALOG.contains(&id)),
+            _ => {
+                let export = self.shell.active_doc().and_then(|d| self.shell.export_type(d.id())).filter(|_| id == "file.export");
+                file_dialog(id, SAVE_DIALOG.contains(&id), export)
+            }
         }
     }
 
@@ -1596,18 +1599,20 @@ fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut> {
     Some(Shortcut { primary: m.command(), ctrl: m.control(), shift: m.shift(), alt: m.alt(), key: Key::new(&name) })
 }
 
-fn file_dialog(id: &'static str, save: bool) -> Task<Message> {
+/// `export` is the extension `file.export` writes.
+fn file_dialog(id: &'static str, save: bool, export: Option<&'static str>) -> Task<Message> {
     let mut d = rfd::AsyncFileDialog::new();
     if id.contains("recipe") {
         d = d.add_filter("Recipe", &["hcl"]);
-    } else if id == "file.export" {
-        d = d.add_filter("Stub file", &[abyss_hadal_stub::STUB_EXT]);
+    } else if let Some(ext) = export {
+        d = d.add_filter(format!("{} file", ext.to_uppercase()), &[ext]);
     }
     let chosen = move |h: Option<rfd::FileHandle>| Message::PathChosen(id, h.map(|h| h.path().to_path_buf()));
     if id == "remora.browse" {
         return Task::perform(d.pick_folder(), chosen);
     }
-    let name = if id == "file.export" { "export.hstb" } else { "history.recipe.hcl" };
+    // Not the name of the file the document came from, which would be a click away from being replaced.
+    let name = export.map_or("history.recipe.hcl".into(), |ext| format!("export.{ext}"));
     if save { Task::perform(d.set_file_name(name).save_file(), chosen) } else { Task::perform(d.pick_file(), chosen) }
 }
 
@@ -1651,9 +1656,6 @@ mod tests {
         ("unsaved.rs", include_str!("unsaved.rs")),
     ];
 
-    /// Dotted string literals in the GUI source that are not command ids.
-    const NOT_COMMANDS: &[&str] = &["export.hstb"];
-
     /// Every `"word.word"` string literal in `src`.
     fn dotted_literals(src: &str) -> Vec<String> {
         let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c == '_');
@@ -1681,9 +1683,6 @@ mod tests {
             // The GUI code only: each file's own tests name files and made-up ids.
             let code = src.split("#[cfg(test)]").next().unwrap();
             for id in dotted_literals(code) {
-                if NOT_COMMANDS.contains(&id.as_str()) {
-                    continue;
-                }
                 assert!(shell.registry().spec(&id).is_some(), "{file} names `{id}`, which is not a registered command");
                 seen += 1;
             }

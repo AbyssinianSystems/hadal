@@ -115,7 +115,7 @@ fn for_each_recovery(ctx: &mut Context, id: &str, did: &str, f: impl Fn(&mut Con
     Ok(Effect::Done)
 }
 
-const NO_FOLDER: &str = "no state folder to keep open documents in";
+pub(crate) const NO_FOLDER: &str = "no state folder to keep open documents in";
 
 /// Queues the save of the active document to `path`. The document counts as saved when it finishes.
 fn save(ctx: &mut Context, path: PathBuf) -> Done {

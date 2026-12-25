@@ -131,7 +131,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             .menu("File")
             .shortcut("Mod+E")
             .param(path("File to write"))
-            .help("Writes the active document, with its edits applied, through its app's engine (stub files: .hstb)"),
+            .help("Writes the active document, with its edits applied, through its app's engine"),
         |ctx, a| {
             let path = path_arg(a, "path");
             let id = active_id(ctx)?;
@@ -295,7 +295,8 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             let edits: Vec<_> = ctx.histories.get(&doc.id).map(History::applied).unwrap_or_default();
             let edits: Vec<_> = edits.iter().map(|e| ctx.portable_paths(e, dir)).collect();
             let source = crate::paths::portable(dir, doc.path());
-            let text = recipe::encode_recipe(&ctx.registry.pins_for(&edits), Some(Path::new(&source)), &edits);
+            let source = (!doc.is_new()).then(|| Path::new(&source));
+            let text = recipe::encode_recipe(&ctx.registry.pins_for(&edits), source, &edits);
             create_parent(&path)?;
             atomic_file::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
             ctx.say(format!("Exported {} edits to {}", edits.len(), path.display()));

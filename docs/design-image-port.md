@@ -9,7 +9,7 @@ One port reads and writes flat image files for every app and for the shell's `fi
 | `abyss-hadal-port-image` | Messages, descriptor, limits, host client (`ImageClient`) |
 | `abyss-hadal-adapter-image` | The engine; binary `hadal-adapter-image` |
 | `abyss-hadal-port-image-conformance` | The suite any adapter for this port must pass |
-| `abyss-hadal-port-image-host` | `ImageHost`: opens files for the viewport (`open`), or with their own depth and colours for an app that edits them (`read`) (ADR-005) |
+| `abyss-hadal-port-image-host` | `ImageHost`: opens files for the viewport (`open`), or with their own depth and colours for an app that edits them (`read`), and writes them (`write`) (ADR-005) |
 
 ## Contract
 
@@ -102,5 +102,4 @@ Accuracy, against the colour maths done in 64-bit float: within 1 level of 255 f
 - EXR, and formats beyond the four. Adding one is an additive port version.
 - EXIF, XMP and resolution are not carried.
 - Files are decoded whole, not row by row: an image is held once in the adapter and once in the host while it opens.
-- Apps and `file.export` do not write image files through the port yet; `ImageClient::encode` is ready for them.
-- `hadal commands --json --engines` and Tide's cache key leave this adapter's version out (ADR-028). No workflow output depends on it yet; the first app that exports pixels it decoded must add it.
+- `hadal commands --json --engines` and Tide's cache key leave this adapter's version out (ADR-028). An app that reads or writes image files adds it to its own engine's version (`ImageHost::version`).

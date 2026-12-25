@@ -12,7 +12,7 @@ use crate::app::{App, ImageOpener};
 use crate::docs::{DocId, DocState, Document, Documents};
 use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Finished, Job, snapshot};
-use crate::journal::{Journal, Recovery, Syncer};
+use crate::journal::{Folder, Journal, Recovery, Syncer};
 use crate::recipe;
 use crate::reply::Exported;
 use crate::saved::Save;
@@ -122,6 +122,27 @@ impl Context {
         })))
     }
 
+    /// Opens a new document of `app` that comes from no file of the user's. `make` writes the file it
+    /// starts from, of a type `app` opens: `ext` is its extension. Hadal keeps that file while the
+    /// document is open, so saving, recipes and crash recovery work as for any other. `make` runs off
+    /// the caller's thread and may block. The document appears once it is done.
+    pub fn create(
+        &mut self,
+        app: &str,
+        name: impl Into<String>,
+        ext: &str,
+        make: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+    ) -> Result<Effect<Context>, String> {
+        let entry = self.app(app).ok_or_else(|| format!("this build has no app `{app}`"))?;
+        if !entry.file_types.contains(&ext) {
+            return Err(format!("app `{app}` does not open .{ext} files"));
+        }
+        let app = entry.id;
+        let folder = Folder::create(self.documents_dir.as_deref().ok_or(crate::saving::NO_FOLDER)?)?;
+        self.jobs.push(Job::create(app, name.into(), folder.source(ext), folder, Box::new(make)));
+        Ok(Effect::Done)
+    }
+
     /// Runs `inv`. Relative path parameters resolve against `base` (a command file's folder).
     /// The one dispatch path: the GUI, command files, recipes and IPC all end here. Engines are
     /// not called here: the shell starts their work afterwards ([`Context::pump`]), off this
@@ -177,6 +198,14 @@ impl Context {
                     None => format!("Opened {name}"),
                 }))
             }
+            Finished::Create { app, name, source, folder, result } => {
+                result.map_err(|e| format!("{name}: {e}"))?;
+                let state = self.app(app).expect("checked when it was queued").app.new_doc(&source);
+                let id = self.open_in(app, source, name.clone(), state);
+                let d = self.docs.get_mut(id).expect("just opened");
+                (d.folder, d.stamp) = (Some(folder), None);
+                Ok(Some(format!("Created {name}")))
+            }
             Finished::Open { path, result } => self.opened(path, result).map(Some),
             Finished::Save { save, result } => self.saved(&save, result).map(Some),
             Finished::Scan { wanted, result } => {
@@ -210,7 +239,7 @@ impl Context {
                 slot.busy = false;
                 slot.failed = e.synced.is_err();
                 match e.export {
-                    None => e.synced.map(|()| None),
+                    None => e.synced.map(|()| (!e.notices.is_empty()).then(|| e.notices.join(" "))),
                     Some((x, Ok(bytes))) => {
                         self.exported = Some(Exported {
                             path: x.path.display().to_string(),

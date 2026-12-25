@@ -169,9 +169,13 @@ impl Document {
     pub fn file(&self) -> Option<&Path> {
         self.file.as_deref()
     }
-    /// The file the user knows it by.
+    /// The file the user knows it by. Of one that comes from no file ([`Document::is_new`]), its name.
     pub fn path(&self) -> &Path {
-        self.file().unwrap_or(&self.source)
+        if self.is_new() { Path::new(&self.name) } else { self.file().unwrap_or(&self.source) }
+    }
+    /// Whether it was made in Hadal and not saved yet ([`crate::Context::create`]).
+    pub fn is_new(&self) -> bool {
+        self.file.is_none() && self.folder.as_ref().is_some_and(|f| f.holds(&self.source))
     }
     pub fn name(&self) -> &str {
         &self.name

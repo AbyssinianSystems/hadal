@@ -100,6 +100,10 @@ impl Folder {
         self.dir.join(format!("source.{ext}"))
     }
 
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        path.parent() == Some(&self.dir)
+    }
+
     /// Deletes its journals.
     pub(crate) fn clear(&self) {
         remove(journals(&self.dir).unwrap_or_default());

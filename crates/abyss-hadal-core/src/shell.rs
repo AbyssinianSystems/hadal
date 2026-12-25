@@ -367,6 +367,11 @@ impl Shell {
         self.ctx.app(self.ctx.docs.get(doc)?.app)?.document_type
     }
 
+    /// The extension of the files the document exports to ([`App::export_type`]).
+    pub fn export_type(&self, doc: DocId) -> Option<&'static str> {
+        self.ctx.app(self.ctx.docs.get(doc)?.app)?.app.export_type()
+    }
+
     /// Unsaved edits an earlier run left when it crashed, oldest first: found at start if edits are
     /// journalled, and again by `doc.recover` and `doc.discard_recovery`.
     pub fn recoveries(&self) -> &[Recovery] {

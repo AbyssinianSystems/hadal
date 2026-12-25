@@ -10,12 +10,13 @@
 //!
 //! The viewport takes sRGB RGBA8, so [`ImageHost::open`] converts from the file's depth and
 //! colour space (ADR-043). The file's colour data comes back untouched in [`ImageInfo::colour`].
-//! An app that edits the pixels takes them as the file has them, from [`ImageHost::read`].
+//! An app that edits the pixels takes them as the file has them, from [`ImageHost::read`], and writes
+//! them with [`ImageHost::write`].
 
 mod colour;
 
 use abyss_hadal_core::{EngineHealth, EngineState, ImageOpener, OpenedImage};
-use abyss_hadal_port_image::{Colour, ImageClient, ImageInfo, ImagePort, OpenImage};
+use abyss_hadal_port_image::{Colour, EncodeSpec, ImageClient, ImageInfo, ImagePort, OpenImage};
 use colour::Picked;
 use colour_convert::ToSrgb;
 use cpu_pool::{Pool, Priority};
@@ -66,10 +67,10 @@ struct Engine {
 
 pub struct ImageHost {
     launch: Box<MakeLaunch>,
-    /// Held for a whole open: one image at a time, so two large ones cannot run the adapter out
+    /// Held for a whole open or write: one image at a time, so two large ones cannot run the adapter out
     /// of its pixel budget.
     engine: Mutex<Engine>,
-    /// As of the last open. Its own lock, so the window can read it during one.
+    /// As of the last request. Its own lock, so the window can read it during one.
     health: Mutex<EngineHealth>,
 }
 
@@ -114,11 +115,39 @@ impl ImageHost {
         self.load(path, |tile, _| tile.into())
     }
 
+    /// Writes an image file and returns its size in bytes. `fill(tx, ty, tile)` supplies the tiles row
+    /// by row: RGBA at the spec's depth, with straight alpha, zeroed before the call. Nothing is
+    /// converted, so a format that cannot hold the spec is refused. A failure leaves the file that was
+    /// there. Blocks, as [`ImageHost::open`] does; `fill` must not use this host.
+    pub fn write(
+        &self,
+        path: &Path,
+        spec: EncodeSpec,
+        mut fill: impl FnMut(u32, u32, &mut [u8]) -> Result<(), String>,
+    ) -> Result<u64, String> {
+        self.with(|Running { rt, client }| {
+            let fill = |tx, ty, tile: &mut [u8]| fill(tx, ty, tile).map_err(PortError::EngineError);
+            rt.block_on(client.encode(path, spec, fill)).map_err(|e| e.to_string())
+        })
+    }
+
+    /// The adapter and engine behind the port, with their versions, for an app whose exports depend on
+    /// them (ADR-028). Starts the adapter if it is not running.
+    pub fn version(&self) -> Result<String, String> {
+        self.with(|_| Ok(()))?;
+        self.health().version.ok_or_else(|| "the image adapter gave no version".into())
+    }
+
     /// Reads a file, with each tile passed through `f`.
     fn load(&self, path: &Path, f: impl Fn(Vec<u8>, &ToSrgb) -> Arc<[u8]> + Sync) -> Result<ImageData, String> {
+        self.with(|r| r.load(path, f))
+    }
+
+    /// Runs `f` with the adapter, which starts if it has to.
+    fn with<T>(&self, f: impl FnOnce(&Running) -> Result<T, String>) -> Result<T, String> {
         let mut engine = lock(&self.engine);
         engine.drop_if_ended();
-        let result = engine.load(&self.launch, path, f);
+        let result = engine.running(&self.launch).and_then(f);
         *lock(&self.health) = engine.health();
         result
     }
@@ -161,20 +190,11 @@ impl Engine {
         Ok(Running { rt, client })
     }
 
-    fn load(&mut self, launch: &MakeLaunch, path: &Path, f: impl Fn(Vec<u8>, &ToSrgb) -> Arc<[u8]> + Sync) -> Result<ImageData, String> {
+    fn running(&mut self, launch: &MakeLaunch) -> Result<&Running, String> {
         if self.running.is_none() {
             self.running = Some(Engine::start(launch).inspect_err(|e| self.last_loss = Some(e.clone()))?);
         }
-        let Running { rt, client } = self.running.as_ref().expect("just started");
-        let image = rt.block_on(client.open(path)).map_err(|e| e.to_string())?;
-        let info = image.info.clone();
-        let Picked { to_srgb, used, notice } = colour::pick(&info);
-        let tiles = read_tiles(rt, client, &image, |tile| f(tile, &to_srgb));
-        if let Err(e) = rt.block_on(client.close(image)) {
-            // The adapter may keep the pixels; nothing else will retry.
-            tracing::warn!("the image engine could not close an image: {e}");
-        }
-        Ok(ImageData { info, tiles: tiles?, colour: used, to_srgb, notice })
+        Ok(self.running.as_ref().expect("just started"))
     }
 
     /// Lets go of an adapter whose supervisor has ended (restarts exhausted), so the next use
@@ -202,6 +222,21 @@ impl Engine {
             version: c.hello().map(|h| format!("{} {} (engine {} {})", h.adapter, h.adapter_version, h.engine, h.engine_version)),
             device: None,
         }
+    }
+}
+
+impl Running {
+    fn load(&self, path: &Path, f: impl Fn(Vec<u8>, &ToSrgb) -> Arc<[u8]> + Sync) -> Result<ImageData, String> {
+        let Running { rt, client } = self;
+        let image = rt.block_on(client.open(path)).map_err(|e| e.to_string())?;
+        let info = image.info.clone();
+        let Picked { to_srgb, used, notice } = colour::pick(&info);
+        let tiles = read_tiles(rt, client, &image, |tile| f(tile, &to_srgb));
+        if let Err(e) = rt.block_on(client.close(image)) {
+            // The adapter may keep the pixels; nothing else will retry.
+            tracing::warn!("the image engine could not close an image: {e}");
+        }
+        Ok(ImageData { info, tiles: tiles?, colour: used, to_srgb, notice })
     }
 }
 
