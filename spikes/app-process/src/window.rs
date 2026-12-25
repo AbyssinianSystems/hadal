@@ -214,6 +214,7 @@ fn report(w: &Window) -> bool {
         let times: Vec<_> = stub.pictures.iter().filter(|t| (**t > killed) == after).collect();
         times.windows(2).map(|t| *t[1] - *t[0]).max().unwrap_or_default()
     };
+    // It gets as long after the kill as before, so it has to make as many pictures.
     let alive = running(tyrian.engine);
     println!("## Two apps in one window, one killed\n");
     println!("- Hadal noticed after {:.1} ms", w.noticed.unwrap_or_default().as_secs_f64() * 1e3);
@@ -231,7 +232,7 @@ fn report(w: &Window) -> bool {
         slowest(true).as_millis()
     );
     println!("- Longest time the window did not update after the kill: {} ms", w.gap.as_millis());
-    let good = w.noticed.is_some() && !alive && count(stub, true) > 50 && stub.app.is_some();
+    let good = w.noticed.is_some() && !alive && count(stub, true) >= count(stub, false) && stub.app.is_some();
     println!("- {}", if good { "The other app carried on" } else { "FAILED" });
     good
 }

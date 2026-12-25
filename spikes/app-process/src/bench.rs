@@ -119,7 +119,7 @@ impl Running {
         }
     }
 
-    fn round(&mut self, screen: &mut Screen, zoom: f64, drags: u64) {
+    fn round(&mut self, screen: &mut Option<Screen>, zoom: f64, drags: u64) {
         let (start, mut next) = (Instant::now(), Instant::now());
         for i in 0..WARM_UP + drags {
             if start.elapsed() > ROUND && i > WARM_UP {
@@ -134,7 +134,9 @@ impl Running {
             self.app.drag(self.seq, at);
             let tiles = self.picture(self.seq);
             let arrived = moved.elapsed();
-            screen.show(self.image, &self.shown, zoom);
+            if let Some(screen) = screen {
+                screen.show(self.image, &self.shown, zoom);
+            }
             if i >= WARM_UP {
                 self.arrived.push(arrived.as_secs_f64() * 1e3);
                 self.drawn.push(moved.elapsed().as_secs_f64() * 1e3);
@@ -151,7 +153,8 @@ fn quantiles(mut v: Vec<f64>) -> [f64; 4] {
     [0.5, 0.95, 0.99, 1.0].map(|q| v[((v.len() - 1) as f64 * q).round() as usize])
 }
 
-pub fn run(rounds: u64, drags: u64, load: bool) {
+/// `draw` off leaves the drawing out, which a software GPU can take most of a second for.
+pub fn run(rounds: u64, drags: u64, load: bool, draw: bool) {
     println!("## Pointer move to new picture\n");
     println!(
         "- System: {} {}, {} threads",
@@ -159,7 +162,10 @@ pub fn run(rounds: u64, drags: u64, load: bool) {
         std::env::consts::ARCH,
         std::thread::available_parallelism().map_or(0, |n| n.get())
     );
-    let mut screen = Screen::new();
+    let mut screen = draw.then(Screen::new);
+    if !draw {
+        println!("- Not drawn: the last column says nothing");
+    }
     println!("- Every core busy: {}", if load { "yes" } else { "no" });
     println!(
         "- {rounds} rounds of up to {drags} brush moves and {} opacity moves each way, in turns. Canvas 3840 x 2160, window 1920 x 1080\n",

@@ -47,11 +47,11 @@ jobs:
       - name: Delay
         if: always()
         timeout-minutes: 6
-        run: target/release/app-process bench | tee bench.md | tee -a "$GITHUB_STEP_SUMMARY"
+        run: target/release/app-process bench --no-draw | tee bench.md | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Delay with every core busy
         if: always()
         timeout-minutes: 6
-        run: target/release/app-process bench --rounds 3 --load | tee bench-load.md | tee -a "$GITHUB_STEP_SUMMARY"
+        run: target/release/app-process bench --load --no-draw | tee bench-load.md | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Two apps in one window
         if: always()
         timeout-minutes: 6
