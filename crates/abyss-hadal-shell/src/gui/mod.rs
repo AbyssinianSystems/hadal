@@ -12,6 +12,8 @@ pub mod frames;
 mod gallery;
 mod layers;
 mod loads;
+mod paint_bench;
+mod painting;
 mod palette;
 mod queue;
 mod remora;
@@ -55,6 +57,8 @@ pub struct Options {
     pub shot: Option<PathBuf>,
     /// Open the 100 MP test image, replay the fixed pan and zoom path, print timings, exit.
     pub bench: bool,
+    /// Paint on a 4K document of five layers, print how long each move takes to show, exit.
+    pub bench_paint: bool,
     /// Show the component sheet (every shared component in every state) instead of the shell,
     /// for token review.
     pub components: bool,
@@ -138,6 +142,8 @@ pub enum Message {
     Palette(palette::Msg),
     Remora(remora::Msg),
     Layers(layers::Msg),
+    /// The pointer on the canvas with a painting tool.
+    Paint(painting::Msg),
     TintDraft(String),
     /// The settings page's thread count, as typed.
     ThreadsDraft(String),
@@ -176,6 +182,8 @@ struct App {
     layers: layers::Panel,
     status: String,
     status_error: bool,
+    /// When the last stroke began; its points count from here.
+    stroke_start: Instant,
     tint_draft: String,
     /// The thread count typed on the settings page, until a device command runs.
     threads_draft: Option<String>,
@@ -190,6 +198,7 @@ struct App {
     frames: u32,
     steps: Option<steps::Run>,
     bench: Option<Bench>,
+    paint_bench: Option<paint_bench::Bench>,
     /// Jobs still running, oldest first: id and status label.
     jobs: Vec<(u64, String)>,
     next_job: u64,
@@ -248,6 +257,7 @@ impl App {
             layers: Default::default(),
             status: "Ready".into(),
             status_error: false,
+            stroke_start: Instant::now(),
             tint_draft: "#FF8800".into(),
             threads_draft: None,
             tint_picker: colour_widgets::Picker::new(colour_widgets::Space::srgb(), [1.0, 136.0 / 255.0, 0.0]),
@@ -258,6 +268,7 @@ impl App {
             frames: 0,
             steps: opts.steps.map(steps::Run::new),
             bench: None,
+            paint_bench: None,
             jobs: vec![],
             next_job: 0,
             asks: Default::default(),
@@ -294,6 +305,15 @@ impl App {
                 log: Default::default(),
                 started: std::time::Instant::now(),
             });
+        }
+        if opts.bench_paint {
+            match paint_bench::prepare(&mut app) {
+                Ok(()) => app.paint_bench = Some(Default::default()),
+                Err(e) => {
+                    eprintln!("bench-paint: {e}");
+                    tasks.push(iced::exit());
+                }
+            }
         }
         if let Some(p) = opts.open {
             tasks.push(app.run(Invocation::new("file.open").arg("path", Value::Text(p.display().to_string()))));
@@ -335,6 +355,10 @@ impl App {
 
     /// Runs a command, after asking about any edits it would lose.
     fn run(&mut self, inv: Invocation) -> Task<Message> {
+        // A stroke is an edit from before the command, so undo and save, say, have to find it.
+        if self.shell.is_painting() && !inv.id.starts_with("view.") {
+            return Task::batch([painting::end(self), self.run(inv)]);
+        }
         // A capture run is scripted: nobody is there to answer.
         let goal = match (inv.id.as_str(), self.shell.docs().active_id()) {
             _ if self.capturing() => None,
@@ -434,6 +458,9 @@ impl App {
     /// Loads share a few threads ([`loads::Loads`]); a job that only waits for an engine gets its
     /// own, and there is at most one of those per engine.
     fn spawn_jobs(&mut self, jobs: Vec<Job>) -> Task<Message> {
+        if !jobs.is_empty() {
+            paint_bench::started(self);
+        }
         Task::batch(jobs.into_iter().map(|job| {
             let id = self.next_job;
             self.next_job += 1;
@@ -606,6 +633,7 @@ impl App {
             }
             Message::LeftButton(false) => match self.tab_drag.release(self.shell.layout()) {
                 Some((panel, drop)) => self.run(tab_drop(panel, drop)),
+                None if self.shell.is_painting() => painting::end(self),
                 None => layers::release(self),
             },
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
@@ -626,6 +654,7 @@ impl App {
                     None => Task::none(),
                 }
             }
+            Message::NavKey("escape") if self.shell.is_painting() => painting::cancel(self),
             Message::NavKey(k) => {
                 if self.asks.open() {
                     return if k == "escape" { unsaved::update(self, unsaved::dismiss(self)) } else { Task::none() };
@@ -655,6 +684,7 @@ impl App {
             Message::Palette(pm) => palette::update(self, pm),
             Message::Remora(m) => remora::update(self, m),
             Message::Layers(m) => layers::update(self, m),
+            Message::Paint(m) => painting::update(self, m),
             Message::TintDraft(s) => {
                 if let Some(c) = Rgba::parse(&s) {
                     self.tint_picker.set_rgb8([c.r, c.g, c.b]);
@@ -673,6 +703,7 @@ impl App {
             }
             Message::Done(id, done) => {
                 self.jobs.retain(|(j, _)| *j != id);
+                paint_bench::done(self);
                 let (r, more) = self.shell.finish(done);
                 let goal = self.asks.job.take_if(|(j, _)| *j == id).filter(|_| r.is_ok());
                 match r {
@@ -711,11 +742,15 @@ impl App {
                 {
                     b.focus.push((b.frame, gained));
                 }
-                Task::none()
+                // The window that has the focus now hears of the button's release.
+                if gained { Task::none() } else { painting::end(self) }
             }
             Message::Frame(at) => {
                 if self.bench.is_some() {
                     return self.bench_frame(at);
+                }
+                if self.paint_bench.is_some() {
+                    return paint_bench::frame(self);
                 }
                 if self.steps.is_some() {
                     return steps::frame(self);
@@ -862,7 +897,7 @@ impl App {
     /// `--shot`, `--gallery`, `--steps` and `--bench` runs take focus when the window opens; they ignore the keyboard so
     /// stray typing cannot change what they capture or measure.
     fn capturing(&self) -> bool {
-        self.shot.is_some() || self.gallery.is_some() || self.steps.is_some() || self.bench.is_some()
+        self.shot.is_some() || self.gallery.is_some() || self.steps.is_some() || self.bench.is_some() || self.paint_bench.is_some()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -895,8 +930,7 @@ impl App {
         }
         let l = &self.look;
         let r = &l.t.region;
-        let rail = container(Space::new()).width(r.tool_rail_width).height(Length::Fill).style(l.bar());
-        let body = row![rail, self.dock()].height(Length::Fill);
+        let body = row![painting::rail(self), self.dock()].height(Length::Fill);
         let base = column![self.title_bar(), body, self.status_bar()];
         let base = container(base).width(Length::Fill).height(Length::Fill).style(l.fill(l.bg_app));
         if let Some(i) = self.menu_open {
@@ -1020,6 +1054,10 @@ impl App {
     /// Wraps a control that runs `id` in a tooltip: the command's title, then its shortcut and
     /// command id (`design-system.md`: tooltips always show both).
     fn tip<'a>(&self, content: impl Into<Element<'a, Message>>, id: &'static str) -> Element<'a, Message> {
+        self.tip_at(content, id, tooltip::Position::Bottom)
+    }
+
+    fn tip_at<'a>(&self, content: impl Into<Element<'a, Message>>, id: &'static str, position: tooltip::Position) -> Element<'a, Message> {
         let l = &self.look;
         let ty = &l.t.type_;
         let spec = self.shell.registry().spec(id);
@@ -1035,7 +1073,7 @@ impl App {
         )
         .padding([l.t.space.s2, l.t.space.s3])
         .style(l.tooltip());
-        tooltip(content, chip, tooltip::Position::Bottom).gap(l.t.space.s2).into()
+        tooltip(content, chip, position).gap(l.t.space.s2).into()
     }
 
     fn title_bar(&self) -> Element<'_, Message> {
@@ -1127,7 +1165,10 @@ impl App {
         let mut bar = row![cell(zoom), cell("sRGB".into()), queue::status_cell(self)];
         // Stays up while jobs run, even after another command replaces the status text, so a
         // slow or restarting engine reads as busy, not hung.
-        if let Some((_, first)) = self.jobs.first() {
+        // Not during a stroke, which keeps an engine busy all along.
+        if let Some((_, first)) = self.jobs.first()
+            && !self.shell.is_painting()
+        {
             let more = match self.jobs.len() {
                 1 => String::new(),
                 n => format!(" (+{} more)", n - 1),
@@ -1341,13 +1382,24 @@ impl App {
                     dark: rgb(l.t.color.canvas_checker_dark),
                     size: l.t.canvas.checker_size,
                 };
-                let log = self.bench.as_ref().map(|b| b.log.clone());
+                let log = self.bench.as_ref().map(|b| &b.log).or(self.paint_bench.as_ref().map(|b| &b.log)).cloned();
                 let pending = self.canvas_pending.clone();
+                let (paints, covered) = (painting::paints(self), self.covered());
                 return column![
                     tabs,
-                    shader(viewport::Canvas { image, view, surround, checker, log, pending, frames: self.frame_times.clone() })
-                        .width(Length::Fill)
-                        .height(Length::Fill)
+                    shader(viewport::Canvas {
+                        image,
+                        paints,
+                        covered,
+                        view,
+                        surround,
+                        checker,
+                        log,
+                        pending,
+                        frames: self.frame_times.clone()
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
                 ]
                 .into();
             }
@@ -1650,6 +1702,8 @@ mod tests {
     const SOURCES: &[(&str, &str)] = &[
         ("mod.rs", include_str!("mod.rs")),
         ("remora.rs", include_str!("remora.rs")),
+        ("paint_bench.rs", include_str!("paint_bench.rs")),
+        ("painting.rs", include_str!("painting.rs")),
         ("palette.rs", include_str!("palette.rs")),
         ("viewport.rs", include_str!("viewport.rs")),
         ("colour.rs", include_str!("colour.rs")),

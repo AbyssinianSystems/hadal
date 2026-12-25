@@ -14,7 +14,7 @@ use crate::docs::{DocId, DocState, Documents};
 use crate::jobs::Job;
 use crate::shell::Shell;
 use brush_model::commands::{BrushHost, Target, stroke_invocation};
-use brush_model::{Brush, Point, Setup, Stroke, Symmetry};
+use brush_model::{Brush, Mode, Point, Setup, Stroke, Symmetry};
 use command_registry::{CommandError, Undo};
 use std::sync::Arc;
 
@@ -44,8 +44,34 @@ impl PartialEq for LiveStroke {
     }
 }
 
+/// What a drag with the left button does on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    /// Moves the view.
+    Hand,
+    Brush,
+    /// The brush, in the mode that erases.
+    Eraser,
+}
+
+impl Tool {
+    /// In the order of the tool rail.
+    pub const ALL: [Tool; 3] = [Tool::Hand, Tool::Brush, Tool::Eraser];
+
+    /// The command that takes the tool in hand.
+    pub fn command(self) -> &'static str {
+        match self {
+            Tool::Hand => "tool.hand",
+            Tool::Brush => "tool.brush",
+            Tool::Eraser => "tool.eraser",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Painting {
+    /// The brush is in hand, not the hand tool. Whether it erases is up to its mode.
+    painting: bool,
     brush: Brush,
     symmetry: Symmetry,
     live: Option<(DocId, LiveStroke)>,
@@ -53,6 +79,17 @@ pub(crate) struct Painting {
 }
 
 impl Painting {
+    pub(crate) fn take(&mut self, tool: Tool) {
+        self.painting = tool != Tool::Hand;
+        match tool {
+            Tool::Hand => {}
+            Tool::Eraser => self.brush.mode = Mode::Erase,
+            // One that paints behind stays as it is.
+            Tool::Brush if self.brush.mode == Mode::Erase => self.brush.mode = Mode::Paint,
+            Tool::Brush => {}
+        }
+    }
+
     pub(crate) fn live(&self) -> Option<&(DocId, LiveStroke)> {
         self.live.as_ref()
     }
@@ -116,7 +153,16 @@ pub(crate) fn register<'a>(registry: &mut command_registry::Registry<Context>, m
 /// The stroke under the pointer, for a window. What it paints reaches the document only through the
 /// `brush.stroke` that [`Shell::end_stroke`] runs. Jobs are as for [`Shell::submit`].
 impl Shell {
-    /// The brush in hand.
+    /// The tool in hand.
+    pub fn tool(&self) -> Tool {
+        match &self.ctx.painting {
+            Painting { painting: false, .. } => Tool::Hand,
+            Painting { brush, .. } if brush.mode == Mode::Erase => Tool::Eraser,
+            _ => Tool::Brush,
+        }
+    }
+
+    /// The brush in hand, or the one last used.
     pub fn brush(&self) -> &Brush {
         &self.ctx.painting.brush
     }
@@ -181,7 +227,7 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::{AppCommands, Config, EngineDocs, Invocation, PortEngine, Value};
-    use brush_model::{Mode, Setting};
+    use brush_model::Setting;
     use std::path::Path;
     use std::sync::Mutex;
 
@@ -426,6 +472,23 @@ mod tests {
         assert!(!t.shell.can_paint());
         assert_eq!(t.shell.begin_stroke(point(0), 0).unwrap_err(), "`a.plain` cannot be painted on");
         assert_eq!(t.run("brush.stroke", &stroke("1", "1,1")).unwrap_err(), "`a.plain` cannot be painted on");
+    }
+
+    #[test]
+    fn the_eraser_is_the_brush_in_another_mode() {
+        let mut t = Test::new();
+        assert_eq!(t.shell.tool(), Tool::Hand);
+        t.shell.run(&Invocation::new("brush.size").arg("value", Value::Float(40.0))).unwrap();
+        for tool in [Tool::Eraser, Tool::Brush, Tool::Hand] {
+            t.run(tool.command(), &[]).unwrap();
+            assert_eq!((t.shell.tool(), t.shell.brush().get(Setting::Size)), (tool, 40.0));
+        }
+        t.run("brush.mode", &[("mode", "behind")]).unwrap();
+        assert_eq!(t.shell.tool(), Tool::Hand, "it stays in hand");
+        t.run("tool.brush", &[]).unwrap();
+        assert_eq!(t.shell.brush().mode, Mode::Behind);
+        t.run("brush.mode", &[("mode", "erase")]).unwrap();
+        assert_eq!(t.shell.tool(), Tool::Eraser);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::context::{Context, no_doc, read_command_file};
 use crate::docs::{DocId, Zoom, name_of};
 use crate::frames;
 use crate::jobs::{Export, Job, snapshot};
+use crate::painting::Tool;
 use crate::queue::{self, Queue};
 use crate::recipe;
 use crate::shell::on_device;
@@ -397,6 +398,23 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
         ctx.ui.palette_open = false;
         Ok(Effect::Done)
     });
+
+    // Tools. The brush itself is the set `brush`, which is there if an app paints.
+    for (tool, title, shortcut, help) in [
+        (Tool::Hand, "Hand tool", "H", "A drag on the canvas moves the view"),
+        (Tool::Brush, "Brush tool", "B", "A drag on the canvas paints on the selected layer"),
+        (
+            Tool::Eraser,
+            "Eraser tool",
+            "E",
+            "A drag on the canvas erases on the selected layer, with the size and the settings of the brush",
+        ),
+    ] {
+        r.register(CommandSpec::new(tool.command(), title, App).shortcut(shortcut).help(help), move |ctx, _| {
+            ctx.painting.take(tool);
+            Ok(Effect::Done)
+        });
+    }
 
     // Settings: the device every engine runs on (ADR-049, ADR-051).
     r.register(

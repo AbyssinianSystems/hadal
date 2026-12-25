@@ -16,15 +16,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// Command id groups the shell owns. No app may use one of these as its id.
-pub const SHELL_GROUPS: &[&str] =
-    &["app", "brush", "device", "doc", "file", "font", "history", "layout", "palette", "queue", "recipe", "remora", "settings", "view"];
+pub const SHELL_GROUPS: &[&str] = &[
+    "app", "brush", "device", "doc", "file", "font", "history", "layout", "palette", "queue", "recipe", "remora", "settings", "tool",
+    "view",
+];
 
 /// The command set that holds every shell command (ADR-007). Not an app id.
 pub const SHELL_SET: &str = "hadal";
 
 /// The version of [`SHELL_SET`]. A bump is a planned change: ADR-007, "Bumping a version", says what
 /// is one and what its pull request must hold. `docs/commands/hadal.md` lists them.
-pub const SHELL_SET_VERSION: u32 = 5;
+pub const SHELL_SET_VERSION: u32 = 6;
 
 /// The owner of documents the shell opens itself (image files, test images). Not an app id.
 pub const SHELL_DOCS: &str = "shell";

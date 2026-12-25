@@ -4,6 +4,7 @@ Versions of the shell's own commands, newest first. A bump is a planned change: 
 
 | Version | Class | Change |
 | --- | --- | --- |
+| 6 | additive | `tool.hand`, `tool.brush` and `tool.eraser`: what a drag on the canvas does. Nothing to upgrade. |
 | 5 | additive | `doc.close` and `doc.close_others`, which name their document by tab. Nothing to upgrade. |
 | 4 | additive | `file.save`, `file.save_as`, `doc.recover` and `doc.discard_recovery`; `file.open` also opens Hadal documents (ADR-056). Nothing to upgrade. |
 | 3 | breaking | The asset browser is called Remora: `harbor.*` is now `remora.*`, and the panel id `harbor` in `layout.*` is now `remora` (ADR-055). The upgrade renames both, so older files run as before. |

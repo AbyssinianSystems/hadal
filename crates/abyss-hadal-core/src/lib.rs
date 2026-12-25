@@ -47,7 +47,7 @@ pub use docs::{DocId, DocState, Document, Documents, Image, Zoom};
 pub use gpu_canvas::{Pyramid, View};
 pub use jobs::{Done, EngineDoc, Job};
 pub use journal::Recovery;
-pub use painting::{LiveStroke, Painter};
+pub use painting::{LiveStroke, Painter, Tool};
 pub use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceStatus};
 pub use remora::{Browser, Filter};
 pub use settings::DeviceSetting;

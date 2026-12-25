@@ -1,7 +1,15 @@
 # Command set `brush`
 
-Versions of the brush commands (crate `brush-model`), newest first. A bump is a planned change: ADR-007, "Bumping a version", says what counts as one, and its pull request adds a line here with the class (additive, behaviour-change or breaking) and what the upgrade step does. No app has the set yet, so `hadal commands` does not list it: Tyrian will be the first.
+Versions of the brush commands (crate `brush-model`), newest first. A bump is a planned change: ADR-007, "Bumping a version", says what counts as one, and its pull request adds a line here with the class (additive, behaviour-change or breaking) and what the upgrade step does. The set is there when an app can paint: Tyrian (its `docs/commands/tyrian.md` says what it paints on).
 
 | Version | Class | Change |
 | --- | --- | --- |
 | 1 | | The first version. |
+
+How the window uses them:
+
+- `tool.brush` (B) and `tool.eraser` (E) take the brush in hand, `tool.hand` (H) puts it away. There is one brush: the eraser is the same brush with `brush.mode` at `erase`, so it has the same size and settings.
+- A left drag paints on the selected layer. The stroke shows while it is drawn, and becomes one `brush.stroke` when the button is let go. Escape gives it up.
+- To pan with a painting tool in hand, drag with the middle button, or with Space held. The wheel zooms, also during a stroke.
+- Only the mouse works so far. A pen paints like one: every point has full pressure and no tilt, so drives on `pressure`, `tilt`, `tilt_direction` and `rotation` do not vary. A command file can give points any of them.
+- Any command but a `view.*` one finishes the stroke first.

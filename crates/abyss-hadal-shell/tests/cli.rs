@@ -156,14 +156,14 @@ fn commands_lists_every_command_with_set_kind_and_parameters() {
     let (list, header) = o.stdout.split_once("\n\n").unwrap();
     let pins = abyss_hadal_core::recipe::parse(header).unwrap().pins;
     let pins: Vec<(&str, u32)> = pins.iter().map(|(set, v)| (set.as_str(), *v)).collect();
-    assert_eq!(pins, [("hadal", SHELL_SET_VERSION), ("stub", 1), ("tyrian", 2)], "{header}");
+    assert_eq!(pins, [("brush", 1), ("hadal", SHELL_SET_VERSION), ("stub", 1), ("tyrian", 2)], "{header}");
     let lines: Vec<&str> = list.lines().collect();
     assert!(lines.len() > 20, "{}", o.stdout);
     for l in &lines {
         let mut cols = l.split_whitespace();
         let (id, set, kind) = (cols.next().unwrap(), cols.next().unwrap(), cols.next().unwrap());
         assert!(id.contains('.'), "{l}");
-        assert_eq!(set, ["stub", "tyrian"].into_iter().find(|app| id.split('.').next() == Some(app)).unwrap_or("hadal"), "{l}");
+        assert_eq!(set, ["stub", "tyrian", "brush"].into_iter().find(|app| id.split('.').next() == Some(app)).unwrap_or("hadal"), "{l}");
         assert!(["App", "View", "Edit"].contains(&kind), "{l}");
     }
     let row = |id: &str| lines.iter().find(|l| l.split_whitespace().next() == Some(id)).unwrap_or_else(|| panic!("no {id}")).to_string();
@@ -188,7 +188,7 @@ fn commands_json_describes_the_build() {
     assert_eq!((schema.ipc, schema.build), (abyss_hadal_core::ipc::PROTOCOL_VERSION, abyss_hadal_log::build_id()));
     assert_eq!(schema.commands.len(), s.run(&["commands"]).stdout.lines().take_while(|l| !l.is_empty()).count());
     let sets: Vec<(&str, u32, u32)> = schema.sets.iter().map(|s| (s.name.as_str(), s.version, s.oldest)).collect();
-    assert_eq!(sets, [("hadal", SHELL_SET_VERSION, 1), ("stub", 1, 1), ("tyrian", 2, 1)]);
+    assert_eq!(sets, [("hadal", SHELL_SET_VERSION, 1), ("stub", 1, 1), ("tyrian", 2, 1), ("brush", 1, 1)]);
     let tint = schema.commands.iter().find(|c| c.id == "stub.set_tint").unwrap();
     assert!(tint.set == "stub" && tint.needs_document && tint.params[0].kind == "color" && tint.params[0].default.is_none(), "{tint:?}");
     let invert = schema.commands.iter().find(|c| c.id == "stub.invert").unwrap();

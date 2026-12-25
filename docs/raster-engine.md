@@ -297,10 +297,20 @@ On the laptop described under [On a laptop card in Linux](#on-a-laptop-card-in-l
 - The card is faster for every brush. Single frames on it still took up to 20.7 ms, over the budget. The CPU's worst was 12.1 ms.
 - On the card the bench crashed on exit in all 6 runs, after printing its results (#238).
 
+`hadal --bench-paint` (release build) measures the same in Hadal, with Tyrian and the adapters in their own processes: a soft 250 px brush at 1500 px/s on layer 3 of 5, 3840 x 2160. 2026-12-25, on the 4 virtual CPUs above, with the engine on the CPU. Milliseconds, p50 / p95 / p99:
+
+| From the pointer's move | Time |
+| --- | --- |
+| To the new pixels, without the window (100 moves) | 4.6 / 6.4 / 6.9 |
+| To the frame that shows them, in the window (300 moves) | 60.8 / 82.9 / 89.3 |
+
+- Without the window it is well within 16.7 ms.
+- In the window every move missed it here. This machine has no graphics card, so the window is drawn by the same 4 CPUs, about 50 ms a frame whatever it shows (`hadal --bench` too), and an answer of the engine waits for the frame under way. It says nothing about a computer with a card, where this has not been run yet.
+
 ### Left to do
 
+- Run `hadal --bench-paint` on a graphics card.
 - Find out why single frames on a graphics card go over the budget.
-- Commands reach users with Tyrian's editor (`tyrian` issue #4), which also has to load the images that brushes name.
 - A smudge that drags pixels, not one colour. Dabs that go on while the pen rests, as an airbrush does. Neither is in the list above.
 - Compare with libmypaint's reference strokes from the `tyrian` repo's spike, by output only.
 
