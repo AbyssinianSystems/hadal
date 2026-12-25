@@ -51,8 +51,8 @@ Built. The Queue tab (beside History and Layers) lists the entries; the picked o
 - Past 200 inputs in a build it draws the failed, waiting and running ones first and says how many are left out.
 - Tests: `gui/queue.rs` drives the real view headless (states, cancel, shared and per-file approval, errors, the reader thread).
 
-Not on the design board, for Claude Design to confirm or replace:
-- Entry row: `row` states (default, hover, selected) with a status dot, id, file name, the state word and the reason's first line. No thumbnail, and taller than `control.row-height` when it has a reason.
+Confirmed by the owner on 2026-12-24 (#171), with the reason cut to one line. Still to be drawn on the design board:
+- Entry row: `row` states (default, hover, selected) with a status dot, id, file name, the state word and one line of the reason, cut at the row's edge. The detail below the list has the whole reason. No thumbnail, and taller than `control.row-height` when it has a reason.
 - `running (cancelling)`: a cancel the runner has not acted on yet. No dot of its own.
 - Step rows: the step indicator indented under its input, state word on the right, a small secondary Approve button at a per-file pause.
 - Status bar cell: status dot, then `ID FILE: STATE`.

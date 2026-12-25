@@ -35,7 +35,6 @@ pub struct Look {
     pub surface_1: Color,
     pub surface_3: Color,
     pub canvas_surround: Color,
-    pub selection: Color,
     pub text: Color,
     pub text_secondary: Color,
     pub text_muted: Color,
@@ -60,7 +59,6 @@ impl Look {
             surface_1: color(c.surface_1),
             surface_3: color(c.surface_3),
             canvas_surround: color(c.canvas_surround),
-            selection: color(c.selection_bg),
             text: color(c.text_primary),
             text_secondary: color(c.text_secondary),
             text_muted: color(c.text_muted),
@@ -214,6 +212,17 @@ impl Look {
     /// The active tab's underline colour and thickness (None for an inactive tab).
     pub fn tab_indicator(&self, active: bool) -> Option<(Color, f32)> {
         dc::tab(&self.t, if active { dc::Tab::Active } else { dc::Tab::Idle }).indicator.map(|i| (color(i.color), i.width))
+    }
+
+    /// Colour and thickness of the line where a dragged tab would land.
+    pub fn drop_line(&self) -> (Color, f32) {
+        let line = dc::drop_target(&self.t).line;
+        (color(line.color), line.width)
+    }
+
+    /// The see-through cover over the part of a panel body a dragged tab would take.
+    pub fn drop_overlay(&self) -> Color {
+        color(dc::drop_target(&self.t).overlay)
     }
 
     /// Text field: default, focused (accent outline) or invalid (error outline). The focus glow

@@ -22,6 +22,9 @@ use std::time::Duration;
 /// How often the store is read.
 const LOOK: Duration = Duration::from_millis(500);
 
+/// The widget id of the shown entry's whole reason.
+const REASON: &str = "queue-reason";
+
 /// Most inputs drawn for one entry: iced lays out every row, seen or not.
 const MAX_INPUTS: usize = 200;
 
@@ -194,7 +197,10 @@ fn entry_row<'a>(app: &'a App, e: &'a Entry, selected: bool) -> Element<'a, Mess
         .align_y(Alignment::Center)
     ];
     if let Some(why) = e.reason.lines().next() {
-        lines = lines.push(app.label(why, &ty.ui).color(l.text_secondary));
+        // One line, cut at the row's edge: a long path would push the other entries out of the
+        // list. The detail below has the whole reason.
+        let why = app.label(why, &ty.ui).color(l.text_secondary).wrapping(text::Wrapping::None);
+        lines = lines.push(container(why).width(Length::Fill).clip(true));
     }
     button(lines.spacing(l.t.space.s1))
         .width(Length::Fill)
@@ -231,9 +237,9 @@ fn detail<'a>(app: &'a App, e: &'a Entry) -> Element<'a, Message> {
         ),
     );
     let mut body = column![app.label(e.workflow.as_str(), &ty.mono).color(l.text_muted)].spacing(s.s2);
-    // The row above shows the first line only.
-    if e.reason.lines().nth(1).is_some() {
-        body = body.push(app.label(e.reason.as_str(), &ty.ui).color(l.text_secondary));
+    // The row above shows one line, cut at its edge.
+    if !e.reason.is_empty() {
+        body = body.push(container(app.label(e.reason.as_str(), &ty.ui).color(l.text_secondary)).id(REASON));
     }
     match run {
         Some(run) => {
@@ -430,6 +436,23 @@ mod tests {
         assert!(shows(&f.app, "in/a.hstb: engine refused"), "the reason's first line");
         assert!(shows(&f.app, "3 w3.tide.hcl: running"), "status bar");
         assert!(!shows(&f.app, "Pending entries start when `tide queue run` runs."));
+    }
+
+    /// #171: a long reason is cut in the list, so entries keep one height, and is whole below it.
+    #[test]
+    fn a_long_reason_takes_one_line_in_the_list() {
+        let mut f = Fixture::new("reason", 3);
+        let mut third_row = |reason: &str| {
+            f.set(2, State::Failed, reason);
+            f.look();
+            iced_test::simulator(f.app.view()).find("w3.tide.hcl").unwrap().bounds().y
+        };
+        let long = "/a/long/folder/name/in/a.hstb: export failed ".repeat(20);
+        assert_eq!(third_row("short"), third_row(&long));
+        f.click("w2.tide.hcl");
+        let mut ui = iced_test::simulator(f.app.view());
+        let tall = ui.find(iced_test::selector::id(REASON)).unwrap().bounds().height;
+        assert!(tall > 3.0 * f.app.look.t.type_.ui.size, "wrapped in the detail: {tall}");
     }
 
     #[test]

@@ -593,6 +593,16 @@ Each row is one part of one component state, named by the token it comes from. T
 | height | 30 px |
 | text contrast | 14.2:1 |
 
+## drop-target
+
+### drop-target
+
+| Part | Value |
+| --- | --- |
+| line | accent `#5B9BFF` |
+| line width | 2 px |
+| overlay | focus.glow `#5B9BFF59` |
+
 ## tooltip
 
 ### tooltip
