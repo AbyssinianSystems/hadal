@@ -8,6 +8,7 @@
 use crate::context::Context;
 use crate::docs::{DocId, DocState};
 use crate::jobs::EngineDoc;
+use crate::painting::Painter;
 use command_registry::{Args, CommandError, CommandSet, CommandSpec, Effect, Invocation, Kind};
 use gpu_canvas::Pyramid;
 use port_harness::device::{Device, DeviceChoice, DeviceStatus};
@@ -16,7 +17,7 @@ use std::sync::Arc;
 
 /// Command id groups the shell owns. No app may use one of these as its id.
 pub const SHELL_GROUPS: &[&str] =
-    &["app", "device", "doc", "file", "font", "history", "layout", "palette", "queue", "recipe", "remora", "settings", "view"];
+    &["app", "brush", "device", "doc", "file", "font", "history", "layout", "palette", "queue", "recipe", "remora", "settings", "view"];
 
 /// The command set that holds every shell command (ADR-007). Not an app id.
 pub const SHELL_SET: &str = "hadal";
@@ -62,6 +63,11 @@ pub trait App: Send {
 
     /// The state of a document freshly opened from `source`.
     fn new_doc(&self, source: &Path) -> Box<dyn DocState>;
+
+    /// How brushes work on the app's documents. `None`: they do not. The answer never changes.
+    fn painter(&self) -> Option<&dyn Painter> {
+        None
+    }
 
     /// One engine per port the app uses. Called once, when the shell starts. If two apps name
     /// the same port, the shell keeps the first engine and both apps share it.
@@ -271,6 +277,7 @@ pub struct EngineDocs {
     pub(crate) docs: Vec<EngineDoc>,
     pub(crate) pixels: Vec<NewPixels>,
     pub(crate) refused: Vec<DocId>,
+    pub(crate) refused_stroke: Option<u64>,
     pub(crate) notices: Vec<String>,
 }
 
@@ -304,6 +311,13 @@ impl EngineDocs {
     /// sentence for the status line. It shows if the sync succeeds.
     pub fn say(&mut self, notice: impl Into<String>) {
         self.notices.push(notice.into());
+    }
+
+    /// Gives up the [`LiveStroke`](crate::LiveStroke) `id`, which the engine will not paint, for example
+    /// because it is too long. Return the reason as the sync's error. A stroke that was lost with the
+    /// adapter is not refused: the next sync has it again.
+    pub fn refuse_stroke(&mut self, id: u64) {
+        self.refused_stroke = Some(id);
     }
 
     /// Closes a document the engine could not open, so it never shows as open.

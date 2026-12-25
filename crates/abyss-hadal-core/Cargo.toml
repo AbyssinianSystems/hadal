@@ -13,6 +13,8 @@ workspace = true
 
 [dependencies]
 command-registry.workspace = true
+# The brush every app shares, and its command set.
+brush-model = { workspace = true, features = ["commands"] }
 atomic-file.workspace = true
 # The asset browser behind the `remora.*` commands (ADR-025).
 abyss-hadal-remora.workspace = true
@@ -43,3 +45,6 @@ libc.workspace = true
 [target."cfg(windows)".dependencies]
 windows-sys = { workspace = true, features = ["Win32_Security_Authorization"] }
 widestring.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

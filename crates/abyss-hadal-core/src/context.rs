@@ -13,6 +13,7 @@ use crate::docs::{DocId, DocState, Document, Documents};
 use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Finished, Job, snapshot};
 use crate::journal::{Folder, Journal, Recovery, Syncer};
+use crate::painting::Painting;
 use crate::recipe;
 use crate::reply::Exported;
 use crate::saved::Save;
@@ -39,6 +40,8 @@ pub struct Context {
     pub(crate) apps: Vec<AppEntry>,
     pub(crate) docs: Documents,
     pub(crate) ui: Ui,
+    /// The brush in hand and the stroke under the pointer.
+    pub(crate) painting: Painting,
     /// The export queue's folder, for the `queue.*` commands.
     pub(crate) queue_dir: Option<PathBuf>,
     /// The user's font library folder, for the `font.*` commands.
@@ -180,7 +183,21 @@ impl Context {
         let device = (self.ui.device.generation(), self.ui.device.choice());
         if !self.engines.is_empty() {
             let docs = snapshot(&self.docs);
-            jobs.extend(self.engines.values_mut().filter_map(|e| e.pump(&docs, device, retry)));
+            // The stroke under the pointer goes only to the engines of its document's app: the others
+            // would sync for every move of it.
+            let mut painted = None;
+            if let Some((id, live)) = self.painting.live()
+                && let Some(at) = docs.iter().position(|d| d.id == *id)
+            {
+                let mut docs = docs.clone();
+                docs[at].stroke = Some(live.clone());
+                painted = self.app(docs[at].app).map(|a| (a.ports.clone(), docs));
+            }
+            let docs_for = |port| match &painted {
+                Some((ports, painted)) if ports.contains(port) => painted,
+                _ => &docs,
+            };
+            jobs.extend(self.engines.iter_mut().filter_map(|(port, e)| e.pump(docs_for(port), device, retry)));
         }
         jobs
     }
@@ -232,6 +249,9 @@ impl Context {
                     self.docs.remove(*id);
                 }
                 self.prune();
+                if let Some(id) = e.refused_stroke {
+                    self.painting.refused(id);
+                }
                 if let Some(list) = e.devices {
                     self.ui.device.set_list(e.port, list);
                 }
@@ -337,6 +357,7 @@ impl Context {
     fn prune(&mut self) {
         let docs = &self.docs;
         self.histories.retain(|id, _| docs.get(*id).is_some());
+        self.painting.prune(docs);
         self.saving.retain(|_, save| save.strong_count() > 0);
         let closed = |id: &DocId, _: &mut Journal| docs.get(*id).is_none();
         self.journals.extract_if(.., closed).for_each(|(_, j)| j.discard());

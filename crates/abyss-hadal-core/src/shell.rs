@@ -10,6 +10,7 @@ use crate::docs::{DocId, Document, Documents};
 use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Job};
 use crate::journal::{self, Recovery, Syncer};
+use crate::painting;
 use crate::recipe;
 use crate::reply::{CommandResult, Reply};
 use crate::settings::DeviceSetting;
@@ -51,7 +52,7 @@ pub struct Config {
 /// Everything changes through [`Shell::run`]; the rest of the API reads, apart from
 /// [`Shell::set_viewport`], which follows the window.
 pub struct Shell {
-    ctx: Context,
+    pub(crate) ctx: Context,
 }
 
 impl Shell {
@@ -97,6 +98,7 @@ impl Shell {
             }
             entries.push(AppEntry { app, id, file_types, document_type, ports });
         }
+        painting::register(&mut registry, entries.iter().map(|a| &*a.app));
         // `version` in a `command` block is an error that points at the file's pins (ADR-007).
         if let Some(s) = registry.specs().find(|s| s.params.iter().any(|p| p.name == "version")) {
             panic!("`{}` has a parameter `version`: that name is reserved", s.id);
@@ -131,6 +133,7 @@ impl Shell {
             registry: Arc::new(registry),
             apps: entries,
             docs: Documents::default(),
+            painting: Default::default(),
             ui: Ui::new(layout, config.layout_path, device),
             queue_dir: config.queue_dir,
             fonts_dir: config.fonts_dir,
