@@ -21,6 +21,8 @@ font-library.workspace = true
 # App 0. Every app the suite links is a dependency here (ADR-003).
 abyss-hadal-stub.workspace = true
 abyss-hadal-tyrian.workspace = true
+# The layers Tyrian's documents hold are in its types.
+abyss-hadal-port-raster.workspace = true
 # The image codec port, for the apps, and for image files none of them claims (ADR-009).
 abyss-hadal-port-image-host.workspace = true
 abyss-hadal-log.workspace = true

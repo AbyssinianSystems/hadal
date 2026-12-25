@@ -13,7 +13,7 @@
 use super::{App, Message, colour};
 use colour_widgets::{Curve, CurveEditor, Histogram, Input, Levels, LevelsEditor, LevelsLayout, Picker, Point, Space};
 use design_components as dc;
-use iced::widget::{Container, button, checkbox, column, container, pick_list, row, scrollable, stack, text, text_input, toggler};
+use iced::widget::{Container, button, checkbox, column, container, pick_list, row, scrollable, slider, stack, text, text_input, toggler};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
 /// One framed block of the sheet.
@@ -46,8 +46,8 @@ const SHEET: &[&[Section]] = &[
     ],
     &[Section {
         file: "controls",
-        title: "Controls · select, toggle, checkbox, tabs, tooltip",
-        components: &["select", "toggle", "checkbox", "tab", "tooltip"],
+        title: "Controls · select, toggle, checkbox, slider, tabs, tooltip",
+        components: &["select", "toggle", "checkbox", "slider", "tab", "tooltip"],
         body: controls,
     }],
     &[
@@ -377,6 +377,7 @@ fn controls(app: &App) -> Element<'_, Message> {
         cb(true, true, "Strip GPS on export"),
         cb(false, true, "Keep metadata"),
         cb(false, false, "Disabled"),
+        slider(0..=100, 60, |_| Message::Noop).width(s.s8 * 4.0).style(l.slider()),
     ]
     .spacing(s.s4);
 

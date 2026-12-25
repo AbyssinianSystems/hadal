@@ -7,7 +7,7 @@
 use design_components as dc;
 use design_tokens::{Family, Rgba, Tokens, TypeSpec};
 use iced::overlay::menu;
-use iced::widget::{button, checkbox, container, pane_grid, pick_list, text_input, toggler};
+use iced::widget::{button, checkbox, container, pane_grid, pick_list, slider, text_input, toggler};
 use iced::{Background, Border, Color, Font, Shadow, Theme, Vector, font};
 
 pub const UI_FONT: Font = Font::with_name("Inter");
@@ -300,6 +300,24 @@ impl Look {
                 // Gap between track and knob, as a share of the track height.
                 padding_ratio: (g.size.1 - g.knob_size) / 2.0 / g.size.1,
             }
+        }
+    }
+
+    /// Every state looks the same.
+    pub fn slider(&self) -> impl Fn(&Theme, slider::Status) -> slider::Style + use<> {
+        let s = dc::slider(&self.t);
+        move |_, _| slider::Style {
+            rail: slider::Rail {
+                backgrounds: (color(s.filled).into(), color(s.rail).into()),
+                width: s.rail_height,
+                border: Border { radius: (s.rail_height / 2.0).into(), ..Default::default() },
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle { radius: s.knob_size / 2.0 },
+                background: color(s.knob).into(),
+                border_width: 0.0,
+                border_color: Color::TRANSPARENT,
+            },
         }
     }
 
