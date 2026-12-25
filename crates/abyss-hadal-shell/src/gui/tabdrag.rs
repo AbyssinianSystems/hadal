@@ -114,14 +114,30 @@ impl TabDrag {
         }
     }
 
-    /// The zone of a body under the cursor, for drawing it as the drop target.
-    pub fn zone_over(&self) -> Option<(usize, Option<Side>)> {
-        self.hover_zone
+    /// Where a release would put the tab in a tab bar: the group, and how many of the tabs now
+    /// drawn come before it. `None` when it would not land in a bar.
+    pub fn insertion(&self, layout: &Layout) -> Option<(usize, usize)> {
+        let panel = self.dragging.as_deref()?;
+        match self.target(layout)? {
+            Drop::Reorder(to) => {
+                let g = layout.group_of(panel)?;
+                let from = layout.groups()[g].tabs.iter().position(|t| t == panel)?;
+                // The dragged tab still takes up its old place, so moving right lands after `to`.
+                Some((g, if to > from { to + 1 } else { to }))
+            }
+            Drop::Join(g) => Some((g, layout.groups()[g].tabs.len())),
+            Drop::Split(..) => None,
+        }
     }
 
-    /// The panel tab under the cursor.
-    pub fn tab_over(&self) -> Option<&str> {
-        self.hover_tab.as_deref()
+    /// The part of a group's body a release would take: one half for a split, all of it (`None`)
+    /// for a join over its middle. A join over a tab bar covers no body.
+    pub fn cover(&self, layout: &Layout) -> Option<(usize, Option<Side>)> {
+        match self.target(layout)? {
+            Drop::Split(g, side) => Some((g, Some(side))),
+            Drop::Join(g) if self.hover_bar.is_none() && self.hover_zone == Some((g, None)) => Some((g, None)),
+            _ => None,
+        }
     }
 
     pub fn dragging(&self) -> bool {
@@ -155,12 +171,14 @@ mod tests {
         d.bar(1, true);
         d.bar(2, false);
         assert_eq!(d.target(&l), Some(Drop::Join(1)));
+        assert_eq!((d.insertion(&l), d.cover(&l)), (Some((1, 1)), None), "after the last tab");
         assert_eq!(d.release(&l), Some(("layers".into(), Drop::Join(1))));
         assert!(!d.dragging());
 
         grab(&mut d, "layers", 2);
         d.bar(2, false);
         d.zone(0, None, true);
+        assert_eq!((d.insertion(&l), d.cover(&l)), (Some((0, 1)), Some((0, None))), "the whole body");
         assert_eq!(d.release(&l), Some(("layers".into(), Drop::Join(0))), "middle of the canvas body");
     }
 
@@ -171,10 +189,15 @@ mod tests {
         grab(&mut d, "layers", 2);
         d.tab("history", true);
         assert_eq!(d.target(&l), Some(Drop::Reorder(0)));
-        assert_eq!(d.tab_over(), Some("history"));
+        assert_eq!((d.insertion(&l), d.cover(&l)), (Some((2, 0)), None), "moving left lands before the tab");
         assert_eq!(d.release(&l), Some(("layers".into(), Drop::Reorder(0))));
 
         grab(&mut d, "history", 2);
+        d.tab("layers", true);
+        assert_eq!(d.target(&l), Some(Drop::Reorder(1)));
+        assert_eq!(d.insertion(&l), Some((2, 2)), "moving right lands after the tab");
+        d.tab("layers", false);
+        assert_eq!(d.insertion(&l), Some((2, 4)));
         assert_eq!(d.release(&l), Some(("history".into(), Drop::Reorder(3))), "empty end of its own bar");
         grab(&mut d, "remora", 2);
         assert_eq!(d.release(&l), None, "already last");
@@ -188,16 +211,17 @@ mod tests {
         d.bar(2, false);
         d.zone(0, Some(Side::Bottom), true);
         assert_eq!(d.target(&l), Some(Drop::Split(0, Side::Bottom)));
-        assert_eq!(d.zone_over(), Some((0, Some(Side::Bottom))));
+        assert_eq!((d.insertion(&l), d.cover(&l)), (None, Some((0, Some(Side::Bottom)))));
         // Moving between zones: the old leave can come after the new enter.
         d.zone(2, Some(Side::Left), true);
         d.zone(0, Some(Side::Bottom), false);
         assert_eq!(d.release(&l), Some(("layers".into(), Drop::Split(2, Side::Left))), "own group, other tabs remain");
-        assert_eq!(d.zone_over(), None);
+        assert_eq!(d.cover(&l), None);
 
         grab(&mut d, "properties", 1);
         d.bar(1, false);
         d.zone(1, Some(Side::Top), true);
+        assert_eq!((d.insertion(&l), d.cover(&l)), (None, None), "nothing marked where a release does nothing");
         assert_eq!(d.release(&l), None, "only tab, own group");
         grab(&mut d, "properties", 1);
         d.bar(1, false);

@@ -891,24 +891,42 @@ impl App {
     }
 
     /// A row of tabs: each label over its underline (accent when active), on a divider rule. A tab
-    /// with a panel id reports hover, so it can be dragged to another group.
-    fn tab_bar<'a>(&'a self, tabs: impl Iterator<Item = (String, bool, Message, Option<String>)>) -> Element<'a, Message> {
+    /// with a panel id reports hover, so it can be dragged to another group. `insert` draws the
+    /// insertion line with that many tabs before it.
+    fn tab_bar<'a>(
+        &'a self,
+        tabs: impl ExactSizeIterator<Item = (String, bool, Message, Option<String>)>,
+        insert: Option<usize>,
+    ) -> Element<'a, Message> {
         let l = &self.look;
         // Inactive tabs keep a transparent underline of the same thickness, so labels line up.
         let thick = l.tab_indicator(true).map(|(_, w)| w).unwrap_or(1.0);
-        let items = tabs.map(|(name, active, msg, panel)| {
+        let count = tabs.len();
+        let items = tabs.enumerate().map(|(i, (name, active, msg, panel))| {
             let (line, width) = l.tab_indicator(active).unwrap_or((iced::Color::TRANSPARENT, thick));
             let tab = column![
                 button(self.label(name, &l.t.type_.ui)).padding([l.t.space.s2, l.t.space.s4]).style(l.tab(active)).on_press(msg),
                 container(Space::new()).width(Length::Fill).height(width).style(l.fill(line)),
             ]
             .width(Length::Shrink);
-            // A tab dragged onto another tab of its group would take this one's place.
-            let reorder = matches!(self.tab_drag.target(self.shell.layout()), Some(tabdrag::Drop::Reorder(_)));
-            let tab = match panel.as_deref() {
-                Some(p) if reorder && self.tab_drag.tab_over() == Some(p) => container(tab).style(l.fill(l.selection)),
-                _ => container(tab),
+            // Drawn over the tab, not beside it, so the tabs keep still under the cursor. The end
+            // of the bar is the last tab's right edge.
+            let (colour, width) = l.drop_line();
+            let edge = match insert {
+                Some(at) if at == i => Some(Alignment::Start),
+                Some(at) if at == count && i + 1 == count => Some(Alignment::End),
+                _ => None,
             };
+            let line: Element<'_, Message> = match edge {
+                Some(edge) => container(container(Space::new()).width(width).height(Length::Fill).style(l.fill(colour)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(edge)
+                    .into(),
+                None => Space::new().into(),
+            };
+            // Always a stack, so the line does not rebuild the tab's widget state mid-drag.
+            let tab = stack![tab, line];
             match panel {
                 Some(p) => mouse_area(tab)
                     .on_enter(Message::TabHover(p.clone(), true))
@@ -1051,7 +1069,8 @@ impl App {
 
     fn dock(&self) -> Element<'_, Message> {
         let l = &self.look;
-        let target = self.tab_drag.target(self.shell.layout());
+        let insert = self.tab_drag.insertion(self.shell.layout());
+        let cover = self.tab_drag.cover(self.shell.layout());
         pane_grid::PaneGrid::new(&self.panes, move |_pane, group, _max| {
             let active = group.active_tab();
             // Panels are unique, so the active one names the group.
@@ -1063,24 +1082,29 @@ impl App {
                 .style(l.fill(if active == "canvas" { l.canvas_surround } else { l.surface_1 }));
             // Always a stack, so starting a drag does not rebuild the panel's widget state.
             let zones = match gi {
-                Some(gi) if self.tab_drag.dragging() => self.drop_zones(gi, target.as_ref()),
+                Some(gi) if self.tab_drag.dragging() => self.drop_zones(gi),
                 _ => Space::new().into(),
             };
-            let content = pane_grid::Content::new(stack![body, zones]);
+            let covered = match cover {
+                Some((g, side)) if Some(g) == gi => self.drop_cover(side),
+                _ => Space::new().into(),
+            };
+            let content = pane_grid::Content::new(stack![body, covered, zones]);
             // The canvas alone in its group shows document tabs, not a panel tab.
             if group.tabs.len() == 1 && active == "canvas" {
                 return content;
             }
-            let tabs = self.tab_bar(group.tabs.iter().map(|p| {
-                let msg = Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text(p.clone())));
-                (panel_title(p).to_string(), p == active, msg, Some(p.clone()))
-            }));
+            let tabs = self.tab_bar(
+                group.tabs.iter().map(|p| {
+                    let msg = Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text(p.clone())));
+                    (panel_title(p).to_string(), p == active, msg, Some(p.clone()))
+                }),
+                insert.filter(|(g, _)| Some(*g) == gi).map(|(_, at)| at),
+            );
             let Some(gi) = gi else { return content };
             let tabs = container(tabs).id(steps::region(active));
             let tabs = mouse_area(tabs).on_enter(Message::BarHover(gi, true)).on_exit(Message::BarHover(gi, false));
-            // A tab dragged over this bar would land here: the selection colour marks it.
-            let fill = if target == Some(tabdrag::Drop::Join(gi)) { l.selection } else { l.bg_app };
-            content.title_bar(pane_grid::TitleBar::new(tabs).style(l.fill(fill)))
+            content.title_bar(pane_grid::TitleBar::new(tabs).style(l.fill(l.bg_app)))
         })
         .spacing(l.t.space.s1)
         .on_drag(Message::Dragged)
@@ -1089,16 +1113,12 @@ impl App {
     }
 
     /// The drop zones over group `gi`'s body during a tab drag: a strip along each edge (a
-    /// quarter of the body) splits, the middle joins. The zone a release would use shows the
-    /// selection colour.
-    fn drop_zones(&self, gi: usize, target: Option<&tabdrag::Drop>) -> Element<'_, Message> {
+    /// quarter of the body) splits, the middle joins. They draw nothing: [`App::drop_cover`]
+    /// shows what a release would do.
+    fn drop_zones(&self, gi: usize) -> Element<'_, Message> {
         use dock_layout::Side;
-        let l = &self.look;
-        let live = target.is_some();
         let strip = |side: Option<Side>, w: Length, h: Length| -> Element<'_, Message> {
-            let on = live && self.tab_drag.zone_over() == Some((gi, side));
-            let fill = if on { l.selection } else { iced::Color::TRANSPARENT };
-            let zone = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(l.fill(fill)))
+            let zone = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
                 .on_enter(Message::ZoneHover(gi, side, true))
                 .on_exit(Message::ZoneHover(gi, side, false));
             container(zone).width(w).height(h).into()
@@ -1114,6 +1134,22 @@ impl App {
             strip(Some(Side::Bottom), Length::Fill, Length::FillPortion(1)),
         ]
         .into()
+    }
+
+    /// The see-through cover over the part of a body a dropped tab would take: the half on `side`
+    /// for a split, or all of it.
+    fn drop_cover(&self, side: Option<dock_layout::Side>) -> Element<'_, Message> {
+        use dock_layout::Side;
+        let l = &self.look;
+        let cover = container(Space::new()).width(Length::Fill).height(Length::Fill).style(l.fill(l.drop_overlay()));
+        let rest = Space::new().width(Length::Fill).height(Length::Fill);
+        match side {
+            None => cover.into(),
+            Some(Side::Left) => row![cover, rest].into(),
+            Some(Side::Right) => row![rest, cover].into(),
+            Some(Side::Top) => column![cover, rest].into(),
+            Some(Side::Bottom) => column![rest, cover].into(),
+        }
     }
 
     fn panel(&self, id: &str) -> Element<'_, Message> {
@@ -1153,21 +1189,24 @@ impl App {
         let l = &self.look;
         let ty = &l.t.type_;
         let docs = self.shell.docs();
-        let tabs = self.tab_bar(docs.iter().enumerate().map(|(i, d)| {
-            (
-                // Stand-in marks, not on the component board: unsaved edits, and an engine that
-                // refused this document's last change (ADR-016).
-                format!(
-                    "{}{}{}",
-                    d.name(),
-                    if self.shell.unsaved(d.id()) { " •" } else { "" },
-                    if self.shell.out_of_sync(d.id()) { " (out of sync)" } else { "" }
-                ),
-                Some(d.id()) == docs.active_id(),
-                Message::Run(Invocation::new("doc.select").arg("index", Value::Int(i as i64))),
-                None,
-            )
-        }));
+        let tabs = self.tab_bar(
+            docs.iter().enumerate().map(|(i, d)| {
+                (
+                    // Stand-in marks, not on the component board: unsaved edits, and an engine that
+                    // refused this document's last change (ADR-016).
+                    format!(
+                        "{}{}{}",
+                        d.name(),
+                        if self.shell.unsaved(d.id()) { " •" } else { "" },
+                        if self.shell.out_of_sync(d.id()) { " (out of sync)" } else { "" }
+                    ),
+                    Some(d.id()) == docs.active_id(),
+                    Message::Run(Invocation::new("doc.select").arg("index", Value::Int(i as i64))),
+                    None,
+                )
+            }),
+            None,
+        );
         let tabs = container(tabs)
             .height(l.t.region.document_tabs_height)
             .width(Length::Fill)
@@ -1794,6 +1833,23 @@ mod tests {
         assert_eq!(l.groups()[1].tabs, ["layers"]);
         assert_eq!(&dock::from_panes(&app.panes), l, "panes rebuilt from the model");
         assert!(!app.tab_drag.dragging());
+    }
+
+    /// #171: the insertion line is drawn over the tabs, so they keep still under the cursor.
+    #[test]
+    fn the_insertion_line_moves_no_tab() {
+        let mut app = app();
+        let places = |app: &App| ["History", "Layers", "Queue"].map(|t| iced_test::simulator(app.view()).find(t).unwrap().bounds());
+        let before = places(&app);
+        let _ = app.update(Message::BarHover(2, true));
+        let _ = app.update(Message::TabHover("queue".into(), true));
+        let _ = app.update(Message::LeftButton(true));
+        let _ = app.update(Message::TabHover("queue".into(), false));
+        let _ = app.update(Message::TabHover("history".into(), true));
+        assert_eq!(app.tab_drag.insertion(app.shell.layout()), Some((2, 0)));
+        assert_eq!(places(&app), before);
+        let _ = app.update(Message::LeftButton(false));
+        assert_eq!(app.shell.layout().groups()[2].tabs[0], "queue");
     }
 
     /// #66: Ctrl+Tab and Ctrl+Shift+Tab cycle documents through the key listener, wrapping.

@@ -547,6 +547,19 @@ pub fn tab(t: &Tokens, s: Tab) -> TabLook {
     TabLook { text, indicator, rule: c.border_subtle, height: t.control.tab_height }
 }
 
+/// Where a dragged panel tab would land (issue #171): a line between tabs, or a see-through cover
+/// over the part of a panel body it would take.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropLook {
+    pub line: Stroke,
+    pub overlay: Rgba,
+}
+
+pub fn drop_target(t: &Tokens) -> DropLook {
+    let c = &t.color;
+    DropLook { line: Stroke { color: c.accent, width: t.control.tab_indicator }, overlay: c.focus_glow }
+}
+
 /// Tooltip: an inverted chip with the command name, then its shortcut and command id.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TooltipLook {
@@ -726,6 +739,11 @@ pub fn catalogue(t: &Tokens) -> Vec<Entry> {
             ],
         ));
     }
+    let d = drop_target(t);
+    out.push(entry(
+        "drop-target".into(),
+        vec![("line", Value::Color(d.line.color)), ("line width", Value::Px(d.line.width)), ("overlay", Value::Color(d.overlay))],
+    ));
     let tt = tooltip(t);
     let mut p = look_parts(&tt.look);
     p.push(("meta", Value::Color(tt.meta)));

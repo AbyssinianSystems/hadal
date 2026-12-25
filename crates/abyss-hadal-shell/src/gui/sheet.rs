@@ -13,7 +13,7 @@
 use super::{App, Message, colour};
 use colour_widgets::{Curve, CurveEditor, Histogram, Input, Levels, LevelsEditor, LevelsLayout, Picker, Point, Space};
 use design_components as dc;
-use iced::widget::{Container, button, checkbox, column, container, pick_list, row, scrollable, text, text_input, toggler};
+use iced::widget::{Container, button, checkbox, column, container, pick_list, row, scrollable, stack, text, text_input, toggler};
 use iced::{Alignment, Background, Border, Color, Element, Length};
 
 /// One framed block of the sheet.
@@ -53,6 +53,7 @@ const SHEET: &[&[Section]] = &[
     &[
         Section { file: "panel", title: "Panel · raised surface", components: &["panel"], body: panel },
         Section { file: "menu-item", title: "Menu item · 4 states", components: &["menu-item"], body: menu_items },
+        Section { file: "drop-target", title: "Drop target · tab, split", components: &["drop-target"], body: drop_targets },
     ],
 ];
 
@@ -381,6 +382,7 @@ fn controls(app: &App) -> Element<'_, Message> {
 
     let tabs = app.tab_bar(
         [("Layers", true), ("History", false), ("Recipe", false)].into_iter().map(|(n, a)| (n.to_string(), a, Message::Noop, None)),
+        None,
     );
     let chip = container(
         row![app.label("Brush", &ty.ui), app.label("B · raster.tool.brush", &ty.mono).color(l.tooltip_meta())]
@@ -424,6 +426,22 @@ fn menu_items(app: &App) -> Element<'_, Message> {
         row![item, mono_note(app, st.name(), l.text_muted)].spacing(s.s4).align_y(Alignment::Center).into()
     });
     column(items).spacing(s.s2).into()
+}
+
+/// Where a dragged tab would land: between two tabs, and on the right half of a panel's body.
+fn drop_targets(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let s = &l.t.space;
+    let bar = |insert| {
+        let tabs = [("Layers", true), ("History", false)].into_iter().map(|(n, a)| (n.to_string(), a, Message::Noop, None));
+        container(app.tab_bar(tabs, insert)).style(l.fill(l.bg_app))
+    };
+    let body = || {
+        container(app.label("Panel content", &l.t.type_.ui)).padding(s.s4).width(Length::Fill).height(s.s8 * 2.0).style(l.fill(l.surface_1))
+    };
+    let split = stack![body(), container(app.drop_cover(Some(dock_layout::Side::Right))).height(s.s8 * 2.0)];
+    let one = |bar, body| container(column![bar, body]).width(s.s8 * 4.0);
+    row![one(bar(Some(1)), Element::from(body())), one(bar(None), split.into())].spacing(s.s5).into()
 }
 
 #[cfg(test)]
