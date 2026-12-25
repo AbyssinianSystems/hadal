@@ -635,7 +635,7 @@ fn app_edits_refuse_another_apps_document() {
     s.run(&inv("doc.new_test")).unwrap();
     assert_eq!(s.active_doc().unwrap().app(), crate::SHELL_DOCS);
     let e = s.run(&inv("test.toggle")).unwrap_err().to_string();
-    assert!(e.contains("is a `shell` document"), "{e}");
+    assert_eq!(e, "Toggle works on .tdoc and .tsaved files, not on `Colour chart`");
     assert!(s.history().0.is_empty());
 }
 

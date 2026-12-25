@@ -192,7 +192,7 @@ fn two_apps_link_without_editing_core() {
     s.run(&open(&n)).unwrap();
     assert_eq!(s.active_doc().unwrap().app(), "notes");
     let e = s.run(&bump(1)).unwrap_err().to_string();
-    assert!(e.contains("is a `notes` document"), "{e}");
+    assert_eq!(e, "Bump works on .cnt files, not on `b.note`");
     s.run(&Invocation::new("notes.append").arg("text", Value::Text("hi".into()))).unwrap();
     assert_eq!(s.active_doc().unwrap().state_as::<String>().unwrap(), "hi");
     let e = s.run(&Invocation::new("file.export").arg("path", Value::Text(d.0.join("x").display().to_string()))).unwrap_err();

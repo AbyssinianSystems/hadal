@@ -92,17 +92,28 @@ impl Context {
         self.status = Some(msg.into());
     }
 
+    /// Whether the active document, if there is one, belongs to `app`: the check behind every app
+    /// command that needs a document. With none open, `CommandSpec::ready` has the answer.
+    pub(crate) fn owned_by(&self, app: &str, title: &str) -> Result<(), CommandError> {
+        let Some(doc) = self.docs.active().filter(|d| d.app != app) else { return Ok(()) };
+        let types: Vec<String> =
+            self.app(app).into_iter().flat_map(|a| a.file_types.iter().copied().chain(a.document_type)).map(|t| format!(".{t}")).collect();
+        let types = match types.as_slice() {
+            [] => "its own".to_string(),
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        };
+        Err(CommandError::Failed(format!("{title} works on {types} files, not on `{}`", doc.name)))
+    }
+
     /// Edits the active document's app state of type `S`. `f` changes it and returns the undo;
     /// the undo later finds the same document by id. Fails with no document, or if the active
     /// document holds another app's state.
     pub fn edit_active<S: Any>(&mut self, f: impl FnOnce(&mut S) -> Box<dyn FnOnce(&mut S) + Send>) -> Result<Effect<Context>, String> {
         let doc = self.docs.active_mut().ok_or_else(no_doc)?;
-        let (id, app) = (doc.id, doc.app);
+        let id = doc.id;
         let name = doc.name.clone();
-        let state = (*doc.state)
-            .as_any_mut()
-            .downcast_mut::<S>()
-            .ok_or_else(|| format!("`{name}` is a `{app}` document; this command does not apply to it"))?;
+        let state = (*doc.state).as_any_mut().downcast_mut::<S>().ok_or_else(|| format!("this command does not apply to `{name}`"))?;
         let undo = f(state);
         Ok(Effect::Undoable(Box::new(move |ctx: &mut Context| {
             if let Some(s) = ctx.docs.get_mut(id).and_then(|d| (*d.state).as_any_mut().downcast_mut::<S>()) {

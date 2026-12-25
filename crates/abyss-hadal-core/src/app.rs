@@ -71,7 +71,9 @@ pub struct AppCommands<'r> {
 }
 
 impl AppCommands<'_> {
-    /// Registers one command. Panics if the id is outside the app's prefix, if an edit is not
+    /// Registers one command. One marked `needs_document` runs only on the app's own documents:
+    /// on any other, menus and the palette grey it out and running it says which files it
+    /// works on. Panics if the id is outside the app's prefix, if an edit is not
     /// marked `needs_document` (every edit acts on a document), or on a duplicate id or
     /// shortcut: all are bugs in the app's code, caught the first time the suite starts.
     pub fn register(
@@ -79,8 +81,7 @@ impl AppCommands<'_> {
         spec: CommandSpec,
         handler: impl Fn(&mut Context, &Args) -> Result<Effect<Context>, String> + Send + Sync + 'static,
     ) {
-        self.allowed(&spec);
-        self.set.register(spec, handler);
+        self.register_when(spec, |_| Ok(()), handler);
     }
 
     /// As [`AppCommands::register`], for a command that can only run when `check` passes
@@ -93,7 +94,14 @@ impl AppCommands<'_> {
         handler: impl Fn(&mut Context, &Args) -> Result<Effect<Context>, String> + Send + Sync + 'static,
     ) {
         self.allowed(&spec);
-        self.set.register_when(spec, check, handler);
+        let (app, title, needs_document) = (self.app, spec.title, spec.needs_document);
+        let owned = move |ctx: &Context| {
+            if needs_document {
+                ctx.owned_by(app, title)?;
+            }
+            check(ctx)
+        };
+        self.set.register_when(spec, owned, handler);
     }
 
     /// Registers the step that takes command `id` from set version `from` to the next one
