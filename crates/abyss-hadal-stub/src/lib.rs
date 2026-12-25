@@ -84,6 +84,10 @@ impl App for StubApp {
         Some(STUB_DOC_EXT)
     }
 
+    fn export_type(&self) -> Option<&'static str> {
+        Some(STUB_EXT)
+    }
+
     fn new_doc(&self, _source: &Path) -> Box<dyn DocState> {
         Box::new(StubState::default())
     }

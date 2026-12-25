@@ -148,6 +148,14 @@ pub(crate) enum Finished {
         result: Result<OpenedImage, String>,
     },
     Engine(EngineDone),
+    /// The file a new document starts from, written to `source`.
+    Create {
+        app: &'static str,
+        name: String,
+        source: PathBuf,
+        folder: Arc<Folder>,
+        result: Result<(), String>,
+    },
     /// A Hadal document read from `path`.
     Open {
         path: PathBuf,
@@ -170,6 +178,8 @@ pub(crate) struct EngineDone {
     pub(crate) port: &'static str,
     pub(crate) pixels: Vec<NewPixels>,
     pub(crate) refused: Vec<DocId>,
+    /// What to tell the user.
+    pub(crate) notices: Vec<String>,
     /// The sync's result. An export only runs if its sync succeeded.
     pub(crate) synced: Result<(), String>,
     pub(crate) export: Option<(Export, Result<u64, String>)>,
@@ -183,6 +193,7 @@ impl std::fmt::Debug for Done {
             Finished::Load { source, result, .. } => {
                 write!(f, "Done(load {}: {})", source.display(), if result.is_ok() { "ok" } else { "failed" })
             }
+            Finished::Create { name, result, .. } => write!(f, "Done(create {name}: {})", if result.is_ok() { "ok" } else { "failed" }),
             Finished::Open { path, result } => {
                 write!(f, "Done(open {}: {})", path.display(), if result.is_ok() { "ok" } else { "failed" })
             }
@@ -210,10 +221,14 @@ pub struct Job {
     kind: JobKind,
 }
 
+/// Writes the file a new document starts from.
+type Make = Box<dyn FnOnce(&Path) -> Result<(), String> + Send>;
+
 enum JobKind {
     Load { name: String, source: PathBuf, build: Box<dyn FnOnce() -> Result<OpenedImage, String> + Send> },
     Engine { port: &'static str, reply: mpsc::Receiver<Done> },
     Scan { folder: PathBuf, wanted: u64 },
+    Create { app: &'static str, name: String, source: PathBuf, folder: Arc<Folder>, make: Make },
     Open { path: PathBuf, folder: Arc<Folder> },
     Save(Arc<saved::Save>),
     Ready(Done),
@@ -228,6 +243,10 @@ impl Job {
         Job { label: format!("Reading {}", folder.display()), kind: JobKind::Scan { folder, wanted } }
     }
 
+    pub(crate) fn create(app: &'static str, name: String, source: PathBuf, folder: Arc<Folder>, make: Make) -> Job {
+        Job { label: format!("Creating {name}"), kind: JobKind::Create { app, name, source, folder, make } }
+    }
+
     pub(crate) fn open(path: PathBuf, folder: Arc<Folder>) -> Job {
         Job { label: format!("Loading {}", path.display()), kind: JobKind::Open { path, folder } }
     }
@@ -238,7 +257,7 @@ impl Job {
 
     /// Whether this job adds a document when it finishes (a load), rather than waiting on an engine.
     pub fn is_load(&self) -> bool {
-        matches!(self.kind, JobKind::Load { .. } | JobKind::Open { .. })
+        matches!(self.kind, JobKind::Load { .. } | JobKind::Create { .. } | JobKind::Open { .. })
     }
 
     /// Whether this job writes a Hadal document.
@@ -256,6 +275,10 @@ impl Job {
             JobKind::Engine { port, reply } => reply.recv().unwrap_or_else(|_| stopped(port, None)),
             JobKind::Scan { folder, wanted } => {
                 Done(Finished::Scan { wanted, result: abyss_hadal_remora::scan(&folder, false).map(Arc::new) })
+            }
+            JobKind::Create { app, name, source, folder, make } => {
+                let result = make(&source);
+                Done(Finished::Create { app, name, source, folder, result })
             }
             JobKind::Open { path, folder } => {
                 let result = saved::read(&path, folder).map(Arc::new);
@@ -283,6 +306,7 @@ fn stopped(port: &'static str, export: Option<Export>) -> Done {
         port,
         pixels: vec![],
         refused: vec![],
+        notices: vec![],
         synced: Err(why.clone()),
         export: export.map(|e| (e, Err(why))),
         devices: None,
@@ -455,7 +479,7 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: 
 }
 
 fn sync(engine: &mut dyn PortEngine, docs: Vec<EngineDoc>, export: Option<Export>) -> EngineDone {
-    let mut ed = EngineDocs { docs, pixels: vec![], refused: vec![] };
+    let mut ed = EngineDocs { docs, pixels: vec![], refused: vec![], notices: vec![] };
     let synced = engine.sync(&mut ed);
     let export = export.map(|e| {
         let r = match &synced {
@@ -464,5 +488,5 @@ fn sync(engine: &mut dyn PortEngine, docs: Vec<EngineDoc>, export: Option<Export
         };
         (e, r)
     });
-    EngineDone { port: engine.port(), pixels: ed.pixels, refused: ed.refused, synced, export, devices: None }
+    EngineDone { port: engine.port(), pixels: ed.pixels, refused: ed.refused, notices: ed.notices, synced, export, devices: None }
 }

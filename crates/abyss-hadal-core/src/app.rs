@@ -54,6 +54,12 @@ pub trait App: Send {
         None
     }
 
+    /// The extension of the files `file.export` writes for the app's documents, lowercase, without the
+    /// dot: what the export dialog offers. `None`: they cannot be exported.
+    fn export_type(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The state of a document freshly opened from `source`.
     fn new_doc(&self, source: &Path) -> Box<dyn DocState>;
 
@@ -265,6 +271,7 @@ pub struct EngineDocs {
     pub(crate) docs: Vec<EngineDoc>,
     pub(crate) pixels: Vec<NewPixels>,
     pub(crate) refused: Vec<DocId>,
+    pub(crate) notices: Vec<String>,
 }
 
 impl EngineDocs {
@@ -291,6 +298,12 @@ impl EngineDocs {
         let edited = !self.pixels.iter().any(|p| p.doc == id && !p.edited);
         self.pixels.retain(|p| p.doc != id);
         self.pixels.push(NewPixels { doc: id, pyramid: Arc::new(pyramid), edited });
+    }
+
+    /// Tells the user something about a document, for example that its colours could not be read: a full
+    /// sentence for the status line. It shows if the sync succeeds.
+    pub fn say(&mut self, notice: impl Into<String>) {
+        self.notices.push(notice.into());
     }
 
     /// Closes a document the engine could not open, so it never shows as open.
