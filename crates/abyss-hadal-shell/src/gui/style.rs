@@ -7,7 +7,7 @@
 use design_components as dc;
 use design_tokens::{Family, Rgba, Tokens, TypeSpec};
 use iced::overlay::menu;
-use iced::widget::{button, checkbox, container, pick_list, text_input, toggler};
+use iced::widget::{button, checkbox, container, pane_grid, pick_list, text_input, toggler};
 use iced::{Background, Border, Color, Font, Shadow, Theme, Vector, font};
 
 pub const UI_FONT: Font = Font::with_name("Inter");
@@ -223,6 +223,19 @@ impl Look {
     /// The see-through cover over the part of a panel body a dragged tab would take.
     pub fn drop_overlay(&self) -> Color {
         color(dc::drop_target(&self.t).overlay)
+    }
+
+    /// The panel dock: the highlight over where a dragged group would go (`drop-target`).
+    pub fn dock(&self) -> impl Fn(&Theme) -> pane_grid::Style + use<> {
+        let (line, width) = self.drop_line();
+        let cover = self.drop_overlay();
+        move |theme| pane_grid::Style {
+            hovered_region: pane_grid::Highlight {
+                background: Background::Color(cover),
+                border: Border { color: line, width, radius: 0.0.into() },
+            },
+            ..pane_grid::default(theme)
+        }
     }
 
     /// Text field: default, focused (accent outline) or invalid (error outline). The focus glow

@@ -19,6 +19,7 @@ mod sheet;
 pub mod steps;
 mod style;
 mod tabdrag;
+mod tabstrip;
 mod unsaved;
 mod viewport;
 
@@ -937,6 +938,17 @@ impl App {
         insert: Option<usize>,
     ) -> Element<'a, Message> {
         let l = &self.look;
+        let divider = container(Space::new()).width(Length::Fill).height(tabstrip::DIVIDER).style(l.fill(l.border_subtle));
+        column![self.tabs(tabs, insert), divider].into()
+    }
+
+    /// [`App::tab_bar`] without its divider, and so only as wide as its tabs.
+    fn tabs<'a>(
+        &'a self,
+        tabs: impl ExactSizeIterator<Item = (String, bool, Message, TabOf)>,
+        insert: Option<usize>,
+    ) -> Element<'a, Message> {
+        let l = &self.look;
         // Inactive tabs keep a transparent underline of the same thickness, so labels line up.
         let thick = l.tab_indicator(true).map(|(_, w)| w).unwrap_or(1.0);
         let count = tabs.len();
@@ -990,8 +1002,7 @@ impl App {
                 TabOf::Sample => tab.into(),
             }
         });
-        let divider = container(Space::new()).width(Length::Fill).height(1.0).style(l.fill(l.border_subtle));
-        column![row(items), divider].into()
+        row(items).into()
     }
 
     /// Wraps a control that runs `id` in a tooltip: the command's title, then its shortcut and
@@ -1165,7 +1176,7 @@ impl App {
             if group.tabs.len() == 1 && active == "canvas" {
                 return content;
             }
-            let tabs = self.tab_bar(
+            let tabs = self.tabs(
                 group.tabs.iter().map(|p| {
                     let msg = Message::Run(Invocation::new("layout.select_tab").arg("panel", Value::Text(p.clone())));
                     (panel_title(p).to_string(), p == active, msg, TabOf::Panel(p.clone()))
@@ -1173,12 +1184,17 @@ impl App {
                 insert.filter(|(g, _)| Some(*g) == gi).map(|(_, at)| at),
             );
             let Some(gi) = gi else { return content };
-            let tabs = container(tabs).id(steps::region(active));
-            let tabs = mouse_area(tabs).on_enter(Message::BarHover(gi, true)).on_exit(Message::BarHover(gi, false));
+            let tabs = tabstrip::TabStrip {
+                tabs: container(tabs).id(steps::region(active)).into(),
+                divider: l.border_subtle,
+                on_enter: Message::BarHover(gi, true),
+                on_exit: Message::BarHover(gi, false),
+            };
             content.title_bar(pane_grid::TitleBar::new(tabs).style(l.fill(l.bg_app)))
         })
         .spacing(l.t.space.s1)
         .on_drag(Message::Dragged)
+        .style(l.dock())
         .on_resize(l.t.space.s3, Message::Resized)
         .into()
     }
@@ -1905,6 +1921,49 @@ mod tests {
         assert_eq!(l.groups()[1].tabs, ["layers"]);
         assert_eq!(&dock::from_panes(&app.panes), l, "panes rebuilt from the model");
         assert!(!app.tab_drag.dragging());
+    }
+
+    /// Presses at `from`, moves to `to` and releases, then feeds what the view sent to `update`.
+    fn drag(app: &mut App, from: iced::Point, to: iced::Point) -> usize {
+        use iced::mouse::{Button, Event as Mouse};
+        let mut ui = iced_test::simulator(app.view());
+        ui.point_at(from);
+        ui.simulate([iced::Event::Mouse(Mouse::CursorMoved { position: from }), iced::Event::Mouse(Mouse::ButtonPressed(Button::Left))]);
+        ui.point_at(to);
+        ui.simulate([iced::Event::Mouse(Mouse::CursorMoved { position: to }), iced::Event::Mouse(Mouse::ButtonReleased(Button::Left))]);
+        let messages: Vec<Message> = ui.into_messages().collect();
+        let dropped = messages.iter().filter(|m| matches!(m, Message::Dragged(pane_grid::DragEvent::Dropped { .. }))).count();
+        for m in messages {
+            let _ = app.update(m);
+        }
+        dropped
+    }
+
+    /// #258: the empty part of a group's tab bar drags the whole group. Fails if the tab bar
+    /// covers the whole title bar, which leaves `pane_grid` nothing to pick the group up by.
+    #[test]
+    fn the_empty_tab_bar_drags_the_group() {
+        let mut app = app();
+        let at = |app: &App, label: &str| iced_test::simulator(app.view()).find(label).unwrap().bounds();
+        let (props, history) = (at(&app, "Properties"), at(&app, "History"));
+        let empty = iced::Point::new(props.x + props.width + 40.0, props.center_y());
+        let onto = iced::Point::new(history.center_x(), history.y + 80.0);
+        let before = app.shell.layout().clone();
+
+        assert_eq!(drag(&mut app, empty, iced::Point::new(-10.0, -10.0)), 0, "released on nothing");
+        assert_eq!(app.shell.layout(), &before);
+
+        // A dragged tab can still be dropped on that empty end.
+        let mut ui = iced_test::simulator(app.view());
+        ui.point_at(empty);
+        ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: empty })]);
+        assert!(ui.into_messages().any(|m| matches!(m, Message::BarHover(1, true))));
+
+        assert_eq!(drag(&mut app, empty, onto), 1);
+        let after = app.shell.layout();
+        assert_ne!(after, &before);
+        assert_eq!(after.groups().len(), before.groups().len(), "the group moved whole");
+        assert_eq!(&dock::from_panes(&app.panes), after, "saved through `layout.set`");
     }
 
     /// #171: the insertion line is drawn over the tabs, so they keep still under the cursor.
