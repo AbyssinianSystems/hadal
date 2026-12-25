@@ -74,7 +74,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "ti
 image-webp = "0.2.5"
 tiff = "0.11.3"
 # ICC profiles and colour conversion (ADR-043). Only `colour-convert` uses it directly.
-moxcms = "0.8.2"
+moxcms = "0.9.3"
 # Must match the wgpu that iced uses (iced 0.14: wgpu 27).
 wgpu = "27"
 bytemuck = { version = "1", features = ["derive"] }
