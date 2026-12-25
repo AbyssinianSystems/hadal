@@ -277,7 +277,12 @@ impl StubEngine {
             }
             Request::Export { doc, file, sleep_ms } => {
                 let Pixels { width, height, rgba, luts } = self.pixels(doc)?;
-                sleep_in_chunks(ctx, sleep_ms)?;
+                // One scale for the whole export: a unit per millisecond slept, then one per
+                // block written. The write reports too: on a slow disk a large image takes
+                // longer than the watchdog allows between two reports (issue #280).
+                let slept = sleep_ms as u64;
+                let total = slept + render::write_blocks(rgba.len());
+                sleep_in_chunks(ctx, sleep_ms, total)?;
                 if ctx.cancelled() {
                     return Err(PortError::Cancelled);
                 }
@@ -289,13 +294,10 @@ impl StubEngine {
                     out.set_len(0)?;
                     std::io::Seek::rewind(out)?;
                     out.write_all(&file::header(width, height))?;
-                    render::write_image(&rgba, &luts, out)?;
+                    render::write_image(&rgba, &luts, out, |blocks| ctx.progress(slept + blocks, total))?;
                     out.flush()
                 };
                 write(&mut out).map_err(|e| PortError::EngineError(format!("cannot write the export: {e}")))?;
-                if sleep_ms > 0 {
-                    ctx.progress(sleep_ms as u64, sleep_ms as u64);
-                }
                 Ok(Reply::Exported { bytes: (file::HEADER_LEN + rgba.len()) as u64 })
             }
             Request::Close { doc } => {
@@ -318,7 +320,7 @@ impl StubEngine {
                         Err(PortError::EngineError("write through a read lease did not fault".into()))
                     }
                     DebugOp::Sleep { ms } => {
-                        sleep_in_chunks(ctx, ms)?;
+                        sleep_in_chunks(ctx, ms, ms as u64)?;
                         Ok(Reply::Done)
                     }
                     DebugOp::LoseDevice => {
@@ -437,9 +439,9 @@ fn unknown_doc(doc: u64) -> PortError {
     PortError::InvalidRequest(format!("unknown doc {doc} (not opened, closed, or not restored after a restart)"))
 }
 
-/// Sleeps `ms` in [`CHUNK_MS`] steps, reporting progress in milliseconds and stopping with
-/// `Cancelled` as soon as the host cancels.
-fn sleep_in_chunks(ctx: &dyn Ctx, ms: u32) -> Result<(), PortError> {
+/// Sleeps `ms` in [`CHUNK_MS`] steps, reporting the milliseconds slept out of `total` and
+/// stopping with `Cancelled` as soon as the host cancels.
+fn sleep_in_chunks(ctx: &dyn Ctx, ms: u32, total: u64) -> Result<(), PortError> {
     let mut done = 0;
     while done < ms {
         if ctx.cancelled() {
@@ -448,7 +450,7 @@ fn sleep_in_chunks(ctx: &dyn Ctx, ms: u32) -> Result<(), PortError> {
         let step = CHUNK_MS.min(ms - done);
         std::thread::sleep(Duration::from_millis(step as u64));
         done += step;
-        ctx.progress(done as u64, ms as u64);
+        ctx.progress(done as u64, total);
     }
     Ok(())
 }

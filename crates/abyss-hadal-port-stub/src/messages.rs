@@ -89,7 +89,8 @@ pub enum Request {
     },
     /// Writes the rendered image as a stub file into the granted `file`: a fresh temp file the
     /// host renames over the target once the reply is `Exported`. Sleeps `sleep_ms` in chunks
-    /// with progress, to exercise the watchdog.
+    /// with progress, to exercise the watchdog, then reports progress after each block it
+    /// writes, so the write of a large image stays inside the watchdog.
     Export {
         doc: u64,
         file: FileRef,
