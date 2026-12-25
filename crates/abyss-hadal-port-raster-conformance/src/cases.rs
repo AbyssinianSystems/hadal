@@ -34,8 +34,8 @@ struct Functional {
     body: Body,
 }
 
-/// The devices of the adapter under test, by transport. The cases of one suite share it: a start costs
-/// Windows half a second, and "devices are listed and chosen" checks that the list stays the same.
+/// The devices of the adapter under test, by transport. The cases of one suite share it, because a start
+/// costs Windows half a second. Each case checks it against the list of an adapter it starts anyway.
 #[derive(Default)]
 struct Listed(Mutex<Vec<(Transport, Vec<Device>)>>);
 
@@ -83,18 +83,27 @@ impl Case<RasterPort> for Functional {
 impl Functional {
     async fn run_all(&self, env: &Env<RasterPort>) -> Result<(), String> {
         if !self.each_device {
-            return self.run_once(env, None).await;
+            return self.run_once(env, None, None).await;
         }
-        for device in self.devices.get(env).await? {
-            self.run_once(env, Some(&device)).await.map_err(|e| format!("on {}: {e}", device.name))?;
+        let devices = self.devices.get(env).await?;
+        for (i, device) in devices.iter().enumerate() {
+            let listed = (i == 0).then_some(&devices[..]);
+            self.run_once(env, Some(device), listed).await.map_err(|e| format!("on {}: {e}", device.name))?;
         }
         Ok(())
     }
 
-    /// Runs the case on a fresh adapter.
-    async fn run_once(&self, env: &Env<RasterPort>, device: Option<&Device>) -> Result<(), String> {
+    /// Runs the case on a fresh adapter, which has to list the devices in `listed`.
+    async fn run_once(&self, env: &Env<RasterPort>, device: Option<&Device>, listed: Option<&[Device]>) -> Result<(), String> {
         let rc = RasterClient::start((env.launch)()).await.map_err(err("start"))?;
-        let r = self.run_with(&rc, device).await;
+        let r = match listed {
+            Some(listed) => same_devices(&rc, listed).await,
+            None => Ok(()),
+        };
+        let r = match r {
+            Ok(()) => self.run_with(&rc, device).await,
+            Err(e) => Err(e),
+        };
         rc.client.shutdown(SHUTDOWN_GRACE).await;
         r
     }
@@ -114,6 +123,12 @@ impl Functional {
             _ => Ok(()),
         }
     }
+}
+
+/// Or a device missing from the shared list would go untested in every case.
+async fn same_devices(rc: &RasterClient, listed: &[Device]) -> Result<(), String> {
+    let now = rc.devices().await.map_err(err("list devices"))?;
+    if now == listed { Ok(()) } else { Err(format!("one adapter lists {listed:?}, the next {now:?}")) }
 }
 
 /// The choice that names `device`.

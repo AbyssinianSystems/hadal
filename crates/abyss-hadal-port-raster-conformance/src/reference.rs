@@ -865,6 +865,33 @@ mod tests {
         assert_eq!(transpose(&transpose(&row, 3, 1), 1, 3), row);
     }
 
+    /// The fake composites with the same code, so its suite would not notice a mistake here.
+    #[test]
+    fn samples_across_tiles() {
+        let edge = TILE as i32;
+        let value = |x: i32, y: i32| f64::from((x.rem_euclid(1000) * 7 + y.rem_euclid(1000) * 1001) % 65521);
+        let tile = |(tx, ty): (i32, i32)| (0..edge * edge).map(move |i| value(tx * edge + i % edge, ty * edge + i / edge)).collect();
+        let mut tiles = Tiles::default();
+        for at in [(-1, -1), (0, -1), (-1, 0), (1, 0), (0, 1)] {
+            tiles.insert(LayerId(1), Plane::Mask(0), at, tile(at));
+        }
+        let samples = tiles.plane(LayerId(1), Plane::Mask(0));
+        // The other tiles were never written.
+        let want = |x: i32, y: i32| {
+            let written = !matches!((x.div_euclid(edge), y.div_euclid(edge)), (0, 0) | (1, 1) | (1, -1) | (-1, 1));
+            written.then(|| [value(x, y)])
+        };
+        let near = [-edge, -edge + 1, -2, -1, 0, 1, edge - 2, edge - 1, edge, edge + 1];
+        for a in near {
+            for b in near {
+                // Along a row and down a column, so that every edge is crossed both ways.
+                assert_eq!(samples.at(b, a), want(b, a), "({b}, {a})");
+                assert_eq!(samples.at(a, b), want(a, b), "({a}, {b})");
+            }
+        }
+        assert_eq!(tiles.plane(LayerId(2), Plane::Mask(0)).at::<1>(0, 0), None);
+    }
+
     #[test]
     fn samples_round_trip() {
         for depth in [Depth::U8, Depth::U16, Depth::F32] {

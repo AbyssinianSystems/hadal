@@ -5,10 +5,17 @@
 
 mod common;
 
-use abyss_hadal_port_raster_conformance::fake::Fault;
+use abyss_hadal_port_raster::{RasterPort, Reply, Request};
+use abyss_hadal_port_raster_conformance::fake::{FakeEngine, Fault};
 use abyss_hadal_port_raster_conformance::port_cases;
+use port_harness::PortError;
+use port_harness::adapter::{Handler, RequestCtx};
 use port_harness::conformance::{Outcome, Transport, run};
+use port_harness::device::DeviceReply;
+use port_harness::supervisor::Launch;
+use port_harness::wire::Hello;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The case that must notice, and the step in it: failing earlier or by a timeout proves nothing.
 fn caught_by(fault: Fault) -> (&'static str, &'static str) {
@@ -57,5 +64,42 @@ async fn every_fault_is_noticed() {
             Outcome::Fail(why) if why.contains(step) => {}
             other => panic!("{fault:?}: {want:?} should fail at {step:?}, got {other:?}"),
         }
+    }
+}
+
+/// The fake, without its GPU in the list.
+struct WithoutGpu(FakeEngine);
+
+impl Handler<RasterPort> for WithoutGpu {
+    fn hello(&self) -> Hello {
+        self.0.hello()
+    }
+
+    fn handle(&self, req: Request, ctx: &RequestCtx<'_, RasterPort>) -> Result<Reply, PortError> {
+        let mut reply = self.0.handle(req, ctx)?;
+        if let Reply::Device(DeviceReply::Devices { devices }) = &mut reply {
+            devices.retain(|d| !d.kind.is_gpu());
+        }
+        Ok(reply)
+    }
+}
+
+/// The cases share one list of devices, so one that lacks the GPU must not pass for all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gpu_missing_from_the_first_list_is_noticed() {
+    let mut cases = port_cases();
+    cases.retain(|c| ["masks", "clipping"].contains(&c.name()));
+    let first = Arc::new(AtomicBool::new(true));
+    let launch = move |_| {
+        let first = first.clone();
+        Launch::InProcess(Arc::new(move || -> Box<dyn Handler<RasterPort>> {
+            let fake = FakeEngine::new(None, false);
+            if first.swap(false, Ordering::Relaxed) { Box::new(WithoutGpu(fake)) } else { Box::new(fake) }
+        }))
+    };
+    let report = run(&cases, &(Arc::new(launch) as _), &[Transport::InProcess]).await;
+    assert_eq!(report.cases.len(), 2);
+    for case in &report.cases {
+        assert!(matches!(&case.outcome, Outcome::Fail(why) if why.contains("one adapter lists")), "{case:?}");
     }
 }
