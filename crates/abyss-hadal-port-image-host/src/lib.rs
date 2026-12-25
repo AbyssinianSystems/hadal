@@ -10,11 +10,13 @@
 //!
 //! The viewport takes sRGB RGBA8, so [`ImageHost::open`] converts from the file's depth and
 //! colour space (ADR-043). The file's colour data comes back untouched in [`ImageInfo::colour`].
+//! An app that edits the pixels takes them as the file has them, from [`ImageHost::read`].
 
 mod colour;
 
 use abyss_hadal_core::{EngineHealth, EngineState, ImageOpener, OpenedImage};
-use abyss_hadal_port_image::{ImageClient, ImageInfo, ImagePort, OpenImage};
+use abyss_hadal_port_image::{Colour, ImageClient, ImageInfo, ImagePort, OpenImage};
+use colour::Picked;
 use colour_convert::ToSrgb;
 use cpu_pool::{Pool, Priority};
 use gpu_canvas::{Pyramid, TILE_BYTES};
@@ -35,6 +37,22 @@ type MakeLaunch = dyn Fn() -> Result<Launch<ImagePort>, String> + Send + Sync;
 struct Running {
     rt: SharedRuntime,
     client: ImageClient,
+}
+
+/// An image file's own pixels ([`ImageHost::read`]).
+#[derive(Debug)]
+pub struct ImageData {
+    pub info: ImageInfo,
+    /// Row by row, each [`abyss_hadal_port_image::Depth::tile_bytes`] long: upright RGBA with straight
+    /// alpha, at the file's depth and in its colours.
+    pub tiles: Vec<Arc<[u8]>>,
+    /// The part of [`ImageInfo::colour`] that describes the pixels. Empty if the file has none that
+    /// can be used: then they are sRGB, or linear light with sRGB primaries if they are float.
+    pub colour: Colour,
+    /// Converts such pixels for the viewport.
+    pub to_srgb: ToSrgb,
+    /// What the user should know about the colours: a full sentence.
+    pub notice: Option<String>,
 }
 
 #[derive(Default)]
@@ -81,9 +99,26 @@ impl ImageHost {
     /// file is, with its colour data. Colour data that cannot be used does not stop the open: the
     /// image's notice says so. Blocks; do not call it from inside a tokio runtime.
     pub fn open(&self, path: &Path) -> Result<(ImageInfo, OpenedImage), String> {
+        let image = self.load(path, |tile, to_srgb| {
+            let mut px = vec![0; TILE_BYTES];
+            to_srgb.convert(&tile, &mut px);
+            px.into()
+        })?;
+        let pyramid = Pyramid::from_shared_tiles(image.info.width, image.info.height, image.tiles);
+        Ok((image.info, OpenedImage { pyramid: pyramid.into(), notice: image.notice }))
+    }
+
+    /// Reads an image file for editing: upright and tiled, but at its own depth and in its own
+    /// colours. Blocks, as [`ImageHost::open`] does.
+    pub fn read(&self, path: &Path) -> Result<ImageData, String> {
+        self.load(path, |tile, _| tile.into())
+    }
+
+    /// Reads a file, with each tile passed through `f`.
+    fn load(&self, path: &Path, f: impl Fn(Vec<u8>, &ToSrgb) -> Arc<[u8]> + Sync) -> Result<ImageData, String> {
         let mut engine = lock(&self.engine);
         engine.drop_if_ended();
-        let result = engine.open(&self.launch, path);
+        let result = engine.load(&self.launch, path, f);
         *lock(&self.health) = engine.health();
         result
     }
@@ -126,20 +161,20 @@ impl Engine {
         Ok(Running { rt, client })
     }
 
-    fn open(&mut self, launch: &MakeLaunch, path: &Path) -> Result<(ImageInfo, OpenedImage), String> {
+    fn load(&mut self, launch: &MakeLaunch, path: &Path, f: impl Fn(Vec<u8>, &ToSrgb) -> Arc<[u8]> + Sync) -> Result<ImageData, String> {
         if self.running.is_none() {
             self.running = Some(Engine::start(launch).inspect_err(|e| self.last_loss = Some(e.clone()))?);
         }
         let Running { rt, client } = self.running.as_ref().expect("just started");
         let image = rt.block_on(client.open(path)).map_err(|e| e.to_string())?;
         let info = image.info.clone();
-        let (to_srgb, notice) = colour::pick(&info);
-        let pyramid = read_pyramid(rt, client, &image, &to_srgb);
+        let Picked { to_srgb, used, notice } = colour::pick(&info);
+        let tiles = read_tiles(rt, client, &image, |tile| f(tile, &to_srgb));
         if let Err(e) = rt.block_on(client.close(image)) {
             // The adapter may keep the pixels; nothing else will retry.
             tracing::warn!("the image engine could not close an image: {e}");
         }
-        Ok((info, OpenedImage { pyramid: pyramid?.into(), notice }))
+        Ok(ImageData { info, tiles: tiles?, colour: used, to_srgb, notice })
     }
 
     /// Lets go of an adapter whose supervisor has ended (restarts exhausted), so the next use
@@ -185,10 +220,15 @@ impl Drop for Engine {
     }
 }
 
-/// Reads every tile, a wave at a time, and converts each wave on the CPU pool while the next one
+/// Reads every tile, a wave at a time, and passes each wave through `f` on the CPU pool while the next one
 /// is read. The reads wait on the adapter, so they stay off the pool: its workers also serve the
 /// frame being drawn, and must never wait for another process. The first failure stops the rest.
-fn read_pyramid(rt: &SharedRuntime, client: &ImageClient, image: &OpenImage, to_srgb: &ToSrgb) -> Result<Pyramid, String> {
+fn read_tiles(
+    rt: &SharedRuntime,
+    client: &ImageClient,
+    image: &OpenImage,
+    f: impl Fn(Vec<u8>) -> Arc<[u8]> + Sync,
+) -> Result<Vec<Arc<[u8]>>, String> {
     let (width, height, depth) = (image.info.width, image.info.height, image.info.depth);
     let all: Vec<(u32, u32)> = abyss_hadal_port_image::tiles(width, height).collect();
     let out: Vec<OnceLock<Arc<[u8]>>> = all.iter().map(|_| OnceLock::new()).collect();
@@ -212,11 +252,7 @@ fn read_pyramid(rt: &SharedRuntime, client: &ImageClient, image: &OpenImage, to_
             // Every wave that was read is taken, also after a failure: that frees its slots.
             Pool::shared().for_each(Priority::Normal, tiles, |(lease, out): (Result<Lease, PortError>, _)| {
                 match lease.and_then(|lease| client.take(lease, depth)) {
-                    Ok(tile) => {
-                        let mut px = vec![0; TILE_BYTES];
-                        to_srgb.convert(&tile, &mut px);
-                        let _ = out.set(px.into());
-                    }
+                    Ok(tile) => drop(out.set(f(tile))),
                     // Only the first reason is kept.
                     Err(e) => drop(failed.set(e.to_string())),
                 }
@@ -225,7 +261,7 @@ fn read_pyramid(rt: &SharedRuntime, client: &ImageClient, image: &OpenImage, to_
     });
     match failed.into_inner() {
         Some(e) => Err(e),
-        None => Ok(Pyramid::from_shared_tiles(width, height, out.into_iter().map(|t| t.into_inner().expect("every tile was read")))),
+        None => Ok(out.into_iter().map(|t| t.into_inner().expect("every tile was read")).collect()),
     }
 }
 
