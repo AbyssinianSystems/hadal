@@ -97,11 +97,12 @@ impl<P: DevicePort> DeviceClient<P> {
     }
 
     /// Waits for its turn to set the device, and for the reply to an abandoned `DeviceRequest::Use`.
-    /// The liveness rule of that request bounds the wait.
+    /// The wait always ends: the liveness rule of that request bounds it, once more after a restart if
+    /// the port calls the request idempotent.
     async fn selecting(&self) -> tokio::sync::MutexGuard<'_, Option<PendingReply<P>>> {
         let mut sent = self.selecting.lock().await;
         if let Some(reply) = sent.as_mut() {
-            // Whatever it says, `in_doubt` is still set, so `ready` sets the device again.
+            // Whatever it says, `in_doubt` stays set until a later `Use` succeeds.
             let _ = reply.await;
             *sent = None;
         }
@@ -193,17 +194,22 @@ impl<P: DevicePort> DeviceClient<P> {
     async fn select(&self, sent: &mut Option<PendingReply<P>>, choice: DeviceChoice) -> Result<Device, PortError> {
         let restarts = self.restarts().await;
         // Counted before it is sent: from here on, a document may be gone.
-        {
+        let was_in_doubt = {
             let mut s = lock(&self.selection);
             s.generation += 1;
-            s.in_doubt = true;
-        }
+            std::mem::replace(&mut s.in_doubt, true)
+        };
         let reply = sent.insert(self.start_call(P::device_request(DeviceRequest::Use { choice }), CallOptions::default())).await;
         *sent = None;
         let reply = reply.and_then(|r| device_reply::<P>(&r));
         let mut s = lock(&self.selection);
-        // A refusal keeps the old device. After any other error `ready` sets it again.
-        s.in_doubt = !matches!(reply, Ok(_) | Err(PortError::InvalidRequest(_) | PortError::EngineError(_) | PortError::Unsupported(_)));
+        s.in_doubt = match reply {
+            Ok(_) => false,
+            // A refusal keeps the old device, whichever that is.
+            Err(PortError::InvalidRequest(_) | PortError::EngineError(_) | PortError::Unsupported(_)) => was_in_doubt,
+            // `ready` sets it again.
+            Err(_) => true,
+        };
         match reply? {
             DeviceReply::Using { device } => {
                 s.using = Some((device.clone(), restarts));
@@ -339,8 +345,8 @@ mod tests {
         Device { id, name: String::new(), kind, driver: String::new(), threads: 0 }
     }
 
-    /// Two workers. `Auto` is the GPU, and waits for `go` before it takes effect. `List` answers
-    /// only the device in use.
+    /// Two workers. `Auto` is the GPU, and waits for `go` before it takes effect. A GPU chosen by id is
+    /// refused. `List` answers only the device in use.
     struct SlowGpu {
         using: Mutex<Device>,
         started: UnboundedSender<DeviceChoice>,
@@ -371,6 +377,9 @@ mod tests {
                 return Ok(DeviceReply::Devices { devices: vec![self.using.lock().unwrap().clone()] });
             };
             let _ = self.started.send(choice.clone());
+            if let DeviceChoice::Gpu { id } = choice {
+                return Err(PortError::InvalidRequest(format!("no device {id}")));
+            }
             let device = if choice == DeviceChoice::Auto {
                 let _ = self.go.lock().unwrap().recv();
                 device(DeviceKind::DiscreteGpu)
@@ -413,6 +422,18 @@ mod tests {
         go.send(()).unwrap();
         dc.ready().await.unwrap();
         assert_eq!(uses.try_recv(), Ok(DeviceChoice::CPU));
+        assert_eq!(dc.devices().await.unwrap(), [device(DeviceKind::Cpu)]);
+        assert_eq!(dc.status().unwrap().device, device(DeviceKind::Cpu));
+    }
+
+    #[tokio::test]
+    async fn a_refused_choice_does_not_settle_an_abandoned_one() {
+        let (dc, _uses, go) = abandoned().await;
+        go.send(()).unwrap();
+        let refused = dc.use_device(DeviceChoice::Gpu { id: "none".into() }).await;
+        assert!(matches!(refused, Err(PortError::InvalidRequest(_))), "{refused:?}");
+        assert_eq!(dc.devices().await.unwrap(), [device(DeviceKind::DiscreteGpu)], "the abandoned one took effect");
+        dc.ready().await.unwrap();
         assert_eq!(dc.devices().await.unwrap(), [device(DeviceKind::Cpu)]);
         assert_eq!(dc.status().unwrap().device, device(DeviceKind::Cpu));
     }
