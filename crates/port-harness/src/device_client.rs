@@ -66,8 +66,10 @@ fn lock(s: &SharedSelection) -> MutexGuard<'_, Selection> {
 pub struct DeviceClient<P: DevicePort> {
     client: Client<P>,
     selection: SharedSelection,
-    /// Held while a device is being set, so documents wait for it.
-    selecting: tokio::sync::Mutex<()>,
+    /// Held while a device is being set, so documents wait for it. Holds the reply to a
+    /// `DeviceRequest::Use` whose caller stopped waiting: the adapter runs requests side by side, so
+    /// another `Use` sent before that reply could be overtaken by the abandoned one.
+    selecting: tokio::sync::Mutex<Option<PendingReply<P>>>,
 }
 
 impl<P: DevicePort> DeviceClient<P> {
@@ -87,24 +89,38 @@ impl<P: DevicePort> DeviceClient<P> {
 
     /// What the engine can run on, for the user to choose from.
     pub async fn devices(&self) -> Result<Vec<Device>, PortError> {
-        match self.device_call(DeviceRequest::List).await? {
+        let reply = self.start_call(P::device_request(DeviceRequest::List), CallOptions::default()).await?;
+        match device_reply::<P>(&reply)? {
             DeviceReply::Devices { devices } => Ok(devices),
             other => Err(unexpected(&other)),
         }
     }
 
+    /// Waits for its turn to set the device, and for the reply to an abandoned `DeviceRequest::Use`.
+    /// The wait always ends: the liveness rule of that request bounds it, once more after a restart if
+    /// the port calls the request idempotent.
+    async fn selecting(&self) -> tokio::sync::MutexGuard<'_, Option<PendingReply<P>>> {
+        let mut sent = self.selecting.lock().await;
+        if let Some(reply) = sent.as_mut() {
+            // Whatever it says, `in_doubt` stays set until a later `Use` succeeds.
+            let _ = reply.await;
+            *sent = None;
+        }
+        sent
+    }
+
     /// Runs on another device and returns it. If the choice is refused, the old one stays.
     pub async fn use_device(&self, choice: DeviceChoice) -> Result<Device, PortError> {
-        let _selecting = self.selecting.lock().await;
-        self.choose(choice, None).await
+        let mut sent = self.selecting().await;
+        self.choose(&mut sent, choice, None).await
     }
 
     /// Runs on the device the user's setting names, or the next best if the engine refuses it: what
     /// Automatic picks if this machine has no such device, the CPU if the device does not work.
     /// [`DeviceClient::status`] then says why.
     pub async fn follow(&self, choice: &DeviceChoice) -> Result<Device, PortError> {
-        let _selecting = self.selecting.lock().await;
-        let (instead, why) = match self.choose(choice.clone(), None).await {
+        let mut sent = self.selecting().await;
+        let (instead, why) = match self.choose(&mut sent, choice.clone(), None).await {
             Err(PortError::InvalidRequest(_)) if *choice != DeviceChoice::Auto => {
                 (DeviceChoice::Auto, format!("{} is not on this machine", choice.id()))
             }
@@ -114,17 +130,22 @@ impl<P: DevicePort> DeviceClient<P> {
             other => return other,
         };
         tracing::warn!(port = P::NAME, "cannot use the chosen device: {why}");
-        match self.choose(instead.clone(), Some(why.clone())).await {
+        match self.choose(&mut sent, instead.clone(), Some(why.clone())).await {
             Err(PortError::EngineError(_) | PortError::Unsupported(_)) if instead == DeviceChoice::Auto => {
-                self.choose(DeviceChoice::CPU, Some(why)).await
+                self.choose(&mut sent, DeviceChoice::CPU, Some(why)).await
             }
             other => other,
         }
     }
 
-    /// The caller holds `selecting`.
-    async fn choose(&self, choice: DeviceChoice, replaced: Option<String>) -> Result<Device, PortError> {
-        let device = self.select(choice.clone()).await?;
+    /// `sent` is what [`DeviceClient::selecting`] gave the caller.
+    async fn choose(
+        &self,
+        sent: &mut Option<PendingReply<P>>,
+        choice: DeviceChoice,
+        replaced: Option<String>,
+    ) -> Result<Device, PortError> {
+        let device = self.select(sent, choice.clone()).await?;
         let mut s = lock(&self.selection);
         (s.choice, s.crashes, s.fell_back, s.replaced) = (choice, 0, None, replaced);
         Ok(device)
@@ -157,13 +178,6 @@ impl<P: DevicePort> DeviceClient<P> {
         })
     }
 
-    async fn device_call(&self, req: DeviceRequest) -> Result<DeviceReply, PortError> {
-        let reply = self.start_call(P::device_request(req), CallOptions::default()).await?;
-        P::device_reply(&reply)
-            .cloned()
-            .ok_or_else(|| PortError::EngineError("the adapter answered a device request with something else".into()))
-    }
-
     /// The restart count, once no restart is under way. A loss is reported to its calls before it
     /// is counted, and one restart can take several attempts, each counted.
     async fn restarts(&self) -> u32 {
@@ -175,19 +189,27 @@ impl<P: DevicePort> DeviceClient<P> {
         self.client.restarts()
     }
 
-    /// Sends `DeviceRequest::Use`. The caller holds `selecting`.
-    async fn select(&self, choice: DeviceChoice) -> Result<Device, PortError> {
+    /// Sends `DeviceRequest::Use`. `sent` is what [`DeviceClient::selecting`] gave the caller, and
+    /// keeps the reply if this is dropped before it comes.
+    async fn select(&self, sent: &mut Option<PendingReply<P>>, choice: DeviceChoice) -> Result<Device, PortError> {
         let restarts = self.restarts().await;
         // Counted before it is sent: from here on, a document may be gone.
-        {
+        let was_in_doubt = {
             let mut s = lock(&self.selection);
             s.generation += 1;
-            s.in_doubt = true;
-        }
-        let reply = self.device_call(DeviceRequest::Use { choice }).await;
+            std::mem::replace(&mut s.in_doubt, true)
+        };
+        let reply = sent.insert(self.start_call(P::device_request(DeviceRequest::Use { choice }), CallOptions::default())).await;
+        *sent = None;
+        let reply = reply.and_then(|r| device_reply::<P>(&r));
         let mut s = lock(&self.selection);
-        // A refusal keeps the old device. After any other error `ready` sets it again.
-        s.in_doubt = !matches!(reply, Ok(_) | Err(PortError::InvalidRequest(_) | PortError::EngineError(_) | PortError::Unsupported(_)));
+        s.in_doubt = match reply {
+            Ok(_) => false,
+            // A refusal keeps the old device, whichever that is.
+            Err(PortError::InvalidRequest(_) | PortError::EngineError(_) | PortError::Unsupported(_)) => was_in_doubt,
+            // `ready` sets it again.
+            Err(_) => true,
+        };
         match reply? {
             DeviceReply::Using { device } => {
                 s.using = Some((device.clone(), restarts));
@@ -201,7 +223,7 @@ impl<P: DevicePort> DeviceClient<P> {
     /// Makes sure the adapter runs on a device that works: the chosen one, or the CPU if that is a
     /// GPU that failed. Call it before anything about a document.
     pub async fn ready(&self) -> Result<Epoch, PortError> {
-        let _selecting = self.selecting.lock().await;
+        let mut sent = self.selecting().await;
         let restarts = self.restarts().await;
         let choice = {
             let mut s = lock(&self.selection);
@@ -229,13 +251,13 @@ impl<P: DevicePort> DeviceClient<P> {
                 s.choice.clone()
             }
         };
-        match self.select(choice.clone()).await {
+        match self.select(&mut sent, choice.clone()).await {
             Ok(_) => {}
             // The GPU did not come back after a restart.
             Err(e) if !matches!(choice, DeviceChoice::Cpu { .. }) && !matches!(e, PortError::AdapterLost(_)) => {
                 tracing::warn!(port = P::NAME, "moving to the CPU: {e}");
                 lock(&self.selection).fell_back = Some(e.to_string());
-                self.select(DeviceChoice::CPU).await?;
+                self.select(&mut sent, DeviceChoice::CPU).await?;
             }
             Err(e) => return Err(e),
         }
@@ -261,6 +283,168 @@ impl<P: DevicePort> DeviceClient<P> {
     }
 }
 
+fn device_reply<P: DevicePort>(reply: &P::Reply) -> Result<DeviceReply, PortError> {
+    P::device_reply(reply)
+        .cloned()
+        .ok_or_else(|| PortError::EngineError("the adapter answered a device request with something else".into()))
+}
+
 fn unexpected(reply: &DeviceReply) -> PortError {
     PortError::EngineError(format!("the adapter sent the wrong kind of reply: {reply:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::{Handler, RequestCtx};
+    use crate::descriptor::{Lane, Liveness, Version};
+    use crate::device::DeviceKind;
+    use crate::supervisor::{HealthConfig, Launch, RestartPolicy, Supervisor};
+    use crate::wire::{Hello, WIRE_VERSION};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+    /// A port with nothing but the device messages.
+    struct T;
+
+    impl PortDescriptor for T {
+        const NAME: &'static str = "test";
+        const RESOURCE_PREFIX: &'static str = "test";
+        const VERSION: Version = Version { major: 1, minor: 0, patch: 0 };
+        const WIRE_CONSTS: &'static [u64] = &[];
+        type Request = DeviceRequest;
+        type Reply = DeviceReply;
+        type Event = ();
+
+        fn lane(_: &DeviceRequest) -> Lane {
+            Lane::Interactive
+        }
+        fn liveness(_: &DeviceRequest) -> Liveness {
+            Liveness::Deadline(Duration::from_secs(2))
+        }
+        fn idempotent(_: &DeviceRequest) -> bool {
+            false
+        }
+        fn coalesce_key(_: &DeviceRequest) -> Option<u64> {
+            None
+        }
+    }
+
+    impl DevicePort for T {
+        fn device_request(req: DeviceRequest) -> DeviceRequest {
+            req
+        }
+        fn device_reply(reply: &DeviceReply) -> Option<&DeviceReply> {
+            Some(reply)
+        }
+    }
+
+    fn device(kind: DeviceKind) -> Device {
+        let id = if kind.is_gpu() { Device::gpu_id(1, 2, 0) } else { Device::cpu_id(0) };
+        Device { id, name: String::new(), kind, driver: String::new(), threads: 0 }
+    }
+
+    /// Two workers. `Auto` is the GPU, and waits for `go` before it takes effect. A GPU chosen by id is
+    /// refused. `List` answers only the device in use.
+    struct SlowGpu {
+        using: Mutex<Device>,
+        started: UnboundedSender<DeviceChoice>,
+        go: Arc<Mutex<mpsc::Receiver<()>>>,
+    }
+
+    impl Handler<T> for SlowGpu {
+        fn hello(&self) -> Hello {
+            Hello {
+                wire_version: WIRE_VERSION,
+                port: T::NAME.into(),
+                port_version: T::VERSION,
+                adapter: "slow-gpu".into(),
+                adapter_version: "0".into(),
+                engine: "none".into(),
+                engine_version: "0".into(),
+                engine_licence: "GPL-3.0-or-later".into(),
+                capabilities: vec![],
+                max_concurrency: 2,
+                manifest_id: String::new(),
+                manifest_hash: 0,
+                pid: 0,
+            }
+        }
+
+        fn handle(&self, req: DeviceRequest, _: &RequestCtx<'_, T>) -> Result<DeviceReply, PortError> {
+            let DeviceRequest::Use { choice } = req else {
+                return Ok(DeviceReply::Devices { devices: vec![self.using.lock().unwrap().clone()] });
+            };
+            let _ = self.started.send(choice.clone());
+            if let DeviceChoice::Gpu { id } = choice {
+                return Err(PortError::InvalidRequest(format!("no device {id}")));
+            }
+            let device = if choice == DeviceChoice::Auto {
+                let _ = self.go.lock().unwrap().recv();
+                device(DeviceKind::DiscreteGpu)
+            } else {
+                device(DeviceKind::Cpu)
+            };
+            *self.using.lock().unwrap() = device.clone();
+            Ok(DeviceReply::Using { device })
+        }
+    }
+
+    /// A client on the CPU whose choice of the GPU was abandoned while the adapter works on it.
+    async fn abandoned() -> (DeviceClient<T>, UnboundedReceiver<DeviceChoice>, mpsc::Sender<()>) {
+        let (started, mut uses) = unbounded_channel();
+        let (go, wait) = mpsc::channel();
+        let wait = Arc::new(Mutex::new(wait));
+        let make = move || -> Box<dyn Handler<T>> {
+            Box::new(SlowGpu { using: Mutex::new(device(DeviceKind::Cpu)), started: started.clone(), go: wait.clone() })
+        };
+        let launch = Launch::InProcess(Arc::new(make));
+        let client = Supervisor::start(launch, None, RestartPolicy::default(), HealthConfig::default(), None).await.unwrap();
+        let dc = DeviceClient::new(client);
+        dc.use_device(DeviceChoice::CPU).await.unwrap();
+        assert_eq!(uses.recv().await, Some(DeviceChoice::CPU));
+        tokio::select! {
+            r = dc.use_device(DeviceChoice::Auto) => panic!("it was answered: {r:?}"),
+            u = uses.recv() => assert_eq!(u, Some(DeviceChoice::Auto)),
+        }
+        (dc, uses, go)
+    }
+
+    #[tokio::test]
+    async fn no_device_is_set_before_an_abandoned_choice_is_answered() {
+        let (dc, mut uses, go) = abandoned().await;
+        // Giving up on the wait must not forget the abandoned choice either.
+        let wait = Duration::from_millis(100);
+        assert!(tokio::time::timeout(wait, dc.ready()).await.is_err());
+        assert!(tokio::time::timeout(wait, dc.use_device(DeviceChoice::CPU)).await.is_err());
+        assert!(uses.try_recv().is_err(), "sent while the adapter still works on the abandoned one");
+        go.send(()).unwrap();
+        dc.ready().await.unwrap();
+        assert_eq!(uses.try_recv(), Ok(DeviceChoice::CPU));
+        assert_eq!(dc.devices().await.unwrap(), [device(DeviceKind::Cpu)]);
+        assert_eq!(dc.status().unwrap().device, device(DeviceKind::Cpu));
+    }
+
+    #[tokio::test]
+    async fn a_refused_choice_does_not_settle_an_abandoned_one() {
+        let (dc, _uses, go) = abandoned().await;
+        go.send(()).unwrap();
+        let refused = dc.use_device(DeviceChoice::Gpu { id: "none".into() }).await;
+        assert!(matches!(refused, Err(PortError::InvalidRequest(_))), "{refused:?}");
+        assert_eq!(dc.devices().await.unwrap(), [device(DeviceKind::DiscreteGpu)], "the abandoned one took effect");
+        dc.ready().await.unwrap();
+        assert_eq!(dc.devices().await.unwrap(), [device(DeviceKind::Cpu)]);
+        assert_eq!(dc.status().unwrap().device, device(DeviceKind::Cpu));
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_choice_that_hangs_ends_with_its_deadline() {
+        let (dc, _uses, _go) = abandoned().await;
+        let epoch = dc.ready().await.unwrap();
+        assert!(dc.still(epoch));
+        assert_eq!(dc.client.restarts(), 1);
+        assert_eq!(dc.devices().await.unwrap(), [device(DeviceKind::Cpu)]);
+        assert_eq!(dc.status().unwrap().fell_back, None);
+    }
 }
