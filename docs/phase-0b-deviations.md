@@ -25,6 +25,13 @@ Split out of `docs/phase-0b-progress.md` on 2026-12-20. Where shell 0.1 departs 
 - Colour widgets (#23, 2026-12-22, ADR-044), not on the component board: the picker's markers (`text.primary` ring inside a `bg.app` line, 10 px), the wheel (120 px, as tall as the SV square) and the whole graph editor (`surface.2`, grid `border.subtle`, histogram `border.hover`, curve and handles `text.primary`, active handle `accent`). There are no tokens for red, green and blue channel curves yet. Claude Design should confirm these or pick others. The picker's ring is cut off at the square's edge.
 - Unsaved edits (#67, 2026-12-23), not on the component board: a dot after the name in a document tab, and the two questions (before closing or quitting, and after a crash), built from the settings page's panel and the shared buttons.
 - Closing document tabs (#259, 2026-12-25), not on the component board: a `×` ghost button in each document tab, and a right-click menu (Close, Close others) drawn as the menu bar's dropdowns are. The button shows on every tab, not only the active or hovered one. Panel tabs have neither.
+- Layers panel (#265, 2026-12-25), for Claude Design. The board has the layer row's four states but not the panel:
+  - A dot shows (`●`) or hides (`○`) a layer, and `▾` marks a group, whose layers are indented by `space.5`. Groups do not fold.
+  - A hidden row that is also selected or hovered has that state's fill, with the hidden state's name and thumbnail.
+  - The thumbnail is a fill's colour, or the canvas surround for any other layer: the raster port gives no pictures of single layers.
+  - The opacity slider (`slider` in `design-components`) is new: an `accent` and `border.strong` rail, 2 px, with a 14 px `text.primary` knob. It has one state. The canvas follows when the slider is let go, not during the drag, so a drag is one history entry.
+  - A dragged row uses the tab drag's `drop-target`: a line where the layer lands, or the cover over the group it goes into.
+  - Double click renames. The list is not virtual, so a document with many hundred layers may scroll slowly (not measured).
 - Pane drag and resize send `layout.set` with the whole layout as TOML on every resize event. It is cheap at this size; revisit if layouts grow.
 - On this Windows machine `reuse lint` 6.3 scans git-ignored folders below the root (`spikes/target`, `spikes/toolkit/slice-gpui/target`), though `git` lists them as ignored. The root `target/` is skipped. That is why it counts about 11,600 files. Not root-caused. The example writes its output to the root `out/`, which lint skips. A clean CI checkout has none of these folders.
 - The palette stays open across a command that asks for parameters: it closes, then reopens with the form.

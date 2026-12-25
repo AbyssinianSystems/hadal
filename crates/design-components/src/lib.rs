@@ -547,8 +547,29 @@ pub fn tab(t: &Tokens, s: Tab) -> TabLook {
     TabLook { text, indicator, rule: c.border_subtle, height: t.control.tab_height }
 }
 
-/// Where a dragged panel tab would land (issue #171): a line between tabs, or a see-through cover
-/// over the part of a panel body it would take.
+/// Slider: a rail, filled up to a round knob.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliderLook {
+    pub filled: Rgba,
+    pub rail: Rgba,
+    pub rail_height: f32,
+    pub knob: Rgba,
+    pub knob_size: f32,
+}
+
+pub fn slider(t: &Tokens) -> SliderLook {
+    let c = &t.color;
+    SliderLook {
+        filled: c.accent,
+        rail: c.border_strong,
+        rail_height: t.control.tab_indicator,
+        knob: c.text_primary,
+        knob_size: t.control.toggle_knob,
+    }
+}
+
+/// Where a dragged panel tab or layer would land (issue #171): a line between tabs or rows, or a
+/// see-through cover over the part of a panel body or the group it would go into.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DropLook {
     pub line: Stroke,
@@ -743,6 +764,17 @@ pub fn catalogue(t: &Tokens) -> Vec<Entry> {
     out.push(entry(
         "drop-target".into(),
         vec![("line", Value::Color(d.line.color)), ("line width", Value::Px(d.line.width)), ("overlay", Value::Color(d.overlay))],
+    ));
+    let s = slider(t);
+    out.push(entry(
+        "slider".into(),
+        vec![
+            ("filled", Value::Color(s.filled)),
+            ("rail", Value::Color(s.rail)),
+            ("rail height", Value::Px(s.rail_height)),
+            ("knob", Value::Color(s.knob)),
+            ("knob size", Value::Px(s.knob_size)),
+        ],
     ));
     let tt = tooltip(t);
     let mut p = look_parts(&tt.look);

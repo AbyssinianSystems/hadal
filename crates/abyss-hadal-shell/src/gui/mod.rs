@@ -10,6 +10,7 @@ mod dock;
 mod doctabs;
 pub mod frames;
 mod gallery;
+mod layers;
 mod loads;
 mod palette;
 mod queue;
@@ -136,6 +137,7 @@ pub enum Message {
     NavKey(&'static str),
     Palette(palette::Msg),
     Remora(remora::Msg),
+    Layers(layers::Msg),
     TintDraft(String),
     /// The settings page's thread count, as typed.
     ThreadsDraft(String),
@@ -171,6 +173,7 @@ struct App {
     synced: Layout,
     palette: Palette,
     remora: remora::Remora,
+    layers: layers::Panel,
     status: String,
     status_error: bool,
     tint_draft: String,
@@ -242,6 +245,7 @@ impl App {
             look,
             palette: Palette::default(),
             remora: Default::default(),
+            layers: Default::default(),
             status: "Ready".into(),
             status_error: false,
             tint_draft: "#FF8800".into(),
@@ -361,6 +365,7 @@ impl App {
     /// Nothing here waits on an engine: the work a command starts runs off this thread.
     fn run_now(&mut self, inv: Invocation) -> Task<Message> {
         self.frame_times.command(&inv.id);
+        self.layers.opacity = None;
         let was_open = self.shell.palette_open();
         let (r, jobs) = self.shell.submit(&inv);
         match r {
@@ -601,7 +606,7 @@ impl App {
             }
             Message::LeftButton(false) => match self.tab_drag.release(self.shell.layout()) {
                 Some((panel, drop)) => self.run(tab_drop(panel, drop)),
-                None => Task::none(),
+                None => layers::release(self),
             },
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
                 self.panes.resize(split, ratio);
@@ -632,6 +637,9 @@ impl App {
                     return Task::none();
                 }
                 if !self.shell.palette_open() {
+                    if k == "escape" && self.layers.escape() {
+                        return Task::none();
+                    }
                     let close = k == "escape" && self.shell.settings_open();
                     return if close { self.run(Invocation::new("settings.close")) } else { Task::none() };
                 }
@@ -646,6 +654,7 @@ impl App {
             Message::Key(_) => Task::none(),
             Message::Palette(pm) => palette::update(self, pm),
             Message::Remora(m) => remora::update(self, m),
+            Message::Layers(m) => layers::update(self, m),
             Message::TintDraft(s) => {
                 if let Some(c) = Rgba::parse(&s) {
                     self.tint_picker.set_rgb8([c.r, c.g, c.b]);
@@ -1248,7 +1257,7 @@ impl App {
             "properties" => self.properties_panel(),
             "history" => self.history_panel(),
             "remora" => remora::view(self),
-            "layers" => self.note("Layers arrive with the raster app."),
+            "layers" => layers::view(self),
             "queue" => queue::panel(self),
             other => self.note(format!("Unknown panel `{other}`")),
         }
@@ -1648,6 +1657,7 @@ mod tests {
         ("doctabs.rs", include_str!("doctabs.rs")),
         ("frames.rs", include_str!("frames.rs")),
         ("gallery.rs", include_str!("gallery.rs")),
+        ("layers.rs", include_str!("layers.rs")),
         ("tabdrag.rs", include_str!("tabdrag.rs")),
         ("queue.rs", include_str!("queue.rs")),
         ("sheet.rs", include_str!("sheet.rs")),

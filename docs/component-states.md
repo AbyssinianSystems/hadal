@@ -603,6 +603,18 @@ Each row is one part of one component state, named by the token it comes from. T
 | line width | 2 px |
 | overlay | focus.glow `#5B9BFF59` |
 
+## slider
+
+### slider
+
+| Part | Value |
+| --- | --- |
+| filled | accent `#5B9BFF` |
+| rail | border.strong `#40454D` |
+| rail height | 2 px |
+| knob | text.primary `#E8EAED` |
+| knob size | 14 px |
+
 ## tooltip
 
 ### tooltip
