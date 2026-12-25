@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The port's functional cases. They run on adapters started through [`RasterClient`], one per
-//! device for all cases that leave it running.
+//! The port's functional cases. They run on adapters started through [`RasterClient`], out of
+//! process one per device for all cases that leave it running.
 
 use crate::pictures::{COVER, SIZE, Shown, all_tiles, err, flat, mask_tile, noise, pixel_tile, pixels, smooth};
 use crate::strokes;
@@ -38,6 +38,10 @@ struct Functional {
 
 /// What the cases of one suite share, because on Windows an adapter takes half a second to start and
 /// about as long to open a software GPU. So a suite is for one launcher.
+///
+/// Only out of process, where a start costs the most, does a case run on an adapter that others have
+/// used. In process each gets a fresh one, so a fault shows both if it needs a first document and if it
+/// needs an earlier one.
 #[derive(Default)]
 struct Shared {
     listed: Mutex<Vec<(Transport, Vec<Device>)>>,
@@ -158,13 +162,14 @@ impl Functional {
 
     async fn run_on(&self, env: &Env<RasterPort>, device: &Device, listed: &[Device]) -> Result<(), String> {
         // A case that brings the adapter down gets its own.
-        let idle = if self.crashes == 0 { self.shared.take(env.transport, device) } else { None };
+        let share = self.crashes == 0 && env.transport == Transport::Process;
+        let idle = if share { self.shared.take(env.transport, device) } else { None };
         let rc = match idle {
             Some(rc) => rc,
             None => start_on(env, device, listed).await?,
         };
         let r = self.run_with(&rc, true).await;
-        if r.is_ok() && self.crashes == 0 {
+        if r.is_ok() && share {
             self.shared.put(env.transport, device, rc);
         } else {
             rc.client.shutdown(SHUTDOWN_GRACE).await;
@@ -1080,7 +1085,7 @@ async fn undeclared(rc: &RasterClient) -> Result<(), String> {
             expect(&what, "Unsupported", raw(rc, Request::ApplyDelta { doc: doc.id(), deltas }).await, unsupported)?;
         }
     }
-    Ok(())
+    rc.close(doc).await.map_err(err("close"))
 }
 
 async fn previews(rc: &RasterClient) -> Result<(), String> {
@@ -1114,7 +1119,7 @@ async fn separate_documents(rc: &RasterClient) -> Result<(), String> {
     b.forget_all();
     b.check("the second, after an edit of the first").await?;
     let id = a.doc.id();
-    rc.close(a.doc).await.map_err(err("close"))?;
+    rc.close(a.doc.clone()).await.map_err(err("close"))?;
     expect_invalid("an edit of a closed document", raw(rc, Request::ApplyDelta { doc: id, deltas: vec![] }).await)?;
     raw(rc, Request::Close { doc: id }).await.map_err(err("close twice"))?;
     b.forget_all();

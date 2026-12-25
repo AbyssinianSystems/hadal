@@ -5,9 +5,10 @@
 
 use crate::reference::{self, Tiles};
 use abyss_hadal_port_raster::{
-    Content, Depth, DocSpec, Graph, GraphDelta, Layer, LayerId, Plane, RasterClient, RasterDoc, Rect, TILE, tile_grid, tiles_under,
+    Content, Depth, DocSpec, Graph, GraphDelta, Layer, LayerId, Plane, RasterClient, RasterDoc, Rect, Request, TILE, tile_grid, tiles_under,
 };
 use port_harness::PortError;
+use port_harness::supervisor::CallOptions;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -114,6 +115,14 @@ pub struct Shown<'a> {
 }
 
 type Decoded = HashMap<(LayerId, Plane, (i32, i32)), (Arc<[u8]>, Arc<[f64]>)>;
+
+impl Drop for Shown<'_> {
+    /// Closes the document: the next case may run on the same adapter, whose cache open documents share.
+    fn drop(&mut self) {
+        // Sent now, and nobody waits for the reply.
+        drop(self.rc.client.start_call(Request::Close { doc: self.doc.id() }, CallOptions::default()));
+    }
+}
 
 impl<'a> Shown<'a> {
     pub async fn open(rc: &'a RasterClient, spec: DocSpec, layers: Vec<Layer>) -> Result<Shown<'a>, String> {
