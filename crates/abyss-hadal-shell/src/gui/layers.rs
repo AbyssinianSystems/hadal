@@ -238,10 +238,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let actions = row![
         action("Add layer", "tyrian.add_layer", Some(add("tyrian.add_layer", selected))),
         action("Add group", "tyrian.add_group", Some(add("tyrian.add_group", selected))),
-        Space::new().width(Length::Fill),
         action("Delete", "tyrian.remove_layer", selected.map(|e| on_layer("tyrian.remove_layer", e.layer.id.0))),
     ]
-    .spacing(s.s2);
+    .spacing(s.s2)
+    // In a narrow panel the last button would shrink to nothing.
+    .wrap()
+    .vertical_spacing(s.s2);
 
     // Shown without a selected layer too, or the rows would jump.
     let now = app.layers.opacity.or(selected.map(percent)).unwrap_or(100);
@@ -509,6 +511,23 @@ mod tests {
         assert_eq!((selected(&app), tree(&app)), (5, vec![(5, 0), (2, 0), (1, 0)]));
         run(&mut app, "history.undo", &[]);
         assert_eq!((selected(&app), tree(&app).len()), (3, 6));
+    }
+
+    #[test]
+    fn every_button_shows_in_a_narrow_panel() {
+        let app = app();
+        for width in [700.0, 1024.0, 1600.0] {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, 1000.0), app.view());
+            let line = app.look.t.type_.ui.size * 1.5;
+            // Whole, and on one line.
+            let full = |b: Rectangle, seen: Option<Rectangle>| {
+                b.width > 1.0 && b.height < line && seen.is_some_and(|s| (s.width - b.width).abs() < 0.1)
+            };
+            for label in ["Add layer", "Add group", "Delete"] {
+                let found = ui.find(label).unwrap();
+                assert!(full(found.bounds(), found.visible_bounds()), "{label} at {width}: {found:?}");
+            }
+        }
     }
 
     #[test]
