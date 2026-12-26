@@ -47,7 +47,16 @@ pub fn start(choice: &DeviceChoice, software: bool) -> Result<(Device, Option<Ar
     let mut failed = vec![];
     for (device, adapter) in all {
         match adapter.as_ref().map(Gpu::open).transpose() {
-            Ok(gpu) => return Ok((device, gpu)),
+            Ok(gpu) => {
+                // For whoever asks why it is slow: which of the processors the work is on.
+                eprintln!(
+                    "raster engine on {} ({:?}){}",
+                    device.name,
+                    device.kind,
+                    if device.driver.is_empty() { String::new() } else { format!(", {}", device.driver) }
+                );
+                return Ok((device, gpu));
+            }
             Err(e) => failed.push(format!("{}: {e}", device.name)),
         }
         eprintln!("{} does not start", failed[failed.len() - 1]);
