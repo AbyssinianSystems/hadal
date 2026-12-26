@@ -31,8 +31,21 @@ pub fn all(software: bool) -> Vec<(Device, Option<Adapter>)> {
     gpus.map(gpu).chain([(cpu(), None)]).collect()
 }
 
-/// Starts the chosen device. `None` for the CPU.
+/// One line for the log: which processor the work is on.
+fn describe(device: &Device) -> String {
+    let driver = if device.driver.is_empty() { String::new() } else { format!(", {}", device.driver) };
+    format!("raster engine on {} ({:?}){driver}", device.name, device.kind)
+}
+
+/// Starts the chosen device, and says which it is. `None` for the CPU.
 pub fn start(choice: &DeviceChoice, software: bool) -> Result<(Device, Option<Arc<Gpu>>), PortError> {
+    let started = start_device(choice, software)?;
+    // For whoever asks why it is slow. After a GPU that does not start, this names the one that did.
+    eprintln!("{}", describe(&started.0));
+    Ok(started)
+}
+
+fn start_device(choice: &DeviceChoice, software: bool) -> Result<(Device, Option<Arc<Gpu>>), PortError> {
     if let DeviceChoice::Cpu { .. } = choice {
         // Without a look at the GPUs, whose drivers may be what is wrong.
         let cpu = cpu();
@@ -47,19 +60,32 @@ pub fn start(choice: &DeviceChoice, software: bool) -> Result<(Device, Option<Ar
     let mut failed = vec![];
     for (device, adapter) in all {
         match adapter.as_ref().map(Gpu::open).transpose() {
-            Ok(gpu) => {
-                // For whoever asks why it is slow: which of the processors the work is on.
-                eprintln!(
-                    "raster engine on {} ({:?}){}",
-                    device.name,
-                    device.kind,
-                    if device.driver.is_empty() { String::new() } else { format!(", {}", device.driver) }
-                );
-                return Ok((device, gpu));
-            }
+            Ok(gpu) => return Ok((device, gpu)),
             Err(e) => failed.push(format!("{}: {e}", device.name)),
         }
         eprintln!("{} does not start", failed[failed.len() - 1]);
     }
     Err(PortError::EngineError(failed.join("; ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cpu_is_named_in_the_log() {
+        assert_eq!(describe(&cpu()), format!("raster engine on CPU ({}) (Cpu)", std::env::consts::ARCH));
+    }
+
+    #[test]
+    fn a_gpu_is_named_with_its_driver() {
+        let device = Device {
+            id: Device::gpu_id(1, 2, 0),
+            name: "Card".into(),
+            kind: DeviceKind::DiscreteGpu,
+            driver: "NVIDIA, Vulkan".into(),
+            threads: 0,
+        };
+        assert_eq!(describe(&device), "raster engine on Card (DiscreteGpu), NVIDIA, Vulkan");
+    }
 }
