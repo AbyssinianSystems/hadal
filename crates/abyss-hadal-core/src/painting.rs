@@ -167,6 +167,11 @@ impl Shell {
         &self.ctx.painting.brush
     }
 
+    /// How strokes repeat around a point.
+    pub fn symmetry(&self) -> &Symmetry {
+        &self.ctx.painting.symmetry
+    }
+
     /// Whether the active document's app paints.
     pub fn can_paint(&self) -> bool {
         self.active_doc().is_some_and(|d| self.ctx.painter(d.app).is_some())

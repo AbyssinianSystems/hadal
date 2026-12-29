@@ -722,13 +722,13 @@ mod tests {
     fn layout_pickers_name_panels_and_groups() {
         let ui = Ui::new(default_layout(), None, Default::default());
         let panels: Vec<_> = ui.choices(PANELS).into_iter().map(|c| (c.value, c.label)).collect();
-        assert_eq!(panels[3], (Value::Text("layers".into()), "Layers".into()));
+        assert_eq!(panels[4], (Value::Text("layers".into()), "Layers".into()));
         let groups: Vec<_> = ui.choices(GROUPS).into_iter().map(|c| (c.value, c.label)).collect();
         assert_eq!(
             groups,
             [
                 (Value::Int(0), "Left: Canvas".into()),
-                (Value::Int(1), "Right, top: Properties".into()),
+                (Value::Int(1), "Right, top: Properties, Brush".into()),
                 (Value::Int(2), "Right, bottom: History, Layers, Queue, Remora".into()),
             ]
         );
