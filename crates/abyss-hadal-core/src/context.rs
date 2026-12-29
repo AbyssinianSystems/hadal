@@ -235,6 +235,7 @@ impl Context {
                 result.map(|_| Some(b.summary()))
             }
             Finished::Engine(e) => {
+                let e = *e;
                 for p in e.pixels {
                     if p.edited {
                         self.docs.edit_image(p.doc, p.pyramid);

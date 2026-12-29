@@ -159,7 +159,7 @@ pub(crate) enum Finished {
         source: PathBuf,
         result: Result<OpenedImage, String>,
     },
-    Engine(EngineDone),
+    Engine(Box<EngineDone>),
     /// The file a new document starts from, written to `source`.
     Create {
         app: &'static str,
@@ -316,7 +316,7 @@ impl std::fmt::Debug for Job {
 /// The result for a request whose engine thread is gone (it panicked).
 fn stopped(port: &'static str, export: Option<Export>) -> Done {
     let why = format!("{port} engine stopped (its thread panicked); restart Hadal");
-    Done(Finished::Engine(EngineDone {
+    Done(Finished::Engine(Box::new(EngineDone {
         port,
         pixels: vec![],
         thumbnails: vec![],
@@ -326,7 +326,7 @@ fn stopped(port: &'static str, export: Option<Export>) -> Done {
         synced: Err(why.clone()),
         export: export.map(|e| (e, Err(why))),
         devices: None,
-    }))
+    })))
 }
 
 /// One port's engine, running on its worker thread, and the shell's queue in front of it.
@@ -515,7 +515,7 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: 
         }
         publish(&*engine);
         // The shell may be gone (window closed mid-request); nothing to tell then.
-        let _ = reply.send(Done(Finished::Engine(done)));
+        let _ = reply.send(Done(Finished::Engine(Box::new(done))));
     }
 }
 
