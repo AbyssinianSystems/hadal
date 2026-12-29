@@ -235,11 +235,17 @@ impl Context {
                 result.map(|_| Some(b.summary()))
             }
             Finished::Engine(e) => {
+                let e = *e;
                 for p in e.pixels {
                     if p.edited {
                         self.docs.edit_image(p.doc, p.pyramid);
                     } else {
                         self.docs.set_image(p.doc, p.pyramid);
+                    }
+                }
+                for (id, thumbnails) in e.thumbnails {
+                    if let Some(d) = self.docs.get_mut(id) {
+                        d.thumbnails = thumbnails;
                     }
                 }
                 // A document the engine refused is gone again, with its history.

@@ -43,7 +43,7 @@ pub use command_registry::{
     Args, CommandError, CommandSet, CommandSpec, Effect, Invocation, Kind, ParamKind, ParamSpec, Pins, Registry, SetInfo, Value,
 };
 pub use context::Context;
-pub use docs::{DocId, DocState, Document, Documents, Image, Zoom};
+pub use docs::{DocId, DocState, Document, Documents, Image, Thumbnail, Thumbnails, Zoom};
 pub use gpu_canvas::{Pyramid, View};
 pub use jobs::{Done, EngineDoc, Job};
 pub use journal::Recovery;

@@ -4,8 +4,10 @@
 //! The document model: open documents, each owned by one app and holding that app's state.
 
 use crate::journal::{Folder, Stamp};
+use brush_model::commands::Target;
 use gpu_canvas::{Pyramid, View};
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -97,6 +99,47 @@ impl PartialEq for Image {
     }
 }
 
+/// A small picture of what is on one layer or mask, for a list of them. Cheap to clone: pixels are shared.
+#[derive(Clone, PartialEq)]
+pub struct Thumbnail {
+    width: u32,
+    height: u32,
+    rgba: Arc<[u8]>,
+}
+
+impl Thumbnail {
+    /// The longest side an engine should give one: enough for a list row at twice the normal size, and not so
+    /// much more than that at the normal size that thin lines get lost.
+    pub const EDGE: u32 = 64;
+
+    /// `rgba` is sRGB with straight alpha, 8 bits a channel, rows from the top.
+    ///
+    /// # Panics
+    /// If `rgba` is not `width * height` pixels.
+    pub fn new(width: u32, height: u32, rgba: impl Into<Arc<[u8]>>) -> Thumbnail {
+        let rgba = rgba.into();
+        assert_eq!(rgba.len(), width as usize * height as usize * 4, "a {width}x{height} thumbnail");
+        Thumbnail { width, height, rgba }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    pub fn rgba(&self) -> &Arc<[u8]> {
+        &self.rgba
+    }
+}
+
+impl std::fmt::Debug for Thumbnail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Thumbnail {{ {}x{} }}", self.width, self.height)
+    }
+}
+
+/// The thumbnails of a document's layers and masks.
+pub type Thumbnails = BTreeMap<Target, Thumbnail>;
+
 /// One open document. Fields are private: commands change them, everything else reads.
 #[derive(Debug)]
 pub struct Document {
@@ -112,6 +155,8 @@ pub struct Document {
     pub(crate) center: Option<[f64; 2]>,
     /// `None` until an engine renders the document, or for documents without pixels.
     pub(crate) image: Option<Image>,
+    /// Behind the state while the engine works, and empty for an app without layers.
+    pub(crate) thumbnails: Thumbnails,
     /// The Hadal document it was opened from or last saved to.
     pub(crate) file: Option<PathBuf>,
     /// The history position (`History::position`) that is safe on disk; `None` if none is.
@@ -133,6 +178,7 @@ impl Clone for Document {
             zoom: self.zoom,
             center: self.center,
             image: self.image.clone(),
+            thumbnails: self.thumbnails.clone(),
             file: self.file.clone(),
             saved: self.saved,
             stamp: self.stamp,
@@ -151,6 +197,7 @@ impl PartialEq for Document {
             && self.zoom == o.zoom
             && self.center == o.center
             && self.image == o.image
+            && self.thumbnails == o.thumbnails
             && self.file == o.file
             && self.saved == o.saved
     }
@@ -196,6 +243,10 @@ impl Document {
     }
     pub fn image(&self) -> Option<&Image> {
         self.image.as_ref()
+    }
+    /// What the engine last showed of a layer or a mask. `None` until it has, or if it gives none.
+    pub fn thumbnail(&self, of: Target) -> Option<&Thumbnail> {
+        self.thumbnails.get(&of)
     }
 
     /// Screen pixels per image pixel in a viewport of `viewport` logical pixels.
@@ -297,6 +348,7 @@ impl Documents {
             zoom: Zoom::Fit,
             center: None,
             image: None,
+            thumbnails: Thumbnails::new(),
             file: None,
             saved: Some(0),
             stamp,
