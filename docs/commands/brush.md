@@ -9,7 +9,7 @@ Versions of the brush commands (crate `brush-model`), newest first. A bump is a 
 How the window uses them:
 
 - `tool.brush` (B) and `tool.eraser` (E) take the brush in hand, `tool.hand` (H) puts it away. There is one brush: the eraser is the same brush with `brush.mode` at `erase`, so it has the same size and settings.
-- A left drag paints on the selected layer. The stroke shows while it is drawn, and becomes one `brush.stroke` when the button is let go. Escape gives it up.
+- A left drag paints on the selected layer, or on its mask if that is picked in the Layers panel. The stroke shows while it is drawn, and becomes one `brush.stroke` when the button is let go. Escape gives it up.
 - To pan with a painting tool in hand, drag with the middle button, or with Space held. The wheel zooms, also during a stroke.
 - Only the mouse works so far. A pen paints like one: every point has full pressure and no tilt, so drives on `pressure`, `tilt`, `tilt_direction` and `rotation` do not vary. A command file can give points any of them.
 - Any command but a `view.*` one finishes the stroke first.
