@@ -1,10 +1,10 @@
 # ADR-003: Apps Link into One Suite Binary Through an App Trait
 
-Status: Approved
+Status: Superseded
 Date: 2026-12-20
 Owners: Rihoj
 Approvers: Rihoj
-Partly superseded by: ADR-005 (where a port's desired-state sync and export live); the rest stands.
+Superseded by: ADR-062. Before that, ADR-005 superseded where a port's desired-state sync and export live.
 
 ## Context
 

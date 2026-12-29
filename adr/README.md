@@ -13,7 +13,7 @@ Rules:
 | --- | --- | --- |
 | [ADR-001](ADR-001-repo-per-app.md) | One repo per app; shell and services stay in hadal | Approved |
 | [ADR-002](ADR-002-component-state-table.md) | Shared component states as a toolkit-neutral table from tokens | Approved (open question on extrapolated states settled by ADR-018) |
-| [ADR-003](ADR-003-app-link-model.md) | Apps link into one suite binary through an app trait | Approved (engine clause superseded by ADR-005) |
+| [ADR-003](ADR-003-app-link-model.md) | Apps link into one suite binary through an app trait | Superseded by ADR-062 |
 | [ADR-004](ADR-004-logging-foundation.md) | Logging through tracing, one directory layout, adapter output in the host log | Approved (stderr default superseded by ADR-013) |
 | [ADR-005](ADR-005-port-engine-placement.md) | A port's host-side engine lives outside the port crate | Approved |
 | [ADR-006](ADR-006-command-file-recipe-grammar.md) | Command files and recipes share one HCL grammar | Approved |
@@ -72,3 +72,4 @@ Rules:
 | [ADR-059](ADR-059-brush-engine.md) | Strokes are stored as points and settings, and painted by our own brush engine | Approved |
 | [ADR-060](ADR-060-one-branch-per-release.md) | Each release has one branch, work is squashed into it, and a release waits for approval | Superseded by ADR-061 |
 | [ADR-061](ADR-061-main-is-the-next-version.md) | Main is the next version, and a release is finished on a short-lived branch | Approved |
+| [ADR-062](ADR-062-apps-are-programs.md) | Apps are programs of their own that Hadal starts and draws for | Approved |

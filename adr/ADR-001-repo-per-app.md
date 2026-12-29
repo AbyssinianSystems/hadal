@@ -4,7 +4,7 @@ Status: Approved
 Date: 2026-12-19
 Owners: Rihoj
 Approvers: Rihoj
-Amended by: ADR-055 (new names: the app repos)
+Amended by: ADR-055 (new names: the app repos), ADR-062 (an app may ship an adapter it builds from hadal's source)
 
 ## Context
 
