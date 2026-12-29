@@ -294,6 +294,12 @@ impl Brush {
         [self.tip.as_deref(), second, self.grain.as_ref().map(|g| &g.image[..])]
     }
 
+    /// The same names, to change them.
+    pub fn images_mut(&mut self) -> [Option<&mut String>; 3] {
+        let second = self.second_tip.as_mut().and_then(|s| s.image.as_mut());
+        [self.tip.as_mut(), second, self.grain.as_mut().map(|g| &mut g.image)]
+    }
+
     /// Whether everything is in its stated range.
     pub fn validate(&self) -> Result<(), String> {
         for info in &SETTINGS {

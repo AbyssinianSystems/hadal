@@ -62,7 +62,7 @@ globset = "0.4"
 sha2 = "0.11"
 roxmltree = "0.21"
 # Hadal documents (ADR-056). No compression, so no codec crates come with it.
-zip = { version = "9.10", default-features = false }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 thiserror = "2"
 # `image-without-codecs`: draws the layer thumbnails, from pixels.
 # `selector`: finds widgets' bounds in the running window, for `--gallery` and `--steps`.

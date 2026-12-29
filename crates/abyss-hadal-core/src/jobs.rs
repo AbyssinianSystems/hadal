@@ -11,7 +11,7 @@
 //! [`Done`] to `Shell::finish`; headless runs wait on each job in turn, so scripts stay
 //! sequential.
 
-use crate::app::{EngineDocs, EngineHealth, NewPixels, OpenedImage, PortEngine};
+use crate::app::{EngineDocs, EngineHealth, Kept, NewPixels, OpenedImage, PortEngine};
 use crate::docs::{DocId, DocState, Documents, Thumbnails};
 use crate::journal::Folder;
 use crate::painting::LiveStroke;
@@ -82,6 +82,11 @@ impl EngineDoc {
     pub fn state_as<S: std::any::Any>(&self) -> Option<&S> {
         self.state.as_any().downcast_ref()
     }
+    /// The file with what the engine of `port` last had this document keep ([`PortEngine::keep`]), if it was
+    /// opened from a Hadal document that has it. It comes from the user's disk: check it.
+    pub fn kept(&self, port: &str) -> Option<PathBuf> {
+        self.folder.as_ref().map(|f| f.kept(port)).filter(|p| p.is_file())
+    }
     /// The stroke under the pointer, if it is on this document. Its state gets the same stroke when it is
     /// finished.
     pub fn stroke(&self) -> Option<&LiveStroke> {
@@ -143,6 +148,8 @@ enum Request {
     },
     /// Asks what serves the port ([`PortEngine::version`]), outside any command.
     Version(mpsc::Sender<Result<String, String>>),
+    /// [`PortEngine::keep`].
+    Keep(DocId, mpsc::Sender<Option<Kept>>),
     /// [`PortEngine::warm_up`]. Nobody waits for it.
     WarmUp,
 }
@@ -399,6 +406,15 @@ impl EngineSlot {
         answer.recv().map_err(|_| gone())?
     }
 
+    /// Asks for what the engine wants saved with a document, as it has it once the requests before this
+    /// one are done. Returns at once.
+    pub(crate) fn keep(&self, doc: DocId) -> mpsc::Receiver<Option<Kept>> {
+        let (reply, answer) = mpsc::channel();
+        // Without a worker there is no answer, and nothing is kept.
+        let _ = self.tx.as_ref().map(|tx| tx.send(Request::Keep(doc, reply)));
+        answer
+    }
+
     /// Has the engine get ready before it is needed, on `device` (the setting, with its generation).
     /// Returns at once.
     pub(crate) fn warm_up(&mut self, device: (u64, &DeviceChoice)) {
@@ -479,6 +495,10 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: 
                 let version = engine.version();
                 publish(&*engine);
                 let _ = reply.send(version);
+                continue;
+            }
+            Request::Keep(doc, reply) => {
+                let _ = reply.send(engine.keep(doc));
                 continue;
             }
             Request::WarmUp => {

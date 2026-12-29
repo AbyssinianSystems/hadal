@@ -12,5 +12,7 @@ How the window uses them:
 - A left drag paints on the selected layer, or on its mask if that is picked in the Layers panel. The stroke shows while it is drawn, and becomes one `brush.stroke` when the button is let go. Escape gives it up.
 - To pan with a painting tool in hand, drag with the middle button, or with Space held. The wheel zooms, also during a stroke.
 - Only the mouse works so far. A pen paints like one: every point has full pressure and no tilt, so drives on `pressure`, `tilt`, `tilt_direction` and `rotation` do not vary. A command file can give points any of them.
+- A stroke's images are copied into the document when it is painted, so the files can change or go (ADR-063). `history.export_recipe` writes them to a folder beside the recipe.
+- In a command file, a relative image name in `brush.stroke` is relative to the file.
 - Any command but a `view.*` one finishes the stroke first.
 - The Brush panel, beside Properties, has a control for every setting and choice. Each runs its command when it is let go or Enter is pressed. `brush.use`, which takes a whole brush as text, has none: it is for command files. The button after a setting (`+`, or `~` and how many) opens its drives, each with its curve.
