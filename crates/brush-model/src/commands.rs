@@ -16,7 +16,7 @@ pub const SET: &str = "brush";
 pub const VERSION: u32 = 1;
 
 /// What a stroke paints on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Target {
     pub layer: u64,
     /// A painted shape of the layer's mask, instead of its pixels.

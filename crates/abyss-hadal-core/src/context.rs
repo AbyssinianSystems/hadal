@@ -242,6 +242,11 @@ impl Context {
                         self.docs.set_image(p.doc, p.pyramid);
                     }
                 }
+                for (id, thumbnails) in e.thumbnails {
+                    if let Some(d) = self.docs.get_mut(id) {
+                        d.thumbnails = thumbnails;
+                    }
+                }
                 // A document the engine refused is gone again, with its history.
                 for id in &e.refused {
                     // Not the user closing it: a journal stays, to be offered again.

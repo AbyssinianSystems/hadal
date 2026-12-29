@@ -8,8 +8,9 @@
 
 use abyss_hadal_core::{
     App, AppCommands, Args, CommandSpec, Config, DeviceChoice, DocId, DocState, Done, EngineDocs, EngineHealth, EngineState, Invocation,
-    Job, Kind, ParamKind, ParamSpec, PortEngine, Pyramid, Shell, Value,
+    Job, Kind, ParamKind, ParamSpec, PortEngine, Pyramid, Shell, Thumbnail, Value,
 };
+use brush_model::commands::Target;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,6 +82,8 @@ impl App for Counter {
     }
 }
 
+const LAYER: Target = Target { layer: 1, mask: None };
+
 struct Engine {
     probe: Probe,
     held: BTreeMap<DocId, u32>,
@@ -102,6 +105,9 @@ impl PortEngine for Engine {
             if self.held.get(&id) != Some(&n) {
                 let v = (n % 256) as u8;
                 docs.set_pixels(id, Pyramid::from_rgba8(1, 1, &[v, v, v, 255]));
+                if n != 7 {
+                    docs.set_thumbnails(id, [(LAYER, Thumbnail::new(1, 1, [v, v, v, 255]))].into());
+                }
                 self.held.insert(id, n);
             }
         }
@@ -241,6 +247,35 @@ fn a_submitted_command_returns_while_its_engine_works() {
     // Nothing changed for the engine: a view or palette command sends it nothing.
     let (_, jobs) = s.submit(&Invocation::new("palette.open"));
     assert!(jobs.is_empty());
+}
+
+#[test]
+fn thumbnails_reach_the_document_and_stay_until_replaced() {
+    let d = TempDir::new("thumbnails");
+    let gate = Gate::default();
+    gate.open();
+    let (mut s, _) = shell(gate);
+    let shown = |s: &Shell| s.active_doc().unwrap().thumbnail(LAYER).map(|t| t.rgba()[0]);
+    let run = |s: &mut Shell, inv: &Invocation| {
+        let (r, jobs) = s.submit(inv);
+        r.unwrap();
+        drain(s, jobs);
+    };
+
+    let (r, jobs) = s.submit(&open(&d.file("a.cnt", "1")));
+    r.unwrap();
+    assert_eq!(shown(&s), None, "none before the engine has worked");
+    drain(&mut s, jobs);
+    assert_eq!(shown(&s), Some(1));
+    assert_eq!(s.active_doc().unwrap().thumbnail(Target { mask: Some(0), ..LAYER }), None);
+
+    // The engine says nothing about them at 7, so the document keeps those it has.
+    for (by, want) in [(4, 5), (2, 5), (1, 8)] {
+        run(&mut s, &bump(by));
+        assert_eq!(shown(&s), Some(want), "after {by}");
+    }
+    run(&mut s, &Invocation::new("history.undo"));
+    assert_eq!((count(&s), shown(&s)), (7, Some(8)));
 }
 
 #[test]

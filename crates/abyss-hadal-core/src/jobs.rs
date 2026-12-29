@@ -12,7 +12,7 @@
 //! sequential.
 
 use crate::app::{EngineDocs, EngineHealth, NewPixels, OpenedImage, PortEngine};
-use crate::docs::{DocId, DocState, Documents};
+use crate::docs::{DocId, DocState, Documents, Thumbnails};
 use crate::journal::Folder;
 use crate::painting::LiveStroke;
 use crate::saved;
@@ -189,6 +189,7 @@ pub(crate) enum Finished {
 pub(crate) struct EngineDone {
     pub(crate) port: &'static str,
     pub(crate) pixels: Vec<NewPixels>,
+    pub(crate) thumbnails: Vec<(DocId, Thumbnails)>,
     pub(crate) refused: Vec<DocId>,
     pub(crate) refused_stroke: Option<u64>,
     /// What to tell the user.
@@ -318,6 +319,7 @@ fn stopped(port: &'static str, export: Option<Export>) -> Done {
     Done(Finished::Engine(EngineDone {
         port,
         pixels: vec![],
+        thumbnails: vec![],
         refused: vec![],
         refused_stroke: None,
         notices: vec![],
@@ -518,7 +520,7 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: 
 }
 
 fn sync(engine: &mut dyn PortEngine, docs: Vec<EngineDoc>, export: Option<Export>) -> EngineDone {
-    let mut ed = EngineDocs { docs, pixels: vec![], refused: vec![], refused_stroke: None, notices: vec![] };
+    let mut ed = EngineDocs { docs, pixels: vec![], thumbnails: vec![], refused: vec![], refused_stroke: None, notices: vec![] };
     let synced = engine.sync(&mut ed);
     let export = export.map(|e| {
         let r = match &synced {
@@ -527,6 +529,6 @@ fn sync(engine: &mut dyn PortEngine, docs: Vec<EngineDoc>, export: Option<Export
         };
         (e, r)
     });
-    let EngineDocs { pixels, refused, refused_stroke, notices, .. } = ed;
-    EngineDone { port: engine.port(), pixels, refused, refused_stroke, notices, synced, export, devices: None }
+    let EngineDocs { pixels, thumbnails, refused, refused_stroke, notices, .. } = ed;
+    EngineDone { port: engine.port(), pixels, thumbnails, refused, refused_stroke, notices, synced, export, devices: None }
 }
