@@ -493,6 +493,23 @@ mod tests {
         assert_eq!(tree(&app), [(2, 0)]);
     }
 
+    /// #293: a colour typed in a command's form needs no `#`, and history still holds one.
+    #[test]
+    fn a_fill_colour_needs_no_hash() {
+        use super::super::palette::Msg as Palette;
+        let mut app = app();
+        let _ = app.command("tyrian.add_fill_layer");
+        let mut send = |m| drop(app.update(Message::Palette(m)));
+        send(Palette::Field(0, "ff88".into()));
+        send(Palette::Submit);
+        send(Palette::Field(0, "ff8800".into()));
+        send(Palette::Submit);
+        assert!(!app.status_error, "{}", app.status);
+        let (edits, inv) = last(&app);
+        assert_eq!((edits, inv.id.as_str()), (4, "tyrian.add_fill_layer"), "the short one was refused");
+        assert_eq!(inv.args["color"], Value::Text("#FF8800".into()));
+    }
+
     #[test]
     fn layers_are_selected_added_and_deleted() {
         let mut app = app();

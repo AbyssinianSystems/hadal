@@ -58,7 +58,7 @@ impl App for StubApp {
             CommandSpec::new("stub.set_tint", "Set tint", Kind::Edit).needs_document().menu("Image").param(ParamSpec::required(
                 "color",
                 ParamKind::Color,
-                "Tint colour, sRGB #RRGGBB",
+                "Tint colour, sRGB RRGGBB, with or without #",
             )),
             |ctx, a| {
                 let c = Rgba::parse(a.text("color")).ok_or("bad colour")?;
