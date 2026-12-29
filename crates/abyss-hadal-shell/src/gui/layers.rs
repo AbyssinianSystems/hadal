@@ -8,15 +8,20 @@
 //! The panel names Tyrian's types, as the Properties panel names the stub's: apps cannot describe a
 //! panel of their own yet (ADR-003).
 
-use super::style::color;
+use super::style::{Look, color};
 use super::{App, Message};
-use abyss_hadal_core::{DocId, Invocation, Value};
-use abyss_hadal_port_raster::{Content, LayerId};
+use abyss_hadal_core::{DocId, Document, Invocation, Thumbnail, Value};
+use abyss_hadal_port_raster::{Content, LayerId, Plane};
 use abyss_hadal_tyrian::{Entry, Layers, Row, blend_modes};
+use brush_model::commands::Target;
 use design_components as dc;
 use design_tokens::Rgba;
+use iced::widget::image::Handle;
 use iced::widget::{Space, button, column, container, mouse_area, pick_list, row, scrollable, slider, stack, text_input};
-use iced::{Alignment, Background, Border, Element, Length, Task, mouse};
+use iced::{Alignment, Background, Border, ContentFit, Element, Length, Task, mouse};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 const NAME_FIELD: &str = "layer-name";
 
@@ -30,6 +35,51 @@ pub struct Panel {
     /// The opacity the slider shows, in percent, until its command runs. Any other command drops it.
     pub opacity: Option<u8>,
     renaming: Option<Renaming>,
+    pictures: Pictures,
+}
+
+/// The thumbnails on show, ready to draw. Kept from one view to the next, because the renderer uploads each
+/// new handle.
+#[derive(Debug, Default)]
+struct Pictures(RefCell<BTreeMap<(DocId, Target), (Thumbnail, Handle)>>);
+
+impl Pictures {
+    fn get(&self, doc: DocId, of: Target, thumbnail: &Thumbnail, look: &Look) -> Handle {
+        let mut all = self.0.borrow_mut();
+        match all.get(&(doc, of)) {
+            Some((from, ready)) if Arc::ptr_eq(from.rgba(), thumbnail.rgba()) => ready.clone(),
+            _ => {
+                let ready = on_checkerboard(thumbnail, look);
+                all.insert((doc, of), (thumbnail.clone(), ready.clone()));
+                ready
+            }
+        }
+    }
+
+    /// Drops what `doc` does not show any more, and what other documents do.
+    fn keep(&self, doc: &Document) {
+        self.0.borrow_mut().retain(|(id, of), _| *id == doc.id() && doc.thumbnail(*of).is_some());
+    }
+}
+
+/// The picture without see-through parts: what is behind them is the canvas's checkerboard, eight squares to
+/// the longest side.
+fn on_checkerboard(t: &Thumbnail, look: &Look) -> Handle {
+    let (width, height) = t.size();
+    let square = (width.max(height) / 8).max(1);
+    let c = &look.t.color;
+    let shades = [c.canvas_checker_light, c.canvas_checker_dark].map(|c| color(c).into_rgba8());
+    let mut px = t.rgba().to_vec();
+    for (i, px) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i as u32 % width, i as u32 / width);
+        let behind = shades[((x / square + y / square) % 2) as usize];
+        let a = u32::from(px[3]);
+        for c in 0..3 {
+            px[c] = ((u32::from(px[c]) * a + u32::from(behind[c]) * (255 - a) + 127) / 255) as u8;
+        }
+        px[3] = 255;
+    }
+    Handle::from_rgba(width, height, px)
 }
 
 #[derive(Debug)]
@@ -239,6 +289,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let ty = &l.t.type_;
     let Some(doc) = app.shell.active_doc() else { return app.note("No document.") };
     let Some(layers) = doc.state_as::<Layers>() else { return app.note("This document has no layers.") };
+    app.layers.pictures.keep(doc);
     let selected = layers.selected();
 
     let action = |label: &'static str, id: &'static str, inv: Option<Invocation>| {
@@ -428,7 +479,7 @@ fn layer_row<'a>(
     area.into()
 }
 
-/// The layer's thumbnail and, if it has one, its mask's: white, or black for one that is inverted. What the
+/// The layer's thumbnail and, if it has one, its mask's: white where it shows, black where it hides. What the
 /// brush paints on has a frame, and a click picks it. A mask that is off is crossed out.
 fn thumbs<'a>(app: &App, e: &Entry, picked: Option<bool>, line: Rgba, opacity: f32, off: f32) -> Element<'a, Message> {
     let l = &app.look;
@@ -436,7 +487,6 @@ fn thumbs<'a>(app: &App, e: &Entry, picked: Option<bool>, line: Rgba, opacity: f
     if !e.has_mask() {
         return own;
     }
-    let shows = if e.is_mask_inverted() { 0.0 } else { 1.0 };
     let shade = if e.is_masked() { opacity } else { opacity.min(off) };
     let frame = |inner: Element<'a, Message>, mask: bool| {
         let line = if picked == Some(mask) { l.accent } else { iced::Color::TRANSPARENT };
@@ -450,13 +500,17 @@ fn thumbs<'a>(app: &App, e: &Entry, picked: Option<bool>, line: Rgba, opacity: f
         true => Space::new().into(),
         false => app.label("×", &l.t.type_.ui).color(l.accent).into(),
     };
-    let mask = stack![swatch(app, iced::Color::from([shows; 3]), line, shade), container(cross).center(Length::Fill)];
+    let plane = e.layer.planes().find_map(|p| if let Plane::Mask(id) = p { Some(id) } else { None });
+    // Until the engine has shown it: what it is without strokes.
+    let plain = iced::Color::from([if e.is_mask_inverted() { 0.0 } else { 1.0 }; 3]);
+    let mask = picture(app, Target { layer: e.layer.id.0, mask: plane }, line, shade).unwrap_or_else(|| swatch(app, plain, line, shade));
+    let mask = stack![mask, container(cross).center(Length::Fill)];
     let mask = frame(mask.into(), true);
     row![frame(own, false), app.tip(mask, "tyrian.select_layer")].align_y(Alignment::Center).into()
 }
 
-/// A fill shows its colour. The raster port gives no pictures of single layers, so another layer shows
-/// the canvas surround, as on the component sheet. A group has a mark.
+/// A fill shows its colour and a group has a mark. Another layer shows its pixels, or the canvas surround
+/// until the engine has handed over a picture of them.
 fn thumb<'a>(app: &App, e: &Entry, line: Rgba, opacity: f32) -> Element<'a, Message> {
     let l = &app.look;
     let s = &l.t.space;
@@ -466,17 +520,34 @@ fn thumb<'a>(app: &App, e: &Entry, line: Rgba, opacity: f32) -> Element<'a, Mess
             return container(mark).center_x(s.s7 - s.s1).center_y(s.s6 - s.s1).into();
         }
         Content::Fill([r, g, b, a]) => iced::Color { r, g, b, a },
-        _ => l.canvas_surround,
+        _ => {
+            let own = Target { layer: e.layer.id.0, mask: None };
+            return picture(app, own, line, opacity).unwrap_or_else(|| swatch(app, l.canvas_surround, line, opacity));
+        }
     };
     swatch(app, fill, line, opacity)
 }
 
+/// What the engine last showed of a layer or a mask of the active document, whole, in the middle of a swatch.
+fn picture<'a>(app: &App, of: Target, line: Rgba, opacity: f32) -> Option<Element<'a, Message>> {
+    let l = &app.look;
+    let doc = app.shell.active_doc()?;
+    let ready = app.layers.pictures.get(doc.id(), of, doc.thumbnail(of)?, l);
+    let shown = iced::widget::image(ready).width(Length::Fill).height(Length::Fill).content_fit(ContentFit::Contain).opacity(opacity);
+    Some(swatch_with(app, shown.into(), l.canvas_surround, line, opacity))
+}
+
 fn swatch<'a>(app: &App, fill: iced::Color, line: Rgba, opacity: f32) -> Element<'a, Message> {
+    swatch_with(app, Space::new().into(), fill, line, opacity)
+}
+
+fn swatch_with<'a>(app: &App, inside: Element<'a, Message>, fill: iced::Color, line: Rgba, opacity: f32) -> Element<'a, Message> {
     let l = &app.look;
     let s = &l.t.space;
     let (width, height) = (s.s7 - s.s1, s.s6 - s.s1);
     let (fill, line, radius) = (fill.scale_alpha(opacity), color(line).scale_alpha(opacity), l.t.radius.sm);
-    container(Space::new())
+    container(inside)
+        .padding(1.0)
         .width(width)
         .height(height)
         .style(move |_| container::Style {
@@ -491,9 +562,12 @@ fn swatch<'a>(app: &App, fill: iced::Color, line: Rgba, opacity: f32) -> Element
 mod tests {
     use super::super::tests::{app_with, click, shows};
     use super::*;
-    use abyss_hadal_core::Config;
+    use abyss_hadal_core::{Config, Shell};
+    use abyss_hadal_port_image_host::ImageHost;
+    use abyss_hadal_tyrian::{EngineLaunch, Tyrian};
     use iced::mouse::{Button, Event as Mouse};
     use iced::{Point, Rectangle};
+    use port_harness::conformance::AdapterBinary;
 
     fn run(app: &mut App, id: &str, args: &[(&str, Value)]) {
         let inv = args.iter().fold(Invocation::new(id), |i, (k, v)| i.arg(k, v.clone()));
@@ -733,6 +807,84 @@ mod tests {
         assert_eq!(on_mask(&app), (1, false));
         press(&mut app, 0.0);
         assert_eq!((on_mask(&app), last(&app).0), ((2, true), edits), "from another layer, and no edit");
+    }
+
+    /// Where the adapter `name` is, with the manifest that hadal gives it.
+    fn adapter(name: &'static str, bin: &'static str, variable: &'static str, (file, manifest): (&str, &[u8])) -> std::path::PathBuf {
+        let built = AdapterBinary::new(name, bin, variable, env!("CARGO_MANIFEST_DIR")).path().unwrap();
+        let path = built.parent().unwrap().join(file);
+        if std::fs::read(&path).ok().as_deref() != Some(manifest) {
+            std::fs::write(&path, manifest).unwrap();
+        }
+        path
+    }
+
+    /// The only test here with engines: what is painted reaches the panel.
+    #[test]
+    fn thumbnails_show_what_is_painted() {
+        let raster = (crate::RASTER_MANIFEST_NAME, crate::RASTER_MANIFEST);
+        let raster = adapter("abyss-hadal-adapter-raster", "hadal-adapter-raster", "HADAL_ADAPTER_RASTER_BIN", raster);
+        let images = (crate::IMAGE_MANIFEST_NAME, crate::IMAGE_MANIFEST);
+        let images = adapter("abyss-hadal-adapter-image", "hadal-adapter-image", "HADAL_ADAPTER_IMAGE_BIN", images);
+        let tyrian = Tyrian::new(EngineLaunch::Manifest(raster), Arc::new(ImageHost::from_manifest(images)));
+        let d = tempfile::tempdir().unwrap();
+        let mut app = app_with(Config::default());
+        app.shell = Shell::new(Config { documents_dir: Some(d.path().into()), ..Config::default() }, vec![Box::new(tyrian)]).0;
+        // Waits for the engines, unlike a command of the window.
+        let run = |app: &mut App, id: &str, args: &[(&str, Value)]| {
+            let inv = args.iter().fold(Invocation::new(id), |i, (k, v)| i.arg(k, v.clone()));
+            app.shell.run(&inv).unwrap_or_else(|e| panic!("{id}: {e}"));
+        };
+        let words = |s: &str| Value::Text(s.into());
+        run(&mut app, "layout.select_tab", &[("panel", words("layers"))]);
+        run(&mut app, "tyrian.new", &[("width", Value::Int(400)), ("height", Value::Int(200))]);
+        run(&mut app, "tyrian.add_layer", &[]);
+        run(&mut app, "tyrian.add_mask", &[("layer", Value::Int(2))]);
+        app.sync_layout();
+
+        // What the panel draws for a layer or its mask, at a point of the canvas.
+        let at = |app: &App, layer: u64, mask: Option<u32>, x: usize, y: usize| {
+            drop(window(app));
+            let all = app.layers.pictures.0.borrow();
+            let doc = app.shell.active_doc().unwrap().id();
+            let Handle::Rgba { width: 64, height: 32, pixels, .. } = &all[&(doc, Target { layer, mask })].1 else {
+                panic!("another shape")
+            };
+            let px = &pixels.as_chunks::<4>().0[(y * 32 / 200) * 64 + x * 64 / 400];
+            [px[0], px[1], px[2], px[3]]
+        };
+        let c = &app.look.t.color;
+        let [light, dark] = [c.canvas_checker_light, c.canvas_checker_dark].map(|c| color(c).into_rgba8());
+        assert_eq!([10, 60].map(|x| at(&app, 2, None, x, 10)), [light, dark], "an empty layer is a checkerboard");
+        assert_eq!(at(&app, 2, Some(0), 200, 100), [255; 4], "its mask hides nothing");
+
+        let line = "100,100,1 300,100,1";
+        run(
+            &mut app,
+            "brush.stroke",
+            &[("layer", words("2")), ("brush", words("size=60 hardness=1 color=1,0,0")), ("points", words(line))],
+        );
+        let red = [255, 0, 0, 255];
+        assert_eq!((at(&app, 2, None, 200, 100), at(&app, 2, None, 10, 10), at(&app, 1, None, 10, 10)), (red, light, light));
+        let handle = |app: &App| {
+            drop(window(app));
+            app.layers.pictures.0.borrow().iter().map(|(k, (_, h))| (k.1, h.id())).collect::<BTreeMap<_, _>>()
+        };
+        let before = handle(&app);
+        assert_eq!(before, handle(&app), "another view uploads nothing");
+        let hide =
+            [("layer", words("2")), ("mask", Value::Int(0)), ("brush", words("size=60 hardness=1 color=0,0,0")), ("points", words(line))];
+        run(&mut app, "brush.stroke", &hide);
+        assert_eq!((at(&app, 2, Some(0), 200, 100), at(&app, 2, None, 200, 100)), ([0, 0, 0, 255], red));
+        let changed: Vec<_> = handle(&app).into_iter().filter(|(k, id)| before[k] != *id).map(|(k, _)| k).collect();
+        assert_eq!(changed, [Target { layer: 2, mask: Some(0) }], "only the mask's");
+
+        run(&mut app, "history.undo", &[]);
+        run(&mut app, "history.undo", &[]);
+        assert_eq!((at(&app, 2, None, 10, 10), at(&app, 2, Some(0), 200, 100)), (light, [255; 4]));
+        assert_ne!(at(&app, 2, None, 200, 100), red);
+        run(&mut app, "tyrian.remove_layer", &[("layer", Value::Int(2))]);
+        assert_eq!(handle(&app).len(), 1, "those that are gone are dropped");
     }
 
     #[test]

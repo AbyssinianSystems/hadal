@@ -34,7 +34,7 @@ gpu-canvas = { path = "crates/gpu-canvas", default-features = false }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
 abyss-hadal-stub = { path = "crates/abyss-hadal-stub" }
 # Tyrian, from its own repository (ADR-003). Moving it to a new revision ships what changed there.
-abyss-hadal-tyrian = { git = "https://github.com/AbyssinianSystems/tyrian", rev = "0a5055583a12209be13b53d35129e15d4214a97d" }
+abyss-hadal-tyrian = { git = "https://github.com/AbyssinianSystems/tyrian", rev = "7f49bff3ca873d83674cfc5baa673fdfe5a5fa99" }
 port-harness = { path = "crates/port-harness" }
 abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
 abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }
@@ -64,8 +64,9 @@ roxmltree = "0.21"
 # Hadal documents (ADR-056). No compression, so no codec crates come with it.
 zip = { version = "9.10", default-features = false }
 thiserror = "2"
+# `image-without-codecs`: draws the layer thumbnails, from pixels.
 # `selector`: finds widgets' bounds in the running window, for `--gallery` and `--steps`.
-iced = { version = "0.14", features = ["advanced", "selector"] }
+iced = { version = "0.14", features = ["advanced", "image-without-codecs", "selector"] }
 # Dev only: drives the GUI's widget tree headless in tests (click by label, read messages).
 iced_test = "0.14"
 dirs = "7"
