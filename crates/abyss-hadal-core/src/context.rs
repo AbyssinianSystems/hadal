@@ -18,9 +18,11 @@ use crate::recipe;
 use crate::reply::Exported;
 use crate::saved::Save;
 use crate::ui::Ui;
+use brush_model::commands::rename_images;
 use command_registry::{CommandError, Effect, History, Invocation, Kind, ParamKind, Registry, Value};
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
@@ -164,6 +166,9 @@ impl Context {
         if spec.kind == Kind::Edit {
             // History lives in the context the command borrows, so it steps out while the edit runs.
             let doc = self.docs.active_id().ok_or_else(|| CommandError::Failed(no_doc()))?;
+            // Before it runs: its document's state and its history name the copies.
+            let mut inv = inv;
+            rename_images(&mut inv, |image| self.capture(doc, image)).map_err(CommandError::Failed)?;
             let mut h = self.histories.remove(&doc).unwrap_or_default();
             let r = h.execute(&reg, self, &inv);
             self.histories.insert(doc, h);
@@ -378,33 +383,52 @@ impl Context {
         self.docs.add(source, name, app, state)
     }
 
-    pub(crate) fn resolve_paths(&self, inv: &Invocation, base: Option<&Path>) -> Invocation {
-        let (Some(base), Some(spec)) = (base, self.registry.spec(&inv.id)) else { return inv.clone() };
+    /// `inv` with `f` of each of its path parameters. An empty one names no file and stays.
+    fn map_params(&self, inv: &Invocation, f: impl Fn(&Path) -> String) -> Invocation {
         let mut inv = inv.clone();
-        for p in spec.params.iter().filter(|p| p.kind == ParamKind::Path) {
+        for p in self.registry.spec(&inv.id).iter().flat_map(|s| &s.params).filter(|p| p.kind == ParamKind::Path) {
             if let Some(Value::Text(s)) = inv.args.get_mut(p.name)
                 && !s.is_empty()
-                && Path::new(s.as_str()).is_relative()
             {
-                *s = base.join(&*s).display().to_string();
+                *s = f(Path::new(s.as_str()));
             }
         }
         inv
     }
 
-    /// `inv` with its path parameters as a file in `dir` should write them: relative to `dir`
-    /// where possible (ADR-008). The inverse of [`Context::resolve_paths`] with `dir` as base.
-    pub(crate) fn portable_paths(&self, inv: &Invocation, dir: &Path) -> Invocation {
-        let Some(spec) = self.registry.spec(&inv.id) else { return inv.clone() };
-        let mut inv = inv.clone();
-        for p in spec.params.iter().filter(|p| p.kind == ParamKind::Path) {
-            if let Some(Value::Text(s)) = inv.args.get_mut(p.name)
-                && !s.is_empty()
-            {
-                *s = crate::paths::portable(dir, Path::new(s.as_str()));
-            }
-        }
+    /// `inv` with `f` of each path in it: its parameters, and the images of a stroke's brush.
+    fn map_paths(&self, inv: &Invocation, f: impl Fn(&Path) -> String) -> Invocation {
+        let mut inv = self.map_params(inv, &f);
+        let Ok(()) = rename_images(&mut inv, |p| Ok::<_, Infallible>(f(Path::new(p))));
         inv
+    }
+
+    pub(crate) fn resolve_paths(&self, inv: &Invocation, base: Option<&Path>) -> Invocation {
+        let Some(base) = base else { return inv.clone() };
+        self.map_paths(inv, |p| if p.is_relative() { base.join(p) } else { p.into() }.display().to_string())
+    }
+
+    /// `inv` with its paths as a file in `dir` should write them: relative to `dir` where possible
+    /// (ADR-008). The inverse of [`Context::resolve_paths`] with `dir` as base.
+    pub(crate) fn portable_paths(&self, inv: &Invocation, dir: &Path) -> Invocation {
+        self.map_paths(inv, |p| crate::paths::portable(dir, p))
+    }
+
+    /// As [`Context::portable_paths`], but the images of a stroke's brush stay as they are.
+    pub(crate) fn portable_params(&self, inv: &Invocation, dir: &Path) -> Invocation {
+        self.map_params(inv, |p| crate::paths::portable(dir, p))
+    }
+
+    /// Copies a brush's image into the working folder of `doc` and returns the copy's path, which the
+    /// stroke then names instead (ADR-063). So the stroke stays the same after the file changed or went,
+    /// and saving finds it. Without a folder for documents the image stays where it is.
+    pub(crate) fn capture(&mut self, doc: DocId, path: &str) -> Result<String, String> {
+        let (Some(root), Some(d)) = (&self.documents_dir, self.docs.get_mut(doc)) else { return Ok(path.into()) };
+        let folder = match &d.folder {
+            Some(f) => f,
+            None => d.folder.insert(Folder::create(root)?),
+        };
+        folder.capture(Path::new(path)).map(|p| p.display().to_string())
     }
 }
 

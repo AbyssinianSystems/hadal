@@ -8,6 +8,10 @@
 //! - `lock`: held while the document is open. The OS lets go of it when the process dies, however
 //!   it dies, which is how a later start tells a crash from a document open in another window.
 //! - `source.<ext>`: for a document that has a Hadal document, the file its edits apply to.
+//! - `files/<hash>.<ext>`: the images its strokes' brushes name, as they were when the stroke ran
+//!   (ADR-063).
+//! - `kept-<port>`: what an engine had the document keep ([`crate::PortEngine::keep`]), if it was opened
+//!   from a Hadal document.
 //! - `journal-<n>.jsonl`: the unsaved edits. The first line ([`Start`]) is the whole history when
 //!   the journal began; each later line is what one command changed, so a command is in it whole or
 //!   not at all.
@@ -18,10 +22,12 @@
 
 use command_registry::{Change, Invocation, Pins};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FORMAT: u32 = 1;
@@ -61,6 +67,17 @@ pub(crate) struct Folder {
     dir: PathBuf,
     /// `None` only while dropping.
     lock: Option<File>,
+    /// Which file in `files/` holds what was read from a path, and when.
+    captured: Mutex<HashMap<PathBuf, (Stamp, PathBuf)>>,
+}
+
+/// Whether `name` is one that [`Folder::capture`] gives.
+pub(crate) fn is_captured_name(name: &str) -> bool {
+    let (hash, ext) = name.split_once('.').unwrap_or((name, "x"));
+    hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && !ext.is_empty()
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 impl Folder {
@@ -79,16 +96,20 @@ impl Folder {
             };
             let lock = open_lock(&dir.join("lock"))?;
             lock.lock()?;
-            Ok(Folder { dir, lock: Some(lock) })
+            Ok(Folder::held(dir, lock))
         };
         make().map(Arc::new).map_err(|e: io::Error| format!("{}: {e}", root.display()))
+    }
+
+    fn held(dir: PathBuf, lock: File) -> Folder {
+        Folder { dir, lock: Some(lock), captured: Mutex::default() }
     }
 
     /// Takes over a folder whose process is gone. `None` if one still has it open.
     fn adopt(dir: PathBuf) -> io::Result<Option<Folder>> {
         let lock = open_lock(&dir.join("lock"))?;
         match lock.try_lock() {
-            Ok(()) => Ok(Some(Folder { dir, lock: Some(lock) })),
+            Ok(()) => Ok(Some(Folder::held(dir, lock))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(e)) => Err(e),
         }
@@ -102,6 +123,53 @@ impl Folder {
 
     pub(crate) fn holds(&self, path: &Path) -> bool {
         path.parent() == Some(&self.dir)
+    }
+
+    /// Where a captured file goes.
+    pub(crate) fn file(&self, name: &str) -> PathBuf {
+        self.dir.join("files").join(name)
+    }
+
+    /// The name of a captured file, if `path` is one of this folder's.
+    pub(crate) fn captured_name<'p>(&self, path: &'p Path) -> Option<&'p str> {
+        let name = path.file_name()?.to_str().filter(|n| is_captured_name(n))?;
+        (path == self.file(name)).then_some(name)
+    }
+
+    /// Copies an image that a brush names into the folder and returns the copy's path. The copy is named by
+    /// what is in it, so it never changes, and the same picture is there once. One that is a copy already
+    /// stays.
+    pub(crate) fn capture(&self, path: &Path) -> Result<PathBuf, String> {
+        if self.captured_name(path).is_some() {
+            return Ok(path.to_path_buf());
+        }
+        let mut captured = self.captured.lock().unwrap_or_else(|e| e.into_inner());
+        let mut copy = || {
+            // Before the read, so a change during it shows the next time.
+            let stamp = Stamp::of(path)?;
+            if let Some((_, to)) = captured.get(path).filter(|(then, _)| *then == stamp) {
+                return Ok(to.clone());
+            }
+            let bytes = std::fs::read(path)?;
+            let mut name: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+            let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+            if let Some(ext) = ext.filter(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_alphanumeric())) {
+                name = format!("{name}.{ext}");
+            }
+            let to = self.file(&name);
+            if !to.is_file() {
+                std::fs::create_dir_all(self.dir.join("files"))?;
+                atomic_file::write(&to, &bytes)?;
+            }
+            captured.insert(path.to_path_buf(), (stamp, to.clone()));
+            Ok(to)
+        };
+        copy().map_err(|e: io::Error| format!("{}: {e}", path.display()))
+    }
+
+    /// Where what the engine of `port` keeps goes.
+    pub(crate) fn kept(&self, port: &str) -> PathBuf {
+        self.dir.join(format!("kept-{port}"))
     }
 
     /// Deletes its journals.

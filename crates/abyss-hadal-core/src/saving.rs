@@ -9,13 +9,16 @@ use crate::docs::{DocId, name_of};
 use crate::jobs::Job;
 use crate::journal::{self, Folder, Journal, Start};
 use crate::recipe::{CommandFile, encode_recipe};
-use crate::saved::{Opened, Save};
+use crate::saved::{self, FILES, Opened, Save};
 use crate::ui::RECOVERIES;
+use brush_model::commands::rename_images;
 use command_registry::{
     CommandError, CommandSet, CommandSpec, Effect, History, HistoryEntry, Invocation, Kind, ParamKind, ParamSpec, Value,
 };
+use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 type Done = Result<Effect<Context>, String>;
 
@@ -136,22 +139,30 @@ fn save(ctx: &mut Context, path: PathBuf) -> Done {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let (done, undone) = ctx.edits_of(id);
-    let text = |edits: Vec<Invocation>| {
-        let edits: Vec<_> = edits.iter().map(|e| ctx.portable_paths(e, dir)).collect();
-        encode_recipe(&ctx.registry.pins_for(&edits), copy.file_name().map(Path::new), &edits)
+    let mut files = BTreeSet::new();
+    let mut text = |edits: Vec<Invocation>| {
+        let mut own = |p: &str| {
+            // Only a stroke from before images were captured names any other.
+            let path = folder.capture(Path::new(p))?;
+            let name = folder.captured_name(&path).ok_or_else(|| format!("{p}: not a file of this document"))?.to_string();
+            let own = format!("{FILES}{name}");
+            files.insert(name);
+            Ok::<_, String>(own)
+        };
+        let mut edits: Vec<_> = edits.iter().map(|e| ctx.portable_params(e, dir)).collect();
+        edits.iter_mut().try_for_each(|e| rename_images(e, &mut own))?;
+        Ok::<_, String>(encode_recipe(&ctx.registry.pins_for(&edits), copy.file_name().map(Path::new), &edits))
     };
-    let save = Save {
-        doc: id,
-        app,
-        done: text(done),
-        undone: text(undone),
-        position: ctx.position(id),
-        source: doc.source.clone(),
-        stamp: doc.stamp,
-        copy,
-        folder,
-        path,
-    };
+    let (done, undone) = (text(done)?, text(undone)?);
+    // An engine works through its requests in order, so its answer has every edit that was sent to it.
+    let ports = ctx.app(app).map(|a| a.ports.clone()).unwrap_or_default();
+    let keeping = ports.into_iter().filter_map(|p| Some((p, ctx.engines.get(p)?.keep(id)))).collect();
+    let (source, stamp, position) = (doc.source.clone(), doc.stamp, ctx.position(id));
+    if let Some(d) = ctx.docs.get_mut(id) {
+        // A file that an edit names while the save runs goes in the same folder.
+        d.folder = Some(folder.clone());
+    }
+    let save = Save { doc: id, app, done, undone, files, keeping: Mutex::new(keeping), position, source, stamp, copy, folder, path };
     ctx.say(format!("Saving {}", save.path.display()));
     let save = Arc::new(save);
     ctx.saving.insert(id, Arc::downgrade(&save));
@@ -227,9 +238,17 @@ impl Context {
     pub(crate) fn opened(&mut self, path: PathBuf, result: Result<Arc<Opened>, String>) -> Result<String, String> {
         let open = |ctx: &mut Context| {
             let o = result?;
-            // Paths in the history are relative to the document (ADR-008).
-            let edits =
-                |file| -> Result<Vec<_>, String> { Ok(ctx.edits(file)?.iter().map(|e| ctx.resolve_paths(e, path.parent())).collect()) };
+            // Also not one elsewhere on this computer: saving would put it in the document.
+            let own = |p: &str| match p.strip_prefix(FILES).filter(|name| o.files.contains(*name)) {
+                Some(name) => Ok(o.folder.file(name).display().to_string()),
+                None => Err(format!("its history names the image `{p}`, which it does not hold")),
+            };
+            // Other paths in the history are relative to the document (ADR-008). Its images are absolute by then.
+            let edits = |file| {
+                let mut edits = ctx.edits(file)?;
+                edits.iter_mut().try_for_each(|e| rename_images(e, own))?;
+                Ok::<_, String>(edits.iter().map(|e| ctx.resolve_paths(e, path.parent())).collect::<Vec<_>>())
+            };
             let (done, undone) = (edits(&o.done)?, edits(&o.undone)?);
             let id = ctx.open_with_history(&o.app, o.source.clone(), name_of(&path), &done, &undone)?;
             ctx.keep_as(id, path.clone(), o.folder.clone(), Some(ctx.position(id)));
@@ -317,7 +336,19 @@ impl Context {
             let pins = start.pins.iter().filter(|(set, _)| used.contains_key(*set)).map(|(s, v)| (s.clone(), *v)).collect();
             self.edits(&CommandFile { header: None, pins, commands })
         };
+        let capture = |mut e: Invocation| {
+            // Older journals name the images themselves. One that is gone stays named, and its stroke says so.
+            let copy = |p: &str| Ok::<_, Infallible>(folder.capture(Path::new(p)).map_or_else(|_| p.into(), |to| to.display().to_string()));
+            let Ok(()) = rename_images(&mut e, copy);
+            e
+        };
         let (done, undone) = (edits(start.done)?, edits(start.undone)?);
+        let (done, undone): (Vec<_>, Vec<_>) = (done.into_iter().map(capture).collect(), undone.into_iter().map(capture).collect());
+        if let Some(file) = &start.file
+            && let Err(e) = saved::read_kept(file, &folder)
+        {
+            tracing::debug!("recovering without what engines kept in {}: {e}", file.display());
+        }
         let id = self.open_with_history(&start.app, start.source, start.name, &done, &undone)?;
         let d = self.docs.get_mut(id).expect("just opened");
         // Nothing says which of its edits the file holds, so all of them count as unsaved.

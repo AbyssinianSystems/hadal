@@ -177,6 +177,15 @@ pub trait PortEngine: Send {
     /// export it.
     fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String>;
 
+    /// What a saved document should hold so that this engine need not work it out again when the document
+    /// is opened, such as painted tiles. It is a cache: the edits stay the truth, and a document without
+    /// it opens too. The engine finds it again at [`EngineDoc::kept`], possibly in another build or on
+    /// another device, so it has to say which edits it belongs to. Return what is there, for the last
+    /// synced state; do not start the engine for it.
+    fn keep(&mut self, _doc: DocId) -> Option<Kept> {
+        None
+    }
+
     /// The adapter and engine behind this port, with their versions, as the adapter's handshake
     /// gave them. Starts the engine if it is not running, since only a started one can say. Tide
     /// puts this in its cache keys (ADR-028): two engines whose output may differ must not
@@ -218,6 +227,11 @@ pub trait PortEngine: Send {
         EngineHealth { state: EngineState::Up, ..EngineHealth::default() }
     }
 }
+
+/// What an engine keeps in a saved document ([`PortEngine::keep`]): the parts of one file, in order.
+/// Pixels can be shared here instead of copied.
+#[derive(Clone, Default)]
+pub struct Kept(pub Vec<Arc<[u8]>>);
 
 /// Whether an engine can take work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

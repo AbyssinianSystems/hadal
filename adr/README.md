@@ -66,10 +66,11 @@ Rules:
 | [ADR-053](ADR-053-hdr-png-clipped.md) | HDR PNGs open clipped to sRGB in 0.1 | Approved |
 | [ADR-054](ADR-054-one-text-for-pixel-formulas.md) | Pixel formulas are written once for CPU and GPU, other kernels twice, behind one interface | Approved |
 | [ADR-055](ADR-055-new-app-names.md) | Ten apps and the asset browser get new names | Approved |
-| [ADR-056](ADR-056-document-container-and-crash-journal.md) | A Hadal document is a zip of its source and its recipe, and edits are journalled in the state folder | Approved |
+| [ADR-056](ADR-056-document-container-and-crash-journal.md) | A Hadal document is a zip of its source and its recipe, and edits are journalled in the state folder | Approved (edits that carry pixels settled by ADR-063) |
 | [ADR-057](ADR-057-keep-what-is-below-a-changing-layer.md) | The layer engine keeps what is below a layer that keeps changing | Approved |
 | [ADR-058](ADR-058-transforms-belong-to-the-layer.md) | A transform is part of a layer's place, not a filter | Approved |
 | [ADR-059](ADR-059-brush-engine.md) | Strokes are stored as points and settings, and painted by our own brush engine | Approved |
 | [ADR-060](ADR-060-one-branch-per-release.md) | Each release has one branch, work is squashed into it, and a release waits for approval | Superseded by ADR-061 |
 | [ADR-061](ADR-061-main-is-the-next-version.md) | Main is the next version, and a release is finished on a short-lived branch | Approved |
 | [ADR-062](ADR-062-apps-are-programs.md) | Apps are programs of their own that Hadal starts and draws for | Approved |
+| [ADR-063](ADR-063-documents-hold-brush-images-and-painted-tiles.md) | A document holds the images its brushes name, and the tiles its strokes painted | Approved |

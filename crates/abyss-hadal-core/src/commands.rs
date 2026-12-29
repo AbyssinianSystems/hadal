@@ -16,6 +16,7 @@ use crate::queue::{self, Queue};
 use crate::recipe;
 use crate::shell::on_device;
 use crate::ui::{DEVICES, GROUPS, PANELS, SIDES, default_layout};
+use brush_model::commands::rename_images;
 use command_registry::{Args, CommandError, CommandSet, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Value};
 use dock_layout::Layout;
 use port_harness::device::DeviceChoice;
@@ -286,19 +287,29 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             .needs_document()
             .menu("Edit")
             .param(path("Recipe file to write"))
-            .help("Writes the active document's applied edits as an HCL recipe"),
+            .help("Writes the active document's applied edits as an HCL recipe, and the images its brushes use to a folder beside it"),
         |ctx, a| {
             let path = path_arg(a, "path");
             let doc = ctx.docs.active().ok_or_else(no_doc)?;
             // Paths relative to the recipe's folder (ADR-008), so the recipe moves with its files.
             let dir = std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let dir = dir.parent().unwrap_or(Path::new("."));
-            let edits: Vec<_> = ctx.histories.get(&doc.id).map(History::applied).unwrap_or_default();
+            let mut edits: Vec<_> = ctx.histories.get(&doc.id).map(History::applied).unwrap_or_default();
+            create_parent(&path)?;
+            // A brush image that only the document has goes beside the recipe, or the recipe would name one that
+            // goes when the document closes.
+            let beside = dir.join(format!("{}-files", path.file_stem().unwrap_or_default().to_string_lossy()));
+            let write_beside = |p: &str| {
+                let Some(name) = doc.folder.as_ref().and_then(|f| f.captured_name(Path::new(p))) else { return Ok(p.to_string()) };
+                let to = beside.join(name);
+                let copied = std::fs::read(p).and_then(|b| std::fs::create_dir_all(&beside).and_then(|()| atomic_file::write(&to, &b)));
+                copied.map(|()| to.display().to_string()).map_err(|e| format!("{}: {e}", to.display()))
+            };
+            edits.iter_mut().try_for_each(|e| rename_images(e, write_beside))?;
             let edits: Vec<_> = edits.iter().map(|e| ctx.portable_paths(e, dir)).collect();
             let source = crate::paths::portable(dir, doc.path());
             let source = (!doc.is_new()).then(|| Path::new(&source));
             let text = recipe::encode_recipe(&ctx.registry.pins_for(&edits), source, &edits);
-            create_parent(&path)?;
             atomic_file::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
             ctx.say(format!("Exported {} edits to {}", edits.len(), path.display()));
             Ok(Effect::Done)

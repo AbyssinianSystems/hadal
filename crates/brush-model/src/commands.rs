@@ -43,6 +43,27 @@ pub fn stroke_invocation(target: Target, stroke: &Stroke) -> Invocation {
         .arg("seed", Value::Text(stroke.setup.seed.to_string()))
 }
 
+/// Puts `f` of each image's name in its place in a `brush.stroke`. The names stand in the brush's text, so
+/// they are not parameters that a registry knows as paths. Any other command, and one whose brush does not
+/// read, stays as it is.
+pub fn rename_images<E>(stroke: &mut Invocation, mut f: impl FnMut(&str) -> Result<String, E>) -> Result<(), E> {
+    if stroke.id != "brush.stroke" {
+        return Ok(());
+    }
+    let Some(Value::Text(text)) = stroke.args.get_mut("brush") else { return Ok(()) };
+    let Ok(mut brush) = read_brush(text) else { return Ok(()) };
+    let mut changed = false;
+    for name in brush.images_mut().into_iter().flatten() {
+        let new = f(name)?;
+        changed |= *name != new;
+        *name = new;
+    }
+    if changed {
+        *text = write_brush(&brush);
+    }
+    Ok(())
+}
+
 fn float(min: f32, max: f32) -> ParamKind {
     // Through text: 0.1 as `f32` is a little more than 0.1 as `f64`.
     let wide = |v: f32| v.to_string().parse().expect("a number");
@@ -352,6 +373,30 @@ mod tests {
                 .is_err()
         );
         assert!(registry.execute(&mut app, &Invocation::new("brush.mode").arg("mode", words("wipe"))).is_err());
+    }
+
+    #[test]
+    fn the_images_of_a_stroke_are_renamed_and_nothing_else() {
+        let brush = "size=3 tip=a.png second_tip=b%20c.png/0.5/0/0/multiply grain_image=a.png/2/subtract/true";
+        let mut stroke = Invocation::new("brush.stroke").arg("brush", words(brush)).arg("points", words("1,2"));
+        let other = Invocation::new("brush.use").arg("brush", words(brush));
+        let mut seen = vec![];
+        rename_images(&mut stroke, |name| {
+            seen.push(name.to_string());
+            Ok::<_, ()>(format!("x/{name}"))
+        })
+        .unwrap();
+        assert_eq!(seen, ["a.png", "b c.png", "a.png"]);
+        let mut want = read_brush(brush).unwrap();
+        want.images_mut().into_iter().flatten().for_each(|n| n.insert_str(0, "x/"));
+        let Some(Value::Text(got)) = stroke.args.get("brush") else { panic!() };
+        assert_eq!((read_brush(got).unwrap(), stroke.args.get("points")), (want, Some(&words("1,2"))));
+        for mut same in [other, Invocation::new("brush.stroke").arg("brush", words("size=3 color=1,0,0"))] {
+            let before = same.clone();
+            rename_images(&mut same, |_| Ok::<_, ()>("no".into())).unwrap();
+            assert_eq!(same, before);
+        }
+        assert_eq!(rename_images(&mut stroke, |_| Err("gone")), Err("gone"));
     }
 
     #[test]

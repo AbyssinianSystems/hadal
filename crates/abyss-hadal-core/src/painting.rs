@@ -192,9 +192,14 @@ impl Shell {
         let doc = self.ctx.docs.active().ok_or_else(no_doc)?;
         let target = self.ctx.painter(doc.app).ok_or_else(|| no_painter(&doc.name))?.target(&*doc.state)?;
         let id = doc.id;
+        // As the finished stroke will name them.
+        let mut brush = self.ctx.painting.brush.clone();
+        for image in brush.images_mut().into_iter().flatten() {
+            *image = self.ctx.capture(id, image)?;
+        }
         let p = &mut self.ctx.painting;
         p.last_id += 1;
-        let setup = Arc::new(Setup { brush: p.brush.clone(), symmetry: p.symmetry, seed });
+        let setup = Arc::new(Setup { brush, symmetry: p.symmetry, seed });
         p.live = Some((id, LiveStroke { id: p.last_id, target, setup, points: Arc::new(vec![at]) }));
         Ok(self.ctx.pump(false))
     }

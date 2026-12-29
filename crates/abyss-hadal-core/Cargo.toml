@@ -30,8 +30,9 @@ toml.workspace = true
 # IPC replies (`reply.rs`), `hadal commands --json` (`schema.rs`) and crash journals
 # (`journal.rs`), which need floats back exactly as written.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
-# Hadal documents (`saved.rs`).
+# Hadal documents (`saved.rs`), and the names of the files kept in them (`journal.rs`).
 zip.workspace = true
+sha2.workspace = true
 # Engine request timing (ADR-004 events; the binary installs the subscriber).
 tracing.workspace = true
 # CPU half only: no wgpu in the core.
