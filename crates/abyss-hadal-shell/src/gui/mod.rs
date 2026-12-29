@@ -87,7 +87,7 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
         .iter()
         .fold(app, |app, f| app.font(*f))
         .default_font(style::UI_FONT)
-        .title("Hadal")
+        .title(|app: &App| app.name().to_string())
         .subscription(App::subscription)
         .theme(move |_: &App| theme.clone())
         .scale_factor(|app: &App| app.steps.as_ref().map_or(1.0, |s| s.scale))
@@ -1110,6 +1110,15 @@ impl App {
         tooltip(content, chip, position).gap(l.t.space.s2).into()
     }
 
+    /// What the window title and the header call the window: the app whose document is active, or the
+    /// suite.
+    fn name(&self) -> &'static str {
+        match self.shell.active_doc().map(|d| d.app()) {
+            Some(abyss_hadal_tyrian::ID) => "Tyrian",
+            _ => "Hadal",
+        }
+    }
+
     fn title_bar(&self) -> Element<'_, Message> {
         let l = &self.look;
         let ty = &l.t.type_;
@@ -1136,7 +1145,7 @@ impl App {
         .style(l.secondary())
         .on_press(Message::Command("palette.open"));
         let bar = row![
-            container(self.label("Hadal", &ty.heading).color(l.text)).width(app_name_width(l)).padding([0.0, l.t.space.s4]),
+            container(self.label(self.name(), &ty.heading).color(l.text)).width(app_name_width(l)).padding([0.0, l.t.space.s4]),
             row(menus).spacing(l.t.space.s1),
             Space::new().width(Length::Fill),
             trigger,
@@ -1862,6 +1871,35 @@ mod tests {
         let _ = app.update(Message::Run(Invocation::new("file.open").arg("path", Value::Text(file.display().to_string()))));
         assert!(app.shell.active_doc().is_some(), "{}", app.status);
         dir
+    }
+
+    #[test]
+    fn the_window_is_named_after_the_active_documents_app() {
+        let mut app = app();
+        // The window title, whether the header says the same, and where the first menu is.
+        let named = |app: &App| {
+            let file = iced_test::simulator(app.view()).find("File").unwrap().bounds();
+            (app.name(), shows(app, app.name()), file)
+        };
+        let run = |app: &mut App, i: Invocation| {
+            let _ = app.update(Message::Run(i));
+        };
+        let (name, shown, file) = named(&app);
+        assert_eq!((name, shown), ("Hadal", true), "no document");
+
+        let dir = open_stub(&mut app);
+        assert_eq!(named(&app), ("Hadal", true, file), "a stub document");
+        let picture = dir.join("picture.png");
+        std::fs::write(&picture, b"not read here").unwrap();
+        run(&mut app, Invocation::new("file.open").arg("path", Value::Text(picture.display().to_string())));
+        assert_eq!(named(&app), ("Tyrian", true, file), "opened: {}", app.status);
+        run(&mut app, Invocation::new("doc.next"));
+        assert_eq!(named(&app), ("Hadal", true, file), "switched to the stub's tab");
+        run(&mut app, Invocation::new("doc.next"));
+        assert_eq!(named(&app), ("Tyrian", true, file), "and back");
+        run(&mut app, doctabs::on_tab("doc.close", 1));
+        assert_eq!(named(&app), ("Hadal", true, file), "closed");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// #291: a Tyrian document has no pixels until its engine's first sync, which never comes here.

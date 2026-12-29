@@ -66,7 +66,7 @@ The token file is `assets/tokens/dark.toml`; the names here are its keys.
 
 Every app fills the same seven regions. Region names are the contract.
 
-- region.title-bar: app name, menus, command palette trigger (Ctrl K). Fixed.
+- region.title-bar: name of the app whose document is active ("Hadal" otherwise; the window title says the same), menus, command palette trigger (Ctrl K). Fixed.
 - region.document-tabs: open documents.
 - region.tool-rail: 48 px, left. Fixed.
 - region.canvas: centre, color.canvas.surround; a checkerboard (color.canvas.checker.light and .dark) behind the image's transparent pixels.
