@@ -153,7 +153,7 @@ mod tests {
         abyss_hadal_core::default_layout()
     }
 
-    /// Default layout: 0 canvas, 1 properties, 2 history and layers.
+    /// Default layout: 0 canvas, 1 properties and brush, 2 history, layers and more.
     fn grab(d: &mut TabDrag, panel: &str, bar: usize) {
         d.bar(bar, true);
         d.tab(panel, true);
@@ -171,7 +171,7 @@ mod tests {
         d.bar(1, true);
         d.bar(2, false);
         assert_eq!(d.target(&l), Some(Drop::Join(1)));
-        assert_eq!((d.insertion(&l), d.cover(&l)), (Some((1, 1)), None), "after the last tab");
+        assert_eq!((d.insertion(&l), d.cover(&l)), (Some((1, 2)), None), "after the last tab");
         assert_eq!(d.release(&l), Some(("layers".into(), Drop::Join(1))));
         assert!(!d.dragging());
 
@@ -218,11 +218,12 @@ mod tests {
         assert_eq!(d.release(&l), Some(("layers".into(), Drop::Split(2, Side::Left))), "own group, other tabs remain");
         assert_eq!(d.cover(&l), None);
 
-        grab(&mut d, "properties", 1);
-        d.bar(1, false);
-        d.zone(1, Some(Side::Top), true);
+        grab(&mut d, "canvas", 0);
+        d.bar(0, false);
+        d.zone(0, Some(Side::Top), true);
         assert_eq!((d.insertion(&l), d.cover(&l)), (None, None), "nothing marked where a release does nothing");
         assert_eq!(d.release(&l), None, "only tab, own group");
+        d.zone(0, Some(Side::Top), false);
         grab(&mut d, "properties", 1);
         d.bar(1, false);
         d.zone(1, None, true);

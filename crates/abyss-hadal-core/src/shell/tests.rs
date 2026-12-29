@@ -396,12 +396,16 @@ command "layout.move_tab" {
   panel = "properties"
   group = 1
 }
+command "layout.move_tab" {
+  panel = "brush"
+  group = 1
+}
 "#,
     )
     .unwrap();
     let (mut s, _) = new_shell(Config { layout_path: Some(path.clone()), ..Config::default() });
     let mut seen = vec![];
-    for step in 1..=3 {
+    for step in 1..=4 {
         let text = std::fs::read_to_string(&cmds).unwrap();
         let (header, blocks) = text.split_at(text.find("command ").unwrap());
         let blocks: Vec<_> = blocks.split_inclusive("}\n").collect();
@@ -412,8 +416,8 @@ command "layout.move_tab" {
         seen.push(l);
     }
     assert_eq!(seen[0].groups()[2].tabs, ["layers", "history", "queue", "remora"]);
-    // Properties joined the new group under the canvas; its old group closed.
-    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "layers", "queue", "remora"]);
+    // Properties and the brush joined the new group under the canvas; their old group closed.
+    assert_eq!(s.layout().panels(), ["canvas", "history", "properties", "brush", "layers", "queue", "remora"]);
     assert_eq!(s.layout().groups().len(), 3);
 
     // The whole file replays to the same layout, and it survives a save and reload.
@@ -846,7 +850,7 @@ fn the_old_asset_browser_names_still_load() {
     let (mut s, _) = new_shell(Config { layout_path: Some(path.clone()), ..Config::default() });
     let file = "hadal {\n  required_commands {\n    hadal = 2\n  }\n}\ncommand \"harbor.rate\" {\n  path   = \"a.tdoc\"\n  rating = 3\n}\ncommand \"layout.move_tab\" {\n  panel = \"harbor\"\n  group = 1\n}\n";
     s.run_text(file, Some(&d.0)).unwrap();
-    assert_eq!(s.layout().groups()[1].tabs, ["properties", "remora"]);
+    assert_eq!(s.layout().groups()[1].tabs, ["properties", "brush", "remora"]);
     s.run(&with("remora.browse", "path", d.0.to_str().unwrap())).unwrap();
     assert_eq!(s.remora().shown().find(|a| a.name() == "a.tdoc").unwrap().meta.rating, 3);
 
@@ -857,11 +861,11 @@ fn the_old_asset_browser_names_still_load() {
     let set = format!("hadal {{\n  required_commands {{\n    hadal = 2\n  }}\n}}\ncommand \"layout.set\" {{\n  layout = {old:?}\n}}\n");
     s.run(&inv("layout.reset")).unwrap();
     s.run_text(&set, None).unwrap();
-    assert_eq!(s.layout().groups()[1].tabs, ["properties", "remora"]);
+    assert_eq!(s.layout().groups()[1].tabs, ["properties", "brush", "remora"]);
     std::fs::write(&path, old).unwrap();
     let (s2, warn) = new_shell(Config { layout_path: Some(path), ..Config::default() });
     assert!(warn.is_none(), "{warn:?}");
-    assert_eq!(s2.layout().groups()[1].tabs, ["properties", "remora"]);
+    assert_eq!(s2.layout().groups()[1].tabs, ["properties", "brush", "remora"]);
 }
 
 /// A slow read that started before a newer one, or before a rating, never shows old details.
@@ -899,7 +903,7 @@ fn an_older_saved_layout_gains_new_panels() {
     std::fs::write(&path, old.replace("active = 1", "active = 0")).unwrap();
     let (s2, warn) = new_shell(Config { layout_path: Some(path), ..Config::default() });
     assert!(warn.is_none(), "{warn:?}");
-    assert_eq!(s2.layout().groups()[1].tabs, ["properties", "layers"]);
+    assert_eq!(s2.layout().groups()[1].tabs, ["properties", "brush", "layers"]);
     assert_eq!(s2.layout().groups()[2].tabs, ["history", "queue", "remora"]);
 }
 

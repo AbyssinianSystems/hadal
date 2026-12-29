@@ -85,7 +85,8 @@ pub fn curve(text: &str) -> Result<Curve, String> {
     text.split(',').map(point).collect::<Result<_, String>>().map(Curve)
 }
 
-fn write_curve(curve: &Curve) -> String {
+/// As [`curve`] reads it.
+pub fn write_curve(curve: &Curve) -> String {
     curve.0.iter().map(|[x, y]| format!("{x}:{y}")).collect::<Vec<_>>().join(",")
 }
 

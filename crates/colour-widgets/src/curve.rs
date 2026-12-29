@@ -39,17 +39,18 @@ impl std::error::Error for CurveError {}
 ///
 /// It works on stored (encoded) values of whatever space the host's image is in. Between points
 /// it is a monotone cubic (Fritsch and Carlson): smooth, and never beyond the two points it
-/// joins, so a rising set of points cannot make a curve that dips or clips. Before the first
-/// point and after the last it is flat.
+/// joins, so a rising set of points cannot make a curve that dips or clips. [`Curve::straight`]
+/// makes one of straight lines instead. Before the first point and after the last it is flat.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Curve {
     points: Vec<[f32; 2]>,
+    straight: bool,
 }
 
 impl Default for Curve {
     /// Output equals input.
     fn default() -> Curve {
-        Curve { points: vec![[0.0, 0.0], [1.0, 1.0]] }
+        Curve { points: vec![[0.0, 0.0], [1.0, 1.0]], straight: false }
     }
 }
 
@@ -65,7 +66,12 @@ impl Curve {
         if let Some(i) = points.windows(2).position(|w| w[1][0] - w[0][0] < GAP * 0.5) {
             return Err(CurveError::Order(i + 1));
         }
-        Ok(Curve { points })
+        Ok(Curve { points, straight: false })
+    }
+
+    /// With straight lines between the points. It stays so while it is edited.
+    pub fn straight(points: Vec<[f32; 2]>) -> Result<Curve, CurveError> {
+        Ok(Curve { straight: true, ..Curve::new(points)? })
     }
 
     pub fn points(&self) -> &[[f32; 2]] {
@@ -122,6 +128,9 @@ impl Curve {
         let ([x0, y0], [x1, y1]) = (p[after - 1], p[after]);
         let width = x1 - x0;
         let t = (x - x0) / width;
+        if self.straight {
+            return y0 + (y1 - y0) * t;
+        }
         let (t2, t3) = (t * t, t * t * t);
         let y = y0 * (2.0 * t3 - 3.0 * t2 + 1.0)
             + m[after - 1] * width * (t3 - 2.0 * t2 + t)
@@ -306,6 +315,15 @@ mod tests {
         let t = c.table(1000);
         assert!(t.windows(2).all(|w| w[1] >= w[0] - 1e-6));
         assert!(t.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn a_straight_curve_stays_straight_when_edited() {
+        let mut e = CurveEditor::new(Curve::straight(vec![[0.0, 0.0], [1.0, 1.0]]).unwrap());
+        e.input(Input::Press(GRAPH.at(0.5, 0.0)), GRAPH);
+        e.input(Input::Release, GRAPH);
+        assert_eq!(e.curve().points().len(), 3);
+        assert!((e.curve().eval(0.25) - 0.5).abs() < 1e-5 && (e.curve().eval(0.1) - 0.2).abs() < 1e-5);
     }
 
     #[test]

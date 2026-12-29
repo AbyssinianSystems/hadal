@@ -5,6 +5,7 @@
 //! [`Invocation`] passed to [`Shell::run`], the same call headless command files make. What
 //! stays here is purely presentational state (the palette's query, a text field's draft).
 
+mod brush;
 mod colour;
 mod dock;
 mod doctabs;
@@ -142,6 +143,7 @@ pub enum Message {
     Palette(palette::Msg),
     Remora(remora::Msg),
     Layers(layers::Msg),
+    Brush(brush::Msg),
     /// The pointer on the canvas with a painting tool.
     Paint(painting::Msg),
     TintDraft(String),
@@ -180,6 +182,7 @@ struct App {
     palette: Palette,
     remora: remora::Remora,
     layers: layers::Panel,
+    brush: brush::Panel,
     status: String,
     status_error: bool,
     /// When the last stroke began; its points count from here.
@@ -255,6 +258,7 @@ impl App {
             palette: Palette::default(),
             remora: Default::default(),
             layers: Default::default(),
+            brush: Default::default(),
             status: "Ready".into(),
             status_error: false,
             stroke_start: Instant::now(),
@@ -327,6 +331,7 @@ impl App {
                 }
             }
             app.sync_layout();
+            brush::follow(&mut app);
         }
         app.asks.offer = !app.capturing() && !app.shell.recoveries().is_empty();
         app.menu_open = opts.menu.and_then(|m| MENUS.iter().position(|n| n.eq_ignore_ascii_case(&m)));
@@ -402,6 +407,7 @@ impl App {
         }
         self.sync_layout();
         self.follow_tint();
+        brush::follow(self);
         if inv.id == "device.use" {
             self.threads_draft = None;
         }
@@ -684,6 +690,7 @@ impl App {
             Message::Palette(pm) => palette::update(self, pm),
             Message::Remora(m) => remora::update(self, m),
             Message::Layers(m) => layers::update(self, m),
+            Message::Brush(m) => brush::update(self, m),
             Message::Paint(m) => painting::update(self, m),
             Message::TintDraft(s) => {
                 if let Some(c) = Rgba::parse(&s) {
@@ -1299,6 +1306,7 @@ impl App {
             "history" => self.history_panel(),
             "remora" => remora::view(self),
             "layers" => layers::view(self),
+            "brush" => brush::view(self),
             "queue" => queue::panel(self),
             other => self.note(format!("Unknown panel `{other}`")),
         }
@@ -1703,6 +1711,7 @@ mod tests {
         ("mod.rs", include_str!("mod.rs")),
         ("remora.rs", include_str!("remora.rs")),
         ("paint_bench.rs", include_str!("paint_bench.rs")),
+        ("brush.rs", include_str!("brush.rs")),
         ("painting.rs", include_str!("painting.rs")),
         ("palette.rs", include_str!("palette.rs")),
         ("viewport.rs", include_str!("viewport.rs")),
@@ -2009,7 +2018,8 @@ mod tests {
         let mut app = app();
         let at = |app: &App, label: &str| iced_test::simulator(app.view()).find(label).unwrap().bounds();
         let (props, history) = (at(&app, "Properties"), at(&app, "History"));
-        let empty = iced::Point::new(props.x + props.width + 40.0, props.center_y());
+        // Past the Brush tab too.
+        let empty = iced::Point::new(props.x + props.width + 90.0, props.center_y());
         let onto = iced::Point::new(history.center_x(), history.y + 80.0);
         let before = app.shell.layout().clone();
 

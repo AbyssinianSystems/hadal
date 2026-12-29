@@ -172,6 +172,44 @@ fn strokes_are_exported_and_undone() {
     assert_eq!((at("both.png", 20, 15)[3], at("both.png", 20, 18)), (0, [255, 0, 0, 255]));
 }
 
+/// The brush in hand as the Brush panel makes it, with a tip and a grain from files.
+#[test]
+fn the_pointer_paints_with_a_tip_and_a_grain_from_image_files() {
+    let d = tempfile::tempdir().unwrap();
+    let grey = |name: &str, light: fn(usize, usize) -> bool| {
+        let path = d.path().join(name);
+        let mut e = png::Encoder::new(std::fs::File::create(&path).unwrap(), 32, 32);
+        e.set_color(png::ColorType::Grayscale);
+        let px: Vec<u8> = (0..32 * 32).map(|i| if light(i % 32, i / 32) { 255 } else { 0 }).collect();
+        e.write_header().unwrap().write_image_data(&px).unwrap();
+        Value::Text(path.display().to_string())
+    };
+    hadal(d.path(), &["commands"]);
+    let mut s = shell(RASTER.path().unwrap().parent().unwrap(), d.path());
+    s.run(&Invocation::new("tyrian.new").arg("width", Value::Int(100)).arg("height", Value::Int(100))).unwrap();
+    s.run(&Invocation::new("brush.size").arg("value", Value::Float(64.0))).unwrap();
+    let dab = |s: &mut Shell, x: f32| {
+        let jobs = s.begin_stroke(Point::new(x, 50.0, 0.0), 1).unwrap();
+        finish(s, jobs);
+        let (r, jobs) = s.end_stroke().unwrap();
+        r.unwrap();
+        finish(s, jobs);
+        let image = s.active_doc().unwrap().image().unwrap();
+        // Left and right of the middle, above and below it.
+        let alpha = |dx: f32, y| image.pyramid.pixel(0, (x + dx) as i64, y)[3];
+        let seen = [alpha(-12.0, 38), alpha(12.0, 38), alpha(-12.0, 62), alpha(12.0, 62)].map(|a| a > 128);
+        s.run(&Invocation::new("history.undo")).unwrap();
+        seen
+    };
+    assert_eq!(dab(&mut s, 50.0), [true; 4], "a round tip");
+    s.run(&Invocation::new("brush.tip").arg("image", grey("left.png", |x, _| x < 16))).unwrap();
+    assert_eq!(dab(&mut s, 50.0), [true, false, true, false], "the left half of the tip");
+    // Three canvas pixels for each of the picture's, so its upper half ends at 48.
+    let grain = Invocation::new("brush.grain_image").arg("image", grey("top.png", |_, y| y < 16)).arg("scale", Value::Float(3.0));
+    s.run(&grain).unwrap();
+    assert_eq!(dab(&mut s, 50.0), [true, false, false, false], "through the upper half of the grain");
+}
+
 /// Runs jobs and those that follow, as the window's threads do.
 fn finish(s: &mut Shell, mut jobs: Vec<Job>) {
     while let Some(job) = jobs.pop() {
@@ -188,14 +226,20 @@ fn kill(pid: u32) {
     assert!(out.status.success(), "{out:?}");
 }
 
-/// What the canvas shows after a stroke of the pointer, in whose middle the engine may die.
-fn painted(adapters: &Path, documents: &Path, killed: bool) -> Vec<[u8; 4]> {
+/// Tyrian in a shell of its own, with the adapters that have their manifests in `adapters`.
+fn shell(adapters: &Path, documents: &Path) -> Shell {
     let manifest = |name: &str| adapters.join(name).with_extension("toml");
     let images = Arc::new(ImageHost::from_manifest(manifest("hadal-adapter-image")));
     let tyrian = Tyrian::new(EngineLaunch::Manifest(manifest("hadal-adapter-raster")), images);
     let config = Config { documents_dir: Some(documents.into()), ..Config::default() };
-    let (mut s, warning) = Shell::new(config, vec![Box::new(tyrian)]);
+    let (s, warning) = Shell::new(config, vec![Box::new(tyrian)]);
     assert_eq!(warning, None);
+    s
+}
+
+/// What the canvas shows after a stroke of the pointer, in whose middle the engine may die.
+fn painted(adapters: &Path, documents: &Path, killed: bool) -> Vec<[u8; 4]> {
+    let mut s = shell(adapters, documents);
     s.run(&Invocation::new("tyrian.new").arg("width", Value::Int(600)).arg("height", Value::Int(300))).unwrap();
     s.run(&Invocation::new("brush.use").arg("brush", Value::Text("size=60 smudge=0.3 color=1,0,0".into()))).unwrap();
     let point = |i: u8| Point::new(f32::from(i) * 25.0, 150.0, f32::from(i) * 8.0);
