@@ -185,6 +185,15 @@ pub trait PortEngine: Send {
         self.health().version.ok_or_else(|| format!("the {} engine reports no version", self.port()))
     }
 
+    /// Gets ready what the first document would otherwise wait for: starts the engine, compiles its
+    /// shaders. The window asks for it once, after its first frame; nothing else does, so a run without a
+    /// window pays only for what it uses. Leave it out for an engine that is ready at once. A failure is
+    /// only logged, and the first request that needs the engine tries again. May block: it runs on the
+    /// engine's thread, and requests made meanwhile wait.
+    fn warm_up(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Whether the engine can run on more than one device, and so follows the device setting
     /// (ADR-049). The settings page says of the others that they ignore it.
     fn has_devices(&self) -> bool {
@@ -213,7 +222,7 @@ pub trait PortEngine: Send {
 /// Whether an engine can take work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EngineState {
-    /// Not used yet: engines start on first use.
+    /// Not used yet: engines start on first use, or in [`PortEngine::warm_up`].
     #[default]
     NotStarted,
     Up,

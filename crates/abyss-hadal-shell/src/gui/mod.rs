@@ -152,6 +152,8 @@ pub enum Message {
     /// The pointer on the tint picker.
     TintPick(colour_widgets::Input),
     Frame(std::time::Instant),
+    /// One of the window's first frames ([`App::frames_to_warm_up`]).
+    EarlyFrame,
     /// The window gained (true) or lost focus; the frame watchdog and `--bench` record it.
     Focus(bool),
     Shot(window::Screenshot),
@@ -218,6 +220,8 @@ struct App {
     queue: queue::View,
     /// The frame watchdog (ADR-030), shared with the canvas and the present timing.
     frame_times: Arc<Frames>,
+    /// The engines warm up when this gets to 0, so that they do not hold up the window.
+    frames_to_warm_up: u8,
 }
 
 /// What a tab in a tab bar stands for.
@@ -283,6 +287,8 @@ impl App {
             tab_drag: Default::default(),
             queue: Default::default(),
             frame_times,
+            // The message comes before its frame is drawn: at the second, the first is on screen.
+            frames_to_warm_up: if opts.components { 0 } else { 2 },
         };
         // Once at start, so the first frame (and `--shot`) shows the queue; the subscription
         // keeps it current from there.
@@ -762,6 +768,15 @@ impl App {
                 // The window that has the focus now hears of the button's release.
                 if gained { Task::none() } else { painting::end(self) }
             }
+            Message::EarlyFrame => {
+                if let Some(left) = self.frames_to_warm_up.checked_sub(1) {
+                    self.frames_to_warm_up = left;
+                    if left == 0 {
+                        self.shell.warm_up();
+                    }
+                }
+                Task::none()
+            }
             Message::Frame(at) => {
                 if self.bench.is_some() {
                     return self.bench_frame(at);
@@ -926,8 +941,10 @@ impl App {
             }
             return Subscription::batch([close, frames]);
         }
+        let early = if self.frames_to_warm_up > 0 { window::frames().map(|_| Message::EarlyFrame) } else { Subscription::none() };
         Subscription::batch([
             close,
+            early,
             keyboard::listen().map(Message::Key),
             iced::event::listen_with(nav_key),
             iced::event::listen_with(left_button),
@@ -1804,6 +1821,17 @@ mod tests {
         let _ = a.timed_update(Message::Focus(false));
         a.frame_times.present(end, end);
         assert!(!a.frame_times.recent().pop().unwrap().focused);
+    }
+
+    #[test]
+    fn engines_warm_up_once_the_first_frame_is_on_screen() {
+        let mut a = app();
+        let _ = a.update(Message::EarlyFrame);
+        assert_eq!(a.frames_to_warm_up, 1, "that frame is not drawn yet");
+        for _ in 0..2 {
+            let _ = a.update(Message::EarlyFrame);
+            assert_eq!(a.frames_to_warm_up, 0);
+        }
     }
 
     /// Clicks the widget showing `label` in the current view and feeds the messages it produces

@@ -192,3 +192,12 @@ async fn an_open_stroke_moves_with_its_clone_and_keeps_edits_out() {
     assert_eq!(first_pixel(&rc, &mut doc).await.unwrap(), [200, 200, 200, 255]);
     invalid(rc.end_stroke(&mut doc).await);
 }
+
+#[tokio::test]
+async fn warming_up_leaves_no_trace_and_works_while_a_document_is_open() {
+    let rc = RasterClient::start(common::in_process(None, false)).await.unwrap();
+    rc.warm_up().await.unwrap();
+    let mut doc = open(&rc, 200).await;
+    rc.warm_up().await.unwrap();
+    assert_eq!(first_pixel(&rc, &mut doc).await.unwrap(), [200, 200, 200, 255]);
+}

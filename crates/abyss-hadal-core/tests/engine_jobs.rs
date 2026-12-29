@@ -7,8 +7,8 @@
 //! and that an engine which panics reports an error instead of hanging the shell.
 
 use abyss_hadal_core::{
-    App, AppCommands, Args, CommandSpec, Config, DocId, DocState, Done, EngineDocs, Invocation, Job, Kind, ParamKind, ParamSpec,
-    PortEngine, Pyramid, Shell, Value,
+    App, AppCommands, Args, CommandSpec, Config, DeviceChoice, DocId, DocState, Done, EngineDocs, EngineHealth, EngineState, Invocation,
+    Job, Kind, ParamKind, ParamSpec, PortEngine, Pyramid, Shell, Value,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,9 @@ struct Probe {
     /// The counts the engine saw, one entry per sync.
     syncs: Arc<Mutex<Vec<BTreeMap<DocId, u32>>>>,
     dropped: Arc<AtomicBool>,
+    /// What else the shell asked the engine, in order.
+    asked: Arc<Mutex<Vec<&'static str>>>,
+    cannot_warm_up: Arc<AtomicBool>,
 }
 
 struct Counter(Probe);
@@ -110,6 +113,21 @@ impl PortEngine for Engine {
         std::fs::write(path, &text).map_err(|e| e.to_string())?;
         Ok(text.len() as u64)
     }
+    fn warm_up(&mut self) -> Result<(), String> {
+        self.probe.asked.lock().unwrap().push("warm up");
+        self.probe.gate.wait();
+        if self.probe.cannot_warm_up.load(Ordering::SeqCst) { Err("no engine".into()) } else { Ok(()) }
+    }
+    fn has_devices(&self) -> bool {
+        true
+    }
+    fn set_device(&mut self, _: &DeviceChoice) {
+        self.probe.asked.lock().unwrap().push("device");
+    }
+    fn health(&self) -> EngineHealth {
+        let state = if self.probe.cannot_warm_up.load(Ordering::SeqCst) { EngineState::Down } else { EngineState::Up };
+        EngineHealth { state, ..EngineHealth::default() }
+    }
 }
 
 impl Drop for Engine {
@@ -139,7 +157,13 @@ impl Drop for TempDir {
 }
 
 fn shell(gate: Gate) -> (Shell, Probe) {
-    let probe = Probe { gate, syncs: Default::default(), dropped: Default::default() };
+    let probe = Probe {
+        gate,
+        syncs: Default::default(),
+        dropped: Default::default(),
+        asked: Default::default(),
+        cannot_warm_up: Default::default(),
+    };
     let (s, warn) = Shell::new(Config::default(), vec![Box::new(Counter(probe.clone()))]);
     assert!(warn.is_none());
     (s, probe)
@@ -412,4 +436,41 @@ fn a_submitted_edit_the_engine_refuses_stays_and_flags_the_document() {
     assert_eq!(drain(&mut s, jobs), vec![Ok(None)]);
     assert!(!s.out_of_sync(id));
     assert_eq!((count(&s), pixel(&s)), (49, Some(49)));
+}
+
+#[test]
+fn warming_up_returns_at_once_and_a_document_opened_meanwhile_waits_for_it() {
+    let d = TempDir::new("warm");
+    let c = d.file("a.cnt", "1");
+    let gate = Gate::closed();
+    let (mut s, probe) = shell(gate.clone());
+    s.warm_up();
+    let (r, jobs) = s.submit(&open(&c));
+    r.unwrap();
+    assert_eq!(pixel(&s), None);
+    gate.open();
+    assert!(drain(&mut s, jobs).iter().all(Result::is_ok));
+    assert_eq!(pixel(&s), Some(1));
+    // The device setting goes out once: a second time would start the GPU again.
+    assert_eq!(*probe.asked.lock().unwrap(), ["device", "warm up"]);
+}
+
+#[test]
+fn an_engine_that_cannot_warm_up_is_not_reported_until_it_is_needed() {
+    let d = TempDir::new("cold");
+    let c = d.file("a.cnt", "1");
+    let gate = Gate::closed();
+    let (mut s, probe) = shell(gate.clone());
+    probe.cannot_warm_up.store(true, Ordering::SeqCst);
+    s.warm_up();
+    gate.open();
+    while probe.asked.lock().unwrap().len() < 2 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(s.engines()[0].health.state, EngineState::Up);
+    let (r, jobs) = s.submit(&open(&c));
+    r.unwrap();
+    assert!(drain(&mut s, jobs).iter().all(Result::is_ok), "the document still opens");
+    assert_eq!(pixel(&s), Some(1));
+    assert_eq!(s.engines()[0].health.state, EngineState::Down);
 }
