@@ -12,7 +12,7 @@ use super::style::{Look, color};
 use super::{App, Message};
 use abyss_hadal_core::{DocId, Document, Invocation, Thumbnail, Value};
 use abyss_hadal_port_raster::{Content, LayerId, Plane};
-use abyss_hadal_tyrian::{Entry, Layers, Row, blend_modes};
+use abyss_hadal_tyrian::{Entry, Layers, Row, blend_label, blend_modes};
 use brush_model::commands::Target;
 use design_components as dc;
 use design_tokens::Rgba;
@@ -131,8 +131,7 @@ pub struct Blend(&'static str);
 
 impl std::fmt::Display for Blend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let words = self.0.replace('-', " ");
-        write!(f, "{}{}", words[..1].to_uppercase(), &words[1..])
+        f.write_str(&blend_label(self.0))
     }
 }
 
@@ -700,6 +699,33 @@ mod tests {
         let _ = app.command("tyrian.remove_layer");
         assert!(!app.shell.palette_open(), "no layer to pick, so no form");
         assert_eq!(app.status, "this document has no layers");
+    }
+
+    /// #299: every value but the new name is picked from a list.
+    #[test]
+    fn a_layer_is_moved_from_its_form() {
+        use super::super::palette::Msg as Palette;
+        let mut app = app();
+        click(&mut app, "Layer 2");
+        let choose = |app: &mut App, param: usize, label: &str| {
+            let source = app.shell.registry().spec("tyrian.move_layer").unwrap().params[param].choices.unwrap();
+            let choice = app.shell.choices(source).list.into_iter().find(|c| c.label == label).unwrap();
+            let _ = app.update(Message::Palette(Palette::Choose(param, choice)));
+        };
+        let _ = app.command("tyrian.move_layer");
+        assert!(shows(&app, "Layer") && shows(&app, "Above (optional)") && shows(&app, "Group (optional)"), "pickers, not text fields");
+        // As it opens, it moves the selected layer to the top.
+        click(&mut app, "Run");
+        assert_eq!((tree(&app), app.shell.palette_open()), (vec![(2, 0), (3, 0), (4, 1), (1, 0)], false));
+
+        let _ = app.command("tyrian.move_layer");
+        choose(&mut app, 0, "Background");
+        choose(&mut app, 1, "At the bottom");
+        choose(&mut app, 2, "Group 3");
+        click(&mut app, "Run");
+        assert_eq!(tree(&app), [(2, 0), (3, 0), (4, 1), (1, 1)]);
+        let want = on_layer("tyrian.move_layer", 1).arg("above", Value::Int(0)).arg("group", Value::Int(3));
+        assert_eq!(last(&app).1, want, "history holds the ids");
     }
 
     #[test]
