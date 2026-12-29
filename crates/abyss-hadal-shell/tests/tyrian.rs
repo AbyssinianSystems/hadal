@@ -256,10 +256,13 @@ fn kill(pid: u32) {
 
 /// Tyrian in a shell of its own, with the adapters that have their manifests in `adapters`.
 fn shell(adapters: &Path, documents: &Path) -> Shell {
+    shell_with(adapters, Config { documents_dir: Some(documents.into()), ..Config::default() })
+}
+
+fn shell_with(adapters: &Path, config: Config) -> Shell {
     let manifest = |name: &str| adapters.join(name).with_extension("toml");
     let images = Arc::new(ImageHost::from_manifest(manifest("hadal-adapter-image")));
     let tyrian = Tyrian::new(EngineLaunch::Manifest(manifest("hadal-adapter-raster")), images);
-    let config = Config { documents_dir: Some(documents.into()), ..Config::default() };
     let (s, warning) = Shell::new(config, vec![Box::new(tyrian)]);
     assert_eq!(warning, None);
     s
@@ -309,4 +312,94 @@ fn the_raster_engine_names_the_image_engine_too() {
     let raster = schema.engines.iter().find(|e| e.port == "raster").unwrap();
     let version = raster.version.as_deref().unwrap_or_else(|| panic!("{raster:?}"));
     assert!(version.contains("hadal-adapter-raster") && version.contains("hadal-adapter-image"), "{version}");
+}
+
+/// Strokes with a tip from a file, painted in a window that journals, in a document that is saved or not.
+fn paint_document(s: &mut Shell, dir: &Path, name: &str, saved: bool) {
+    s.run(&Invocation::new("tyrian.new").arg("width", Value::Int(300)).arg("height", Value::Int(300))).unwrap();
+    s.run(&Invocation::new("tyrian.add_layer").arg("name", Value::Text(name.into()))).unwrap();
+    let tip = dir.join("tip.png");
+    picture(&tip);
+    s.run(&Invocation::new("brush.use").arg("brush", Value::Text("size=50 color=1,0,0".into()))).unwrap();
+    s.run(&Invocation::new("brush.tip").arg("image", Value::Text(tip.display().to_string()))).unwrap();
+    for i in 0..6u8 {
+        if i == 4 && saved {
+            let path = Value::Text(dir.join(name).display().to_string());
+            s.run(&Invocation::new("file.save_as").arg("path", path)).unwrap();
+        }
+        let at = |j: u8| Point::new(f32::from(i) * 40.0 + f32::from(j), 100.0 + f32::from(j) * 9.0, f32::from(j) * 8.0);
+        let jobs = s.begin_stroke(at(0), i.into()).unwrap();
+        finish(s, jobs);
+        let jobs = s.add_to_stroke(&(1..9).map(at).collect::<Vec<_>>());
+        finish(s, jobs);
+        let (r, jobs) = s.end_stroke().unwrap();
+        r.unwrap();
+        finish(s, jobs);
+    }
+    std::fs::remove_file(tip).unwrap();
+}
+
+fn journalling(dir: &Path) -> Shell {
+    shell_with(
+        RASTER.path().unwrap().parent().unwrap(),
+        Config { documents_dir: Some(dir.join("documents")), journal: true, ..Config::default() },
+    )
+}
+
+fn canvas(s: &Shell) -> Vec<[u8; 4]> {
+    let image = s.active_doc().unwrap().image().unwrap();
+    (0..300).flat_map(|y| (0..300).map(move |x| (x, y))).map(|(x, y)| image.pyramid.pixel(0, x, y)).collect()
+}
+
+/// Not a test: the process that `strokes_survive_a_killed_hadal` kills.
+#[test]
+#[ignore = "child process of the kill test"]
+fn painting_sleeper() {
+    let Some(dir) = std::env::var_os("HADAL_PAINTING_DIR").map(PathBuf::from) else { return };
+    let mut s = journalling(&dir);
+    for (name, saved) in [("loose", false), ("kept", true)] {
+        paint_document(&mut s, &dir, name, saved);
+        std::fs::write(dir.join(format!("{name}.rgba")), canvas(&s).concat()).unwrap();
+    }
+    std::fs::write(dir.join("ready"), b"").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn strokes_survive_a_killed_hadal() {
+    let d = tempfile::tempdir().unwrap();
+    // Writes the manifests next to the adapters.
+    hadal(d.path(), &["commands"]);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "painting_sleeper", "--ignored"])
+        .env("HADAL_PAINTING_DIR", d.path())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !d.path().join("ready").exists() {
+        assert!(child.try_wait().unwrap().is_none() && started.elapsed().as_secs() < 50, "the child did not get there");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let mut s = journalling(d.path());
+    assert_eq!(s.recoveries().len(), 2);
+    s.run(&Invocation::new("doc.recover")).unwrap();
+    for (i, name) in ["loose", "kept"].iter().enumerate() {
+        s.run(&Invocation::new("doc.select").arg("index", Value::Int(i as i64))).unwrap();
+        assert_eq!(s.history().0.len(), 7, "{name}");
+        assert!(canvas(&s).concat() == std::fs::read(d.path().join(format!("{name}.rgba"))).unwrap(), "{name}");
+        assert!(s.unsaved(s.active_doc().unwrap().id()));
+    }
+    // Saved with all six strokes, where only four were.
+    let open = Invocation::new("file.open").arg("path", Value::Text(d.path().join("kept.tyrian").display().to_string()));
+    let six = canvas(&s);
+    s.run(&Invocation::new("file.save")).unwrap();
+    s.run(&Invocation::new("app.quit")).unwrap();
+    drop(s);
+    let mut s = journalling(d.path());
+    s.run(&open).unwrap();
+    assert!(canvas(&s) == six && s.history().0.len() == 7);
 }

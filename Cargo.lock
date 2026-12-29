@@ -282,7 +282,7 @@ dependencies = [
 [[package]]
 name = "abyss-hadal-tyrian"
 version = "0.1.0"
-source = "git+https://github.com/AbyssinianSystems/tyrian?rev=ceed88e854f701b445eea07a2f17247cea8f9c56#ceed88e854f701b445eea07a2f17247cea8f9c56"
+source = "git+https://github.com/AbyssinianSystems/tyrian?rev=fe6e15ba0e0442298a88eca496cb781ac78aeb41#fe6e15ba0e0442298a88eca496cb781ac78aeb41"
 dependencies = [
  "abyss-hadal-core",
  "abyss-hadal-port-image",
@@ -294,6 +294,9 @@ dependencies = [
  "design-tokens",
  "gpu-canvas",
  "port-harness",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
  "tokio",
  "tracing",
 ]
