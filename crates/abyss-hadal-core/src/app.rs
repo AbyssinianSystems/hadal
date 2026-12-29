@@ -9,6 +9,7 @@ use crate::context::Context;
 use crate::docs::{DocId, DocState};
 use crate::jobs::EngineDoc;
 use crate::painting::Painter;
+use crate::ui::Choices;
 use command_registry::{Args, CommandError, CommandSet, CommandSpec, Effect, Invocation, Kind};
 use gpu_canvas::Pyramid;
 use port_harness::device::{Device, DeviceChoice, DeviceStatus};
@@ -69,6 +70,13 @@ pub trait App: Send {
     /// How brushes work on the app's documents. `None`: they do not. The answer never changes.
     fn painter(&self) -> Option<&dyn Painter> {
         None
+    }
+
+    /// The valid values of the list named `source` for `doc`, the state of one of the app's documents,
+    /// so a form offers a picker ([`ParamSpec::choices`](crate::ParamSpec::choices)). The app names its
+    /// lists `<id>.<list>`. An empty list leaves a text field.
+    fn choices(&self, _doc: &dyn DocState, _source: &str) -> Choices {
+        Choices::default()
     }
 
     /// One engine per port the app uses. Called once, when the shell starts. If two apps name

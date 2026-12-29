@@ -26,6 +26,11 @@ Split out of `docs/phase-0b-progress.md` on 2026-12-20. Where shell 0.1 departs 
 - Unsaved edits (#67, 2026-12-23), not on the component board: a dot after the name in a document tab, and the two questions (before closing or quitting, and after a crash), built from the settings page's panel and the shared buttons.
 - Closing document tabs (#259, 2026-12-25), not on the component board: a `×` ghost button in each document tab, and a right-click menu (Close, Close others) drawn as the menu bar's dropdowns are. The button shows on every tab, not only the active or hovered one. Panel tabs have neither.
 - Tool rail (#266, 2026-12-25), for Claude Design. The board has its width, not what is in it. There are no icons, so it has words (Hand, Brush, Eraser) on the ghost button, held in its pressed look with the tab's accent line under the tool in hand, and tooltips to the right. The pointer over the canvas is a crosshair, not the brush's outline.
+- Brush panel (#267, 2026-12-29), for Claude Design. The board has its picker, graph, slider, fields, lists and switches, not how they are put together:
+  - Eight sections fold; Paint and Tip start open. A row is a label, a slider, a number field, and `+` or `~1` for what drives the setting. The number field is a plain text field and takes a value on Enter.
+  - One picker serves both colours: two swatches say which one it changes.
+  - Sliders with a wide range (size, spacing, load, tapers, spans) are not even: small values get as much room as large ones.
+  - A drive's curve uses the graph editor with straight lines, as the engine reads it. It goes from -1 to 1 for settings a drive adds to (angle, hue, saturation, brightness), without a mark at 0 but the grid's middle line.
 - Layers panel (#265, 2026-12-25), for Claude Design. The board has the layer row's four states but not the panel:
   - A dot shows (`●`) or hides (`○`) a layer, and `▾` marks a group, whose layers are indented by `space.5`. Groups do not fold.
   - A hidden row that is also selected or hovered has that state's fill, with the hidden state's name and thumbnail.

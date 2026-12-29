@@ -63,6 +63,15 @@ pub struct Choice {
     pub label: String,
 }
 
+/// The valid values of a parameter now, for a picker.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choices {
+    pub list: Vec<Choice>,
+    /// The value a required parameter starts with, for example the selected layer. `None`: the user has
+    /// to pick one.
+    pub picked: Option<Value>,
+}
+
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.label)
@@ -110,6 +119,7 @@ pub fn panel_title(id: &str) -> String {
     match id {
         "canvas" => "Canvas".into(),
         "properties" => "Properties".into(),
+        "brush" => "Brush".into(),
         "history" => "History".into(),
         "layers" => "Layers".into(),
         "queue" => "Queue".into(),
@@ -177,7 +187,7 @@ pub(crate) fn with_new_panels(mut saved: Layout) -> Option<Layout> {
     Some(saved)
 }
 
-/// Canvas left; properties above history, layers, the export queue and Remora on the right.
+/// Canvas left; properties and the brush above history, layers, the export queue and Remora on the right.
 pub fn default_layout() -> Layout {
     Layout::new(Node::Split {
         axis: Axis::Row,
@@ -186,7 +196,7 @@ pub fn default_layout() -> Layout {
         b: Box::new(Node::Split {
             axis: Axis::Column,
             ratio: 0.45,
-            a: Box::new(Node::Group(Group::new(&["properties"]))),
+            a: Box::new(Node::Group(Group::new(&["properties", "brush"]))),
             b: Box::new(Node::Group(Group::new(&["history", "layers", "queue", "remora"]))),
         }),
     })

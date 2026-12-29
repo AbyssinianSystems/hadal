@@ -52,4 +52,4 @@ pub use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceStatus};
 pub use remora::{Browser, Filter};
 pub use settings::DeviceSetting;
 pub use shell::{Config, EngineStatus, Shell};
-pub use ui::{Choice, DEVICES, GROUPS, PANELS, RECOVERIES, default_layout, panel_title};
+pub use ui::{Choice, Choices, DEVICES, GROUPS, PANELS, RECOVERIES, default_layout, panel_title};
