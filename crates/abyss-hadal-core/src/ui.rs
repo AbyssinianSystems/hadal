@@ -63,6 +63,15 @@ pub struct Choice {
     pub label: String,
 }
 
+/// The valid values of a parameter now, for a picker.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choices {
+    pub list: Vec<Choice>,
+    /// The value a required parameter starts with, for example the selected layer. `None`: the user has
+    /// to pick one.
+    pub picked: Option<Value>,
+}
+
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.label)
