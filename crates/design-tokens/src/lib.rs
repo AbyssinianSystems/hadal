@@ -40,10 +40,10 @@ pub struct Rgba {
 }
 
 impl Rgba {
-    /// Parses `#RRGGBB` or `#RRGGBBAA`.
+    /// Parses `RRGGBB` or `RRGGBBAA`, with or without a leading `#`.
     pub fn parse(v: &str) -> Option<Rgba> {
-        let h = v.strip_prefix('#')?;
-        if !(h.len() == 6 || h.len() == 8) || !h.is_ascii() {
+        let h = v.strip_prefix('#').unwrap_or(v);
+        if !(h.len() == 6 || h.len() == 8) || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
         let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
@@ -74,7 +74,7 @@ impl Rgba {
 impl<'de> Deserialize<'de> for Rgba {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        Rgba::parse(&s).ok_or_else(|| de::Error::custom(format!("`{s}` is not #RRGGBB or #RRGGBBAA")))
+        Rgba::parse(&s).ok_or_else(|| de::Error::custom(format!("`{s}` is not RRGGBB or RRGGBBAA, with or without #")))
     }
 }
 
@@ -447,5 +447,14 @@ mod tests {
         }
         assert_eq!(Rgba::parse("#2C2C2C").unwrap().hex(), "#2C2C2C");
         assert_eq!(Rgba::parse("#000000A6").unwrap().hex(), "#000000A6");
+    }
+
+    #[test]
+    fn the_hash_is_optional() {
+        assert_eq!(Rgba::parse("2c2c2c"), Rgba::parse("#2C2C2C"));
+        assert_eq!(Rgba::parse("000000a6").unwrap().hex(), "#000000A6");
+        for bad in ["", "#", "##2C2C2C", "2C2C2", "#2C2C2", "2C2C2C2", "+C2C2C", "#+C2C2C", "GG2C2C", "é2C2C"] {
+            assert_eq!(Rgba::parse(bad), None, "{bad}");
+        }
     }
 }

@@ -805,7 +805,7 @@ fn paint(app: &App) -> Element<'_, Message> {
         app.tip(pick, id)
     };
     let set = if app.brush.second { "brush.second_color" } else { "brush.color" };
-    let field = text_input("#RRGGBB", &app.brush.hex)
+    let field = text_input("RRGGBB", &app.brush.hex)
         .on_input(|t| Message::Brush(Msg::Hex(t)))
         .on_submit(Message::Brush(Msg::HexDone))
         .size(ty.mono.size)
@@ -1132,9 +1132,13 @@ mod tests {
         assert_eq!((brush(&app).color, brush(&app).second_color), ([1.0; 3], [1.0, 0.0, 0.0]));
         assert_eq!(click(&mut app, "Colour"), 1);
         assert_eq!(app.brush.hex, "#FFFFFF");
+        send(&mut app, Msg::Hex("00ff00".into()));
+        assert_eq!(app.brush.picker.rgb8(), [0, 255, 0], "the # is optional");
+        send(&mut app, Msg::HexDone);
+        assert_eq!((app.brush.hex.as_str(), brush(&app).color), ("#00FF00", [0.0, 1.0, 0.0]));
         send(&mut app, Msg::Hex("#ff".into()));
         send(&mut app, Msg::HexDone);
-        assert_eq!(brush(&app).color, [1.0; 3]);
+        assert_eq!(brush(&app).color, [0.0, 1.0, 0.0]);
         run(&mut app, Invocation::new("brush.color").arg("color", Value::Text("#0000FF".into())));
         assert_eq!((app.brush.hex.as_str(), app.brush.picker.rgb8()), ("#0000FF", [0, 0, 255]), "it follows commands");
 
