@@ -108,8 +108,9 @@ pub struct Thumbnail {
 }
 
 impl Thumbnail {
-    /// The longest side an engine should give one: enough for a list row on a dense screen.
-    pub const EDGE: u32 = 96;
+    /// The longest side an engine should give one: enough for a list row at twice the normal size, and not so
+    /// much more than that at the normal size that thin lines get lost.
+    pub const EDGE: u32 = 64;
 
     /// `rgba` is sRGB with straight alpha, 8 bits a channel, rows from the top.
     ///
