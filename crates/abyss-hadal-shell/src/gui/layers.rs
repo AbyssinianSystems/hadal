@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Layers panel: a Tyrian document's layers and groups from the top down, and the blend mode and
-//! opacity of the selected one. Every change is a `tyrian.*` command. Only what is not finished yet
+//! The Layers panel: a Tyrian document's layers and groups from the top down with their masks, and the
+//! blend mode, opacity and mask of the selected one. Every change is a `tyrian.*` command. Only what is not finished yet
 //! lives here: a drag, a slider on its way, a name being typed.
 //!
 //! The panel names Tyrian's types, as the Properties panel names the stub's: apps cannot describe a
@@ -58,6 +58,11 @@ pub enum Msg {
     Leave(u64),
     /// The left button went down on a row.
     Press(u64),
+    /// A click on what the brush should paint on: a layer, or its mask.
+    PaintOn {
+        layer: u64,
+        mask: bool,
+    },
     Over(Over),
     /// The pointer left the list.
     Out,
@@ -190,6 +195,10 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
             return renamed.chain(app.run(on_layer("tyrian.select_layer", id)));
         }
+        Msg::PaintOn { layer, mask } => {
+            let renamed = finish_rename(app);
+            return renamed.chain(app.run(on_layer("tyrian.select_layer", layer).arg("mask", Value::Bool(mask))));
+        }
         Msg::Over(over) => app.layers.over = app.layers.dragging.map(|_| over),
         Msg::Out => app.layers.over = None,
         Msg::Opacity(p) => app.layers.opacity = Some(p),
@@ -245,6 +254,22 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .wrap()
     .vertical_spacing(s.s2);
 
+    // One button or three, so there is always a row of them.
+    let mask = match selected {
+        Some(e) if e.has_mask() => {
+            let id = e.layer.id.0;
+            let label = if e.is_masked() { "Mask off" } else { "Mask on" };
+            let toggle = on_layer("tyrian.set_mask_enabled", id).arg("enabled", Value::Bool(!e.is_masked()));
+            vec![
+                action(label, "tyrian.set_mask_enabled", Some(toggle)),
+                action("Invert mask", "tyrian.invert_mask", Some(on_layer("tyrian.invert_mask", id))),
+                action("Delete mask", "tyrian.remove_mask", Some(on_layer("tyrian.remove_mask", id))),
+            ]
+        }
+        e => vec![action("Add mask", "tyrian.add_mask", e.map(|e| on_layer("tyrian.add_mask", e.layer.id.0)))],
+    };
+    let mask = row(mask).spacing(s.s2).wrap().vertical_spacing(s.s2);
+
     // Shown without a selected layer too, or the rows would jump.
     let now = app.layers.opacity.or(selected.map(percent)).unwrap_or(100);
     let modes: Vec<Blend> = selected.into_iter().flat_map(|e| blend_modes(e.is_group())).map(Blend).collect();
@@ -287,7 +312,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let rows = rows.iter().enumerate().map(|(i, r)| {
             // The end of the list is under its last row.
             let mark = at.map(|over| if over == Over::End && i == last { Over::Below(r.entry.layer.id.0) } else { over });
-            layer_row(app, *r, selected == Some(r.entry), mark, renaming.filter(|n| n.layer == r.entry.layer.id.0))
+            let picked = selected.filter(|e| e.layer.id == r.entry.layer.id).map(|_| layers.is_on_mask());
+            layer_row(app, *r, picked, mark, renaming.filter(|n| n.layer == r.entry.layer.id.0))
         });
         let mut rest = mouse_area(Space::new().width(Length::Fill).height(l.t.control.row_height));
         if app.layers.dragging.is_some() {
@@ -295,10 +321,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         mouse_area(scrollable(column(rows).push(rest))).on_exit(Message::Layers(Msg::Out)).into()
     };
-    column![actions, look, container(list).height(Length::Fill)].spacing(s.s3).padding(s.s5).into()
+    column![actions, look, mask, container(list).height(Length::Fill)].spacing(s.s3).padding(s.s5).into()
 }
 
-fn layer_row<'a>(app: &'a App, r: Row<'_>, selected: bool, mark: Option<Over>, renaming: Option<&'a Renaming>) -> Element<'a, Message> {
+/// `picked` is there for the selected layer: whether the brush paints on its mask.
+fn layer_row<'a>(
+    app: &'a App,
+    r: Row<'_>,
+    picked: Option<bool>,
+    mark: Option<Over>,
+    renaming: Option<&'a Renaming>,
+) -> Element<'a, Message> {
     let l = &app.look;
     let s = &l.t.space;
     let ty = &l.t.type_;
@@ -308,7 +341,7 @@ fn layer_row<'a>(app: &'a App, r: Row<'_>, selected: bool, mark: Option<Over>, r
     let dragged = app.layers.dragging == Some(id) && app.layers.over.is_some();
     // The states exclude each other on the board, but a hidden layer can be selected or hovered: then
     // the row is the selected or hovered one, with a hidden one's name and thumbnail.
-    let state = match selected {
+    let state = match picked.is_some() {
         true => dc::Row::Selected,
         false if app.layers.hover == Some(id) || dragged => dc::Row::Hover,
         false => dc::Row::Default,
@@ -330,6 +363,12 @@ fn layer_row<'a>(app: &'a App, r: Row<'_>, selected: bool, mark: Option<Over>, r
         None => app.label(e.name.clone(), &ty.ui).color(color(name_colour)).wrapping(iced::widget::text::Wrapping::None).into(),
     };
     let mut meta = vec![];
+    if picked == Some(true) {
+        meta.push("Painting mask".to_string());
+    }
+    if e.has_mask() && !e.is_masked() {
+        meta.push("Mask off".to_string());
+    }
     if e.layer.clip {
         meta.push("Clipped".to_string());
     }
@@ -342,7 +381,7 @@ fn layer_row<'a>(app: &'a App, r: Row<'_>, selected: bool, mark: Option<Over>, r
     let body = row![
         Space::new().width(s.s5 * r.depth as f32),
         app.tip(eye, "tyrian.set_layer_visible"),
-        thumb(app, e, g.thumb_border, opacity),
+        thumbs(app, e, picked, g.thumb_border, opacity, faded.thumb_opacity),
         container(name).width(Length::Fill).clip(true),
         app.label(meta.join(" · "), &ty.label).color(color(g.meta)),
     ]
@@ -386,20 +425,48 @@ fn layer_row<'a>(app: &'a App, r: Row<'_>, selected: bool, mark: Option<Over>, r
     area.into()
 }
 
+/// The layer's thumbnail and, if it has one, its mask's: white, or black for one that is inverted. What the
+/// brush paints on has a frame, and a click picks it.
+fn thumbs<'a>(app: &App, e: &Entry, picked: Option<bool>, line: Rgba, opacity: f32, off: f32) -> Element<'a, Message> {
+    let l = &app.look;
+    let own = thumb(app, e, line, opacity);
+    if !e.has_mask() {
+        return own;
+    }
+    let shows = if e.is_mask_inverted() { 0.0 } else { 1.0 };
+    let shade = if e.is_masked() { opacity } else { opacity.min(off) };
+    let frame = |inner, mask: bool| {
+        let line = if picked == Some(mask) { l.accent } else { iced::Color::TRANSPARENT };
+        let radius = l.t.radius.sm;
+        let framed = container(inner)
+            .padding(l.t.space.s1 / 2.0)
+            .style(move |_| container::Style { border: Border { color: line, width: 1.0, radius: radius.into() }, ..Default::default() });
+        mouse_area(framed).on_press(Message::Layers(Msg::PaintOn { layer: e.layer.id.0, mask }))
+    };
+    let mask = frame(swatch(app, iced::Color::from([shows; 3]), line, shade), true);
+    row![frame(own, false), app.tip(mask, "tyrian.select_layer")].align_y(Alignment::Center).into()
+}
+
 /// A fill shows its colour. The raster port gives no pictures of single layers, so another layer shows
 /// the canvas surround, as on the component sheet. A group has a mark.
 fn thumb<'a>(app: &App, e: &Entry, line: Rgba, opacity: f32) -> Element<'a, Message> {
     let l = &app.look;
     let s = &l.t.space;
-    let (width, height) = (s.s7 - s.s1, s.s6 - s.s1);
     let fill = match e.layer.content {
         Content::Group { .. } => {
             let mark = app.label("▾", &l.t.type_.ui).color(l.text_secondary.scale_alpha(opacity));
-            return container(mark).center_x(width).center_y(height).into();
+            return container(mark).center_x(s.s7 - s.s1).center_y(s.s6 - s.s1).into();
         }
         Content::Fill([r, g, b, a]) => iced::Color { r, g, b, a },
         _ => l.canvas_surround,
     };
+    swatch(app, fill, line, opacity)
+}
+
+fn swatch<'a>(app: &App, fill: iced::Color, line: Rgba, opacity: f32) -> Element<'a, Message> {
+    let l = &app.look;
+    let s = &l.t.space;
+    let (width, height) = (s.s7 - s.s1, s.s6 - s.s1);
     let (fill, line, radius) = (fill.scale_alpha(opacity), color(line).scale_alpha(opacity), l.t.radius.sm);
     container(Space::new())
         .width(width)
@@ -532,7 +599,8 @@ mod tests {
 
     #[test]
     fn every_button_shows_in_a_narrow_panel() {
-        let app = app();
+        let mut app = app();
+        click(&mut app, "Add mask");
         for width in [700.0, 1024.0, 1600.0] {
             let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, 1000.0), app.view());
             let line = app.look.t.type_.ui.size * 1.5;
@@ -540,7 +608,7 @@ mod tests {
             let full = |b: Rectangle, seen: Option<Rectangle>| {
                 b.width > 1.0 && b.height < line && seen.is_some_and(|s| (s.width - b.width).abs() < 0.1)
             };
-            for label in ["Add layer", "Add group", "Delete"] {
+            for label in ["Add layer", "Add group", "Delete", "Mask off", "Invert mask", "Delete mask"] {
                 let found = ui.find(label).unwrap();
                 assert!(full(found.bounds(), found.visible_bounds()), "{label} at {width}: {found:?}");
             }
@@ -556,6 +624,67 @@ mod tests {
         assert_eq!(last(&app).1.id, "tyrian.set_layer_visible");
         click(&mut app, "○");
         assert!(entry(&app, 3).layer.visible);
+    }
+
+    #[test]
+    fn masks_are_made_and_changed_with_buttons() {
+        let mut app = app();
+        let mask = |app: &App| {
+            let e = entry(app, 2);
+            (e.has_mask(), e.is_masked(), e.is_mask_inverted())
+        };
+        click(&mut app, "Layer 2");
+        assert!(!shows(&app, "Invert mask"));
+        for (button, id, want) in [
+            ("Add mask", "tyrian.add_mask", (true, true, false)),
+            ("Invert mask", "tyrian.invert_mask", (true, true, true)),
+            ("Mask off", "tyrian.set_mask_enabled", (true, false, true)),
+            ("Mask on", "tyrian.set_mask_enabled", (true, true, true)),
+            ("Delete mask", "tyrian.remove_mask", (false, false, false)),
+        ] {
+            assert_eq!(click(&mut app, button), 1);
+            assert_eq!((last(&app).1.id.as_str(), mask(&app)), (id, want), "{button}");
+            // The button and the row both say so.
+            assert_eq!(shows(&app, "Mask on"), button == "Mask off");
+        }
+        run(&mut app, "history.undo", &[]);
+        assert_eq!(mask(&app), (true, true, true));
+        // The buttons are for the selected layer.
+        click(&mut app, "Background");
+        assert!(shows(&app, "Add mask") && !shows(&app, "Delete mask"));
+    }
+
+    #[test]
+    fn a_click_picks_the_layer_or_its_mask_to_paint_on() {
+        let mut app = app();
+        click(&mut app, "Layer 2");
+        click(&mut app, "Add mask");
+        let on_mask = |app: &App| (selected(app), active(app).unwrap().is_on_mask());
+        assert_eq!((on_mask(&app), shows(&app, "Painting mask")), ((2, true), true));
+        let edits = last(&app).0;
+        // The thumbnails have no text to find: they are left of the name, the mask's next to it.
+        let thumb = |app: &App, nth: f32| {
+            let (name, s) = (bounds(app, "Layer 2"), &app.look.t.space);
+            Point::new(name.x - s.s3 - s.s7 * (nth + 0.5), name.center_y())
+        };
+        let press = |app: &mut App, nth: f32| {
+            // The last click let go.
+            let _ = app.update(Message::LeftButton(false));
+            let at = thumb(app, nth);
+            pointer(app, &[(at, Some(Mouse::ButtonPressed(Button::Left))), (at, Some(Mouse::ButtonReleased(Button::Left)))]);
+            assert_eq!(app.layers.dragging, None);
+        };
+        press(&mut app, 1.0);
+        assert_eq!((on_mask(&app), shows(&app, "Painting mask")), ((2, false), false));
+        press(&mut app, 0.0);
+        assert_eq!(on_mask(&app), (2, true));
+        // A click on the row it is in changes nothing, and one on another row leaves the mask.
+        click(&mut app, "Layer 2");
+        assert_eq!(on_mask(&app), (2, true));
+        click(&mut app, "Background");
+        assert_eq!(on_mask(&app), (1, false));
+        press(&mut app, 0.0);
+        assert_eq!((on_mask(&app), last(&app).0), ((2, true), edits), "from another layer, and no edit");
     }
 
     #[test]
