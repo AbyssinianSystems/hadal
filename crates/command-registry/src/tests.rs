@@ -39,6 +39,14 @@ fn validation_reports_each_kind_of_error() {
     assert!(matches!(e(Invocation::new("n.tint").arg("color", Value::Text("red".into()))), CommandError::BadParam { .. }));
     let (_, args) = r.validate(&Invocation::new("n.tint").arg("color", Value::Text("#ff8800".into()))).unwrap();
     assert_eq!(args.text("color"), "#FF8800");
+    let tint =
+        |s: &str| r.validate(&Invocation::new("n.tint").arg("color", Value::Text(s.into()))).map(|(_, a)| a.text("color").to_string());
+    for (typed, stored) in [("ff8800", "#FF8800"), ("001122", "#001122"), ("#ff8800a0", "#FF8800A0"), ("Ff8800a0", "#FF8800A0")] {
+        assert_eq!(tint(typed).unwrap(), stored);
+    }
+    for bad in ["", "#", "##FF8800", "#FF880", "FF880", "F80", "FF8800A", "FF8800A0F", "GG8800", "+F8800", "FF8800#", "é8800"] {
+        assert!(matches!(tint(bad), Err(CommandError::BadParam { .. })), "{bad}");
+    }
     let (_, args) = r.validate(&Invocation::new("n.add")).unwrap();
     assert_eq!(args.int("by"), 1, "default filled");
 }

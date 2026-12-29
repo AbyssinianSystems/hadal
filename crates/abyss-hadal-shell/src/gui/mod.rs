@@ -1471,7 +1471,7 @@ impl App {
         let set = Invocation::new("stub.set_tint").arg("color", Value::Text(self.tint_draft.clone()));
         let tint_row = row![
             swatch,
-            text_input("#RRGGBB", &self.tint_draft)
+            text_input("RRGGBB", &self.tint_draft)
                 .on_input(Message::TintDraft)
                 .on_submit(Message::Run(set.clone()))
                 .size(ty.mono.size)

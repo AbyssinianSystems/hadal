@@ -52,7 +52,8 @@ pub enum ParamKind {
         max: Option<f64>,
     },
     Text,
-    /// `#RRGGBB` or `#RRGGBBAA`, sRGB.
+    /// `RRGGBB` or `RRGGBBAA`, sRGB, with or without a leading `#`. A handler always gets the `#`
+    /// and capitals.
     Color,
     /// A file system path, as text.
     Path,
@@ -431,11 +432,11 @@ fn check(kind: &ParamKind, v: Value) -> Result<Value, String> {
         }
         (ParamKind::Text | ParamKind::Path, v @ Value::Text(_)) => Ok(v),
         (ParamKind::Color, Value::Text(s)) => {
-            let h = s.strip_prefix('#').unwrap_or("");
+            let h = s.strip_prefix('#').unwrap_or(&s);
             if (h.len() == 6 || h.len() == 8) && h.chars().all(|c| c.is_ascii_hexdigit()) {
-                Ok(Value::Text(s.to_ascii_uppercase()))
+                Ok(Value::Text(format!("#{}", h.to_ascii_uppercase())))
             } else {
-                Err(format!("`{s}` is not #RRGGBB or #RRGGBBAA"))
+                Err(format!("`{s}` is not RRGGBB or RRGGBBAA, with or without #"))
             }
         }
         (_, v) => Err(wrong(&v)),

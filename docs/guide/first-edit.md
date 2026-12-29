@@ -40,7 +40,7 @@ capture "invert" {
 
 ## Add a tint
 
-Pick a colour in the Properties panel, or type one, such as `#ff8800`, and press **Set**. Both run {{command stub.set_tint}}.
+Pick a colour in the Properties panel, or type one, such as `ff8800` (a `#` in front is fine too), and press **Set**. Both run {{command stub.set_tint}}.
 
 ```hadal-step
 command "stub.set_tint" {
