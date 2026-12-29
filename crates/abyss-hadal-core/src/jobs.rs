@@ -12,7 +12,7 @@
 //! sequential.
 
 use crate::app::{EngineDocs, EngineHealth, Kept, NewPixels, OpenedImage, PortEngine};
-use crate::docs::{DocId, DocState, Documents};
+use crate::docs::{DocId, DocState, Documents, Thumbnails};
 use crate::journal::Folder;
 use crate::painting::LiveStroke;
 use crate::saved;
@@ -166,7 +166,7 @@ pub(crate) enum Finished {
         source: PathBuf,
         result: Result<OpenedImage, String>,
     },
-    Engine(EngineDone),
+    Engine(Box<EngineDone>),
     /// The file a new document starts from, written to `source`.
     Create {
         app: &'static str,
@@ -196,6 +196,7 @@ pub(crate) enum Finished {
 pub(crate) struct EngineDone {
     pub(crate) port: &'static str,
     pub(crate) pixels: Vec<NewPixels>,
+    pub(crate) thumbnails: Vec<(DocId, Thumbnails)>,
     pub(crate) refused: Vec<DocId>,
     pub(crate) refused_stroke: Option<u64>,
     /// What to tell the user.
@@ -322,16 +323,17 @@ impl std::fmt::Debug for Job {
 /// The result for a request whose engine thread is gone (it panicked).
 fn stopped(port: &'static str, export: Option<Export>) -> Done {
     let why = format!("{port} engine stopped (its thread panicked); restart Hadal");
-    Done(Finished::Engine(EngineDone {
+    Done(Finished::Engine(Box::new(EngineDone {
         port,
         pixels: vec![],
+        thumbnails: vec![],
         refused: vec![],
         refused_stroke: None,
         notices: vec![],
         synced: Err(why.clone()),
         export: export.map(|e| (e, Err(why))),
         devices: None,
-    }))
+    })))
 }
 
 /// One port's engine, running on its worker thread, and the shell's queue in front of it.
@@ -533,12 +535,12 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: 
         }
         publish(&*engine);
         // The shell may be gone (window closed mid-request); nothing to tell then.
-        let _ = reply.send(Done(Finished::Engine(done)));
+        let _ = reply.send(Done(Finished::Engine(Box::new(done))));
     }
 }
 
 fn sync(engine: &mut dyn PortEngine, docs: Vec<EngineDoc>, export: Option<Export>) -> EngineDone {
-    let mut ed = EngineDocs { docs, pixels: vec![], refused: vec![], refused_stroke: None, notices: vec![] };
+    let mut ed = EngineDocs { docs, pixels: vec![], thumbnails: vec![], refused: vec![], refused_stroke: None, notices: vec![] };
     let synced = engine.sync(&mut ed);
     let export = export.map(|e| {
         let r = match &synced {
@@ -547,6 +549,6 @@ fn sync(engine: &mut dyn PortEngine, docs: Vec<EngineDoc>, export: Option<Export
         };
         (e, r)
     });
-    let EngineDocs { pixels, refused, refused_stroke, notices, .. } = ed;
-    EngineDone { port: engine.port(), pixels, refused, refused_stroke, notices, synced, export, devices: None }
+    let EngineDocs { pixels, thumbnails, refused, refused_stroke, notices, .. } = ed;
+    EngineDone { port: engine.port(), pixels, thumbnails, refused, refused_stroke, notices, synced, export, devices: None }
 }

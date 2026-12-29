@@ -6,7 +6,7 @@
 //! document state, and supplies an engine for each port it uses.
 
 use crate::context::Context;
-use crate::docs::{DocId, DocState};
+use crate::docs::{DocId, DocState, Thumbnails};
 use crate::jobs::EngineDoc;
 use crate::painting::Painter;
 use crate::ui::Choices;
@@ -309,6 +309,7 @@ pub(crate) struct NewPixels {
 pub struct EngineDocs {
     pub(crate) docs: Vec<EngineDoc>,
     pub(crate) pixels: Vec<NewPixels>,
+    pub(crate) thumbnails: Vec<(DocId, Thumbnails)>,
     pub(crate) refused: Vec<DocId>,
     pub(crate) refused_stroke: Option<u64>,
     pub(crate) notices: Vec<String>,
@@ -340,6 +341,13 @@ impl EngineDocs {
         self.pixels.push(NewPixels { doc: id, pyramid: Arc::new(pyramid), edited });
     }
 
+    /// Gives `id` the small pictures of its layers and masks, for the Layers panel. They replace all it had,
+    /// so pass the unchanged ones too: a clone is cheap. Without a call it keeps those it has.
+    pub fn set_thumbnails(&mut self, id: DocId, thumbnails: Thumbnails) {
+        self.thumbnails.retain(|(doc, _)| *doc != id);
+        self.thumbnails.push((id, thumbnails));
+    }
+
     /// Tells the user something about a document, for example that its colours could not be read: a full
     /// sentence for the status line. It shows if the sync succeeds.
     pub fn say(&mut self, notice: impl Into<String>) {
@@ -357,6 +365,7 @@ impl EngineDocs {
     pub fn refuse(&mut self, id: DocId) {
         self.docs.retain(|d| d.id != id);
         self.pixels.retain(|p| p.doc != id);
+        self.thumbnails.retain(|(doc, _)| *doc != id);
         self.refused.push(id);
     }
 }
