@@ -38,7 +38,12 @@ fn hadal(dir: &Path, args: &[&str]) -> String {
 }
 
 fn run(dir: &Path, commands: &str) -> String {
-    let file = "hadal {\n  required_commands {\n    hadal  = 1\n    tyrian = 1\n    brush  = 1\n  }\n}\n".to_string() + commands;
+    run_with(dir, 1, commands)
+}
+
+/// [`run`] with a version of the command set `tyrian`.
+fn run_with(dir: &Path, tyrian: u32, commands: &str) -> String {
+    let file = format!("hadal {{\n  required_commands {{\n    hadal  = 1\n    tyrian = {tyrian}\n    brush  = 1\n  }}\n}}\n{commands}");
     std::fs::write(dir.join("run.hcl"), file).unwrap();
     hadal(dir, &["run", "run.hcl"])
 }
@@ -170,6 +175,29 @@ fn strokes_are_exported_and_undone() {
     let at = |file: &str, x: usize, y: usize| read(d.path().join(file)).bytes.as_chunks::<4>().0[y * 40 + x];
     assert_eq!((at("one.png", 20, 15), at("one.png", 20, 18), at("one.png", 20, 25)), ([255, 0, 0, 255], [255, 0, 0, 255], [0; 4]));
     assert_eq!((at("both.png", 20, 15)[3], at("both.png", 20, 18)), (0, [255, 0, 0, 255]));
+}
+
+#[test]
+fn a_painted_mask_hides_in_the_export() {
+    let d = tempfile::tempdir().unwrap();
+    let file = [
+        "command \"tyrian.new\" {\n  width  = 40\n  height = 30\n}\ncommand \"tyrian.add_fill_layer\" {\n  color = \"#3080C0\"\n}\n",
+        "command \"tyrian.add_mask\" {\n  layer = 2\n}\n",
+        "command \"brush.stroke\" {\n  layer  = \"2\"\n  mask   = 0\n  brush  = \"size=10 hardness=1\"\n  points = \"10,15,1 30,15,1\"\n}\n",
+        "command \"file.export\" {\n  path = \"masked.png\"\n}\n",
+        "command \"tyrian.invert_mask\" {\n  layer = 2\n}\ncommand \"file.export\" {\n  path = \"inverted.png\"\n}\n",
+        "command \"tyrian.set_mask_enabled\" {\n  layer   = 2\n  enabled = false\n}\ncommand \"file.export\" {\n  path = \"off.png\"\n}\n",
+    ];
+    run_with(d.path(), 3, &file.concat());
+    // On the stroke, and beside it.
+    let at = |file: &str| {
+        let png = read(d.path().join(file));
+        [15, 25].map(|y| png.bytes.as_chunks::<4>().0[y * 40 + 20])
+    };
+    let fill = [0x30, 0x80, 0xC0, 255];
+    assert_eq!(at("masked.png").map(|px| px[3]), [0, 255]);
+    assert_eq!((at("masked.png")[1], at("inverted.png")[0], at("inverted.png")[1][3]), (fill, fill, 0));
+    assert_eq!(at("off.png"), [fill; 2]);
 }
 
 /// The brush in hand as the Brush panel makes it, with a tip and a grain from files.
