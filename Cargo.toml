@@ -64,8 +64,9 @@ roxmltree = "0.21"
 # Hadal documents (ADR-056). No compression, so no codec crates come with it.
 zip = { version = "9.10", default-features = false }
 thiserror = "2"
+# `image-without-codecs`: draws the layer thumbnails, from pixels.
 # `selector`: finds widgets' bounds in the running window, for `--gallery` and `--steps`.
-iced = { version = "0.14", features = ["advanced", "selector"] }
+iced = { version = "0.14", features = ["advanced", "image-without-codecs", "selector"] }
 # Dev only: drives the GUI's widget tree headless in tests (click by label, read messages).
 iced_test = "0.14"
 dirs = "7"
