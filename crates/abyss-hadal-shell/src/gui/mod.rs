@@ -1411,22 +1411,25 @@ impl App {
                 ]
                 .into();
             }
-            Some(d) => column![
-                self.label(d.name().to_string(), &ty.title).color(l.text),
-                self.label(
-                    match d.state_as::<StubState>() {
-                        Some(s) =>
+            Some(d) => {
+                let name = self.label(d.name().to_string(), &ty.title).color(l.text);
+                match d.state_as::<StubState>() {
+                    Some(s) => column![
+                        name,
+                        self.label(
                             format!("invert {}   tint {}", on_off(s.invert), s.tint.map(|c| c.hex()).unwrap_or_else(|| "none".into())),
-                        None => format!("{:?}", d.state()),
-                    },
-                    &ty.mono
-                )
-                .color(l.text_secondary),
-                self.label("No pixels: stub file. Open a PNG, or run doc.new_test.", &ty.body).color(l.text_muted),
-            ]
-            .spacing(l.t.space.s3)
-            .align_x(Alignment::Center)
-            .into(),
+                            &ty.mono
+                        )
+                        .color(l.text_secondary),
+                        self.label("No pixels: stub file. Open a PNG, or run doc.new_test.", &ty.body).color(l.text_muted),
+                    ],
+                    // Its engine has not sent the first pixels yet.
+                    None => column![name, self.label("Loading", &ty.body).color(l.text_muted)],
+                }
+                .spacing(l.t.space.s3)
+                .align_x(Alignment::Center)
+                .into()
+            }
         };
         column![tabs, container(centre).center(Length::Fill)].into()
     }
@@ -1821,6 +1824,24 @@ mod tests {
         let _ = app.update(Message::Run(Invocation::new("file.open").arg("path", Value::Text(file.display().to_string()))));
         assert!(app.shell.active_doc().is_some(), "{}", app.status);
         dir
+    }
+
+    /// #291: a Tyrian document has no pixels until its engine's first sync, which never comes here.
+    #[test]
+    fn a_document_without_pixels_says_loading_unless_it_is_a_stub() {
+        const STUB: &str = "No pixels: stub file. Open a PNG, or run doc.new_test.";
+        let mut app = app();
+        let dir = open_stub(&mut app);
+        assert_eq!((shows(&app, STUB), shows(&app, "invert off   tint none"), shows(&app, "Loading")), (true, true, false));
+
+        let file = dir.join("picture.png");
+        std::fs::write(&file, b"not read here").unwrap();
+        let _ = app.update(Message::Run(Invocation::new("file.open").arg("path", Value::Text(file.display().to_string()))));
+        let doc = app.shell.active_doc().unwrap();
+        assert!(doc.name() == "picture.png" && doc.image().is_none(), "{}", app.status);
+        let state = format!("{:?}", doc.state());
+        assert_eq!((shows(&app, "Loading"), shows(&app, STUB), shows(&app, &state)), (true, false, false));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn history(app: &App) -> (Vec<String>, Vec<String>) {
