@@ -514,6 +514,24 @@ mod tests {
     }
 
     #[test]
+    fn the_delete_form_starts_on_the_selected_layer() {
+        let mut app = app();
+        click(&mut app, "Layer 2");
+        let _ = app.command("tyrian.remove_layer");
+        assert!(app.shell.palette_open(), "it asks first");
+        click(&mut app, "Run");
+        assert_eq!((tree(&app), app.shell.palette_open()), (vec![(3, 0), (4, 1), (1, 0)], false));
+        assert_eq!(last(&app).1, on_layer("tyrian.remove_layer", 2), "history holds the id");
+
+        for id in [3, 1] {
+            run(&mut app, "tyrian.remove_layer", &[("layer", Value::Int(id))]);
+        }
+        let _ = app.command("tyrian.remove_layer");
+        assert!(!app.shell.palette_open(), "no layer to pick, so no form");
+        assert_eq!(app.status, "this document has no layers");
+    }
+
+    #[test]
     fn every_button_shows_in_a_narrow_panel() {
         let app = app();
         for width in [700.0, 1024.0, 1600.0] {
