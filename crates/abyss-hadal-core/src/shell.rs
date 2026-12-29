@@ -458,6 +458,13 @@ impl Shell {
         self.ctx.engines.iter().map(|(port, e)| (*port, e.version(self.ctx.ui.device.choice()))).collect()
     }
 
+    /// Has every engine get ready before a document needs it ([`PortEngine::warm_up`](crate::PortEngine)).
+    /// Returns at once; work that needs an engine waits until it is done.
+    pub fn warm_up(&mut self) {
+        let device = (self.ctx.ui.device.generation(), self.ctx.ui.device.choice());
+        self.ctx.engines.values_mut().for_each(|e| e.warm_up(device));
+    }
+
     /// The linked apps' ids and the ports each uses, in link order.
     pub fn app_ports(&self) -> Vec<(&'static str, &[&'static str])> {
         self.ctx.apps.iter().map(|a| (a.id, a.ports.as_slice())).collect()

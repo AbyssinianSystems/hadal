@@ -14,8 +14,8 @@
 //!   tile has been copied out.
 
 use crate::{
-    DocSpec, Graph, GraphDelta, ImageLease, LayerId, MAX_TILE_BYTES, Plane, RasterPort, Rect, Reply, Request, check_canvas_tile,
-    check_stroke, check_tile_position,
+    ColorSpace, Content, Depth, DocSpec, Graph, GraphDelta, ImageLease, Layer, LayerId, MAX_TILE_BYTES, Plane, RasterPort, Rect, Reply,
+    Request, TILE, check_canvas_tile, check_stroke, check_tile_position,
 };
 use brush_model::{Point, Setup};
 use port_harness::device::{Device, DeviceChoice, DeviceReply, DeviceRequest, DeviceStatus};
@@ -474,6 +474,25 @@ impl RasterClient {
         self.sync(doc).await?;
         let (out, reply) = self.request_render(doc, level, tile)?;
         self.sealed(out, reply.await)
+    }
+
+    /// Paints on a document of its own and throws it away. An adapter compiles shaders when they are first
+    /// needed, which takes a while on a GPU: after this it has them for the usual document and stroke.
+    pub async fn warm_up(&self) -> Result<(), PortError> {
+        let layer = Layer::new(LayerId(1), Content::pixels([0, 0]));
+        let spec = DocSpec { width: TILE, height: TILE, depth: Depth::U8, color_space: ColorSpace::Srgb };
+        let mut doc = self.create(spec, Graph { layers: vec![layer] }).await?;
+        let painted = self.paint_and_take_back(&mut doc).await;
+        painted.and(self.close(doc).await)
+    }
+
+    async fn paint_and_take_back(&self, doc: &mut RasterDoc) -> Result<(), PortError> {
+        self.begin_stroke(doc, LayerId(1), Plane::Pixels, Setup::default(), [None, None, None]).await?;
+        // Two points: one alone may paint nothing yet.
+        let (near, far) = (TILE as f32 / 4.0, TILE as f32 / 2.0);
+        self.add_points(doc, &[Point::new(near, near, 0.0), Point::new(far, far, 16.0)]).await?;
+        self.render(doc, 0, &[(0, 0)]).await?;
+        self.cancel_stroke(doc).await.map(|_| ())
     }
 
     /// Drops the adapter's copy.

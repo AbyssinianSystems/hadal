@@ -143,6 +143,8 @@ enum Request {
     },
     /// Asks what serves the port ([`PortEngine::version`]), outside any command.
     Version(mpsc::Sender<Result<String, String>>),
+    /// [`PortEngine::warm_up`]. Nobody waits for it.
+    WarmUp,
 }
 
 /// A finished [`Job`]. Hand it to `Shell::finish` on the thread that owns the shell. Cheap to
@@ -395,6 +397,19 @@ impl EngineSlot {
         answer.recv().map_err(|_| gone())?
     }
 
+    /// Has the engine get ready before it is needed, on `device` (the setting, with its generation).
+    /// Returns at once.
+    pub(crate) fn warm_up(&mut self, device: (u64, &DeviceChoice)) {
+        // A worker that is gone is reported by the first request that needs it.
+        let Some(tx) = &self.tx else { return };
+        if self.has_devices && self.sent_device != Some(device.0) {
+            // Noted as sent: a second time would start the device again.
+            self.sent_device = Some(device.0);
+            let _ = tx.send(Request::Device(device.1.clone()));
+        }
+        let _ = tx.send(Request::WarmUp);
+    }
+
     /// Starts the next request this slot owes, if it is idle: queued exports first (each
     /// carries its own snapshot, taken earlier), then a sync if `docs` differ from what the
     /// engine was last sent, if the device setting (`device`, with its generation) is new to it,
@@ -462,6 +477,18 @@ fn worker(mut engine: Box<dyn PortEngine>, rx: mpsc::Receiver<Request>, health: 
                 let version = engine.version();
                 publish(&*engine);
                 let _ = reply.send(version);
+                continue;
+            }
+            Request::WarmUp => {
+                let started = Instant::now();
+                match engine.warm_up() {
+                    Ok(()) => {
+                        tracing::debug!(port, ms = started.elapsed().as_secs_f64() * 1000.0, "engine warmed up");
+                        publish(&*engine);
+                    }
+                    // Its health stays as it was: nobody has asked for this engine yet.
+                    Err(why) => tracing::warn!(port, "the engine did not warm up: {why}"),
+                }
                 continue;
             }
         };
