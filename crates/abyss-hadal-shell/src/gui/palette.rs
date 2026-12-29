@@ -7,7 +7,7 @@
 //! labels (panel titles, group places) and fills in the stable value the command takes.
 
 use super::{App, Message};
-use abyss_hadal_core::{Choice, CommandSpec, Invocation, ParamKind, Shell, Value};
+use abyss_hadal_core::{Choice, Choices, CommandSpec, Invocation, ParamKind, Shell, Value};
 use command_registry::{ParamSpec, filter};
 use iced::advanced::widget::operation::{Focusable, Outcome};
 use iced::advanced::widget::{Id, Operation};
@@ -44,12 +44,14 @@ pub struct Form {
 
 impl Form {
     pub fn new(spec: &CommandSpec, shell: &Shell) -> Form {
+        let choices: Vec<_> = spec.params.iter().map(|p| p.choices.map(|src| shell.choices(src)).unwrap_or_default()).collect();
+        let start = |(p, c): (&ParamSpec, &Choices)| p.default.as_ref().or(c.picked.as_ref()).map(draft).unwrap_or_default();
         Form {
             id: spec.id,
             title: spec.title,
-            drafts: spec.params.iter().map(|p| p.default.as_ref().map(draft).unwrap_or_default()).collect(),
+            drafts: spec.params.iter().zip(&choices).map(start).collect(),
             // An empty list would leave nothing to pick, so it falls back to a text field.
-            choices: spec.params.iter().map(|p| p.choices.map(|src| shell.choices(src)).filter(|c| !c.is_empty())).collect(),
+            choices: choices.into_iter().map(|c| Some(c.list).filter(|l| !l.is_empty())).collect(),
             params: spec.params.clone(),
             error: None,
         }
@@ -349,6 +351,7 @@ fn capitalise(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use abyss_hadal_core::{AppCommands, DocState, Effect, Kind};
 
     fn form(kind: ParamKind, draft: &str) -> Form {
         Form {
@@ -375,6 +378,74 @@ mod tests {
         let inv = f.invocation().unwrap();
         assert_eq!(inv.args["panel"], Value::Text("layers".into()));
         assert_eq!(inv.args["group"], Value::Int(1));
+    }
+
+    /// An app whose one command takes a value from a list its document fills.
+    struct Listed;
+    impl abyss_hadal_core::App for Listed {
+        fn id(&self) -> &'static str {
+            "listed"
+        }
+        fn commands(&self, r: &mut AppCommands<'_>) {
+            let text = |name, source| ParamSpec::required(name, ParamKind::Text, "").choices(source);
+            let kept = ParamSpec::optional("kept", ParamKind::Text, Value::Text("one".into()), "").choices("listed.some");
+            let spec = CommandSpec::new("listed.take", "Take", Kind::App).needs_document();
+            r.register(spec.param(text("some", "listed.some")).param(text("none", "listed.none")).param(kept), |_, _| Ok(Effect::Done));
+        }
+        fn file_types(&self) -> &'static [&'static str] {
+            &["listed"]
+        }
+        fn new_doc(&self, _: &std::path::Path) -> Box<dyn DocState> {
+            Box::new(())
+        }
+        fn choices(&self, _: &dyn DocState, source: &str) -> Choices {
+            if source != "listed.some" {
+                return Choices::default();
+            }
+            let choice = |v: &str| Choice { value: Value::Text(v.into()), label: v.to_uppercase() };
+            Choices { list: vec![choice("one"), choice("two")], picked: Some(Value::Text("two".into())) }
+        }
+    }
+
+    #[test]
+    fn a_form_starts_with_what_the_app_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.listed");
+        std::fs::write(&path, b"").unwrap();
+        let (mut shell, _) = Shell::new(abyss_hadal_core::Config::default(), vec![Box::new(Listed)]);
+        shell.run(&Invocation::new("file.open").arg("path", Value::Text(path.display().to_string()))).unwrap();
+        let f = Form::new(shell.registry().spec("listed.take").unwrap(), &shell);
+        assert_eq!(f.drafts, ["two", "", "one"], "a default stays");
+        assert_eq!(f.picked(0).unwrap().label, "TWO");
+        assert!(f.choices[1].is_none(), "nothing to pick: a text field");
+    }
+
+    #[test]
+    fn enter_runs_a_form_of_pickers() {
+        use iced::keyboard::{self, key};
+        let mut app = super::super::tests::app_with(abyss_hadal_core::Config::default());
+        let enter = |app: &mut App, repeat| {
+            let _ = app.update(Message::Key(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(key::Named::Enter),
+                modified_key: keyboard::Key::Named(key::Named::Enter),
+                physical_key: key::Physical::Code(key::Code::Enter),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::empty(),
+                text: None,
+                repeat,
+            }));
+        };
+        let _ = app.command("layout.select_tab");
+        enter(&mut app, false);
+        assert_eq!(app.palette.form.as_ref().unwrap().error.as_deref(), Some("choose a panel"));
+        let queue = app.palette.form.as_ref().unwrap().choices[0].as_ref().unwrap().iter().find(|c| c.label == "Queue").unwrap().clone();
+        let _ = app.update(Message::Palette(Msg::Choose(0, queue)));
+        enter(&mut app, true);
+        assert!(app.shell.palette_open(), "the key that opened the form, held down");
+        enter(&mut app, false);
+        assert!(!app.shell.palette_open());
+        let group = app.shell.layout().group_of("queue").unwrap();
+        assert_eq!(app.shell.layout().groups()[group].active_tab(), "queue");
     }
 
     #[test]

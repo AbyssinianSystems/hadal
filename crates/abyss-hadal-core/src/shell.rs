@@ -14,7 +14,7 @@ use crate::painting;
 use crate::recipe;
 use crate::reply::{CommandResult, Reply};
 use crate::settings::DeviceSetting;
-use crate::ui::{RECOVERIES, Ui, default_layout, with_new_panels};
+use crate::ui::{Choices, RECOVERIES, Ui, default_layout, with_new_panels};
 use command_registry::{CommandError, HistoryEntry, Invocation, Registry, Value};
 use dock_layout::Layout;
 use port_harness::device::{DeviceChoice, DeviceStatus};
@@ -330,13 +330,20 @@ impl Shell {
         self.ctx.registry.check(&self.ctx, id)
     }
 
-    /// The valid values of the list named `source` (`ParamSpec::choices`), for pickers.
-    pub fn choices(&self, source: &str) -> Vec<crate::Choice> {
+    /// The valid values of the list named `source` (`ParamSpec::choices`), for pickers. A list of an
+    /// app's ([`App::choices`]) has values only while one of its documents is active.
+    pub fn choices(&self, source: &str) -> Choices {
+        if let Some(doc) = self.ctx.docs.active()
+            && source.split_once('.').is_some_and(|(app, _)| app == doc.app)
+            && let Some(entry) = self.ctx.app(doc.app)
+        {
+            return entry.app.choices(doc.state(), source);
+        }
         if source == RECOVERIES {
             let choice = |r: &Recovery| crate::Choice { value: Value::Text(r.id.clone()), label: r.name.clone() };
-            return self.ctx.recoveries.iter().map(choice).collect();
+            return Choices { list: self.ctx.recoveries.iter().map(choice).collect(), picked: None };
         }
-        self.ctx.ui.choices(source)
+        Choices { list: self.ctx.ui.choices(source), picked: None }
     }
 
     /// Every command, the shell's and every app's.

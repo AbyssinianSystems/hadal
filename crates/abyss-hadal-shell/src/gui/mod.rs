@@ -646,8 +646,18 @@ impl App {
                 self.panes.resize(split, ratio);
                 self.report_layout()
             }
-            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            Message::Key(keyboard::Event::KeyPressed { key, modifiers, repeat, .. }) => {
                 let Some(sc) = shortcut(&key, modifiers) else { return Task::none() };
+                // A focused text field runs the form itself. A picker takes no keys. Not on a repeat: that
+                // is the Enter that opened the form, still held down.
+                if self.shell.palette_open()
+                    && self.palette.form.is_some()
+                    && !self.asks.open()
+                    && key == keyboard::Key::Named(keyboard::key::Named::Enter)
+                    && modifiers.is_empty()
+                {
+                    return if repeat { Task::none() } else { palette::update(self, palette::Msg::Submit) };
+                }
                 // Navigation keys arrive through `NavKey` instead, captured or not.
                 if self.covered() || NAV_KEYS.contains(&sc.key.as_str()) {
                     return Task::none();

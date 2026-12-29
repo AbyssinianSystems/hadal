@@ -17,6 +17,11 @@ impl App for TestApp {
     fn id(&self) -> &'static str {
         "test"
     }
+    fn choices(&self, doc: &dyn crate::DocState, source: &str) -> Choices {
+        let label = doc.as_any().downcast_ref::<T>().unwrap().label.clone();
+        let choice = |l: &String| crate::Choice { value: Value::Text(l.clone()), label: format!("{l} in {source}") };
+        Choices { list: label.iter().map(choice).collect(), picked: label.map(Value::Text) }
+    }
     fn commands(&self, r: &mut AppCommands<'_>) {
         r.register(CommandSpec::new("test.toggle", "Toggle", Kind::Edit).needs_document(), |ctx, _| {
             ctx.edit_active(|s: &mut T| {
@@ -117,6 +122,19 @@ fn shell_with_doc(dir: &Path) -> Shell {
     assert!(warn.is_none());
     s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
     s
+}
+
+#[test]
+fn an_app_lists_choices_for_its_own_document() {
+    let d = TempDir::new("choices");
+    let mut s = shell_with_doc(&d.0);
+    s.run(&with("test.set_label", "label", "a")).unwrap();
+    let choices = s.choices("test.labels");
+    assert_eq!((choices.list[0].label.as_str(), &choices.picked), ("a in test.labels", &Some(Value::Text("a".into()))));
+    assert_eq!(s.choices("other.labels"), Choices::default(), "another app's list");
+    assert_eq!(s.choices(crate::PANELS).picked, None, "the shell's own lists");
+    s.run(&inv("file.close")).unwrap();
+    assert_eq!(s.choices("test.labels"), Choices::default(), "no document");
 }
 
 #[test]
