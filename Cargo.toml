@@ -34,7 +34,7 @@ gpu-canvas = { path = "crates/gpu-canvas", default-features = false }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
 abyss-hadal-stub = { path = "crates/abyss-hadal-stub" }
 # Tyrian, from its own repository (ADR-003). Moving it to a new revision ships what changed there.
-abyss-hadal-tyrian = { git = "https://github.com/AbyssinianSystems/tyrian", rev = "ceed88e854f701b445eea07a2f17247cea8f9c56" }
+abyss-hadal-tyrian = { git = "https://github.com/AbyssinianSystems/tyrian", rev = "fe6e15ba0e0442298a88eca496cb781ac78aeb41" }
 port-harness = { path = "crates/port-harness" }
 abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
 abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }
