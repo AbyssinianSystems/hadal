@@ -201,6 +201,6 @@ Built: documents save with their undo history, unsaved edits survive a crash, an
 
 Second looks:
 - Autosave (ADR-045) is not built.
-- Painted documents (ADR-063, issue #269): the container and the working folder hold brush images, and tiles that an engine keeps. `crates/abyss-hadal-core/tests/documents.rs` tests both with an engine of its own. Tyrian saves `.tyrian` documents this way: `crates/abyss-hadal-shell/tests/tyrian.rs` kills a Hadal that is painting and gets every stroke back.
+- Painted documents (ADR-063, issue #269): the container and the working folder hold brush images, and tiles that an engine keeps. `crates/abyss-hadal-core/tests/documents.rs` tests both with an engine of its own. Tyrian saves `.tyr` documents this way: `crates/abyss-hadal-shell/tests/tyrian.rs` kills a Hadal that is painting and gets every stroke back.
 - The native file dialog of Save as was not driven by a test, and nothing was tried by hand on Windows or macOS.
 - Only documents of an app with `document_type` can be saved. That is the stub for now, since images open as shell documents that no app edits.
