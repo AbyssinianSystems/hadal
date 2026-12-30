@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Conventional pull request titles and branch names (ADR-061), and the release scripts' own tests. A
-# pull request is squash merged, so its title becomes the commit that semantic-release reads. The
-# job's name is a required check: renaming it blocks merges.
+# Conventional pull request titles and branch names (ADR-061), and how release.yml and merge-up.yml use
+# the shared release workflows (ADR-064). A pull request is squash merged, so its title becomes the
+# commit that semantic-release reads. The job's name is a required check: renaming it blocks merges.
 # Separate from ci.yml so that editing a title reruns this check and not the test matrix.
 
 name: conventions
@@ -26,8 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: scripts/check-conventions --self-test
-      - run: python3 scripts/release self-test
-      - run: node --test tools/release/*.test.mjs
+      # Every line that names release-workflows has to name the same full commit, this one too.
+      - uses: AbyssinianSystems/release-workflows/check-project@0732f9d6f36469d2da2e8c1343b7735dc35f22a4 # v1.4.0
       # Titles and branch names are untrusted text: pass them through the environment only.
       - name: Check the PR title and branch name
         env:

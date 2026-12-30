@@ -1,6 +1,6 @@
 # ADR-032: Releases Carry the Unsigned CI Builds
 
-Status: Approved (taking the builds from the CI run on `main` is superseded by ADR-060)
+Status: Approved (taking the builds from the CI run on `main` is superseded by ADR-060, the file names, `SHA256SUMS` and building in `ci.yml` by ADR-064)
 Date: 2026-12-22
 Owners: Rihoj
 Approvers: Rihoj

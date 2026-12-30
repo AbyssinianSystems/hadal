@@ -15,19 +15,9 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore(ci)
+    # One group: every line that names release-workflows has to move in the same pull request.
     groups:
       actions:
-        patterns: ["*"]
-
-  # semantic-release, used only by release.yml.
-  - package-ecosystem: npm
-    directory: /tools/release
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: chore(release)
-    groups:
-      release-tools:
         patterns: ["*"]
 
   - package-ecosystem: cargo
