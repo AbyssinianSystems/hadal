@@ -394,7 +394,7 @@ fn strokes_survive_a_killed_hadal() {
         assert!(s.unsaved(s.active_doc().unwrap().id()));
     }
     // Saved with all six strokes, where only four were.
-    let open = Invocation::new("file.open").arg("path", Value::Text(d.path().join("kept.tyrian").display().to_string()));
+    let open = Invocation::new("file.open").arg("path", Value::Text(d.path().join("kept.tyr").display().to_string()));
     let six = canvas(&s);
     s.run(&Invocation::new("file.save")).unwrap();
     s.run(&Invocation::new("app.quit")).unwrap();
