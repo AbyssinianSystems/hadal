@@ -1,0 +1,18 @@
+{
+  "title": "Hadal",
+  "checks": [
+    "REUSE licensing",
+    "cargo-deny (advisories, licences, bans, sources)",
+    "fmt and clippy",
+    "test (ubuntu-latest)",
+    "test (windows-latest)"
+  ],
+  "cargo": ["."],
+  "files": [
+    "hadal-{tag}-linux-x86_64.tar.gz",
+    "hadal-{tag}-windows-x86_64.zip",
+    "hadal-{tag}-macos-arm64.tar.gz"
+  ],
+  "reviewPaths": ["deny.toml"],
+  "approvalNote": "Open the window from each one: a runner only runs a command file."
+}

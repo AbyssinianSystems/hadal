@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Abyssinian Systems
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Shell 0.1 CI (docs/plan.md, "Builds"). Nothing here signs, packages or publishes; the artifacts
-# are for internal feasibility testing only. What runs where (ADR-061):
+# Shell 0.1 CI (docs/plan.md, "Builds"). Nothing here builds a release: scripts/package.sh does. What
+# runs where (ADR-061):
 #   pull request, and push to main or release/X.Y: checks, tests on Linux and Windows. The push runs
 #     them again because nothing tests a pull request together with the ones that merged after it opened
-#   the push that creates release/X.Y: also the tests on macOS, as an early warning
-#   release.yml, and a run by hand: checks, tests and the unsigned builds on all three. macOS starts
-#     last, because its runners are the ones that keep a run waiting
+#   the push that creates a release branch: also the tests on macOS, as an early warning
+#   release.yml, and a run by hand: checks, and tests on all three. macOS starts last, because its
+#     runners are the ones that keep a run waiting
 
 name: ci
 
@@ -20,7 +20,7 @@ on:
   workflow_call:
     inputs:
       sha:
-        description: The commit to test and build
+        description: The commit to test
         type: string
         required: true
 
@@ -249,123 +249,13 @@ jobs:
           timeout 300 xvfb-run -a -s "-screen 0 3400x2200x24" ./target/debug/hadal-guide build docs/guide out/guides
           test -s out/guides/src/images/first-edit/open.png
 
-  # A job of its own, so that it waits for everything else. A failure anywhere skips it.
+  # Pull requests do not run on macOS, so a break there would first show in the release run. The push
+  # that creates a release branch runs this as an early warning, which does not turn the run red. One
+  # job for both, and never skipped in a release run: that run refuses a skipped job.
   test-macos:
     name: test (macos-latest)
-    needs: [reuse, deny, lint, test, build]
-    if: github.event_name == 'workflow_dispatch'
+    needs: [reuse, deny, lint, test]
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && startsWith(github.ref, 'refs/heads/release/'))
+    continue-on-error: ${{ github.event_name == 'push' }}
     runs-on: macos-latest
     steps: *test-steps
-
-  # Pull requests do not run on macOS, so a break there would first show in the release run. This runs
-  # once, when a release branch is cut. It is a warning: it does not turn the run red.
-  early-macos:
-    name: early macOS tests (warning only)
-    if: github.event.created && startsWith(github.ref, 'refs/heads/release/')
-    continue-on-error: true
-    runs-on: macos-latest
-    steps: *test-steps
-
-  # Runs alongside the checks instead of after them: a failing check still fails the run.
-  build:
-    name: unsigned build (${{ matrix.os }})
-    if: github.event_name == 'workflow_dispatch'
-    strategy:
-      fail-fast: false
-      matrix:
-        # Linux builds on a pinned image, not `ubuntu-latest`: the binaries need the glibc of the
-        # machine that links them, so the label's moves must not raise the floor (ADR-041).
-        os: [ubuntu-24.04, windows-latest]
-    runs-on: ${{ matrix.os }}
-    env: &build-env
-      # The oldest glibc a Linux binary may need (ADR-041). Raise it only with a new ADR.
-      GLIBC_FLOOR: "2.39"
-    steps: &build-steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha }}
-      - name: Linux GUI build dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Only main and release/X.Y write caches: a pull request reads those of its base. Its own
-          # would be read by nothing else and push them out of the 10 GB repository limit.
-          save-if: ${{ github.event_name == 'push' }}
-      # Line tables only, kept out of the artifact (issue #51): the binaries ship without debug
-      # info, and it goes to a second artifact for the same commit, so a backtrace from an
-      # artifact can be given file and line afterwards. Embedded DWARF made the Linux binaries
-      # about 10x larger. Windows writes a .pdb and macOS a .dSYM (`packed`); Linux embeds the
-      # DWARF (`off`) and the next step splits it out.
-      # HADAL_COMMIT is compiled in: `--version`, the log's start line and crash reports show it.
-      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-adapter-raster -p abyss-hadal-tide -p abyss-hadal-remora-cli
-        env:
-          HADAL_COMMIT: ${{ env.SHA }}
-          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: ${{ runner.os == 'Linux' && 'off' || 'packed' }}
-      - name: Stage binaries and debug symbols
-        shell: bash
-        run: |
-          mkdir -p dist symbols
-          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
-          for b in hadal hadal-adapter-stub hadal-adapter-image hadal-adapter-raster tide remora; do
-            case "$RUNNER_OS" in
-              Linux)
-                objcopy --only-keep-debug "target/release/$b" "symbols/$b.debug"
-                objcopy --strip-debug --add-gnu-debuglink="symbols/$b.debug" "target/release/$b"
-                test -s "symbols/$b.debug" ;;
-              Windows)
-                # The .pdb is named after the crate's binary target with `-` as `_`.
-                cp "target/release/${b//-/_}.pdb" symbols/ ;;
-              macOS)
-                cp -R "target/release/$b.dSYM" symbols/
-                strip -S "target/release/$b" ;;
-            esac
-            cp "target/release/$b$ext" dist/
-          done
-          # No Linux binary may need a newer glibc than the floor (ADR-041, issue #165).
-          if [ "$RUNNER_OS" = Linux ]; then
-            for b in hadal hadal-adapter-stub hadal-adapter-image hadal-adapter-raster tide remora; do
-              need=$(objdump -T "dist/$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
-              echo "$b needs glibc ${need:-none}"
-              [ -z "$need" ] || [ "$(printf '%s\n%s\n' "$need" "$GLIBC_FLOOR" | sort -V | tail -n 1)" = "$GLIBC_FLOOR" ] \
-                || { echo "$b needs glibc $need, floor is $GLIBC_FLOOR"; exit 1; }
-            done
-          fi
-          # The build must name its own commit.
-          for b in hadal hadal-adapter-stub hadal-adapter-image hadal-adapter-raster tide remora; do
-            line=$("dist/$b$ext" --version)
-            echo "$line"
-            grep -q "(commit $SHA, " <<<"$line"
-          done
-          cp crates/abyss-hadal-adapter-stub/stub.toml dist/hadal-adapter-stub.toml
-          cp crates/abyss-hadal-adapter-image/image.toml dist/hadal-adapter-image.toml
-          cp crates/abyss-hadal-adapter-raster/raster.toml dist/hadal-adapter-raster.toml
-          cp -r examples dist/
-          # Licence texts and notices travel with the binaries: Hadal's own licence, the OFL-1.1 text
-          # for the fonts compiled in (gui/style.rs), and every linked crate's licence (issue #55).
-          cp LICENSES/GPL-3.0-or-later.txt LICENSES/OFL-1.1.txt dist/
-          python3 scripts/third-party-notices dist/THIRD-PARTY-NOTICES.txt
-          printf 'Hadal shell 0.1, %s, commit %s. Unsigned internal build: not for distribution.\n' "$RUNNER_OS" "$SHA" > dist/README.txt
-          printf 'Debug symbols for the Hadal shell 0.1 %s build of commit %s. Not for distribution.\n' "$RUNNER_OS" "$SHA" > symbols/README.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: hadal-0.1-${{ runner.os }}-${{ env.SHA }}
-          path: dist
-          retention-days: 14
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: hadal-0.1-symbols-${{ runner.os }}-${{ env.SHA }}
-          path: symbols
-          retention-days: 14
-
-  build-macos:
-    name: unsigned build (macos-latest)
-    needs: [reuse, deny, lint, test, build]
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
-    env: *build-env
-    steps: *build-steps

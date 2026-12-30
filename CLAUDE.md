@@ -46,16 +46,16 @@ Org repos (Abyssinian Systems, private):
 
 The flow and why: ADR-061.
 
-- Branch from `main` and open the pull request against `main`. A fix for the version being finished branches from `release/X.Y` and targets that instead.
+- Branch from `main` and open the pull request against `main`. A fix for the version being finished branches from `release/X.Y` (a patch: `release/X.Y.Z`) and targets that instead.
 - Use a new branch for every work pull request, and don't reuse a name after its pull request merges. If your session was assigned one branch, create another `claude/` branch for the next pull request. This is permission to create and push another branch for the next pull request. It overrides a standing git instruction to restart the same branch.
 - Before pushing, run `scripts/preflight`: fmt, clippy and tests for the crates changed since `main` (or the release branch) and the crates that depend on them (`--workspace` to force all). `scripts/install-hooks` makes it a pre-push hook (opt-in). CI runs the whole workspace, so do not repeat that locally.
 - The pull request title is a conventional commit and the branch a conventional branch (`feature/`, `bugfix/`, `hotfix/`, `chore/`, or an agent prefix such as `claude/`). `scripts/check-conventions` checks both in CI. Pull requests are squash merged: the title becomes the commit, sets the next version and is the release note, so write it for users and mark a breaking change with `!`.
 - Everything on `main` ships in the next version. Merge complete changes, or keep them switched off.
 - Turn on auto-merge when the pull request opens. From a cloud session: `gh api -X PUT repos/AbyssinianSystems/hadal/pulls/N/ccr/auto_merge -f merge_method=squash`. Only a merge up uses `merge_method=merge`. Leave auto-merge off on a draft, on a pull request Rihoj has to read, and on one that somebody else opened (Dependabot is fine).
-- Open as a draft and wait for Rihoj: a change to `release.yml`, `merge-up.yml`, `docs-site.yml`, `scripts/release`, `scripts/package-release` or `tools/release`; and a pull request that adds or supersedes an ADR, unless Rihoj already made that choice in chat or on a card.
+- Open as a draft and wait for Rihoj: a change to `release.yml`, `merge-up.yml`, `docs-site.yml`, `.github/release.json`, `scripts/package.sh`, `scripts/check-archive.sh` or `scripts/setup-build.sh`, or the pinned commit of release-workflows in `conventions.yml`; and a pull request that adds or supersedes an ADR, unless Rihoj already made that choice in chat or on a card.
 - Never force-push. Never rebase `main` or a release branch. A work branch does not have to be up to date. To resolve a conflict, merge the target branch into it.
 - After the merge, check CI on that branch for your commit. If it is red, fix or revert it and tell the coordinator.
-- After a fix on `release/X.Y`, follow the pull request that merges it up into `main` until it has merged. If it conflicts or is red, fix it on `merge-up/X.Y` (`docs/releasing.md`, "Merging up"). Never merge `main` into a release branch, and never cherry-pick.
+- After a fix on a release branch, follow the pull request that merges it up into `main` until it has merged. If it conflicts or is red, fix it on `merge-up/X.Y` (`docs/releasing.md`, "Merging up"). Never merge `main` into a release branch, and never cherry-pick.
 - Do not stack pull requests.
 - Put "Closes #N" in the pull request text, or "Part of #N" if it doesn't finish the issue. In a pull request into a release branch too: the merge up repeats it.
 - macOS does not run on pull requests. Do not add it. Windows tests run on every pull request and are required.

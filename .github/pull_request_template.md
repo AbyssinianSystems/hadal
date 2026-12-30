@@ -19,7 +19,7 @@ Closes #
 
 ## Checklist
 
-- [ ] Base is `main` (`release/X.Y` only for a fix to the version being finished)
+- [ ] Base is `main` (`release/X.Y`, or `release/X.Y.Z` for a patch, only for a fix to the version being finished)
 - [ ] The title is a conventional commit, written for users
 - [ ] ADR if undoing the decision would be expensive (otherwise say "settles nothing new")
 - [ ] Docs updated (`docs/phase-0b-progress.md` only if a status changed)

@@ -5,5 +5,4 @@ target/
 /out/
 # Tide build state is local, like a Terraform state file.
 *.tidestate.toml
-/tools/release/node_modules/
 /release-assets/

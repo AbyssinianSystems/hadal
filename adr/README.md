@@ -36,13 +36,13 @@ Rules:
 | [ADR-023](ADR-023-queue-panel-reads-the-store.md) | The Queue panel reads the store and never starts or probes a runner | Approved |
 | [ADR-024](ADR-024-font-library.md) | Fonts come from one exact-match index, read in process | Approved |
 | [ADR-025](ADR-025-harbor-sidecars-no-index.md) | Harbor reads folders live and keeps ratings and tags in XMP sidecars | Approved |
-| [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved (no-binaries clause superseded by ADR-032; commit check, version bump and merging by ADR-060) |
+| [ADR-026](ADR-026-releases-and-conventions.md) | Releases run semantic-release by hand; commits and branches follow the conventions | Approved (no-binaries clause superseded by ADR-032; commit check, version bump and merging by ADR-060; changelog by ADR-064) |
 | [ADR-027](ADR-027-watch-folders.md) | The queue runner watches folders and runs each batch on its own | Approved |
 | [ADR-028](ADR-028-serve-handshake-and-engine-keys.md) | hadal serve opens with a versioned handshake, answers in JSON, and its build is in Tide's cache key | Approved (protocol version, result fields and key format amended by ADR-035) |
 | [ADR-029](ADR-029-engine-tile-path.md) | Engine tiles are canvas-sized, cross in a small pool, and edits report what they changed | Approved (open question on earlier output settled by ADR-048) |
 | [ADR-030](ADR-030-frame-watchdog.md) | The frame watchdog is always on and times wgpu through its own profiling scopes | Approved |
 | [ADR-031](ADR-031-image-codec-engine.md) | The image codec port uses Rust crates and keeps each file's pixel depth | Approved (open question on untagged float files settled by ADR-043) |
-| [ADR-032](ADR-032-unsigned-builds-on-releases.md) | Releases carry the unsigned CI builds | Approved (where the builds come from superseded by ADR-060) |
+| [ADR-032](ADR-032-unsigned-builds-on-releases.md) | Releases carry the unsigned CI builds | Approved (where the builds come from superseded by ADR-060; file names, checksums and the job that builds by ADR-064) |
 | [ADR-033](ADR-033-export-policies.md) | An export reaches its path only after its policies pass | Approved |
 | [ADR-034](ADR-034-release-branch-and-merge-queue.md) | Work merges through a queue into release/next; macOS gates only the merge into main | Superseded by ADR-060 |
 | [ADR-035](ADR-035-tide-pins-its-own-commands.md) | Tide pins the commands it writes itself, and results carry no version | Approved |
@@ -71,6 +71,7 @@ Rules:
 | [ADR-058](ADR-058-transforms-belong-to-the-layer.md) | A transform is part of a layer's place, not a filter | Approved |
 | [ADR-059](ADR-059-brush-engine.md) | Strokes are stored as points and settings, and painted by our own brush engine | Approved |
 | [ADR-060](ADR-060-one-branch-per-release.md) | Each release has one branch, work is squashed into it, and a release waits for approval | Superseded by ADR-061 |
-| [ADR-061](ADR-061-main-is-the-next-version.md) | Main is the next version, and a release is finished on a short-lived branch | Approved |
+| [ADR-061](ADR-061-main-is-the-next-version.md) | Main is the next version, and a release is finished on a short-lived branch | Approved (where the release steps live and patch branches amended by ADR-064) |
 | [ADR-062](ADR-062-apps-are-programs.md) | Apps are programs of their own that Hadal starts and draws for | Approved |
 | [ADR-063](ADR-063-documents-hold-brush-images-and-painted-tiles.md) | A document holds the images its brushes name, and the tiles its strokes painted | Approved |
+| [ADR-064](ADR-064-shared-release-workflows.md) | Releases run on the workflows shared by the four projects | Draft |
