@@ -47,7 +47,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Paint on masks | Yes | Tests, test build |
 | Undo and redo everything | Yes | Tests, test build |
 | Save, reopen, and lose no stroke in a crash | Yes | Tests, one of which kills Hadal while it paints |
-| Have the paint keep up with the hand | Part | S1: 1 or 2 of 300 moves were late on the laptop. The desktop's window has not been measured |
+| Have the paint keep up with the hand | Part | S1: about 1 of 300 moves took longer than 16.7 ms on the laptop. The desktop's window has not been measured |
 | Keep a set of brushes and switch between them | Part | `brush.use` takes a brush as text. The window has no control for it |
 | Pick up a colour from the canvas | No | No such command |
 | Select, move or transform what is painted | Part | Commands move, scale, turn and flip a whole layer, by numbers. Tests. No handles for the mouse, no selection, and no paint on a layer that is scaled or turned (#344) |
@@ -196,8 +196,8 @@ The other targets are from `design-engine-ports.md` (3.6).
 
 | Id | What | Target | Last number | Where and when | Status |
 | --- | --- | --- | --- | --- | --- |
-| S1 | Mouse move to the frame that shows the paint: soft 250 px brush, 5 layers, 3840 x 2160 | [Limit](speed-limits.md) | p50 6.8 and 6.9, p95 7.0 and 7.1, max 17.6 and 17.3 ms. 1 and 2 of 300 moves over | Laptop, 2026-12-26, 5307011, 2 runs of `hadal --bench-paint` | Unclear: met at p95, single moves over |
-| S2 | The same without the window | [Limit](speed-limits.md) | p50 2.0, p95 3.1, max 7.4 ms | Laptop, engine on the card, 2026-12-29, fa3c0a3 | Met |
+| S1 | Mouse move to the frame that shows the paint: soft 250 px brush, 5 layers, 3840 x 2160 | [Limit](speed-limits.md) | p50 7.0, p95 7.1, p99 7.9, max 20.0 ms. 18 of 4800 moves over | Laptop, 2026-12-31, d2d0254, 16 runs of `hadal --bench-paint` | Met at p99, single moves over |
+| S2 | The same without the window | [Limit](speed-limits.md) | p50 3.1, p95 5.3, p99 6.2 ms | Laptop, device Automatic, 2026-12-31, 278b0dc | Met |
 | S3 | Pan and zoom, 100 MP | [Limit](speed-limits.md) | p99 17.7 to 21.3 ms, six runs. Two hitches, of 62 and 417 ms | Desktop, 2026-12-19, archive PR #12, `hadal --bench` | Met, but see #145 |
 | S4 | Slider preview, engine only: 5 layers, 33 MP, shown at 3840 x 2160 | [Limit](speed-limits.md) | Desktop 10 (CPU), 21 (GPU). Laptop 23 (CPU), 31 (GPU). Medians | 2026-12-23 and 2026-12-24, `layers_bench` | Met |
 | S5 | The same bench, hard cases at 3840 x 2160 | [Limit](speed-limits.md) | 20 px blur over 5 layers: desktop 120 (CPU), 28 (GPU); laptop 84 (CPU), 46 (GPU). Turned layer: laptop 97 (CPU), 39 (GPU). Medians | As S4 | Over on the CPU |
@@ -219,7 +219,7 @@ How S6 to S9 were measured: `hadal serve` with the engine on the CPU, its defaul
 
 - **S7 does not fit S4.** The engine alone shows a 33 MP document at 1920 x 1080 in 12 ms on the same kind of cloud machine, but one opacity change in Hadal took 85 ms or more at 24 MP. Nobody has looked for the reason.
 - **S8 depends on the picture.** The same export of one flat colour took 0.5 s, so most of the time is probably compression. Not profiled.
-- **S1 is one laptop.** The log named the graphics card for the engine in a later run, not in these two, and never for the window. A rerun on 2026-12-29 hung in the window half, probably because the screen was locked; no cause was confirmed.
+- **S1 is one laptop.** The log named the graphics card for the engine in all 16 runs, and never says what draws the window.
 - No number here is from an AMD, Intel or Apple graphics card, and none of Tyrian's is from macOS.
 
 ### Machines

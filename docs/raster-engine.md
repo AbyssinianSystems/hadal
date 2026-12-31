@@ -307,7 +307,7 @@ On the laptop described under [On a laptop card in Linux](#on-a-laptop-card-in-l
 | To the frame that shows them, in the window (300 moves) | 60.8 / 82.9 / 89.3 |
 
 - Without the window it is well within 16.7 ms.
-- In the window every move missed it here. This machine has no graphics card, so the window is drawn by the same 4 CPUs, about 50 ms a frame whatever it shows (`hadal --bench` too), and an answer of the engine waits for the frame under way. It says nothing about a computer with a card, where this has not been run yet.
+- In the window every move missed it here. This machine has no graphics card, so the window is drawn by the same 4 CPUs, about 50 ms a frame whatever it shows (`hadal --bench` too), and an answer of the engine waits for the frame under way. It says nothing about a computer with a card: see [Small strokes on the CPU](#small-strokes-on-the-cpu).
 
 Splitting the core so that an app keeps its own documents (ADR-062, #308) did not change this. 2026-12-31, on a cloud machine with 4 virtual CPUs, the middle of three runs of each build in turn, p50 / p95 / p99:
 
@@ -326,7 +326,7 @@ Tyrian as a program of its own (#312) adds about half a millisecond, and 1.3 ms 
 | The same, on a GTX 1660 Ti (Linux, 12 threads), middle of six runs | 2.0 / 3.0 / 3.7 | 2.7 / 3.9 / 4.4 |
 | The same, on that computer's CPU | 2.5 / 3.3 / 3.6 | 3.1 / 3.8 / 4.4 |
 
-The part in the window has not been run on the graphics card: that computer's screen was locked, and frames then waited 6 to 17 s.
+Two causes of needless work were then removed: Tyrian converted and copied tiles that the canvas can take as they are (tyrian#34), and on Linux an app gave the memory of its tiles back after every move (#394). The numbers since, with the window on the graphics card, are under [Small strokes on the CPU](#small-strokes-on-the-cpu). Keep the screen unlocked for that bench: behind a locked one, frames waited 6 to 17 s.
 
 #### Small strokes on the CPU
 
