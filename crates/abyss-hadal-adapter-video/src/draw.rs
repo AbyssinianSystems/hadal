@@ -64,7 +64,8 @@ impl Scaler {
         unsafe {
             let ctx = sws_alloc_context();
             let Some(c) = ctx.as_mut() else { return Err(PortError::ResourceLimit("no memory to scale a picture".into())) };
-            c.flags = flags;
+            // Constants of C enums are signed with Visual Studio, and unsigned elsewhere.
+            c.flags = flags as _;
             // With more, rows where two threads meet come out in slightly wrong colours.
             c.threads = 1;
             (c.src_w, c.src_h, c.src_format) = job.from;

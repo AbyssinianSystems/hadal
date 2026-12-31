@@ -56,12 +56,15 @@ quiet() { # log command...
 
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 toolchain=(--enable-pthreads --disable-w32threads)
+runtime=()
 case "$(uname -s)" in
   MINGW* | MSYS*)
     # MSYS2 has a `link` of its own that is no linker.
     PATH=$(dirname "$(command -v cl)"):$PATH
     export CC=cl
-    toolchain=(--toolchain=msvc --disable-pthreads --enable-w32threads) ;;
+    toolchain=(--toolchain=msvc --disable-pthreads --enable-w32threads)
+    # The C runtime that Rust programs use.
+    runtime=(--extra-cflags=-MD) ;;
 esac
 rm -rf "${prefix:?}"/{built,include,lib,share}
 
@@ -70,7 +73,7 @@ fetch "https://code.videolan.org/videolan/x264/-/archive/$X264/x264-$X264.tar.gz
 cd "$src/x264"
 quiet x264-configure.log ./configure --prefix="$prefix" --enable-static --enable-pic --disable-cli --disable-opencl \
   --disable-avs --disable-swscale --disable-lavf --disable-ffms --disable-gpac --disable-lsmash \
-  --bit-depth=8 --chroma-format=420
+  --bit-depth=8 --chroma-format=420 ${runtime[@]+"${runtime[@]}"}
 quiet x264-make.log make -j"$jobs"
 quiet x264-install.log make install
 
@@ -79,7 +82,7 @@ unset CC
 fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" "$FFMPEG_SHA256" ffmpeg
 cd "$src/ffmpeg"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
-quiet ffmpeg-configure.log ./configure --prefix="$prefix" "${toolchain[@]}" \
+quiet ffmpeg-configure.log ./configure --prefix="$prefix" "${toolchain[@]}" ${runtime[@]+"${runtime[@]}"} \
   --enable-static --disable-shared --enable-pic --disable-debug --disable-programs --disable-doc \
   --enable-gpl --disable-version3 --disable-nonfree --disable-autodetect --disable-network \
   --disable-avdevice --disable-avfilter --disable-iamf --disable-everything \
@@ -95,4 +98,4 @@ cp LICENSE.md "$prefix/share/licences/FFmpeg.md"
 echo "$stamp" > "$prefix/built"
 # So that cargo looks again.
 touch "$repo/crates/abyss-hadal-adapter-video/build.rs"
-echo "build-ffmpeg: done, in $prefix"
+echo "build-ffmpeg: done, in $prefix:" "$(cd "$prefix/lib" && echo *.*)"

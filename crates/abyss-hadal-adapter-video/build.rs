@@ -49,9 +49,10 @@ fn main() {
 
     println!("cargo::rustc-link-search=native={}", home.join("lib").display());
     for name in LIBRARIES {
-        // FFmpeg calls its libraries libNAME.a with Visual Studio's compiler too. x264 does not.
-        let file = [format!("lib{name}.a"), format!("lib{name}.lib")].into_iter().find(|f| home.join("lib").join(f).exists());
-        let file = file.unwrap_or_else(|| panic!("lib{name} is missing from {}", home.display()));
+        // With Visual Studio's compiler their names differ from one library to the next.
+        let names = [format!("lib{name}.a"), format!("{name}.lib"), format!("lib{name}.lib")];
+        let file = names.into_iter().find(|f| home.join("lib").join(f).exists());
+        let file = file.unwrap_or_else(|| panic!("{name} is missing from {}", home.join("lib").display()));
         println!("cargo::rustc-link-lib=static:+verbatim={file}");
     }
     let system: &[&str] = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
