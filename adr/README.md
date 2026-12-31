@@ -75,3 +75,4 @@ Rules:
 | [ADR-062](ADR-062-apps-are-programs.md) | Apps are programs of their own that Hadal starts and draws for | Approved |
 | [ADR-063](ADR-063-documents-hold-brush-images-and-painted-tiles.md) | A document holds the images its brushes name, and the tiles its strokes painted | Approved |
 | [ADR-065](ADR-065-clean-room-formats.md) | Formats without a public spec are worked out clean-room, with a record per format | Approved |
+| [ADR-067](ADR-067-video-engine.md) | Moray edits with FFmpeg's libraries and a timeline of our own | Approved |

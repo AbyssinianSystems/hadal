@@ -200,6 +200,33 @@ fn a_painted_mask_hides_in_the_export() {
     assert_eq!(at("off.png"), [fill; 2]);
 }
 
+#[test]
+fn a_layer_is_moved_scaled_and_turned_in_the_export() {
+    let d = tempfile::tempdir().unwrap();
+    let on_layer = |id: &str, args: &str| format!("command \"tyrian.{id}\" {{\n  layer = 1\n{args}}}\n");
+    let export = |file: &str| format!("command \"file.export\" {{\n  path = \"{file}\"\n}}\n");
+    let file = [
+        "command \"tyrian.new\" {\n  width  = 40\n  height = 30\n}\n".into(),
+        // One hard dab, 6 wide, with its middle at 10, 10.
+        "command \"brush.stroke\" {\n  layer  = \"1\"\n  brush  = \"size=6 hardness=1 color=1,0,0\"\n  points = \"10,10,1\"\n}\n".into(),
+        on_layer("move_layer_by", "  x = 10\n  y = 5\n"),
+        export("moved.png"),
+        on_layer("scale_layer", "  width = 2\n  x = 20\n  y = 15\n"),
+        export("scaled.png"),
+        on_layer("rotate_layer", "  degrees = 90\n  x = 10\n  y = 15\n"),
+        export("turned.png"),
+    ];
+    run_with(d.path(), 4, &file.concat());
+    // Whether there is paint at each place.
+    let paint = |file: &str, at: [(usize, usize); 3]| {
+        let png = read(d.path().join(file));
+        at.map(|(x, y)| png.bytes.as_chunks::<4>().0[y * 40 + x][3] > 128)
+    };
+    assert_eq!(paint("moved.png", [(10, 10), (20, 15), (24, 15)]), [false, true, false]);
+    assert_eq!(paint("scaled.png", [(20, 15), (24, 15), (28, 15)]), [true, true, false]);
+    assert_eq!(paint("turned.png", [(20, 15), (10, 24), (10, 18)]), [false, true, false]);
+}
+
 /// The brush in hand as the Brush panel makes it, with a tip and a grain from files.
 #[test]
 fn the_pointer_paints_with_a_tip_and_a_grain_from_image_files() {
