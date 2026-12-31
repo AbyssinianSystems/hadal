@@ -721,10 +721,13 @@ fn an_app_finishes_its_work_before_it_ends() {
     all.join().unwrap();
 }
 
+/// A file, how it was written, and its tiles.
+type Written = (PathBuf, EncodeSpec, Vec<Vec<u8>>);
+
 /// Hadal's image files, for the tests: `WIDTHxHEIGHT-DEPTH` is a picture of that size.
 #[derive(Default)]
 struct Pictures {
-    written: Mutex<Vec<(PathBuf, EncodeSpec, Vec<Vec<u8>>)>>,
+    written: Mutex<Vec<Written>>,
 }
 
 const GAMMA: Colour = Colour { icc: None, srgb_intent: None, gama: Some(80_000), chrm: Some([1, 2, 3, 4, 5, 6, 7, 8]), cicp: None };
