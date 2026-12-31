@@ -32,6 +32,10 @@ atomic-file.workspace = true
 # What an app's program logs, on its way to Hadal.
 tracing-subscriber.workspace = true
 
+# How the program keeps the memory of its tiles (`program`).
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 # Reads the message types' source: the check of the interface's version rules.
