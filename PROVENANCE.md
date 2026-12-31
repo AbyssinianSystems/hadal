@@ -21,6 +21,14 @@ Unmodified files from upstream releases, compiled into `hadal` (`abyss-hadal-she
 
 OFL-1.1 lets the fonts be bundled with GPL software; the fonts stay under OFL and are not relicensed. Only the weights the token file uses are included (Inter 400, 500, 600; JetBrains Mono 400).
 
+## Formats worked out without a spec
+
+Decoders and encoders we wrote for formats without a public spec, by the procedure in `docs/clean-room.md` (ADR-065). One row per format.
+
+| Format | Record | Freeze (revision, commit) | Compared with |
+| --- | --- | --- | --- |
+| None yet | | | |
+
 ## Tools that write into what we publish
 
 | Tool | Version | Licence | What of it ends up in the output |
