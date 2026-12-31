@@ -11,7 +11,7 @@ use image::error::ImageError;
 use image::metadata::Orientation;
 use image::{ColorType, ImageDecoder, Limits};
 use port_harness::PortError;
-use std::io::{BufRead, Read, Seek, SeekFrom};
+use std::io::{BufRead, Cursor, Read, Seek, SeekFrom};
 
 /// The largest input file. The JPEG decoder reads the whole file into memory first.
 const MAX_FILE_BYTES: u64 = 1 << 30;
@@ -49,9 +49,11 @@ pub fn decode(src: impl BufRead + Seek, budget: &Budget) -> Result<Decoded, Port
     Ok(Decoded { info, stored, pixels: pixels.expect("asked for") })
 }
 
-/// What the file is, from its header alone.
+/// What the file is, from its header alone. Refuses a size that [`decode`] never takes.
 pub fn probe(src: impl BufRead + Seek) -> Result<ImageInfo, PortError> {
-    read(src, None).map(|c| c.info)
+    let info = read(src, None)?.info;
+    Budget::check(info.width, info.height, info.depth, info.channels)?;
+    Ok(info)
 }
 
 /// Reads the pixels too if there is a `budget` for them.
@@ -66,8 +68,18 @@ fn read(mut src: impl BufRead + Seek, budget: Option<&Budget>) -> Result<Content
     match format {
         Format::Png => png(src, budget),
         Format::Jpeg => {
-            if jpeg_components(&mut src).map_err(bad)? == Some(4) {
+            let frame = jpeg_frame(&mut src).map_err(bad)?;
+            if frame.is_some_and(|f| f.components == 4) {
                 return Err(cmyk("JPEG"));
+            }
+            // The decoder takes in all it is given at once. A height of 0 comes after the first scan.
+            if budget.is_none() && frame.is_some_and(|f| f.height > 0) {
+                src.rewind().map_err(bad)?;
+                let end = jpeg_header_end(&mut src).map_err(bad)?;
+                src.rewind().map_err(bad)?;
+                let mut header = Vec::new();
+                src.take(end.unwrap_or(len)).read_to_end(&mut header).map_err(bad)?;
+                return through_image(JpegDecoder::new(Cursor::new(header)).map_err(from_image)?, format, None);
             }
             src.rewind().map_err(bad)?;
             through_image(JpegDecoder::new(src).map_err(from_image)?, format, budget)
@@ -95,9 +107,38 @@ fn sniff(src: &mut impl Read) -> Result<Format, PortError> {
     }
 }
 
-/// The component count in a JPEG's frame header; `None` if there is none (the decoder will say
-/// what is wrong). `image` reports CMYK files as RGB, so this looks for itself.
-fn jpeg_components(src: &mut (impl BufRead + Seek)) -> std::io::Result<Option<u8>> {
+#[derive(Clone, Copy)]
+struct JpegFrame {
+    height: u16,
+    components: u8,
+}
+
+/// What a JPEG's frame header says; `None` if there is none (the decoder will say what is wrong). `image`
+/// reports CMYK files as RGB, so this looks for itself.
+fn jpeg_frame(src: &mut (impl BufRead + Seek)) -> std::io::Result<Option<JpegFrame>> {
+    // SOF0 to SOF15, except DHT (C4), JPG (C8) and DAC (CC).
+    let sof = |code| matches!(code, 0xC0..=0xCF) && !matches!(code, 0xC4 | 0xC8 | 0xCC);
+    if jpeg_segment(src, sof)?.is_none() {
+        return Ok(None);
+    }
+    // Precision, height, width, components.
+    let mut head = [0; 6];
+    match src.read_exact(&mut head) {
+        Ok(()) => Ok(Some(JpegFrame { height: u16::from_be_bytes([head[1], head[2]]), components: head[5] })),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Where the scan data begins, from the start of the file.
+fn jpeg_header_end(src: &mut (impl BufRead + Seek)) -> std::io::Result<Option<u64>> {
+    let Some(len) = jpeg_segment(src, |code| code == 0xDA)? else { return Ok(None) };
+    Ok(Some(src.stream_position()? + u64::from(len)))
+}
+
+/// Goes to the content of the next segment whose marker code is `wanted`, and says how long that is.
+/// `None` if there is none before the scan data.
+fn jpeg_segment(src: &mut (impl BufRead + Seek), wanted: impl Fn(u8) -> bool) -> std::io::Result<Option<u16>> {
     fn byte(src: &mut impl Read) -> std::io::Result<Option<u8>> {
         let mut b = [0];
         Ok((src.read(&mut b)? == 1).then_some(b[0]))
@@ -117,17 +158,18 @@ fn jpeg_components(src: &mut (impl BufRead + Seek)) -> std::io::Result<Option<u8
             None => return Ok(None),
             // No length: stuffed zero, TEM, restart markers, start of image.
             Some(0x00 | 0x01 | 0xD0..=0xD8) => {}
-            // Start of scan or end of image before any frame header.
-            Some(0xD9 | 0xDA) => return Ok(None),
             Some(code) => {
-                let (Some(hi), Some(lo)) = (byte(src)?, byte(src)?) else { return Ok(None) };
-                // SOF0 to SOF15, except DHT (C4), JPG (C8) and DAC (CC).
-                if matches!(code, 0xC0..=0xCF) && !matches!(code, 0xC4 | 0xC8 | 0xCC) {
-                    // Precision, height and width come first.
-                    src.seek_relative(5)?;
-                    return byte(src);
+                let is_wanted = wanted(code);
+                // Start of scan or end of image.
+                if matches!(code, 0xD9 | 0xDA) && !is_wanted {
+                    return Ok(None);
                 }
-                src.seek_relative(i64::from(u16::from_be_bytes([hi, lo])).max(2) - 2)?;
+                let (Some(hi), Some(lo)) = (byte(src)?, byte(src)?) else { return Ok(None) };
+                let len = u16::from_be_bytes([hi, lo]).max(2) - 2;
+                if is_wanted {
+                    return Ok(Some(len));
+                }
+                src.seek_relative(i64::from(len))?;
             }
         }
     }

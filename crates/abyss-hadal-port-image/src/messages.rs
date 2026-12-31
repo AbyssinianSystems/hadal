@@ -165,7 +165,7 @@ pub enum Request {
         file: FileRef,
     },
     /// Reads what the granted `file` is, as `Open` would say it, but no pixels: quick for an image of any
-    /// size. `Open` can still refuse the file. Answers `Probed`.
+    /// size. A size that `Open` never takes is refused here too. `Open` can still refuse the file. Answers `Probed`.
     Probe {
         file: FileRef,
     },

@@ -37,7 +37,8 @@ pub trait Images: Send + Sync {
     /// Reads an image file for editing: upright and tiled, but at its own depth and in its own colours.
     fn read(&self, path: &Path) -> Result<ImageData, String>;
 
-    /// The width and height that [`Images::read`] gives, from the file's header. A command's handler may ask
+    /// The width and height that [`Images::read`] gives, from the file's header. It does not wait for other
+    /// images, only for the image engine to start, if that is not up. A command's handler may ask
     /// when it cannot do without: when a saved document opens, its edits run before an engine has read the
     /// image.
     fn size(&self, path: &Path) -> Result<(u32, u32), String>;

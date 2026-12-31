@@ -21,13 +21,18 @@ pub enum Msg {
 #[derive(Clone, Copy, Debug)]
 pub struct Marked {
     doc: DocId,
+    /// How large the image was. On one of another size the mark would mean something else.
+    size: [f64; 2],
     from: [f64; 2],
     to: [f64; 2],
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
-        Msg::Begin(at) => app.crop = app.shell.docs().active_id().map(|doc| Marked { doc, from: at, to: at }),
+        Msg::Begin(at) => {
+            let of = app.shell.active_doc().and_then(|d| Some((d.id(), d.image()?.size())));
+            app.crop = of.map(|(doc, size)| Marked { doc, size, from: at, to: at });
+        }
         Msg::Move(at) => {
             if let Some(m) = &mut app.crop {
                 m.to = at;
@@ -50,6 +55,9 @@ pub fn rect(app: &App) -> Option<[i64; 4]> {
     let marked = app.crop.filter(|_| crops(app))?;
     let doc = app.shell.active_doc().filter(|d| d.id() == marked.doc)?;
     let size = doc.image()?.size();
+    if size != marked.size {
+        return None;
+    }
     let side = |i: usize| {
         let edge = |v: f64| v.round().clamp(0.0, size[i]) as i64;
         let (a, b) = (edge(marked.from[i]), edge(marked.to[i]));
@@ -61,6 +69,10 @@ pub fn rect(app: &App) -> Option<[i64; 4]> {
 
 pub fn apply(app: &mut App) -> Task<Message> {
     let (Some(rect), Some(id)) = (rect(app), app.shell.crop_command()) else { return Task::none() };
+    if app.shell.docs().active_id().is_some_and(|doc| app.shell.is_behind(doc)) {
+        app.set_status("The last change is still being drawn. Press Enter again when it shows".into(), false);
+        return Task::none();
+    }
     let inv = ["x", "y", "width", "height"].into_iter().zip(rect);
     app.run(inv.fold(Invocation::new(id), |inv, (name, v)| inv.arg(name, Value::Int(v))))
 }
@@ -202,6 +214,70 @@ mod tests {
         assert_eq!((cuts(&app), rect(&app)), (vec![[0, 11, 60, 69]], None));
         enter(&mut app);
         assert_eq!(cuts(&app).len(), 1);
+    }
+
+    /// Sends each event through the view it is for, as the window does: the widgets keep their state from one
+    /// view to the next, if they are still in the same place.
+    #[test]
+    fn a_drag_through_the_window_marks_all_the_way() {
+        use iced::mouse::{Button, Cursor, Event as Mouse};
+        use iced_test::core::{clipboard, renderer::Headless};
+        use iced_test::runtime::{UserInterface, user_interface::Cache};
+        let mut app = app();
+        let new = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into(), None);
+        let mut renderer = iced_test::futures::futures::executor::block_on(new).unwrap();
+        let mut cache = Some(Cache::default());
+        let mut send = |app: &mut App, event: Mouse, at: [f32; 2]| {
+            let mut messages = vec![];
+            let mut ui = UserInterface::build(app.view(), iced::Size::new(1024.0, 768.0), cache.take().unwrap(), &mut renderer);
+            let (at, event) = (Cursor::Available(at.into()), iced::Event::Mouse(event));
+            let _ = ui.update(&[event], at, &mut renderer, &mut clipboard::Null, &mut messages);
+            cache = Some(ui.into_cache());
+            messages.into_iter().for_each(|m| drop(app.update(m)));
+        };
+        let moved = |x: f32, y: f32| Mouse::CursorMoved { position: [x, y].into() };
+        // The panes take their places and the canvas says how large it is first.
+        for _ in 0..4 {
+            send(&mut app, moved(420.0, 400.0), [420.0, 400.0]);
+        }
+        send(&mut app, Mouse::ButtonPressed(Button::Left), [420.0, 400.0]);
+        let from = app.crop.expect("on the canvas").from;
+        for i in 1..=10 {
+            let at = [420.0 + 2.0 * i as f32, 400.0 + 3.0 * i as f32];
+            send(&mut app, moved(at[0], at[1]), at);
+        }
+        let m = app.crop.unwrap();
+        assert_eq!((m.from, m.to), (from, [from[0] + 20.0, from[1] + 30.0]));
+        assert!(rect(&app).is_some_and(|r| r[2..] == [20, 30]), "it showed on the way: {m:?}");
+        send(&mut app, Mouse::ButtonReleased(Button::Left), [440.0, 430.0]);
+        send(&mut app, moved(600.0, 420.0), [600.0, 420.0]);
+        assert_eq!(app.crop.unwrap().to, m.to, "the drag is over");
+    }
+
+    #[test]
+    fn a_mark_is_for_the_picture_it_was_made_on() {
+        let mut app = app();
+        // An edit whose pixels are not there yet.
+        let cut = |app: &App, [x, y, w, h]: [i64; 4]| {
+            let args = [("x", x), ("y", y), ("width", w), ("height", h)];
+            args.into_iter().fold(Invocation::new(app.shell.crop_command().unwrap()), |i, (n, v)| i.arg(n, Value::Int(v)))
+        };
+        let inv = cut(&app, [0, 0, 50, 40]);
+        let (r, jobs) = app.shell.submit(&inv);
+        r.unwrap();
+        drag(&mut app, [60.0, 50.0], [90.0, 70.0]);
+        assert_eq!(rect(&app), Some([60, 50, 30, 20]), "on the picture as it still shows");
+        enter(&mut app);
+        assert!(cuts(&app).len() == 1 && app.status.contains("still being drawn"), "{}", app.status);
+        for job in jobs {
+            app.shell.finish(job.run()).0.unwrap();
+        }
+        assert_eq!(rect(&app), None, "the picture has another size now");
+        enter(&mut app);
+        assert_eq!(cuts(&app).len(), 1);
+        drag(&mut app, [10.0, 10.0], [30.0, 20.0]);
+        enter(&mut app);
+        assert_eq!(cuts(&app), [[0, 0, 50, 40], [10, 10, 20, 10]]);
     }
 
     #[test]

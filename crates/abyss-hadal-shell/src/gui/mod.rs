@@ -1403,10 +1403,10 @@ impl App {
                 })
                 .width(Length::Fill)
                 .height(Length::Fill);
-                return match crop::overlay(self, view) {
-                    Some(marked) => column![tabs, stack![canvas, marked]].into(),
-                    None => column![tabs, canvas].into(),
-                };
+                // Always a stack: with another widget in its place the canvas would lose its state, and with
+                // it the drag that marks.
+                let marked = crop::overlay(self, view).unwrap_or_else(|| Space::new().into());
+                return column![tabs, stack![canvas, marked]].into();
             }
             Some(d) => {
                 let name = self.label(d.name().to_string(), &ty.title).color(l.text);

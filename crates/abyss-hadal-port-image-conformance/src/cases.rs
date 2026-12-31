@@ -273,8 +273,12 @@ async fn huge(fx: &ImageFixtures, ic: &ImageClient) -> Result<(), String> {
     let path = fx.path("huge.png");
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     match ic.open(&path).await {
+        Err(PortError::ResourceLimit(_)) => {}
+        other => return Err(format!("open returned {other:?}, expected ResourceLimit")),
+    }
+    match ic.probe(&path).await {
         Err(PortError::ResourceLimit(_)) => Ok(()),
-        other => Err(format!("open returned {other:?}, expected ResourceLimit")),
+        other => Err(format!("probe returned {other:?}, expected ResourceLimit")),
     }
 }
 

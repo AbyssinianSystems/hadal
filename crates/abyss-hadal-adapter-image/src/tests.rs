@@ -298,6 +298,40 @@ fn a_huge_header_is_refused_before_allocating() {
     assert!(file.len() < 100);
     let Err(PortError::ResourceLimit(why)) = open(&file) else { panic!("a 400 MP header was accepted") };
     assert!(why.contains("too large") && why.contains("20000 x 20000"), "{why}");
+    let Err(PortError::ResourceLimit(probed)) = probe(Cursor::new(&file)) else { panic!("a probe accepted it") };
+    assert_eq!(probed, why);
+}
+
+/// Counts what is read of a file.
+struct Counting<'a>(Cursor<&'a [u8]>, &'a std::cell::Cell<usize>);
+
+impl std::io::Read for Counting<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.set(self.1.get() + n);
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for Counting<'_> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+#[test]
+fn a_probe_reads_only_the_header() {
+    let all = [EncodeFormat::Png, EncodeFormat::Jpeg { quality: 90 }, EncodeFormat::Tiff, EncodeFormat::WebpLossless];
+    for format in all {
+        let mut file = encode(spec(format, Depth::U8, Channels::Rgb)).unwrap();
+        let info = open(&file).unwrap().info;
+        // More of it than any reader's buffers hold.
+        file.resize(file.len() + (1 << 20), 0);
+        let read = std::cell::Cell::new(0);
+        let src = std::io::BufReader::new(Counting(Cursor::new(&file), &read));
+        assert_eq!(probe(src).unwrap(), info);
+        assert!(read.get() < 100_000, "{format:?}: {} bytes", read.get());
+    }
 }
 
 #[test]

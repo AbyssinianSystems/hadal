@@ -22,9 +22,8 @@ impl Budget {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A buffer for a whole image. The size comes from an untrusted header, so every limit is
-    /// checked before anything is allocated.
-    pub fn alloc(&self, width: u32, height: u32, depth: Depth, channels: Channels) -> Result<Pixels, PortError> {
+    /// The bytes of a whole image, if they could fit a budget with nothing in it.
+    pub fn check(width: u32, height: u32, depth: Depth, channels: Channels) -> Result<u64, PortError> {
         if width == 0 || height == 0 {
             return Err(PortError::EngineError(format!("empty image ({width} x {height})")));
         }
@@ -35,22 +34,35 @@ impl Budget {
             return Err(PortError::ResourceLimit(format!("image too large: {width} x {height} is {mp:.0} MP; the limit is {max} MP")));
         }
         let bytes = pixels * (channels.count() * depth.sample_bytes()) as u64;
+        fits(width, height, bytes, 0)?;
+        Ok(bytes)
+    }
+
+    /// A buffer for a whole image. The size comes from an untrusted header, so every limit is
+    /// checked before anything is allocated.
+    pub fn alloc(&self, width: u32, height: u32, depth: Depth, channels: Channels) -> Result<Pixels, PortError> {
+        let bytes = Budget::check(width, height, depth, channels)?;
         let mut used = self.used();
-        if *used + bytes > MAX_PIXEL_BYTES {
-            let mib = |b: u64| b >> 20;
-            return Err(PortError::ResourceLimit(format!(
-                "image too large: {width} x {height} needs {} MiB of pixels; {} of {} MiB are free",
-                mib(bytes),
-                mib(MAX_PIXEL_BYTES - *used),
-                mib(MAX_PIXEL_BYTES)
-            )));
-        }
+        fits(width, height, bytes, *used)?;
         let mut buf = Vec::new();
         buf.try_reserve_exact(bytes as usize).map_err(|e| PortError::ResourceLimit(format!("no memory for {width} x {height}: {e}")))?;
         buf.resize(bytes as usize, 0);
         *used += bytes;
         Ok(Pixels { bytes: buf, budget: self.clone() })
     }
+}
+
+fn fits(width: u32, height: u32, bytes: u64, used: u64) -> Result<(), PortError> {
+    if used + bytes <= MAX_PIXEL_BYTES {
+        return Ok(());
+    }
+    let mib = |b: u64| b >> 20;
+    Err(PortError::ResourceLimit(format!(
+        "image too large: {width} x {height} needs {} MiB of pixels; {} of {} MiB are free",
+        mib(bytes),
+        mib(MAX_PIXEL_BYTES - used),
+        mib(MAX_PIXEL_BYTES)
+    )))
 }
 
 impl Drop for Pixels {
