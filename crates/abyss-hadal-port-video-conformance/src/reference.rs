@@ -99,9 +99,13 @@ impl<'a> Reference<'a> {
                 let (cx, cy) = (middle(x), middle(y));
                 let on = |x: i64, y: i64| (x.clamp(0, i64::from(t.width) - 1) as u32, y.clamp(0, i64::from(t.height) - 1) as u32);
                 let want_rgb = self.colour(frame, on(cx, cy));
-                let flat = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)]
-                    .iter()
-                    .all(|(dx, dy)| self.colour(frame, on(cx + dx * away, cy + dy * away)) == want_rgb);
+                let around = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)]
+                    .map(|(dx, dy)| on(cx + dx * away, cy + dy * away));
+                // Also in each picture by itself: an edge in a lower one can lie under the border of an upper
+                // one of the same colour, and still show in how the lower one was scaled.
+                let alone = |p: &Playing, at| self.clip_at(p.clip, frame, at);
+                let flat = around.iter().all(|&at| self.colour(frame, at) == want_rgb)
+                    && t.video.iter().flat_map(|t| t.at(frame)).all(|p| around.iter().all(|&at| alone(&p, at) == alone(&p, on(cx, cy))));
                 if !flat {
                     continue;
                 }

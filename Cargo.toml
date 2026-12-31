@@ -45,6 +45,7 @@ abyss-hadal-adapter-image = { path = "crates/abyss-hadal-adapter-image" }
 abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
 abyss-hadal-port-raster-conformance = { path = "crates/abyss-hadal-port-raster-conformance" }
 abyss-hadal-port-video = { path = "crates/abyss-hadal-port-video" }
+abyss-hadal-port-video-conformance = { path = "crates/abyss-hadal-port-video-conformance" }
 raster-engine = { path = "crates/raster-engine" }
 brush-model = { path = "crates/brush-model" }
 brush-engine = { path = "crates/brush-engine" }
@@ -76,6 +77,8 @@ png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff", "webp"] }
 image-webp = "0.2.5"
 tiff = "0.11.3"
+# Build only: declares FFmpeg's functions for `abyss-hadal-adapter-video` (ADR-067).
+bindgen = { version = "0.73.2", default-features = false, features = ["runtime"] }
 # ICC profiles and colour conversion (ADR-043). Only `colour-convert` uses it directly.
 moxcms = "0.9.3"
 # Must match the wgpu that iced uses (iced 0.14: wgpu 27).

@@ -7,6 +7,6 @@
 
 [tyrian]
 repository = "https://github.com/AbyssinianSystems/tyrian"
-rev = "0000000000000000000000000000000000000000"
+rev = "13049989e5307837144118cc2d286791180987ba"
 # What the build makes. The first is the app, which Hadal finds by its name.
 programs = ["hadal-app-tyrian", "tyrian-adapter-raster"]

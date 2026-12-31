@@ -103,6 +103,16 @@ jobs:
           # Only main and release/X.Y write caches: a pull request reads those of its base. Its own
           # would be read by nothing else and push them out of the 10 GB repository limit.
           save-if: ${{ github.event_name == 'push' }}
+          # The built FFmpeg goes into the same cache, one for each version of its script.
+          cache-directories: ~/.hadal-ffmpeg
+          key: ffmpeg-${{ hashFiles('scripts/build-ffmpeg') }}
+      # The video adapter without FFmpeg is an empty program (its build.rs), so CI has to have it.
+      - name: FFmpeg for the video adapter
+        run: |
+          sudo apt-get install -y --no-install-recommends nasm
+          scripts/build-ffmpeg "$HOME/.hadal-ffmpeg"
+          echo "HADAL_FFMPEG=$HOME/.hadal-ffmpeg" >> "$GITHUB_ENV"
+          echo "HADAL_REQUIRE_FFMPEG=1" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Doc tests run here, off the test matrix's critical path: nextest does not run them, and
@@ -134,6 +144,31 @@ jobs:
           # Only main and release/X.Y write caches: a pull request reads those of its base. Its own
           # would be read by nothing else and push them out of the 10 GB repository limit.
           save-if: ${{ github.event_name == 'push' && github.job == 'test' }}
+          # The built FFmpeg goes into the same cache, one for each version of its script.
+          cache-directories: ~/.hadal-ffmpeg
+          key: ffmpeg-${{ hashFiles('scripts/build-ffmpeg') }}
+      # The video adapter without FFmpeg is an empty program (its build.rs), so CI has to have it.
+      - name: FFmpeg for the video adapter (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends nasm
+          scripts/build-ffmpeg "$HOME/.hadal-ffmpeg"
+          echo "HADAL_FFMPEG=$HOME/.hadal-ffmpeg" >> "$GITHUB_ENV"
+          echo "HADAL_REQUIRE_FFMPEG=1" >> "$GITHUB_ENV"
+      # FFmpeg's and x264's build scripts need a Unix shell, and the compiler is Visual Studio's. The
+      # runner has both. macOS goes without for now: nobody has tried it there.
+      - name: FFmpeg for the video adapter (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          MSYSTEM: MINGW64
+          MSYS2_PATH_TYPE: inherit
+          CHERE_INVOKING: "1"
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed make nasm diffutils perl pkgconf && scripts/build-ffmpeg \"$(cygpath -u \"$USERPROFILE\")/.hadal-ffmpeg\"" || exit /b 1
+          echo HADAL_FFMPEG=%USERPROFILE%\.hadal-ffmpeg>> "%GITHUB_ENV%"
+          echo HADAL_REQUIRE_FFMPEG=1>> "%GITHUB_ENV%"
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}

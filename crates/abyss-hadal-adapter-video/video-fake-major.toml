@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Test manifest for the video adapter: reports port major 2 so the host must reject it. Never ship this one.
+format = 1
+id = "hadal.adapter.video"
+adapter = "hadal-adapter-video"
+port = "video"
+port_version = "1.0.0"
+engine = "ffmpeg"
+engine_licence = "GPL-2.0-or-later"
+program = "hadal-adapter-video"
+args = ["--fake-major", "2"]
+
+[limits]
+# About 3 GiB for open files (BUDGET in readers.rs) and as much for an export. Linux counts reserved
+# addresses too, and every decoder thread reserves far more than it uses.
+memory_mb = 16384
+processes = 1
+
+[declared]
+network = false
+folders = []

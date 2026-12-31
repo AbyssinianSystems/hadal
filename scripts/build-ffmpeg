@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds the libraries behind the video adapter (ADR-067) from source: x264 and FFmpeg, static, at the
+# versions below. Everything optional is off unless it is named here (ADR-042), so nothing depends on
+# what the machine has installed. PROVENANCE.md, "Shipped engines", lists the same versions and options.
+# Usage: scripts/build-ffmpeg [DIR]   (default: target/engines/ffmpeg, where the adapter's build.rs looks;
+# for another DIR set HADAL_FFMPEG=DIR when building)
+#
+# Needs a C compiler, make, nasm, perl, pkg-config, curl and tar with xz. On Windows run it in a shell with both
+# MSYS2's tools and Visual Studio's on the PATH (ci.yml does): it builds for the MSVC toolchain.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+
+FFMPEG=9.1
+FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+# The head of x264's stable branch on 2026-12-31. It has no numbered releases.
+X264=b35605ace3ddf7c1a5d67a2eb553f034aef41d55
+X264_SHA256=cd71a7515b0e9a012e1ac9b1f8415bebcaf6fc97d4db32286642ac4c0fbe24f9
+
+# What cameras, phones and other editors write, and nothing else: each decoder is code that reads
+# files from strangers. FFmpeg decodes AV1 only with a graphics card, so it is not here.
+DECODERS=h264,hevc,mpeg4,mpeg2video,mjpeg,prores,dnxhd,vp8,vp9
+DECODERS+=,aac,mp3float,ac3,eac3,opus,vorbis,flac,alac
+DECODERS+=,pcm_u8,pcm_s8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be
+DECODERS+=,pcm_alaw,pcm_mulaw,pcm_bluray,pcm_dvd
+DEMUXERS=mov,matroska,mpegts,avi,mp3,aac,wav,flac,ogg
+PARSERS=h264,hevc,mpeg4video,mpegvideo,mjpeg,vp8,vp9,aac,mpegaudio,ac3,opus,vorbis,flac,dnxhd
+
+prefix=${1:-$repo/target/engines/ffmpeg}
+mkdir -p "$prefix"
+prefix=$(cd "$prefix" && pwd)
+# This file names every version and option, so its hash says whether the result is current.
+stamp=$(cksum < "$repo/scripts/build-ffmpeg")
+if [ "$(cat "$prefix/built" 2>/dev/null)" = "$stamp" ]; then
+  echo "build-ffmpeg: $prefix is up to date"
+  exit 0
+fi
+
+src=$(mktemp -d)
+trap 'rm -rf "$src"' EXIT
+fetch() { # url sha256 name
+  curl -sSfL --retry 4 -o "$src/$3.tar" "$1"
+  local sum
+  sum=$( (sha256sum "$src/$3.tar" 2>/dev/null || shasum -a 256 "$src/$3.tar") | cut -d' ' -f1 | tr -d '\\')
+  [ "$sum" = "$2" ] || { echo "build-ffmpeg: $1 has the SHA-256 $sum, expected $2" >&2; exit 1; }
+  mkdir "$src/$3"
+  tar -xf "$src/$3.tar" -C "$src/$3" --strip-components=1
+}
+quiet() { # log command...
+  local log=$src/$1
+  shift
+  "$@" > "$log" 2>&1 || { tail -n 60 "$log" >&2; echo "build-ffmpeg: failed: $*" >&2; exit 1; }
+}
+
+jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+toolchain=(--enable-pthreads --disable-w32threads)
+runtime=()
+case "$(uname -s)" in
+  MINGW* | MSYS*)
+    # MSYS2 has a `link` of its own that is no linker.
+    PATH=$(dirname "$(command -v cl)"):$PATH
+    export CC=cl
+    toolchain=(--toolchain=msvc --disable-pthreads --enable-w32threads)
+    # The C runtime that Rust programs use.
+    runtime=(--extra-cflags=-MD) ;;
+esac
+rm -rf "${prefix:?}"/{built,include,lib,share}
+
+echo "build-ffmpeg: x264 $X264"
+fetch "https://code.videolan.org/videolan/x264/-/archive/$X264/x264-$X264.tar.gz" "$X264_SHA256" x264
+cd "$src/x264"
+quiet x264-configure.log ./configure --prefix="$prefix" --enable-static --enable-pic --disable-cli --disable-opencl \
+  --disable-avs --disable-swscale --disable-lavf --disable-ffms --disable-gpac --disable-lsmash \
+  --bit-depth=8 --chroma-format=420 ${runtime[@]+"${runtime[@]}"}
+quiet x264-make.log make -j"$jobs"
+quiet x264-install.log make install
+
+echo "build-ffmpeg: FFmpeg $FFMPEG"
+unset CC
+fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" "$FFMPEG_SHA256" ffmpeg
+cd "$src/ffmpeg"
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+quiet ffmpeg-configure.log ./configure --prefix="$prefix" "${toolchain[@]}" ${runtime[@]+"${runtime[@]}"} \
+  --enable-static --disable-shared --enable-pic --disable-debug --disable-programs --disable-doc \
+  --enable-gpl --disable-version3 --disable-nonfree --disable-autodetect --disable-network \
+  --disable-avdevice --disable-avfilter --disable-iamf --disable-everything \
+  --enable-decoder="$DECODERS" --enable-demuxer="$DEMUXERS" --enable-parser="$PARSERS" \
+  --enable-encoder=aac,libx264 --enable-libx264 --enable-muxer=mp4 --enable-bsf=aac_adtstoasc,extract_extradata
+quiet ffmpeg-make.log make -j"$jobs"
+quiet ffmpeg-install.log make install
+
+# The texts that have to go along with a binary that holds these libraries.
+mkdir -p "$prefix/share/licences"
+cp COPYING.GPLv2 "$prefix/share/licences/GPL-2.0.txt"
+cp LICENSE.md "$prefix/share/licences/FFmpeg.md"
+echo "$stamp" > "$prefix/built"
+# So that cargo looks again.
+touch "$repo/crates/abyss-hadal-adapter-video/build.rs"
+echo "build-ffmpeg: done, in $prefix:" "$(cd "$prefix/lib" && echo *.*)"
