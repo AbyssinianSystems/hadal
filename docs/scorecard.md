@@ -190,7 +190,7 @@ Set aside by the owner, so not ranked: pen pressure and tilt. No issue.
 
 ## Speed
 
-Status: **met**, **over**, **unclear** (measured, but not enough to say), or **not measured**. A target in *italics* is Claude's proposal, not yet confirmed. "Limit" means that the target is in `speed-limits.md`, with the numbers on the weak machine. The numbers and statuses here are from the machines named in each row.
+Status: **met**, **over**, **unclear** (measured, but not enough to say), or **not measured**. A target in *italics* is Claude's proposal, not yet confirmed. "Limit" means that the target is in `speed-limits.md` (approved, untested), with the numbers on the weak machine. The numbers and statuses here are from the machines named in each row.
 
 The other targets are from `design-engine-ports.md` (3.6).
 

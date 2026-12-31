@@ -1,6 +1,6 @@
 # Speed limits on a weak machine
 
-**Draft for [#384](https://github.com/AbyssinianSystems/hadal/issues/384). The numbers count once Rihoj has approved them.**
+**Status: approved by Rihoj on 2026-12-31, untested** ([#384](https://github.com/AbyssinianSystems/hadal/issues/384)). The limits and rules below apply. Untested means that nobody has worked with Hadal on weak hardware to find out whether a limit feels fast enough, and that no integrated graphics has been measured. This holds for every limit here, also where the last number says "met". A limit loses the mark one by one, with a line in "Changes" that says who tried it, on what.
 
 A check that compares a build with the one before it lets small slowdowns add up, each one passing. These limits do not move with the build. They come from what a person notices, not from what Hadal reaches today, so some are over from the start.
 
@@ -52,7 +52,7 @@ Medians of 5 runs, 2026-12-31, 70a005e. They include about 5 ms for sending the 
 - **16.7 ms** is one frame at 60 Hz. **S2** gets half of it, so the window has the other half. With 16.7 for both, S2 could use up the whole frame and still pass.
 - **50 ms** is the preview budget of `design-engine-ports.md`, 3.6. That one asks for p99. Here it is the median, because the bench prints a median and a worst.
 - **S3** is the line Rihoj approved on 2026-12-20 for the desktop, on a 60 Hz screen.
-- **The rest** are Claude's proposals. S6, S8, S9b, S10, S13 and S14 come from the scorecard. S9a is tighter than its 1 s there, which left ten times today's time as room. S17 and S18 are new.
+- **The rest** are Claude's proposals, approved with the others. S6, S8, S9b, S10, S13 and S14 come from the scorecard. S9a is tighter than its 1 s there, which left ten times today's time as room. S17 and S18 are new.
 
 ## The rules
 
@@ -60,7 +60,7 @@ Medians of 5 runs, 2026-12-31, 70a005e. They include about 5 ms for sending the 
 2. **No limit gets looser without Rihoj's yes.** Looser also means: a row removed, an easier document, a milder statistic, or a faster machine. Rihoj's yes goes in "Changes" below, with the date and the reason. Making a limit tighter needs a yes too, since it binds later work.
 3. **A new feature does not take room from an old one.** If it pushes a row over its limit, there are three ways out: make it faster, keep it switched off, or ask Rihoj, with the number before and after and what the feature is worth.
 4. **Using up room is said out loud.** A pull request that uses 10% of a limit or more, say 5 ms of 50, says so and updates the number here, also when it still passes.
-5. **A row that is over today may not get worse.** It gets an issue once the limit is approved.
+5. **A row that is over today may not get worse.** It gets an issue. Open: S5b #390, S7 #387, S8 #388, S10 #389.
 6. **A number has its date, commit and way of running.** "Not measured" is never read as met.
 
 Nothing here runs in CI or blocks a merge: GitHub's machines have no graphics card and vary too much. Measure the rows a change can affect before it merges, and all of them before Rihoj cuts a release branch.
@@ -95,3 +95,4 @@ S1, S2 and S3 need the screen on and unlocked.
 
 | Date | Row | From, to | Why | Approved |
 | --- | --- | --- | --- | --- |
+| 2026-12-31 | All | First version, untested | #384 | Rihoj, 2026-12-31 |
