@@ -54,7 +54,8 @@ struct Engine {
 pub struct ImageHost {
     launch: Box<MakeLaunch>,
     /// Held for a whole open or write: one image at a time, so two large ones cannot run the adapter out
-    /// of its pixel budget.
+    /// of its pixel budget. [`ImageHost::size`] does not take it. If its file does not answer before the
+    /// deadline, as on a stalled network share, the adapter restarts, and what holds the turn fails too.
     turn: Mutex<()>,
     /// Held only to start the adapter or to look at it.
     engine: Mutex<Engine>,

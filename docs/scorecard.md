@@ -14,10 +14,10 @@ Last reviewed 2026-12-31, at `main` 0dd451d (Tyrian a13f7df). What it answers: w
 
 | Kind of user | Real work today? | Score | What stops them first |
 | --- | --- | --- | --- |
-| Tyrian: painter, with a mouse | Partly: a painting from a blank canvas to a PNG | 71% (8½ of 12) | Cannot select what is painted, or move it by hand |
-| Tyrian: photo retoucher | No | 46% (5½ of 12) | No tone or colour adjustments |
+| Tyrian: painter, with a mouse | Partly: a painting from a blank canvas to a PNG | 79% (9½ of 12) | Cannot select what is painted, or move it by hand |
+| Tyrian: photo retoucher | No | 50% (6 of 12) | No tone or colour adjustments |
 | Tyrian: compositor or designer | No | 46% (5½ of 12) | A second picture cannot be placed in a document |
-| Tyrian: automation | No | 56% (4½ of 8) | Tide refuses Tyrian; no edit a batch job needs |
+| Tyrian: automation | No | 63% (5 of 8) | Tide refuses Tyrian |
 | Hadal: somebody who installs it | No | 50% (6 of 12) | No build with an app in it |
 | Hadal: pipeline author | No: stub files only | 75% (7½ of 10) | Workflows reach no real app |
 | Hadal: builder of the next app | Not yet: gated on #312 | 50% (5 of 10) | Apps cannot run as their own program |
@@ -48,7 +48,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Keep a set of brushes and switch between them | Part | `brush.use` takes a brush as text. The window has no control for it |
 | Pick up a colour from the canvas | No | No such command |
 | Select, move or transform what is painted | Part | Commands move, scale, turn and flip a whole layer, by numbers. Tests. No handles for the mouse, no selection, and no paint on a layer that is scaled or turned (#344) |
-| Crop or resize the canvas | No | No such command |
+| Crop or resize the canvas | Yes | A drag with the crop tool, or commands by numbers. Tests |
 
 ### Photo retoucher
 
@@ -64,7 +64,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Adjust tone and colour | No | The engine has levels and slope, offset, power. No command reaches them |
 | Select an area | No | No such command |
 | Clone or heal | No | No such command |
-| Crop, straighten or resize | No | No such command |
+| Crop, straighten or resize | Part | A drag with the crop tool. Straighten and resize are commands, by numbers, and the layers that were there take no paint after those two (#344). Tests |
 | Sharpen, blur or reduce noise | No | The engine has a box blur. No command reaches it |
 
 ### Compositor or designer
@@ -94,7 +94,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Get the same pixels as in the window | Yes | Tests |
 | Read and write the usual formats | Part | Reads four, writes PNG |
 | Run over a folder with Tide | No | Tried: "unknown app `tyrian`" (#337) |
-| Resize, convert or adjust in a batch | No | No such commands |
+| Resize, convert or adjust in a batch | Part | Crop and resize as commands in a file. Tests. No conversion, no adjustments, and no folders (#337) |
 | Check an export against a policy | No | Policies read stub files only |
 
 ## Hadal
@@ -156,7 +156,6 @@ By how many kinds of user a gap stops, then by how early in their work. The orde
 | --- | --- | --- | --- |
 | T1 | Move, scale and turn layers with the mouse, and paint on them after. The commands are there | Painter, compositor | #344 |
 | T2 | Selections | Painter, retoucher, compositor | Only in [tyrian#4](https://github.com/AbyssinianSystems/tyrian/issues/4) |
-| T3 | Crop, and resize the canvas or the image | Painter, retoucher, automation | No issue |
 | T4 | Adjust tone and colour, as layers. The engine has the first few | Retoucher, automation | #190 |
 | T5 | Export JPEG and TIFF. The image port already writes both, and WebP | Retoucher, compositor, automation | Only in tyrian#4 |
 | T6 | Tyrian in Tide workflows, policies included | Automation, and the Phase 1 gate (#20) | #337 |
