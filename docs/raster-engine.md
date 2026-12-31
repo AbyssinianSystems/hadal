@@ -316,6 +316,13 @@ Splitting the core so that an app keeps its own documents (ADR-062, #308) did no
 | To the new pixels, without the window | 2.8 / 3.9 / 4.8 | 2.7 / 3.7 / 4.2 |
 | To the frame that shows them, in the window | 45.0 / 53.4 / 57.4 | 44.6 / 54.6 / 56.6 |
 
+Tyrian as a program of its own (#312) adds about half a millisecond, and 1.3 ms at p99. 2026-12-31, on a cloud machine with 4 virtual CPUs, the middle of three runs of each build in turn, p50 / p95 / p99:
+
+| From the pointer's move | Linked in | Own program |
+| --- | --- | --- |
+| To the new pixels, without the window | 5.4 / 7.5 / 7.8 | 5.9 / 8.0 / 9.1 |
+| To the frame that shows them, in the window | 61.6 / 85.0 / 91.4 | 64.0 / 85.6 / 93.9 |
+
 ### Left to do
 
 - Run `hadal --bench-paint` on a graphics card.
