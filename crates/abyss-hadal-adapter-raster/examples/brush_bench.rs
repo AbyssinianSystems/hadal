@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! cargo run --release -p abyss-hadal-adapter-raster --example brush_bench -- \
-//!     [--size PX] [--speed PX_PER_SECOND] [--spacing PERCENT] [--frames N] [--gpu N]
+//!     [--size PX] [--speed PX_PER_SECOND] [--spacing PERCENT] [--frames N] [--gpu N | --auto] [--moves]
 //! ```
 //!
 //! Five layers of 3840 x 2160, the stroke on the middle one. A frame is what comes in during 1/60 s from a
@@ -13,18 +13,23 @@
 //! own upload to the screen.
 //!
 //! The adapter runs in this process, so a frame leaves out the socket: tiles go through the same shared
-//! memory. `--gpu 0` runs on the first GPU, software ones included.
+//! memory. `--gpu 0` runs on the first GPU, software ones included. `--auto` runs
+//! on what Automatic picks, which may paint small strokes on the CPU.
+//!
+//! `--moves` paints as `hadal --bench-paint` does instead, one move every 1/60 s with a pause between, and
+//! keeps the moves apart that reach tiles the stroke has not been on.
 
 use abyss_hadal_adapter_raster::RasterEngine;
 use abyss_hadal_port_raster::{
-    BlendMode, BrushImage, ColorSpace, Content, Depth, DocSpec, Graph, Layer, LayerId, Plane, RasterClient, RasterPort, TILE, tiles_under,
+    BlendMode, BrushImage, ColorSpace, Content, Depth, DocSpec, Graph, Layer, LayerId, Plane, RasterClient, RasterDoc, RasterPort, TILE,
+    tiles_under,
 };
 use brush_model::{Brush, Grain, Join, Point, Setting, Setup};
 use port_harness::adapter::Handler;
 use port_harness::device::DeviceChoice;
 use port_harness::supervisor::Launch;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const SIZE: (u32, u32) = (3840, 2160);
 /// 60 Hz.
@@ -71,8 +76,17 @@ fn brushes(size: f32, spacing: f32) -> Vec<(&'static str, Brush, [Option<BrushIm
 #[tokio::main]
 async fn main() {
     let (mut size, mut speed, mut spacing, mut frames, mut gpu) = (250.0, 1500.0, 0.1, 60, None);
+    let (mut moves, mut auto) = (false, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if arg == "--moves" {
+            moves = true;
+            continue;
+        }
+        if arg == "--auto" {
+            auto = true;
+            continue;
+        }
         let value = args.next().and_then(|v| v.parse::<u16>().ok());
         match (arg.as_str(), value) {
             ("--size", Some(n)) if n > 0 => size = f32::from(n),
@@ -81,7 +95,9 @@ async fn main() {
             ("--frames", Some(n)) if n > 0 => frames = usize::from(n),
             ("--gpu", Some(n)) => gpu = Some(usize::from(n)),
             _ => {
-                eprintln!("usage: brush_bench [--size PX] [--speed PX_PER_SECOND] [--spacing PERCENT] [--frames N] [--gpu N]");
+                eprintln!(
+                    "usage: brush_bench [--size PX] [--speed PX_PER_SECOND] [--spacing PERCENT] [--frames N] [--gpu N | --auto] [--moves]"
+                );
                 std::process::exit(2);
             }
         }
@@ -90,6 +106,7 @@ async fn main() {
     let launch = Launch::InProcess(Arc::new(|| Box::new(RasterEngine::new(true, None)) as Box<dyn Handler<RasterPort>>));
     let rc = RasterClient::start(launch).await.expect("the adapter starts");
     let choice = match gpu {
+        None if auto => DeviceChoice::Auto,
         None => DeviceChoice::Cpu { id: None, threads: None },
         Some(n) => {
             let gpus: Vec<_> = rc.devices().await.expect("devices").into_iter().filter(|d| d.kind.is_gpu()).collect();
@@ -112,6 +129,9 @@ async fn main() {
     }
     rc.render(&mut doc, 0, &grid).await.expect("the first render");
 
+    if moves {
+        return bench_moves(&rc, &mut doc, &device.name).await;
+    }
     println!("{size} px brush, a dab every {} px, {speed} px/s, on layer 3 of 5, 3840 x 2160", size * spacing);
     println!("{} ({} threads), {frames} frames, ms\n", device.name, device.threads);
     println!("| Brush | Painting, p50 | Compositing, p50 | Frame, p50 / p95 / worst | Budget |\n| --- | --- | --- | --- | --- |");
@@ -143,5 +163,52 @@ async fn main() {
             at(&all, 0.95),
             at(&all, 1.0)
         );
+    }
+}
+
+/// The stroke of `hadal --bench-paint`.
+async fn bench_moves(rc: &RasterClient, doc: &mut RasterDoc, device: &str) {
+    const MOVES: usize = 300;
+    let every = Duration::from_micros(16_667);
+    let place = |i: usize| {
+        let (w, h) = (SIZE.0 as f32, SIZE.1 as f32);
+        let along = 25.0 * i as f32 % (2.0 * (w - 400.0));
+        Point::new(200.0 + along.min(2.0 * (w - 400.0) - along), h / 2.0 + (i as f32 / 20.0).sin() * 300.0, i as f32 * 16.667)
+    };
+    let brush = Brush { color: [0.9, 0.3, 0.1], ..Brush::default().with(Setting::Size, 250.0).with(Setting::Hardness, 0.5) };
+    let mut took: [[Vec<f64>; 3]; 2] = Default::default();
+    // The first stroke warms everything up.
+    for round in 0..2 {
+        let setup = Setup { brush: brush.clone(), ..Setup::default() };
+        rc.begin_stroke(doc, PAINTED, Plane::Pixels, setup, [None, None, None]).await.expect("a stroke");
+        let mut seen = std::collections::BTreeSet::new();
+        for i in 0..MOVES {
+            let start = Instant::now();
+            let dirty = rc.add_points(doc, &[place(i)]).await.expect("points");
+            let painted = start.elapsed();
+            let tiles: Vec<_> = tiles_under(SIZE, 0, &dirty).into_iter().collect();
+            std::hint::black_box(rc.render(doc, 0, &tiles).await.expect("tiles"));
+            let total = start.elapsed();
+            let new = tiles.iter().filter(|t| seen.insert(**t)).count() > 0;
+            if round == 1 {
+                let ms = [painted, total - painted, total].map(|t| t.as_secs_f64() * 1e3);
+                took[usize::from(new)].iter_mut().zip(ms).for_each(|(v, ms)| v.push(ms));
+            }
+            tokio::time::sleep(every.saturating_sub(start.elapsed())).await;
+        }
+        rc.cancel_stroke(doc).await.expect("cancel");
+    }
+    println!("250 px brush, {MOVES} moves at 60 a second, on layer 3 of 5, 3840 x 2160, {device}, ms, p50 / p95 / worst\n");
+    println!("| Moves | How many | Painting | Compositing | Both |\n| --- | --- | --- | --- | --- |");
+    let [old, new] = &took;
+    let all = [0, 1, 2].map(|i| [&old[i][..], &new[i][..]].concat());
+    for (name, v) in [("on tiles it was on before", old), ("onto new tiles", new), ("all", &all)] {
+        let text = |v: &Vec<f64>| {
+            let mut v = v.clone();
+            v.sort_by(f64::total_cmp);
+            let at = |share: f64| v.get(((v.len().max(1) - 1) as f64 * share).round() as usize).copied().unwrap_or(f64::NAN);
+            format!("{:.2} / {:.2} / {:.2}", at(0.5), at(0.95), at(1.0))
+        };
+        println!("| {name} | {} | {} | {} | {} |", v[0].len(), text(&v[0]), text(&v[1]), text(&v[2]));
     }
 }

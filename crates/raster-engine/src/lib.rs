@@ -107,7 +107,14 @@ impl std::error::Error for Lost {}
 enum Engine {
     Cpu(Cache<Cpu>),
     #[cfg(feature = "wgpu")]
-    Gpu(std::sync::Arc<gpu::Gpu>, Cache<gpu::Recorder>),
+    Gpu(std::sync::Arc<gpu::Gpu>, Cache<gpu::Recorder>, Near),
+}
+
+/// The CPU, for small work in a document on a GPU ([`Document::stay_near`]).
+#[cfg(feature = "wgpu")]
+struct Near {
+    on: bool,
+    cache: Cache<Cpu>,
 }
 
 impl Engine {
@@ -115,7 +122,10 @@ impl Engine {
         match self {
             Engine::Cpu(cache) => cache.set_limit(bytes),
             #[cfg(feature = "wgpu")]
-            Engine::Gpu(_, cache) => cache.set_limit(bytes),
+            Engine::Gpu(_, cache, near) => {
+                cache.set_limit(bytes);
+                near.cache.set_limit(bytes);
+            }
         }
     }
 
@@ -124,7 +134,10 @@ impl Engine {
         match self {
             Engine::Cpu(cache) => cache.retain(keep),
             #[cfg(feature = "wgpu")]
-            Engine::Gpu(_, cache) => cache.retain(keep),
+            Engine::Gpu(_, cache, near) => {
+                cache.retain(&keep);
+                near.cache.retain(keep);
+            }
         }
     }
 }
@@ -175,7 +188,17 @@ impl Document {
     /// besides the above is a copy of the tiles in use. The tiles it is given stay in main memory.
     #[cfg(feature = "wgpu")]
     pub fn on_gpu(gpu: std::sync::Arc<gpu::Gpu>, size: (u32, u32), depth: Depth, cache_bytes: usize) -> Document {
-        Document::with(size, depth, Engine::Gpu(gpu, Cache::new(cache_bytes)))
+        Document::with(size, depth, Engine::Gpu(gpu, Cache::new(cache_bytes), Near { on: false, cache: Cache::new(cache_bytes) }))
+    }
+
+    /// Renders on the CPU from now on, or not any more, if the document is on a GPU. A few tiles at a time
+    /// come back sooner that way: a trip to a GPU can wait for what else it draws. The pixels may differ as
+    /// they do between the two.
+    pub fn stay_near(&mut self, #[allow(unused)] on: bool) {
+        #[cfg(feature = "wgpu")]
+        if let Engine::Gpu(_, _, near) = &mut self.engine {
+            near.on = on;
+        }
     }
 
     fn with(size: (u32, u32), depth: Depth, engine: Engine) -> Document {
@@ -300,7 +323,9 @@ impl Document {
         match &self.engine {
             Engine::Cpu(cache) => render::tile(self, &Cpu, cache, level, (tx, ty), out),
             #[cfg(feature = "wgpu")]
-            Engine::Gpu(gpu, cache) => render::tile(self, &gpu::Recorder::new(gpu), cache, level, (tx, ty), out),
+            Engine::Gpu(_, _, near) if near.on => render::tile(self, &Cpu, &near.cache, level, (tx, ty), out),
+            #[cfg(feature = "wgpu")]
+            Engine::Gpu(gpu, cache, _) => render::tile(self, &gpu::Recorder::new(gpu), cache, level, (tx, ty), out),
         }
     }
 }

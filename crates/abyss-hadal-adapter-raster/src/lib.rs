@@ -22,7 +22,7 @@ use abyss_hadal_port_raster::{
 use brush_engine::Image;
 use documents::Documents;
 use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
-use port_harness::device::{DeviceReply, DeviceRequest};
+use port_harness::device::{DeviceChoice, DeviceReply, DeviceRequest};
 use port_harness::pool::{Access, AdapterPool, Lease};
 use port_harness::wire::Hello;
 use port_harness::{PortDescriptor, PortError, Version, fnv1a64};
@@ -81,7 +81,7 @@ impl RasterEngine {
                 let (device, gpu) = devices::start(&choice, self.debug_ops)?;
                 let limit = choice.threads().map_or(threads(), |n| n.min(threads()));
                 self.slots.set_limit(limit);
-                self.documents.move_to(gpu);
+                self.documents.move_to(gpu, if choice == DeviceChoice::Auto { threads() } else { 0 });
                 Ok(DeviceReply::Using { device })
             }
         }

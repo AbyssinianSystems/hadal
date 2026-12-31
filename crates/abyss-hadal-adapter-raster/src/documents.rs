@@ -10,7 +10,7 @@ use port_harness::PortError;
 use raster_engine::gpu::Gpu;
 use raster_engine::{Document, Lost, PlaneId};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 /// Layer tiles of all documents together. With [`CACHE_BYTES`] it has to stay well under the
@@ -26,6 +26,8 @@ pub struct Documents {
     open: Mutex<HashMap<u64, Arc<RwLock<Doc>>>>,
     /// What new documents run on. `None`: the CPU.
     gpu: Mutex<Option<Arc<Gpu>>>,
+    /// Hardware threads that small strokes may use although there is a GPU. 0: the user asked for that GPU.
+    pub(crate) spare_threads: AtomicU32,
     /// The brush kernels on that GPU, from the first stroke on.
     pub(crate) brushes: Mutex<Option<Arc<brush_engine::gpu::Gpu>>>,
     pub(crate) used: Arc<AtomicU64>,
@@ -56,7 +58,14 @@ impl Default for Documents {
 
 impl Documents {
     pub fn with_limit(max_tile_bytes: u64) -> Documents {
-        Documents { open: Mutex::default(), gpu: Mutex::default(), brushes: Mutex::default(), used: Arc::default(), max_tile_bytes }
+        Documents {
+            open: Mutex::default(),
+            gpu: Mutex::default(),
+            spare_threads: AtomicU32::new(0),
+            brushes: Mutex::default(),
+            used: Arc::default(),
+            max_tile_bytes,
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<u64, Arc<RwLock<Doc>>>> {
@@ -90,8 +99,10 @@ impl Documents {
         self.gpu.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Moves to a GPU, or to the CPU, and closes every document.
-    pub fn move_to(&self, gpu: Option<Arc<Gpu>>) {
+    /// Moves to a GPU, or to the CPU, and closes every document. `spare_threads`: those
+    /// that small strokes may use although there is a GPU.
+    pub fn move_to(&self, gpu: Option<Arc<Gpu>>, spare_threads: u32) {
+        self.spare_threads.store(spare_threads, Ordering::Relaxed);
         *self.gpu.lock().unwrap_or_else(|e| e.into_inner()) = gpu;
         *self.brushes.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let gone = std::mem::take(&mut *self.lock());
