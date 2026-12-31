@@ -1184,7 +1184,11 @@ impl App {
     fn menu_panel<'a>(&'a self, items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
         let l = &self.look;
         mouse_area(
-            container(column(items)).id(steps::region("menu")).width(self.menu_panel_width()).padding(l.t.space.s2).style(l.raised()),
+            container(scrollable(column(items)))
+                .id(steps::region("menu"))
+                .width(self.menu_panel_width())
+                .padding(l.t.space.s2)
+                .style(l.raised()),
         )
         .on_press(Message::Noop)
         .into()
@@ -1992,7 +1996,7 @@ mod tests {
         assert_eq!(click(&mut app, "Edit"), 1, "closes the menu");
 
         click(&mut app, "Image");
-        assert_eq!(click(&mut app, "Invert"), 1);
+        assert_eq!(click_in(&mut app, WINDOW, "Invert"), 1);
         assert_eq!(history(&app), (vec!["stub.invert".to_string()], vec![]));
         assert_eq!(app.menu_open, None, "picking an item closes the menu");
 
@@ -2002,6 +2006,25 @@ mod tests {
         click(&mut app, "Edit");
         assert_eq!(click(&mut app, "Redo"), 1);
         assert_eq!(history(&app).0, ["stub.invert"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The Image menu has every app's edits, which are more than a small window has room for.
+    #[test]
+    fn a_menu_longer_than_the_window_scrolls() {
+        let mut app = app();
+        let dir = open_stub(&mut app);
+        click(&mut app, "Image");
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1024.0, 400.0), app.view());
+        let mut place = |scroll: f32| {
+            let first = ui.find("Image").unwrap().bounds();
+            ui.point_at(iced::Point::new(first.center_x(), 200.0));
+            let delta = iced::mouse::ScrollDelta::Pixels { x: 0.0, y: scroll };
+            ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta })]);
+            ui.find("Invert").unwrap().visible_bounds().is_some_and(|b| b.height > 1.0)
+        };
+        assert!(!place(0.0), "below the window's edge");
+        assert!(place(-10_000.0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
