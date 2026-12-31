@@ -140,6 +140,16 @@ Non-goals for every 0.1: public release, installers and signing, plugin systems,
 8. Phase 5, 3D: 3D texture paint, Material graph, 3D staging.
 9. After the 0.1 round: recheck the licences of the engines that ship (ADR-042), and plan replacements for any engine it rules out before any public release.
 
+### Order of work since 2026-12-31
+
+The phases above group the apps. The work goes in this order:
+
+1. Tyrian test build for people to try (`tyrian` issue #8). Beside it, the engine spikes for Moray, the video editor (`moray` issue #2), and Dragonfish, the photo library and RAW app (`dragonfish` issue #2).
+2. The app split: apps run as programs of their own (ADR-062, issues #308 to #312). It starts now, and it is a gate.
+3. After the gate: Moray and Dragonfish side by side, ahead of the PDF tool. Dragonfish and Tyrian work towards the Phase 1 gate (issue #20): a workflow develops a folder of RAWs, retouches them and exports.
+
+Gate: Tyrian runs as its own program (#312). Until then no new app is built, so that none is built twice. Not blocked: engine spikes, engine ports, shared widgets such as the timeline (#24), and work on Tyrian. Work on Tyrian that touches the same code as an open split issue waits for that issue.
+
 Every app's 0.1 gate:
 - Uses only shell regions and shared components; passes the feel checklist.
 - Open-to-export path works in GUI and headless on all three OSes.
@@ -160,4 +170,4 @@ For each Claude Code build unit:
 - Acceptance checklist: the 0.1 gate items.
 - Test files: sample inputs, expected exports, one workflow file that drives it headless.
 
-Order: spikes, shell 0.1, workflow orchestrator v0, port harness, shell services, then apps by phase.
+Order: spikes, shell 0.1, workflow orchestrator v0, port harness, shell services, Tyrian, the app split (a gate, see "Order of work since 2026-12-31"), then the other apps.
