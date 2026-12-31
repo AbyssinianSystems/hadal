@@ -136,6 +136,9 @@ pub fn everything() -> Vec<(&'static str, Setup, [Option<Image>; 3])> {
         ("round", setup(base()), none()),
         ("erase", setup(Brush { mode: Mode::Erase, ..base() }), none()),
         ("behind", setup(Brush { mode: Mode::Behind, ..base() }), none()),
+        ("inside", setup(Brush { mode: Mode::Inside, ..base() }), none()),
+        ("pigment inside", setup(Brush { pigment: true, mode: Mode::Inside, ..base() }), none()),
+        ("wet inside", setup(Brush { mode: Mode::Inside, ..wet(0.5) }), none()),
         ("pigment", setup(Brush { pigment: true, ..base() }), none()),
         ("pigment behind", setup(Brush { pigment: true, mode: Mode::Behind, ..base() }), none()),
         (
@@ -235,6 +238,26 @@ fn modes_paint_behind_and_erase() {
     let erased = layer().with(Brush { mode: Mode::Erase, ..hard(40.0).with(Setting::Opacity, 0.5) }, &ACROSS());
     assert!(near(erased.at(200, 200), [0.0, 0.0, 1.0, 0.25], 1e-5), "{:?}", erased.at(200, 200));
     assert_eq!(erased.at(200, 100), [0.0, 0.0, 1.0, 0.5]);
+}
+
+#[test]
+fn painting_inside_keeps_the_transparency() {
+    let layer = || Sheet::empty(Depth::F32).filled(|x, _| if x < 300 { [0.0, 0.0, 1.0, 0.5] } else { [0.0; 4] });
+    let inside = |b: Brush| layer().with(Brush { mode: Mode::Inside, ..b }, &ACROSS());
+    let s = inside(hard(40.0));
+    assert!(near(s.at(200, 200), [1.0, 0.5, 0.0, 0.5], 1e-5), "{:?}", s.at(200, 200));
+    assert_eq!([s.at(400, 200), s.at(200, 100)], [[0.0; 4], [0.0, 0.0, 1.0, 0.5]]);
+    // As on an opaque layer.
+    let s = inside(hard(40.0).with(Setting::Opacity, 0.5));
+    assert!(near(s.at(200, 200), [0.5, 0.25, 0.5, 0.5], 1e-5), "{:?}", s.at(200, 200));
+    for b in [hard(40.0).with(Setting::Smudge, 0.5), Brush { pigment: true, ..hard(40.0).with(Setting::Opacity, 0.6) }] {
+        let s = inside(b);
+        let [r, .., a] = s.at(200, 200);
+        assert!(r > 0.1 && a == 0.5 && s.at(400, 200) == [0.0; 4], "{:?}", s.at(200, 200));
+    }
+    let setup = Setup { brush: Brush { mode: Mode::Inside, ..Brush::default() }, ..Setup::default() };
+    let mask = Sheet { target: Target { size: SIZE, offset: [0, 0], depth: Depth::U8, outside: Some(1.0) }, tiles: BTreeMap::new() };
+    assert!(matches!(mask.open(&CPU, &setup, [None, None, None]), Err(Error::Invalid(_))));
 }
 
 #[test]

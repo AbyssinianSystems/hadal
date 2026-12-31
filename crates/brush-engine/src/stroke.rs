@@ -107,6 +107,7 @@ impl Stroke {
             match b.mode {
                 Mode::Behind => return Err(Error::Invalid("a mask has nothing behind it".into())),
                 Mode::Erase => (b.mode, b.color, b.second_color) = (Mode::Paint, [0.0; 3], [0.0; 3]),
+                Mode::Inside => return Err(Error::Invalid("a mask has no transparency to keep".into())),
                 Mode::Paint => {}
             }
             b.pigment = false;

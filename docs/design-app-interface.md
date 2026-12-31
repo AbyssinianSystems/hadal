@@ -1,6 +1,6 @@
 # Design: the interface between Hadal and an app
 
-Status: version 1.1, built 2026-12-31 (#310; 1.1 adds the kinds of file an app exports and an export's options, #346). No app uses it yet: the stub is the first (#311), then Tyrian (#312). Decision: ADR-062. Contract: `hadal-app-interface` in `AbyssinianSystems/Contracts`, as a draft.
+Status: version 1.1, built 2026-12-31 (#310; 1.1 adds the kinds of file an app exports and an export's options, #346; 1.2 adds picking several rows of a list, #347). No app uses it yet: the stub is the first (#311), then Tyrian (#312). Decision: ADR-062. Contract: `hadal-app-interface` in `AbyssinianSystems/Contracts`, as a draft.
 
 An app that is a program of its own exchanges messages with Hadal over a local connection. The messages carry everything that crosses `abyss_hadal_app::Link`, so Hadal cannot tell such an app from one that is linked in.
 

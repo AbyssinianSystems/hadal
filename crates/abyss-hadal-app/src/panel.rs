@@ -188,6 +188,10 @@ pub struct Row {
     pub name: String,
     pub selected: bool,
     pub select: Option<Invocation>,
+    /// What a click with Ctrl (Cmd on a Mac) runs instead: selects it too, or no longer.
+    pub also: Option<Invocation>,
+    /// What a click with Shift runs instead: selects all rows from the one selected before to this one.
+    pub through: Option<Invocation>,
     pub visible: Option<Switch>,
     pub pictures: Vec<Picture>,
     /// At the right end, for example what is not as usual.
@@ -253,6 +257,8 @@ pub(crate) mod tests {
             name: "Ink".into(),
             selected: true,
             select: Some(run("a.select")),
+            also: Some(run("a.select").arg("how", Value::Text("also".into()))),
+            through: Some(run("a.select").arg("how", Value::Text("through".into()))),
             visible: Some(Switch { on: true, run: run("a.show") }),
             pictures: vec![
                 Picture { of: Some(mask), blank: Blank::Colour { rgba: [0.1, 0.2, 0.3, 1.0] }, ..Picture::default() },

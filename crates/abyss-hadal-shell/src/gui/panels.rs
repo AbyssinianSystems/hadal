@@ -30,6 +30,7 @@ pub struct Panels {
     hover: Option<u64>,
     /// The row the button went down on, until it goes up.
     dragging: Option<u64>,
+    pub modifiers: iced::keyboard::Modifiers,
     over: Option<Over>,
     /// The slider that moves and what it shows, in percent, until its command runs. Any other command drops
     /// it.
@@ -136,6 +137,13 @@ pub enum Over {
     Into(u64),
     /// The empty part of the list with this last row: to the bottom of the list.
     End(u64),
+}
+
+impl Over {
+    fn row(self) -> u64 {
+        let (Over::Above(id) | Over::Below(id) | Over::Into(id) | Over::End(id)) = self;
+        id
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -258,7 +266,16 @@ fn place(list: &List, id: u64, over: Over) -> Option<Invocation> {
 /// The left button went up, wherever the pointer is.
 pub fn release(app: &mut App) -> Task<Message> {
     let (from, over) = (app.panels.dragging.take(), app.panels.over.take());
-    let inv = from.zip(over).and_then(|(row, over)| place(find(app, row)?.0, row, over));
+    let Some((list, row)) = from.and_then(|id| find(app, id)) else { return Task::none() };
+    let inv = match over {
+        // It did not leave its row. One of several selected rows only now becomes the only one, because all of
+        // them could have been dragged.
+        None | Some(Over::Above(_) | Over::Below(_) | Over::Into(_)) if over.is_none_or(|o| o.row() == row.id) => {
+            row.select.clone().filter(|_| row.selected && list.rows.iter().filter(|r| r.selected).nth(1).is_some())
+        }
+        Some(over) => place(list, row.id, over),
+        None => None,
+    };
     inv.map_or_else(Task::none, |inv| app.run(inv))
 }
 
@@ -284,6 +301,15 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 return Task::none();
             }
             let renamed = finish_rename(app);
+            let held = app.panels.modifiers;
+            let more = find(app, id).and_then(|(_, r)| match () {
+                () if held.command() => r.also.clone(),
+                () if held.shift() => r.through.clone(),
+                () => None,
+            });
+            if let Some(inv) = more {
+                return renamed.chain(app.run(inv));
+            }
             (app.panels.dragging, app.panels.over) = (Some(id), None);
             let select = find(app, id).filter(|(_, r)| !r.selected).and_then(|(_, r)| r.select.clone());
             return match select {
@@ -313,6 +339,9 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }
         Msg::Rename(id) => {
             app.panels.dragging = None;
+            if app.panels.modifiers.command() || app.panels.modifiers.shift() {
+                return Task::none();
+            }
             let Some(doc) = app.shell.docs().active_id() else { return Task::none() };
             let Some(draft) = find(app, id).filter(|(_, r)| r.rename.is_some()).map(|(_, r)| r.name.clone()) else {
                 return Task::none();
@@ -647,7 +676,7 @@ fn swatch<'a>(app: &App, inside: Element<'a, Message>, fill: iced::Color, line: 
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{app_with, click, history, open_stub, shows, with_engines};
+    use super::super::tests::{app_with, finish, history, open_stub, shows, with_engines};
     use super::*;
     use abyss_hadal_app::{CommandSpec, Commands, Kind, ParamKind, ParamSpec, Shown, link};
     use abyss_hadal_core::{Config, Shell};
@@ -721,6 +750,10 @@ mod tests {
     fn window(app: &App) -> iced_test::Simulator<'_, Message> {
         let (width, height) = super::super::WINDOW;
         iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, height), app.view())
+    }
+    /// Clicks what shows `label`, in a window of that size. Returns how many messages it sent.
+    fn click(app: &mut App, label: &str) -> usize {
+        super::super::tests::click_in(app, super::super::WINDOW, label)
     }
     fn bounds(app: &App, label: &str) -> Rectangle {
         window(app).find(label).unwrap_or_else(|e| panic!("{label}: {e}")).bounds()
@@ -847,7 +880,8 @@ mod tests {
             let full = |b: Rectangle, seen: Option<Rectangle>| {
                 b.width > 1.0 && b.height < line && seen.is_some_and(|s| (s.width - b.width).abs() < 0.1)
             };
-            for label in ["Add layer", "Add group", "Delete", "Add mask", "Remove", "Invert", "On/off"] {
+            let layer = ["Add layer", "Add group", "Delete", "Duplicate", "Group", "Merge", "Flatten", "Lock", "Lock alpha"];
+            for label in layer.into_iter().chain(["Add mask", "Remove", "Invert", "On/off"]) {
                 let found = ui.find(label).unwrap();
                 assert!(full(found.bounds(), found.visible_bounds()), "{label} at {width}: {found:?}");
             }
@@ -1007,6 +1041,133 @@ mod tests {
         assert_eq!(handle(&app).len(), 1, "those that are gone are dropped");
     }
 
+    /// Ctrl (or Cmd) and Shift with a click select several rows. What is done to one of them is done to all, as
+    /// one step, and the engines show it.
+    #[test]
+    fn several_rows_are_picked_and_changed_together() {
+        use iced::keyboard::Modifiers;
+        let d = tempfile::tempdir().unwrap();
+        let mut app = with_engines(d.path());
+        let line = |layer: &str, color: &str, y: u32| {
+            let inv = Invocation::new("brush.stroke").arg("layer", text(layer)).arg("points", text(&format!("20,{y},1 180,{y},1")));
+            inv.arg("brush", text(&format!("size=30 hardness=1 color={color}")))
+        };
+        for inv in [
+            Invocation::new("tyrian.new").arg("width", Value::Int(200)).arg("height", Value::Int(200)),
+            Invocation::new("layout.select_tab").arg("panel", text("layers")),
+            line("1", "1,1,1", 100),
+            Invocation::new("tyrian.add_layer"),
+            line("2", "1,0,0", 40),
+            Invocation::new("tyrian.add_layer"),
+            line("3", "0,1,0", 100),
+            Invocation::new("tyrian.add_layer"),
+            line("4", "0,0,1", 160),
+        ] {
+            app.shell.run(&inv).unwrap_or_else(|e| panic!("{inv:?}: {e}"));
+        }
+        app.sync_layout();
+
+        // What the pointer does, with the commands it runs to their end.
+        fn send(app: &mut App, events: &[(Point, Option<Mouse>)]) {
+            let mut ui = window(app);
+            for (at, event) in events {
+                ui.point_at(*at);
+                ui.simulate([iced::Event::Mouse(Mouse::CursorMoved { position: *at })]);
+                ui.simulate(event.map(iced::Event::Mouse));
+            }
+            for m in ui.into_messages().collect::<Vec<_>>() {
+                let task = app.update(m);
+                finish(app, task);
+            }
+        }
+        fn let_go(app: &mut App) {
+            let task = app.update(Message::LeftButton(false));
+            finish(app, task);
+            assert!(!app.status_error, "{}", app.status);
+        }
+        fn button(app: &mut App, label: &str) {
+            let at = bounds(app, label).center();
+            send(app, &[(at, Some(Mouse::ButtonPressed(Button::Left))), (at, Some(Mouse::ButtonReleased(Button::Left)))]);
+        }
+        let press = |app: &mut App, at: Point| send(app, &[(at, Some(Mouse::ButtonPressed(Button::Left)))]);
+        let pick = |app: &mut App, name: &str, held: Modifiers| {
+            let _ = app.update(Message::Modifiers(held));
+            let at = bounds(app, name).center();
+            press(app, at);
+            let_go(app);
+            let _ = app.update(Message::Modifiers(Modifiers::empty()));
+        };
+        let undo = |app: &mut App| drop(app.shell.run(&Invocation::new("history.undo")).unwrap());
+        let picked = |app: &App| list(app).rows.iter().filter(|r| r.selected).map(|r| r.id).collect::<Vec<_>>();
+        // The colour in the middle of each stroke.
+        let seen = |app: &App| {
+            let image = &app.shell.active_doc().unwrap().image().expect("pixels").pyramid;
+            [40, 100, 160].map(|y| image.pixel(0, 100, y))
+        };
+        let (red, green, blue, white, none) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4], [0; 4]);
+        let edits = last(&app).0;
+        assert_eq!((tree(&app).len(), seen(&app)), (4, [red, green, blue]));
+
+        pick(&mut app, "Layer 2", Modifiers::empty());
+        pick(&mut app, "Layer 4", Modifiers::SHIFT);
+        assert_eq!(picked(&app), [4, 3, 2]);
+        pick(&mut app, "Layer 3", Modifiers::COMMAND);
+        assert_eq!((picked(&app), shows(&app, "2 layers selected")), (vec![4, 2], true));
+        // A click on one of several leaves only that one.
+        pick(&mut app, "Layer 4", Modifiers::empty());
+        assert_eq!(picked(&app), [4]);
+        pick(&mut app, "Layer 3", Modifiers::COMMAND);
+        assert_eq!((picked(&app), last(&app).0), (vec![4, 3], edits), "selecting is no edit");
+
+        let one_step = |app: &App, id: &str| {
+            assert!(!app.status_error, "{id}: {}", app.status);
+            assert_eq!((last(app).0, last(app).1.id.as_str()), (edits + 1, id));
+        };
+        button(&mut app, "Delete");
+        one_step(&app, "tyrian.remove_layers");
+        assert_eq!(seen(&app), [red, white, none]);
+        undo(&mut app);
+        assert_eq!((picked(&app), seen(&app)), (vec![4, 3], [red, green, blue]));
+
+        // The topmost row's dot.
+        button(&mut app, "●");
+        one_step(&app, "tyrian.set_layers_visible");
+        assert_eq!(seen(&app), [red, white, none]);
+        undo(&mut app);
+
+        button(&mut app, "Group");
+        one_step(&app, "tyrian.group_layers");
+        assert_eq!((tree(&app), seen(&app)), (vec![(5, 0), (4, 1), (3, 1), (2, 0), (1, 0)], [red, green, blue]));
+        undo(&mut app);
+
+        // Dragged by one of them to under the lowest row, so the white stroke is over the green one.
+        let (from, row) = (bounds(&app, "Layer 3").center(), bounds(&app, "Background"));
+        press(&mut app, from);
+        let to = Point::new(row.center_x(), row.center_y() + 12.0);
+        send(&mut app, &[(Point::new(to.x + 1.0, to.y), None), (to, None)]);
+        let_go(&mut app);
+        one_step(&app, "tyrian.move_layers");
+        assert_eq!((tree(&app), seen(&app)), (vec![(2, 0), (1, 0), (4, 0), (3, 0)], [red, white, blue]));
+        undo(&mut app);
+
+        button(&mut app, "Merge");
+        one_step(&app, "tyrian.merge_layers");
+        assert_eq!((tree(&app), seen(&app)), (vec![(3, 0), (2, 0), (1, 0)], [red, green, blue]));
+        // On with the one that is left: copied, locked, and all made one.
+        button(&mut app, "Duplicate");
+        assert_eq!((tree(&app).len(), picked(&app)), (4, vec![5]));
+        button(&mut app, "Lock");
+        assert!(shows(&app, "Locked"));
+        button(&mut app, "Delete");
+        assert!(app.status_error && app.status.contains("is locked"), "{}", app.status);
+        assert_eq!(tree(&app).len(), 4);
+        button(&mut app, "Lock");
+        button(&mut app, "Lock alpha");
+        assert!(shows(&app, "Alpha"));
+        button(&mut app, "Flatten");
+        assert_eq!((tree(&app).len(), seen(&app)), (1, [red, green, blue]));
+    }
+
     #[test]
     fn an_opacity_drag_is_one_edit() {
         let mut app = app();
@@ -1046,7 +1207,7 @@ mod tests {
         // The list's own text cannot be found, so this goes by place: the field is under the first
         // button, and the open list under the field. The window is tall, or the list would open upwards.
         let pick = |app: &mut App, nth: f32| {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1600.0, 2400.0), app.view());
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1600.0, 4800.0), app.view());
             let mut place = |label: &str| ui.find(label).unwrap().bounds();
             let field = Point::new(place("Add layer").center_x(), place("100%").center_y());
             let line = app.look.t.type_.ui.size * 1.3 + 2.0 * app.look.t.space.s2;

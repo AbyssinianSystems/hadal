@@ -137,6 +137,8 @@ pub enum Message {
     /// During a tab drag, the cursor entered (true) or left a drop zone of a group's body: an
     /// edge, or the middle (`None`).
     ZoneHover(usize, Option<dock_layout::Side>, bool),
+    /// Which of Ctrl, Shift, Alt and Cmd are down.
+    Modifiers(keyboard::Modifiers),
     /// The left mouse button went down (true) or up anywhere in the window, captured or not.
     LeftButton(bool),
     Resized(pane_grid::ResizeEvent),
@@ -632,6 +634,10 @@ impl App {
                 self.tab_drag.zone(g, side, inside);
                 Task::none()
             }
+            Message::Modifiers(m) => {
+                self.panels.modifiers = m;
+                Task::none()
+            }
             Message::LeftButton(true) => {
                 self.tab_drag.press(self.shell.layout());
                 Task::none()
@@ -942,6 +948,7 @@ impl App {
             iced::event::listen_with(nav_key),
             iced::event::listen_with(left_button),
             iced::event::listen_with(focus_change),
+            iced::event::listen_with(modifiers),
             self.queue.subscription(&self.shell),
         ])
     }
@@ -1555,6 +1562,14 @@ fn left_button(event: iced::Event, _status: iced::event::Status, _window: window
     }
 }
 
+/// The keys that change what a click does, also while a text field has the focus.
+fn modifiers(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
+        _ => None,
+    }
+}
+
 fn focus_change(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
     match event {
         iced::Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
@@ -1838,7 +1853,12 @@ mod tests {
     /// (a click that lands on the open menu's panel sends `Noop`). Tasks are dropped: nothing
     /// here needs a job to finish.
     pub(super) fn click(app: &mut App, label: &str) -> usize {
-        let mut ui = iced_test::simulator(app.view());
+        click_in(app, (1024.0, 768.0), label)
+    }
+
+    /// [`click`] in a window of this size.
+    pub(super) fn click_in(app: &mut App, (width, height): (f32, f32), label: &str) -> usize {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, height), app.view());
         ui.click(label).unwrap_or_else(|e| panic!("cannot click {label:?}: {e}"));
         let messages: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::Noop)).collect();
         let n = messages.len();

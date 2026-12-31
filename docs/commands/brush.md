@@ -4,6 +4,7 @@ Versions of the brush commands (crate `brush-model`), newest first. A bump is a 
 
 | Version | Class | Change |
 | --- | --- | --- |
+| 2 | additive | `brush.mode` takes `inside`: paint that stays on what is there, so no pixel gets more or less see-through. A mask refuses it. Nothing to upgrade: files pinned at 1 run as before. |
 | 1 | | The first version. |
 
 How the window uses them:
