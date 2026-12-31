@@ -13,7 +13,7 @@ programs = ["hadal-app-tyrian", "tyrian-adapter-raster"]
 
 [moray]
 repository = "https://github.com/AbyssinianSystems/moray"
-rev = "3a5dc23672132c4806311b0211add0538d423b0e"
+rev = "9b0fc4bfc55c8fe525ae371b7a388abce1db5497"
 programs = ["hadal-app-moray", "moray-adapter-video"]
 # Tested here but not yet in releases: those need FFmpeg on every platform, and its licence texts and source
 # in the archives (PROVENANCE.md, "Shipped engines").
