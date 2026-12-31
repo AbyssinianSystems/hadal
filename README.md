@@ -28,6 +28,7 @@ cargo test --workspace
 ## Docs
 
 - [User guides](https://abyssiniansystems.github.io/hadal-docs/), with a screenshot at each step (sources: [`docs/guide`](docs/guide/))
+- [`docs/scorecard.md`](docs/scorecard.md): who can do real work with it today, the gaps in order, and speed
 - [`docs/plan.md`](docs/plan.md): plan, architecture, phases and gates
 - [`adr/`](adr/): architecture decision records
 - [`docs/workflow-language.md`](docs/workflow-language.md): automation and workflow files
