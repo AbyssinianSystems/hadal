@@ -120,6 +120,48 @@ fn a_tile_that_fails_fails_the_open() {
     assert!(s.docs().is_empty());
 }
 
+/// The window asks for sizes, so it must not wait for an image that takes long.
+#[test]
+fn a_size_does_not_wait_for_another_image() {
+    use abyss_hadal_adapter_image::ImageEngine;
+    use port_harness::adapter::{Handler, RequestCtx};
+    use std::sync::Barrier;
+    /// Holds each `Open` until the test has gone past both barriers.
+    struct Slow(ImageEngine, Arc<[Barrier; 2]>);
+    impl Handler<ImagePort> for Slow {
+        fn hello(&self) -> port_harness::wire::Hello {
+            self.0.hello()
+        }
+        fn handle(&self, req: Request, ctx: &RequestCtx<'_, ImagePort>) -> Result<abyss_hadal_port_image::Reply, PortError> {
+            if matches!(req, Request::Open { .. }) {
+                for gate in self.1.iter() {
+                    gate.wait();
+                }
+            }
+            self.0.handle(req, ctx)
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("deep.png");
+    deep_png(&p);
+    let gates = Arc::new([Barrier::new(2), Barrier::new(2)]);
+    let held = gates.clone();
+    let make = move || {
+        let held = held.clone();
+        Launch::InProcess(Arc::new(move || Box::new(Slow(ImageEngine::new(false, None), held.clone())) as Box<dyn Handler<ImagePort>>))
+    };
+    let host = ImageHost::new(move || Ok(make()));
+    std::thread::scope(|s| {
+        let read = s.spawn(|| host.read(&p).map(|i| (i.info.width, i.info.height)));
+        gates[0].wait();
+        // Would hang here if it waited its turn.
+        let size = host.size(&p);
+        gates[1].wait();
+        assert_eq!(read.join().unwrap(), size);
+        assert!(size.is_ok());
+    });
+}
+
 /// A PNG with colour chunks, through the adapter and onto the canvas.
 #[test]
 fn a_file_with_colour_data_opens_in_its_own_colours() {

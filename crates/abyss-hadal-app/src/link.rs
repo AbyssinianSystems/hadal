@@ -87,6 +87,8 @@ pub struct Manifest {
     pub export_type: Option<&'static str>,
     /// Brushes work on its documents.
     pub paints: bool,
+    /// See [`crate::App::crop`].
+    pub crop: Option<&'static str>,
     pub engines: Vec<EngineInfo>,
 }
 

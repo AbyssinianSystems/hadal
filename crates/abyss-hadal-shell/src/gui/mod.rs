@@ -7,6 +7,7 @@
 
 mod brush;
 mod colour;
+mod crop;
 mod dock;
 mod doctabs;
 pub mod frames;
@@ -146,6 +147,8 @@ pub enum Message {
     Brush(brush::Msg),
     /// The pointer on the canvas with a painting tool.
     Paint(painting::Msg),
+    /// The pointer on the canvas with the crop tool.
+    Crop(crop::Msg),
     /// The settings page's thread count, as typed.
     ThreadsDraft(String),
     Frame(std::time::Instant),
@@ -186,6 +189,8 @@ struct App {
     status_error: bool,
     /// When the last stroke began; its points count from here.
     stroke_start: Instant,
+    /// What the crop tool has marked.
+    crop: Option<crop::Marked>,
     /// The thread count typed on the settings page, until a device command runs.
     threads_draft: Option<String>,
     menu_open: Option<usize>,
@@ -258,6 +263,7 @@ impl App {
             status: "Ready".into(),
             status_error: false,
             stroke_start: Instant::now(),
+            crop: None,
             threads_draft: None,
             menu_open: None,
             tab_menu: None,
@@ -359,6 +365,9 @@ impl App {
         // A stroke is an edit from before the command, so undo and save, say, have to find it.
         if self.shell.is_painting() && !inv.id.starts_with("view.") {
             return Task::batch([painting::end(self), self.run(inv)]);
+        }
+        if !inv.id.starts_with("view.") {
+            self.crop = None;
         }
         // A capture run is scripted: nobody is there to answer.
         let goal = match (inv.id.as_str(), self.shell.docs().active_id()) {
@@ -624,6 +633,10 @@ impl App {
                 {
                     return if repeat { Task::none() } else { palette::update(self, palette::Msg::Submit) };
                 }
+                let enter = key == keyboard::Key::Named(keyboard::key::Named::Enter) && modifiers.is_empty();
+                if enter && !repeat && !self.covered() && crop::rect(self).is_some() {
+                    return crop::apply(self);
+                }
                 // Navigation keys arrive through `NavKey` instead, captured or not.
                 if self.covered() || NAV_KEYS.contains(&sc.key.as_str()) {
                     return Task::none();
@@ -648,6 +661,9 @@ impl App {
                     return Task::none();
                 }
                 if !self.shell.palette_open() {
+                    if k == "escape" && !self.shell.settings_open() && crop::drop_mark(self) {
+                        return Task::none();
+                    }
                     if k == "escape" && self.panels.escape() {
                         return Task::none();
                     }
@@ -668,6 +684,7 @@ impl App {
             Message::Panels(m) => panels::update(self, m),
             Message::Brush(m) => brush::update(self, m),
             Message::Paint(m) => painting::update(self, m),
+            Message::Crop(m) => crop::update(self, m),
             Message::ThreadsDraft(s) => {
                 self.threads_draft = Some(s);
                 Task::none()
@@ -1372,23 +1389,24 @@ impl App {
                 let log = self.bench.as_ref().map(|b| &b.log).or(self.paint_bench.as_ref().map(|b| &b.log)).cloned();
                 let pending = self.canvas_pending.clone();
                 let (paints, covered) = (painting::paints(self), self.covered());
-                return column![
-                    tabs,
-                    shader(viewport::Canvas {
-                        image,
-                        paints,
-                        covered,
-                        view,
-                        surround,
-                        checker,
-                        log,
-                        pending,
-                        frames: self.frame_times.clone()
-                    })
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                ]
-                .into();
+                let canvas = shader(viewport::Canvas {
+                    image,
+                    paints,
+                    crops: crop::crops(self),
+                    covered,
+                    view,
+                    surround,
+                    checker,
+                    log,
+                    pending,
+                    frames: self.frame_times.clone(),
+                })
+                .width(Length::Fill)
+                .height(Length::Fill);
+                // Always a stack: with another widget in its place the canvas would lose its state, and with
+                // it the drag that marks.
+                let marked = crop::overlay(self, view).unwrap_or_else(|| Space::new().into());
+                return column![tabs, stack![canvas, marked]].into();
             }
             Some(d) => {
                 let name = self.label(d.name().to_string(), &ty.title).color(l.text);

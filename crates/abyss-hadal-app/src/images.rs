@@ -29,13 +29,19 @@ pub struct ImageData {
 pub type Fill<'a> = dyn FnMut(u32, u32, &mut [u8]) -> Result<(), String> + 'a;
 
 /// Hadal's image files, for an app. Every call blocks: not for a command's handler, but for an engine
-/// or the making of a new file ([`crate::NewFile`]).
+/// or the making of a new file ([`crate::NewFile`]). [`Images::size`] is the exception.
 pub trait Images: Send + Sync {
     /// Extensions it reads, lowercase, without the dot.
     fn file_types(&self) -> &'static [&'static str];
 
     /// Reads an image file for editing: upright and tiled, but at its own depth and in its own colours.
     fn read(&self, path: &Path) -> Result<ImageData, String>;
+
+    /// The width and height that [`Images::read`] gives, from the file's header. It does not wait for other
+    /// images, only for the image engine to start, if that is not up. A command's handler may ask
+    /// when it cannot do without: when a saved document opens, its edits run before an engine has read the
+    /// image.
+    fn size(&self, path: &Path) -> Result<(u32, u32), String>;
 
     /// Writes an image file and returns its size in bytes. `fill(tx, ty, tile)` supplies the tiles row by
     /// row: RGBA at the spec's depth, with straight alpha, zeroed before the call. Nothing is converted,
