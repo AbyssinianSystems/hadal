@@ -48,7 +48,7 @@ use tokio::sync::{mpsc, mpsc::UnboundedSender, oneshot, watch};
 use tokio::time::Instant;
 
 #[path = "spawn.rs"]
-mod spawn;
+pub(crate) mod spawn;
 
 /// One struct for the GUI and workflow `on_failure { restart { ... } }` (3.2).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1045,6 +1045,7 @@ async fn spawn_process<P: PortDescriptor>(m: &LoadedManifest, pool: Option<&Host
         pool_fd: pool.map(|p| p.inherit().0),
         #[cfg(any(windows, target_os = "linux"))]
         pool_fd: None,
+        sandboxed: true,
     };
     #[cfg(any(windows, target_os = "linux"))]
     let _ = pool;

@@ -6,6 +6,9 @@
 //! private, stale socket files are reclaimed, a live name is not stolen, and `app.quit` ends the
 //! server. Also: each request is logged to the log file under `HADAL_STATE_DIR` (archive issue #87).
 
+mod common;
+
+use abyss_hadal_app_conformance::process::{is_running, wait_until};
 use abyss_hadal_core::ipc::{self, Client, MAX_MESSAGE_BYTES};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
@@ -25,7 +28,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 
 /// `hadal` with config and state pointed at the test's scratch folder.
 fn hadal(name: &str) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_hadal"));
+    let mut c = common::hadal();
     c.env("HADAL_CONFIG_DIR", scratch(name)).env("HADAL_STATE_DIR", scratch(name)).env_remove("HADAL_LOG").env_remove("RUST_LOG");
     c
 }
@@ -219,4 +222,37 @@ fn replies_carry_one_result_per_command() {
     assert!(!reply.ok && reply.results.is_empty() && reply.error.is_some(), "{reply:?}");
     assert!(c.request(None, &format!("{pins}{new}")).unwrap().ok);
     server.quit(&n);
+}
+
+/// The app's program and its engine never outlive the Hadal that needed them.
+#[test]
+fn what_hadal_started_ends_with_it_however_it_ends() {
+    let photo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stub/photo.hstb");
+    let pins = "hadal {\n  required_commands {\n    hadal = 1\n    stub = 1\n  }\n}\n";
+    let open = format!("{pins}command \"file.open\" {{\n  path = {:?}\n}}\ncommand \"stub.invert\" {{}}\n", photo.display().to_string());
+    for killed in [true, false] {
+        let name = name(if killed { "killed" } else { "ended" });
+        let mut server = Server::start(&name);
+        let reply = Client::connect(&name, "test").unwrap().request(None, &open).unwrap();
+        assert!(reply.ok, "{reply:?}");
+        // Its log names both, after its own pid.
+        let logs = || -> String {
+            let files = std::fs::read_dir(scratch(&name).join("logs")).into_iter().flatten().flatten();
+            files.map(|f| std::fs::read_to_string(f.path()).unwrap_or_default()).collect()
+        };
+        let pids = || -> std::collections::BTreeSet<u32> {
+            let number = |l: &str| l.split("pid=").nth(2)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok();
+            logs().lines().filter(|l| l.contains("started")).filter_map(number).collect()
+        };
+        assert!(wait_until(Duration::from_secs(10), || pids().len() >= 2), "{}", logs());
+        let pids = pids();
+        assert!(pids.iter().all(|p| is_running(*p)), "{pids:?}\n{}", logs());
+        if killed {
+            server.0.kill().unwrap();
+            server.0.wait().unwrap();
+        } else {
+            server.quit(&name);
+        }
+        assert!(wait_until(Duration::from_secs(20), || !pids.iter().any(|p| is_running(*p))), "something still runs");
+    }
 }

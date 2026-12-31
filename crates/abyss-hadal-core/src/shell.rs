@@ -3,7 +3,7 @@
 
 //! The one entry point for commands.
 
-use crate::app::{self, AppEntry, ImageOpener, SHELL_SET, SHELL_SET_VERSION, check_app_id};
+use crate::app::{self, AppEntry, ImageOpener, SHELL_SET, SHELL_SET_VERSION};
 use crate::commands;
 use crate::context::Context;
 use crate::docs::{Document, Documents};
@@ -64,37 +64,33 @@ impl Shell {
     /// a duplicate command id or shortcut, a parameter called `version`, or two apps claiming one file type
     /// or one port.
     pub fn new(config: Config, apps: Vec<Arc<dyn Link>>) -> (Shell, Option<String>) {
+        Shell::with_programs(config, apps, vec![])
+    }
+
+    /// As [`Shell::new`], with apps that are programs of their own (`abyss_hadal_app::program`) after those in
+    /// `linked`. They come from elsewhere, so one that clashes with Hadal or an app before it is no bug: it is
+    /// left out, and the warning says why.
+    pub fn with_programs(config: Config, linked: Vec<Arc<dyn Link>>, programs: Vec<Arc<dyn Link>>) -> (Shell, Option<String>) {
         let mut registry = Registry::default();
         commands::register(&mut registry.command_set(SHELL_SET, SHELL_SET_VERSION));
         let mut entries: Vec<AppEntry> = vec![];
         let mut engines = BTreeMap::new();
-        for link in apps {
+        let mut left_out = vec![];
+        let apps = linked.into_iter().map(|a| (a, false)).chain(programs.into_iter().map(|a| (a, true)));
+        for (link, is_program) in apps {
             let app = link.manifest();
-            let id = app.id;
-            check_app_id(id).unwrap_or_else(|e| panic!("{e}"));
-            assert!(entries.iter().all(|a| a.id != id), "app `{id}` linked twice");
-            let file_types = app.file_types;
-            for t in file_types {
-                if let Some(other) = entries.iter().find(|a| a.file_types.contains(t)) {
-                    panic!("apps `{}` and `{id}` both open .{t} files", other.id);
-                }
+            if let Err(why) = app::fits(&app, &entries, &registry) {
+                assert!(is_program, "{why}");
+                tracing::warn!("app `{}` is left out: {why}", app.id);
+                left_out.push(format!("app `{}` is left out: {why}", app.id));
+                continue;
             }
-            let document_type = app.document_type;
-            if let Some(t) = document_type {
-                let taken = file_types.contains(&t) || entries.iter().any(|a| a.file_types.contains(&t) || a.document_type == Some(t));
-                assert!(!taken, "app `{id}` saves .{t} documents, which something else already opens");
-            }
-            assert!(
-                !entries.iter().any(|a| a.document_type.is_some_and(|t| file_types.contains(&t))),
-                "app `{id}` opens another app's documents"
-            );
             for e in &app.engines {
                 // Each app has engines of its own, and the status line, Tide and `--engines` name them by port.
-                let slot = EngineSlot::new(link.clone(), *e);
-                assert!(engines.insert(e.port, slot).is_none(), "app `{id}` and another both have an engine for port `{}`", e.port);
+                engines.insert(e.port, EngineSlot::new(link.clone(), *e));
             }
             entries.push(AppEntry::new(link.clone(), &app));
-            app::register(&mut registry.command_set(id, app.commands_version), &link, app);
+            app::register(&mut registry.command_set(app.id, app.commands_version), &link, app);
         }
         painting::register(&mut registry, &entries);
         // `version` in a `command` block is an error that points at the file's pins (ADR-007).
@@ -117,10 +113,8 @@ impl Shell {
             _ => (default_layout(), None),
         };
         let (device, problem) = DeviceSetting::load(config.settings_path, config.device);
-        let warning = match (warning, problem) {
-            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
-            (a, b) => a.or(b),
-        };
+        left_out.extend(warning.into_iter().chain(problem));
+        let warning = (!left_out.is_empty()).then(|| left_out.join("; "));
         let journalling = config.documents_dir.as_ref().filter(|_| config.journal).map(|dir| (Syncer::start(), dir));
         let (syncer, recoveries, warning) = match journalling {
             None => (None, vec![], warning),

@@ -13,5 +13,4 @@ workspace = true
 
 [dependencies]
 abyss-hadal-app.workspace = true
-abyss-hadal-stub.workspace = true
 abyss-hadal-tyrian.workspace = true

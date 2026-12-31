@@ -139,7 +139,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
         // after this returns.
         if let Some(app) = ctx.app_for(&abs) {
             let (id, name) = (app.id, name_of(&abs));
-            ctx.open_in(id, abs, name);
+            ctx.open_in(id, abs, name)?;
             return Ok(Effect::Done);
         }
         // Image files no app claims open as shell documents, through the image port (ADR-009).

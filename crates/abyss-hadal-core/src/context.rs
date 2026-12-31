@@ -145,7 +145,7 @@ impl Context {
         match done.0 {
             Finished::Load { name, source, result } => {
                 let image = result.map_err(|e| format!("{}: {e}", source.display()))?;
-                let id = self.docs.add(source, name.clone(), crate::SHELL_DOCS, |_, _| DocState::default());
+                let id = self.docs.add(source, name.clone(), crate::SHELL_DOCS, |_, _| Ok(DocState::default()))?;
                 self.docs.set_image(id, image.pyramid);
                 Ok(Some(match image.notice {
                     Some(notice) => format!("Opened {name}. {notice}"),
@@ -154,7 +154,7 @@ impl Context {
             }
             Finished::Create { app, name, source, folder, result } => {
                 result.map_err(|e| format!("{name}: {e}"))?;
-                let id = self.open_in(app, source, name.clone());
+                let id = self.open_in(app, source, name.clone())?;
                 let d = self.docs.get_mut(id).expect("just opened");
                 (d.folder, d.stamp) = (Some(folder), None);
                 Ok(Some(format!("Created {name}")))
@@ -326,7 +326,7 @@ impl Context {
     }
 
     /// Opens a document of `app`, which has to be here, and makes it active.
-    pub(crate) fn open_in(&mut self, app: &'static str, source: PathBuf, name: String) -> DocId {
+    pub(crate) fn open_in(&mut self, app: &'static str, source: PathBuf, name: String) -> Result<DocId, String> {
         let link = self.app(app).expect("the caller has found it").link.clone();
         self.docs.add(source, name, app, |id, source| link.open(id, source))
     }

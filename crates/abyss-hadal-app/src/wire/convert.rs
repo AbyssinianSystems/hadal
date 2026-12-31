@@ -179,7 +179,7 @@ fn keep(text: String) -> &'static str {
 }
 
 /// Refuses what would be a bug in an app that is linked in ([`crate::link()`] panics on it).
-pub(super) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
+pub(crate) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
     let id = keep(a.id);
     let wrong = |what: String| Err(format!("app `{id}` {what}"));
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
