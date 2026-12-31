@@ -4,10 +4,11 @@
 //! `app-probe`: an app that can be told to crash or hang, for the tests of how Hadal copes.
 
 use abyss_hadal_app::{
-    App, CommandSpec, Commands, DocId, EngineDocs, ExportTo, ExportType, Kind, ParamKind, ParamSpec, PortEngine, Pyramid, Shown, link,
-    program,
+    App, CommandSpec, Commands, DocId, EngineDocs, ExportTo, ExportType, Images, Kind, ParamKind, ParamSpec, PortEngine, Pyramid, Shown,
+    link, program,
 };
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -18,7 +19,9 @@ struct Doc {
     source: PathBuf,
 }
 
-struct Probe;
+struct Probe {
+    images: Arc<dyn Images>,
+}
 
 /// Whether the file is there. It takes the name off so that one crash is all.
 fn springs(trap: &Path) -> bool {
@@ -67,6 +70,11 @@ impl App for Probe {
                 std::process::abort();
             }
             d.level += 1;
+            Ok(())
+        });
+        let images = self.images.clone();
+        r.register(edit("probe.measure", "Measure an image").param(file()), move |d, a| {
+            d.level = images.size(Path::new(a.text("file")))?.0 as u8;
             Ok(())
         });
         r.register(edit("probe.trap", "Trap the engine").param(file()), |d, a| {
@@ -142,10 +150,10 @@ fn main() -> std::process::ExitCode {
     if is_slow {
         std::thread::sleep(Duration::from_secs(3));
     }
-    program::main("Probe", "1.0.0", "app-probe 1.0.0", || {
+    program::main("Probe", "1.0.0", "app-probe 1.0.0", |images| {
         if is_slow {
             std::thread::sleep(Duration::from_secs(60));
         }
-        link(Probe)
+        link(Probe { images })
     })
 }

@@ -83,6 +83,7 @@ version = "0.2.0"
 dependencies = [
  "abyss-hadal-app",
  "abyss-hadal-core",
+ "abyss-hadal-port-image",
  "gpu-canvas",
  "port-harness",
  "tempfile",

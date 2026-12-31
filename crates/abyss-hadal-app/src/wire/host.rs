@@ -11,10 +11,12 @@
 //! The app is another program: what it says is checked, and never a reason to panic.
 
 use super::convert::{self, need};
+use super::images::{self, Desk};
 use super::messages::{self as m, Ask, Say};
 use super::{VERSION, Version, receive, send, settle};
 use crate::doc::{Choices, DocId, DocState, Revision, Thumbnail, Thumbnails};
 use crate::engine::{EngineHealth, EngineState, Kept, NewPixels};
+use crate::images::Images;
 use crate::link::{DocAt, EngineRequest, HoldId, Link, Manifest, Synced};
 use brush_model::Stroke;
 use brush_model::commands::Target;
@@ -49,22 +51,29 @@ pub(crate) struct Settings {
     pub answer_within: Duration,
     /// What the app has to say it is.
     pub manifest: Option<m::Manifest>,
+    /// What reads and writes image files for it.
+    pub images: Option<Arc<dyn Images>>,
 }
 
 /// New shared memory for one app.
 pub(crate) fn pool() -> Result<HostPool, String> {
-    HostPool::create("hadal", SLOTS, TILE_BYTES as u64).map_err(|e| e.to_string())
+    HostPool::create("hadal", SLOTS + images::SLOTS, TILE_BYTES as u64).map_err(|e| e.to_string())
 }
 
 /// Hadal's end of a connection to an app that [`super::serve`]s. Waits for the app's hello and its manifest.
-/// `version` is Hadal's own, for the user.
+/// `version` is Hadal's own, for the user, and `images` reads and writes image files for the app.
 ///
 /// An error says why the app cannot be used: it speaks another version, it is gone, or it breaks a rule for
 /// apps.
-pub fn connect(from: impl Read + Send + 'static, to: impl Write + Send + 'static, version: &str) -> Result<Arc<dyn Link>, String> {
+pub fn connect(
+    from: impl Read + Send + 'static,
+    to: impl Write + Send + 'static,
+    version: &str,
+    images: Option<Arc<dyn Images>>,
+) -> Result<Arc<dyn Link>, String> {
     let pool = pool()?;
     let spec = pool.spec();
-    let settings = Settings { version: version.into(), pool: (pool, spec), answer_within: ANSWER_WITHIN, manifest: None };
+    let settings = Settings { version: version.into(), pool: (pool, spec), answer_within: ANSWER_WITHIN, manifest: None, images };
     connect_as(from, to, settings).map(|remote| remote as Arc<dyn Link>).map_err(|e| e.why)
 }
 
@@ -87,7 +96,7 @@ pub(crate) fn connect_as(
     mut to: impl Write + Send + 'static,
     settings: Settings,
 ) -> Result<Arc<Remote>, NoApp> {
-    let Settings { version, pool: (pool, spec), answer_within, manifest: expected } = settings;
+    let Settings { version, pool: (pool, spec), answer_within, manifest: expected, images } = settings;
     // A message is read in two parts.
     let mut from = std::io::BufReader::new(from);
     let broke = |e: std::io::Error| format!("the connection to the app broke: {e}");
@@ -130,7 +139,9 @@ pub(crate) fn connect_as(
         gone: None,
         hung: false,
     };
-    let shared = Arc::new(Shared { name: hello.app, answer_within, inner: Mutex::new(inner) });
+    let pool = Arc::new(pool);
+    let desk = Arc::new(Desk::new(images, pool.clone()));
+    let shared = Arc::new(Shared { name: hello.app, answer_within, desk, inner: Mutex::new(inner) });
     let thread = |what: &str| std::thread::Builder::new().name(format!("hadal-{what}-{}", manifest.id));
     let failed = |e| format!("cannot start a thread: {e}");
     // Ends when `out` is dropped, and closes the connection with it.
@@ -144,7 +155,9 @@ pub(crate) fn connect_as(
         }
     };
     thread("to").spawn(write).map_err(failed)?;
-    let reader = Reader { shared: shared.clone(), pool, pictures: BTreeMap::new(), thumbnails: BTreeMap::new() };
+    let says = shared.clone();
+    let to_app = Arc::new(move |ask| says.lock().ask(ask, None));
+    let reader = Reader { shared: shared.clone(), pool, to_app, pictures: BTreeMap::new(), thumbnails: BTreeMap::new() };
     thread("from").spawn(move || reader.run(&mut from)).map_err(failed)?;
     Ok(Arc::new(Remote { manifest, shared }))
 }
@@ -159,6 +172,8 @@ struct Shared {
     /// The app's, for the user.
     name: String,
     answer_within: Duration,
+    /// Its image files.
+    desk: Arc<Desk>,
     inner: Mutex<Inner>,
 }
 
@@ -244,6 +259,8 @@ impl Shared {
             }
         }
         inner.waiting.clear();
+        drop(inner);
+        self.desk.close();
     }
 
     fn stopped(&self) -> String {
@@ -260,13 +277,17 @@ impl Shared {
     /// The answer to a request that takes no time. `None`: the app is gone, or has stopped working and counts
     /// as gone from now on.
     fn answer<T>(&self, answer: &Receiver<T>) -> Option<T> {
-        match answer.recv_timeout(self.answer_within) {
-            Ok(answer) => Some(answer),
-            Err(RecvTimeoutError::Disconnected) => None,
-            Err(RecvTimeoutError::Timeout) => {
-                self.lock().hung = true;
-                self.over(&format!("it did not answer for {} s", self.answer_within.as_secs_f32()));
-                None
+        loop {
+            match answer.recv_timeout(self.answer_within) {
+                Ok(answer) => return Some(answer),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                // It waits for Hadal, which has a limit of its own for that.
+                Err(RecvTimeoutError::Timeout) if self.desk.owes() => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    self.lock().hung = true;
+                    self.over(&format!("it did not answer for {} s", self.answer_within.as_secs_f32()));
+                    return None;
+                }
             }
         }
     }
@@ -506,7 +527,8 @@ impl Drop for Remote {
 
 struct Reader {
     shared: Arc<Shared>,
-    pool: HostPool,
+    pool: Arc<HostPool>,
+    to_app: Arc<dyn Fn(Ask) + Send + Sync>,
     /// What each engine last gave of each document. The app keeps the same, and sends only what differs.
     pictures: BTreeMap<(String, DocId), Arc<Pyramid>>,
     thumbnails: BTreeMap<(String, DocId), Thumbnails>,
@@ -531,11 +553,13 @@ impl Reader {
     /// An error means that the shared memory is no longer sure.
     fn hear(&mut self, id: u64, slots: Vec<m::Slot>, say: Option<Say>) -> Result<(), String> {
         if slots.is_empty() {
+            let say = self.shared.desk.hear(&[], say, &self.to_app)?;
             self.act(id, &[], say);
             return Ok(());
         }
         let seal = |s: &m::Slot| self.pool.seal(Lease { slot: s.slot, generation: s.generation, access: Access::Write });
         let slots = slots.iter().map(seal).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        let say = self.shared.desk.hear(&slots, say, &self.to_app)?;
         self.act(id, &slots, say);
         let again = |s: Lease| self.pool.release(s).map_err(|e| e.to_string()).and_then(|()| fresh(&self.pool));
         let free = slots.into_iter().map(again).collect::<Result<_, _>>()?;

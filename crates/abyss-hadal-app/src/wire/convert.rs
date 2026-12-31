@@ -10,6 +10,7 @@ use crate::export::{ExportOptions, ExportType};
 use crate::link;
 use crate::panel as p;
 use crate::{EngineHealth, EngineState};
+use abyss_hadal_port_image::{self as img, EncodeFormat, EncodeSpec, ImageInfo};
 use brush_model::commands::Target;
 use brush_model::{self as brush, Setting, text};
 use command_registry::{CommandSpec, Invocation, Kind, ParamKind, ParamSpec, Shortcut, Value};
@@ -699,6 +700,147 @@ impl From<m::Health> for EngineHealth {
         let device = h.device.map(|d| DeviceStatus { device: d.into(), fell_back: h.fell_back });
         EngineHealth { state, pid: h.pid, restarts: h.restarts, last_loss: h.last_loss, version: h.version, device }
     }
+}
+
+// Image files.
+
+pub(super) fn image(ask: u64, i: ImageInfo) -> m::Image {
+    let format = match i.format {
+        img::Format::Png => m::ImageFormat::Png,
+        img::Format::Jpeg => m::ImageFormat::Jpeg,
+        img::Format::Tiff => m::ImageFormat::Tiff,
+        img::Format::Webp => m::ImageFormat::Webp,
+    };
+    m::Image {
+        ask,
+        width: i.width,
+        height: i.height,
+        format: format.into(),
+        depth: from_depth(i.depth),
+        channels: from_channels(i.channels),
+        colour: Some(i.colour.into()),
+        orientation: i.orientation.into(),
+    }
+}
+
+pub(super) fn image_info(i: m::Image) -> Result<ImageInfo, String> {
+    let format = match i.format() {
+        m::ImageFormat::Unspecified => return Err("the image is in a format that this app does not know".into()),
+        m::ImageFormat::Png => img::Format::Png,
+        m::ImageFormat::Jpeg => img::Format::Jpeg,
+        m::ImageFormat::Tiff => img::Format::Tiff,
+        m::ImageFormat::Webp => img::Format::Webp,
+    };
+    Ok(ImageInfo {
+        format,
+        width: i.width,
+        height: i.height,
+        depth: depth(i.depth())?,
+        channels: channels(i.channels())?,
+        colour: colour(i.colour)?,
+        orientation: u8::try_from(i.orientation).unwrap_or(1),
+    })
+}
+
+pub(super) fn write_image(ask: u64, to: &Path, s: &EncodeSpec) -> m::WriteImage {
+    let (format, quality) = match s.format {
+        EncodeFormat::Png => (m::ImageFormat::Png, None),
+        EncodeFormat::Jpeg { quality } => (m::ImageFormat::Jpeg, Some(quality)),
+        EncodeFormat::Tiff => (m::ImageFormat::Tiff, None),
+        EncodeFormat::WebpLossless => (m::ImageFormat::Webp, None),
+        EncodeFormat::WebpLossy { quality } => (m::ImageFormat::Webp, Some(quality)),
+    };
+    m::WriteImage {
+        ask,
+        path: path(to),
+        width: s.width,
+        height: s.height,
+        format: format.into(),
+        quality: quality.map(Into::into),
+        depth: from_depth(s.depth),
+        channels: from_channels(s.channels),
+        colour: Some(s.colour.clone().into()),
+    }
+}
+
+pub(super) fn encode_spec(w: m::WriteImage) -> Result<EncodeSpec, String> {
+    let quality = w.quality.map(|q| q.min(100) as u8);
+    let format = match (w.format(), quality) {
+        (m::ImageFormat::Unspecified, _) => return Err("this Hadal does not write this format".into()),
+        (m::ImageFormat::Png, _) => EncodeFormat::Png,
+        (m::ImageFormat::Jpeg, quality) => EncodeFormat::Jpeg { quality: need(quality, "the quality of a JPEG")? },
+        (m::ImageFormat::Tiff, _) => EncodeFormat::Tiff,
+        (m::ImageFormat::Webp, None) => EncodeFormat::WebpLossless,
+        (m::ImageFormat::Webp, Some(quality)) => EncodeFormat::WebpLossy { quality },
+    };
+    let (depth, channels) = (depth(w.depth())?, channels(w.channels())?);
+    Ok(EncodeSpec { format, width: w.width, height: w.height, depth, channels, colour: colour(w.colour)? })
+}
+
+fn from_depth(d: img::Depth) -> i32 {
+    match d {
+        img::Depth::U8 => m::ImageDepth::Int8,
+        img::Depth::U16 => m::ImageDepth::Int16,
+        img::Depth::F32 => m::ImageDepth::Float32,
+    }
+    .into()
+}
+
+fn depth(d: m::ImageDepth) -> Result<img::Depth, String> {
+    Ok(match d {
+        m::ImageDepth::Unspecified => return Err("the image has a depth that this version does not know".into()),
+        m::ImageDepth::Int8 => img::Depth::U8,
+        m::ImageDepth::Int16 => img::Depth::U16,
+        m::ImageDepth::Float32 => img::Depth::F32,
+    })
+}
+
+fn from_channels(c: img::Channels) -> i32 {
+    match c {
+        img::Channels::Gray => m::ImageChannels::Grey,
+        img::Channels::GrayAlpha => m::ImageChannels::GreyAlpha,
+        img::Channels::Rgb => m::ImageChannels::Rgb,
+        img::Channels::Rgba => m::ImageChannels::Rgba,
+    }
+    .into()
+}
+
+fn channels(c: m::ImageChannels) -> Result<img::Channels, String> {
+    Ok(match c {
+        m::ImageChannels::Unspecified => return Err("the image has channels that this version does not know".into()),
+        m::ImageChannels::Grey => img::Channels::Gray,
+        m::ImageChannels::GreyAlpha => img::Channels::GrayAlpha,
+        m::ImageChannels::Rgb => img::Channels::Rgb,
+        m::ImageChannels::Rgba => img::Channels::Rgba,
+    })
+}
+
+impl From<img::Colour> for m::ColourData {
+    fn from(c: img::Colour) -> m::ColourData {
+        m::ColourData {
+            icc: c.icc,
+            srgb_intent: c.srgb_intent.map(Into::into),
+            gama: c.gama,
+            chrm: c.chrm.map(Vec::from).unwrap_or_default(),
+            cicp: c.cicp.iter().flatten().map(|n| (*n).into()).collect(),
+        }
+    }
+}
+
+fn colour(c: Option<m::ColourData>) -> Result<img::Colour, String> {
+    let c = c.unwrap_or_default();
+    let bad = |what: &str| format!("the colour data of an image is broken: {what}");
+    let small = |n: u32, what| u8::try_from(n).map_err(|_| bad(what));
+    let chrm = match c.chrm.len() {
+        0 => None,
+        _ => Some(c.chrm.try_into().map_err(|_| bad("chrm"))?),
+    };
+    let cicp = match c.cicp[..] {
+        [] => None,
+        [a, b, c, d] => Some([small(a, "cicp")?, small(b, "cicp")?, small(c, "cicp")?, small(d, "cicp")?]),
+        _ => return Err(bad("cicp")),
+    };
+    Ok(img::Colour { icc: c.icc, srgb_intent: c.srgb_intent.map(|n| small(n, "srgb_intent")).transpose()?, gama: c.gama, chrm, cicp })
 }
 
 #[cfg(test)]

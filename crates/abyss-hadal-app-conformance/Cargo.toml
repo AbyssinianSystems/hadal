@@ -23,3 +23,4 @@ tempfile.workspace = true
 
 [dev-dependencies]
 abyss-hadal-core.workspace = true
+abyss-hadal-port-image.workspace = true

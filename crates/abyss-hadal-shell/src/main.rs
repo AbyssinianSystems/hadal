@@ -38,6 +38,7 @@ mod headless;
 mod ipc;
 mod stage;
 
+use abyss_hadal_app::Images;
 use abyss_hadal_app::program::{self, adapter_manifest};
 use abyss_hadal_apps::Adapters;
 use abyss_hadal_core::{Config, DeviceChoice, Shell, steps};
@@ -76,9 +77,10 @@ fn config(paths: &Paths) -> Config {
 /// share one image adapter with it. No program starts before something needs it.
 fn shell(config: Config) -> (Shell, Option<String>) {
     let images = Arc::new(images());
+    let for_apps: Arc<dyn Images> = images.clone();
     let adapters = Adapters { raster: adapter_manifest(RASTER_MANIFEST_NAME, RASTER_MANIFEST) };
     let linked = abyss_hadal_apps::apps(adapters, images.clone());
-    let found = app_folder().map(|folder| program::find(&folder, env!("CARGO_PKG_VERSION")));
+    let found = app_folder().map(|folder| program::find(&folder, env!("CARGO_PKG_VERSION"), Some(&for_apps)));
     let (programs, mut problems) = found.unwrap_or_else(|why| (vec![], vec![why]));
     problems.iter().for_each(|why| tracing::warn!("{why}"));
     let (shell, warning) = Shell::with_programs(Config { images: Some(images), ..config }, linked, programs);

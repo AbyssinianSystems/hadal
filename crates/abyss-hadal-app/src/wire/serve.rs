@@ -3,15 +3,18 @@
 
 //! The app's end of a connection.
 //!
-//! The caller's thread reads what Hadal asks and answers what needs no engine. Each engine has a thread that
-//! passes its answers on, in order, and waits for shared memory if there is none left. Nothing here holds up
-//! the reading, because new shared memory arrives that way.
+//! One thread reads what Hadal says. The caller's thread answers what needs no engine, so an app that panics there
+//! ends. Each engine has a thread that passes its answers on, in order, and waits for shared memory if there is
+//! none left. Nothing holds up the reading: new shared memory arrives that way, and so do the image files that
+//! an engine or a command waits for.
 
 use super::convert::{self, need};
+use super::images::FarImages;
 use super::messages::{self as m, Ask, Say};
 use super::{VERSION, receive, send};
 use crate::doc::{DocId, DocState, LiveStroke, Revision, Thumbnails};
 use crate::engine::{EngineHealth, Kept};
+use crate::images::Images;
 use crate::link::{DocAt, EngineRequest, HoldId, Link, Synced};
 use command_registry::CommandSpec;
 use gpu_canvas::{Pyramid, TileKey};
@@ -25,54 +28,93 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 /// Serves an app to the Hadal at the other end, until Hadal stops it or goes away. The app's engines have
-/// stopped when this returns. `name` and `version` are the app's own, for the user.
+/// stopped when this returns. `app` makes the app, with the image files that Hadal reads and writes for it as soon
+/// as it is connected. `name` and `version` are the app's own, for the user.
 ///
 /// An error says why the connection did not come about, for example that the versions do not fit, or broke.
-pub fn serve(mut from: impl Read, to: impl Write + Send + 'static, link: Arc<dyn Link>, name: &str, version: &str) -> Result<(), String> {
-    let end = run(&mut from, Box::new(to), &link, name, version);
+pub fn serve(
+    from: impl Read + Send + 'static,
+    to: impl Write + Send + 'static,
+    app: impl FnOnce(Arc<dyn Images>) -> Arc<dyn Link>,
+    name: &str,
+    version: &str,
+) -> Result<(), String> {
+    let images = Arc::new(FarImages::default());
+    let link = app(images.clone());
+    let end = run(Box::new(from), Box::new(to), &link, &images, name, version);
+    images.close();
     link.stop();
     end
 }
 
-fn run(from: &mut dyn Read, mut to: Box<dyn Write + Send>, link: &Arc<dyn Link>, name: &str, version: &str) -> Result<(), String> {
+fn run(
+    mut from: Box<dyn Read + Send>,
+    mut to: Box<dyn Write + Send>,
+    link: &Arc<dyn Link>,
+    images: &Arc<FarImages>,
+    name: &str,
+    version: &str,
+) -> Result<(), String> {
     let lost = |e: std::io::Error| format!("the connection to Hadal broke: {e}");
     let hello = m::Hello { major: VERSION.major, minor: VERSION.minor, app: name.into(), version: version.into() };
     send(&mut *to, &m::ToHadal { id: 0, slots: vec![], say: Some(Say::Hello(hello)) }).map_err(lost)?;
-    let welcome = receive::<m::ToApp>(from).map_err(lost)?.ok_or("Hadal went away before it answered")?;
-    let pool = match welcome.ask {
+    let welcome = receive::<m::ToApp>(&mut *from).map_err(lost)?.ok_or("Hadal went away before it answered")?;
+    let (pool, minor, hadal) = match welcome.ask {
         Some(Ask::Welcome(w)) => {
             let p = need(w.pool, "shared memory")?;
             let pool = AdapterPool::open(&PoolSpec { id: p.name, slot_bytes: p.slot_bytes, slots: p.slots }).map_err(|e| e.to_string())?;
             let free = w.free.unwrap_or_default().free;
-            Pool { pool, slot_bytes: p.slot_bytes as usize, free: Mutex::new(Some(free)), more: Condvar::new() }
+            let pool = Pool { pool, slot_bytes: p.slot_bytes as usize, free: Mutex::new(Some(free)), more: Condvar::new() };
+            (pool, w.minor, w.version)
         }
         Some(Ask::Refused(r)) => return Err(r.why),
         _ => return Err("Hadal answered the hello with something this app does not know".into()),
     };
     let manifest = link.manifest();
     let commands = manifest.commands.iter().map(|c| (c.spec.id, (c.spec.clone(), c.creates.is_some()))).collect();
+    let line = Arc::new(Line { to: Mutex::new(to), pool });
     let app = Arc::new(App {
         link: link.clone(),
         name: name.into(),
         paints: manifest.paints,
         commands,
-        to: Mutex::new(to),
-        pool,
+        line: line.clone(),
         stopping: Mutex::default(),
     });
     app.say(0, Say::Manifest(manifest.clone().into()));
+    images.connect(&line, minor, &hadal);
     let mut engines = BTreeMap::new();
     for e in &manifest.engines {
         engines.insert(e.port, Engine::start(app.clone(), e.port));
     }
-    let end = loop {
-        match receive::<m::ToApp>(from) {
-            Ok(Some(m::ToApp { id, ask })) => app.answer(id, ask, &mut engines),
-            Ok(None) => break Ok(()),
-            Err(e) => break Err(lost(e)),
-        }
+    let (asks, asked) = mpsc::channel();
+    let images = images.clone();
+    let read = move || {
+        let end = loop {
+            match receive::<m::ToApp>(&mut *from) {
+                Ok(Some(m::ToApp { ask: Some(Ask::Slots(s)), .. })) => line.pool.add(s.free),
+                Ok(Some(m::ToApp { id, ask })) => {
+                    // What is about image files is not for the thread that may wait for them.
+                    let was_known = ask.is_some();
+                    let ask = ask.and_then(|a| images.hear(a));
+                    if !was_known || ask.is_some() {
+                        let _ = asks.send((id, ask));
+                    }
+                }
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(lost(e)),
+            }
+        };
+        // Whoever waits for Hadal waits no longer.
+        line.pool.close();
+        images.close();
+        end
     };
-    app.pool.close();
+    let reader = std::thread::Builder::new().name("hadal-reads".into()).spawn(read).map_err(|e| format!("cannot start a thread: {e}"))?;
+    for (id, ask) in asked {
+        app.answer(id, ask, &mut engines);
+    }
+    let end = reader.join().unwrap_or_else(|_| Err("bug: the app stopped reading what Hadal says".into()));
     link.stop();
     engines.into_values().for_each(Engine::finish);
     let stopping = std::mem::take(&mut *lock(&app.stopping));
@@ -85,8 +127,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The shared memory, and the slots that may be filled now.
-struct Pool {
-    pool: AdapterPool,
+pub(super) struct Pool {
+    pub pool: AdapterPool,
     slot_bytes: usize,
     /// `None`: Hadal is gone.
     free: Mutex<Option<Vec<m::Slot>>>,
@@ -134,7 +176,7 @@ impl Pool {
 
     /// Puts the bytes of each item into a slot, and passes the items on, some at a time, each with the place of
     /// its slot in the list after them. The last time there can be none. Nothing may be larger than a slot.
-    fn share<'a, T>(
+    pub fn share<'a, T>(
         &self,
         items: impl IntoIterator<Item = (T, Option<&'a [u8]>)>,
         mut pass: impl FnMut(Vec<(T, Option<u32>)>, Vec<m::Slot>),
@@ -176,31 +218,42 @@ impl Pool {
     }
 }
 
-struct App {
-    link: Arc<dyn Link>,
-    name: String,
-    paints: bool,
-    /// By id: its spec, and whether it makes a new document.
-    commands: BTreeMap<&'static str, (CommandSpec, bool)>,
+/// What the app says to Hadal, and the memory they share.
+pub(super) struct Line {
     to: Mutex<Box<dyn Write + Send>>,
-    pool: Pool,
-    /// Waits for the engines after Hadal said stop.
-    stopping: Mutex<Vec<JoinHandle<()>>>,
+    pub pool: Pool,
 }
 
-impl App {
-    fn say(&self, id: u64, say: Say) {
+impl Line {
+    pub fn say(&self, id: u64, say: Say) {
         self.fill(id, vec![], say);
     }
 
     /// Says what is in these slots.
-    fn fill(&self, id: u64, slots: Vec<m::Slot>, say: Say) {
+    pub fn fill(&self, id: u64, slots: Vec<m::Slot>, say: Say) {
         let mut to = lock(&self.to);
         if let Err(e) = send(&mut **to, &m::ToHadal { id, slots, say: Some(say) }) {
             tracing::warn!("an answer to Hadal is lost: {e}");
             // If only this one was too long. If Hadal is gone, the reading ends too.
             let _ = send(&mut **to, &m::ToHadal { id, slots: vec![], say: Some(Say::Failed(m::Failed { why: e.to_string() })) });
         }
+    }
+}
+
+struct App {
+    link: Arc<dyn Link>,
+    name: String,
+    paints: bool,
+    /// By id: its spec, and whether it makes a new document.
+    commands: BTreeMap<&'static str, (CommandSpec, bool)>,
+    line: Arc<Line>,
+    /// Waits for the engines after Hadal said stop.
+    stopping: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl App {
+    fn say(&self, id: u64, say: Say) {
+        self.line.say(id, say);
     }
 
     fn reply(&self, id: u64, answer: Result<Say, String>) {
@@ -217,7 +270,8 @@ impl App {
         match ask {
             // Only said once, before.
             Ask::Welcome(_) | Ask::Refused(_) => {}
-            Ask::Slots(s) => self.pool.add(s.free),
+            // For the thread that reads.
+            Ask::Slots(_) | Ask::Image(_) | Ask::ImagePart(_) | Ask::MoreTiles(_) | Ask::ImageDone(_) => {}
             Ask::Ping(_) => self.say(id, Say::Done(m::Done {})),
             Ask::Stop(_) => {
                 let (app, engines) = (self.clone(), std::mem::take(engines));
@@ -501,9 +555,9 @@ impl Answers {
             // An edit shares the tiles it left alone, and `before` keeps them where they are.
             let changed = all.filter(|k| before.is_none_or(|b| !std::ptr::eq(b.tile(*k).as_ptr(), p.tile(*k).as_ptr())));
             let whole = before.is_none();
-            app.pool.share(changed.map(|k| ((k.x, k.y), Some(p.tile(k)))), |tiles, slots| {
+            app.line.pool.share(changed.map(|k| ((k.x, k.y), Some(p.tile(k)))), |tiles, slots| {
                 let tiles = tiles.into_iter().map(|((x, y), at)| m::Tile { x, y, at: at.expect("each has pixels") }).collect();
-                app.fill(
+                app.line.fill(
                     id,
                     slots,
                     Say::Pixels(m::Pixels { doc: doc.0, width: p.width, height: p.height, edited: new.edited, whole, tiles }),
@@ -514,7 +568,7 @@ impl Answers {
         for (doc, mut all) in done.thumbnails {
             // An engine should keep to `Thumbnail::EDGE`, which is far below this.
             all.retain(|of, t| {
-                let fits = t.rgba().len() <= app.pool.slot_bytes;
+                let fits = t.rgba().len() <= app.line.pool.slot_bytes;
                 if !fits {
                     tracing::warn!("the thumbnail of {of:?} is left out: {:?} is too large", t.size());
                 }
@@ -525,9 +579,9 @@ impl Answers {
                 let same = before.and_then(|b| b.get(of)).is_some_and(|b| b.size() == t.size() && Arc::ptr_eq(b.rgba(), t.rgba()));
                 ((*of, t.size()), (!same).then_some(&t.rgba()[..]))
             });
-            app.pool.share(items, |list, slots| {
+            app.line.pool.share(items, |list, slots| {
                 let one = |((of, (width, height)), at): ((crate::Target, _), _)| m::Thumbnail { of: Some(of.into()), width, height, at };
-                app.fill(id, slots, Say::Thumbnails(m::Thumbnails { doc: doc.0, list: list.into_iter().map(one).collect() }));
+                app.line.fill(id, slots, Say::Thumbnails(m::Thumbnails { doc: doc.0, list: list.into_iter().map(one).collect() }));
             })?;
             self.thumbnails.insert(doc, all);
         }
@@ -554,7 +608,7 @@ impl Answers {
     fn kept(&self, id: u64, kept: Option<Kept>) -> Result<Say, String> {
         let any = kept.is_some();
         // Small parts go together: a slot costs the same however little is in it.
-        let size = self.app.pool.slot_bytes;
+        let size = self.app.line.pool.slot_bytes;
         let mut slot = Vec::with_capacity(size);
         for part in kept.unwrap_or_default().0 {
             let mut rest = &part[..];
@@ -575,9 +629,9 @@ impl Answers {
     }
 
     fn part(&self, id: u64, bytes: &[u8]) -> Result<(), String> {
-        let at = self.app.pool.take()?;
-        self.app.pool.fill(at, bytes).inspect_err(|_| self.app.pool.add(vec![at]))?;
-        self.app.fill(id, vec![at], Say::Part(m::Part { bytes: bytes.len() as u64 }));
+        let at = self.app.line.pool.take()?;
+        self.app.line.pool.fill(at, bytes).inspect_err(|_| self.app.line.pool.add(vec![at]))?;
+        self.app.line.fill(id, vec![at], Say::Part(m::Part { bytes: bytes.len() as u64 }));
         Ok(())
     }
 }

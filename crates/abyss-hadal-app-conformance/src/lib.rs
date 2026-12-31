@@ -11,6 +11,7 @@
 //!     program: "target/debug/hadal-app-stub".into(),
 //!     document: "photo.hstb".into(),
 //!     edits: vec![Invocation::new("stub.invert")],
+//!     images: None,
 //! }
 //! .check();
 //! ```
@@ -20,7 +21,7 @@ pub mod process;
 use abyss_hadal_app::program::{AppProgram, Limits, app, manifest_path, read_manifest};
 use abyss_hadal_app::wire::messages::{self as m, Ask, Say};
 use abyss_hadal_app::wire::{VERSION, receive, send};
-use abyss_hadal_app::{DocAt, DocId, DocState, EngineRequest, ExportOptions, Invocation, Link, Manifest, Revision, Synced};
+use abyss_hadal_app::{DocAt, DocId, DocState, EngineRequest, ExportOptions, Images, Invocation, Link, Manifest, Revision, Synced};
 use gpu_canvas::TileKey;
 use port_harness::pool::HostPool;
 use port_harness::program::{Started, start};
@@ -48,6 +49,8 @@ pub struct Subject {
     pub document: PathBuf,
     /// Commands of the app that change that document, each in the state that the one before it left.
     pub edits: Vec<Invocation>,
+    /// What reads and writes image files for it, if it has any.
+    pub images: Option<Arc<dyn Images>>,
 }
 
 type Check = fn(&Subject);
@@ -75,7 +78,7 @@ impl Subject {
     }
 
     fn app(&self) -> Arc<AppProgram> {
-        app(&self.program, HADAL, Limits::default()).unwrap()
+        app(&self.program, HADAL, Limits::default(), self.images.clone()).unwrap()
     }
 
     fn manifest(&self) -> Manifest {

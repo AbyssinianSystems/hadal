@@ -1916,7 +1916,7 @@ mod tests {
         use port_harness::conformance::AdapterBinary;
         static PROBE: AdapterBinary =
             AdapterBinary::new("abyss-hadal-app-conformance", "app-probe", "HADAL_APP_PROBE_BIN", env!("CARGO_MANIFEST_DIR"));
-        let probe = program::app(&PROBE.path().unwrap(), "0.0.0", program::Limits::default()).unwrap();
+        let probe = program::app(&PROBE.path().unwrap(), "0.0.0", program::Limits::default(), None).unwrap();
         let mut app = app();
         app.shell = Shell::with_programs(Config::default(), vec![], vec![probe.clone()]).0;
         let dir = tempfile::tempdir().unwrap();

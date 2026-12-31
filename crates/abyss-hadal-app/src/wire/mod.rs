@@ -13,12 +13,14 @@
 
 mod convert;
 mod host;
+mod images;
 pub mod messages;
 mod serve;
 
 pub(crate) use convert::manifest as read_manifest;
 pub use host::connect;
 pub(crate) use host::{NoApp, Remote, Settings, connect_as, pool};
+pub(crate) use images::FarImages;
 pub use serve::serve;
 
 use std::fmt;
@@ -34,7 +36,7 @@ pub struct Version {
 }
 
 /// The version of [`messages`].
-pub const VERSION: Version = Version { major: 1, minor: 2 };
+pub const VERSION: Version = Version { major: 1, minor: 4 };
 
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

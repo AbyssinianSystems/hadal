@@ -4,9 +4,12 @@
 //! What Hadal makes of an app's program that crashes, hangs, is killed or was changed.
 
 use abyss_hadal_app::program::{AppProgram, Limits, MANIFEST_EXT, PREFIX, app, find, manifest_path};
-use abyss_hadal_app::{DocAt, DocId, DocState, EngineRequest, EngineState, ExportOptions, Invocation, Link, Revision, Synced, Value};
+use abyss_hadal_app::{
+    DocAt, DocId, DocState, EngineRequest, EngineState, ExportOptions, Fill, ImageData, Images, Invocation, Link, Revision, Synced, Value,
+};
 use abyss_hadal_app_conformance::process::{is_running, kill, wait_until};
 use abyss_hadal_core::{Config, Shell};
+use abyss_hadal_port_image::EncodeSpec;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -33,7 +36,11 @@ impl Test {
     }
 
     fn within(limits: Limits) -> Test {
-        let (app, dir) = (app(Path::new(PROBE), "0.9.0", limits).unwrap(), tempfile::tempdir().unwrap());
+        Test::with_images(limits, None)
+    }
+
+    fn with_images(limits: Limits, images: Option<Arc<dyn Images>>) -> Test {
+        let (app, dir) = (app(Path::new(PROBE), "0.9.0", limits, images).unwrap(), tempfile::tempdir().unwrap());
         for id in [1, 2] {
             std::fs::write(dir.path().join(format!("{id}.probe")), "").unwrap();
         }
@@ -326,7 +333,7 @@ fn apps_are_found_by_their_programs() {
     std::fs::write(broken, "not a program").unwrap();
     std::fs::write(dir.path().join(format!("{PREFIX}probe.d")), "").unwrap();
     let ids = |found: &(Vec<Arc<dyn Link>>, Vec<String>)| found.0.iter().map(|a| a.manifest().id).collect::<Vec<_>>();
-    let found = find(dir.path(), "0.9.0");
+    let found = find(dir.path(), "0.9.0", None);
     assert_eq!(ids(&found), ["probe"]);
     assert!(found.1.len() == 1 && found.1[0].contains("hadal-app-broken"), "{:?}", found.1);
 
@@ -334,12 +341,12 @@ fn apps_are_found_by_their_programs() {
     let manifest = manifest_path(&program);
     assert_eq!(manifest.extension().unwrap(), MANIFEST_EXT);
     std::fs::write(&manifest, "nonsense").unwrap();
-    let found = find(dir.path(), "0.9.0");
+    let found = find(dir.path(), "0.9.0", None);
     assert!(found.0.is_empty() && found.1.len() == 2, "{:?}", found.1);
     // An older one is written again.
     let old = std::time::SystemTime::now() - Duration::from_secs(1_000_000);
     std::fs::File::options().write(true).open(&manifest).unwrap().set_modified(old).unwrap();
-    assert_eq!(ids(&find(dir.path(), "0.9.0")), ["probe"]);
+    assert_eq!(ids(&find(dir.path(), "0.9.0", None)), ["probe"]);
 }
 
 #[test]
@@ -347,12 +354,12 @@ fn an_app_that_changed_since_is_not_used() {
     let dir = tempfile::tempdir().unwrap();
     let program = installed(dir.path());
     // Hadal has read the manifest of another version of the app.
-    app(&program, "0.9.0", LIMITS).unwrap();
+    app(&program, "0.9.0", LIMITS, None).unwrap();
     let manifest = manifest_path(&program);
     let bytes = std::fs::read(&manifest).unwrap();
     let at = bytes.windows(5).position(|w| w == b"Crash").unwrap();
     std::fs::write(&manifest, [&bytes[..at], b"Smash", &bytes[at + 5..]].concat()).unwrap();
-    let app = app(&program, "0.9.0", LIMITS).unwrap();
+    let app = app(&program, "0.9.0", LIMITS, None).unwrap();
     let why = app.open(DocId(1), Path::new("a.probe")).unwrap_err();
     assert!(why.contains("Probe was changed since Hadal started"), "{why}");
     // It is not even started again.
@@ -364,7 +371,7 @@ fn an_app_that_changed_since_is_not_used() {
 fn a_program_that_cannot_start_is_left_alone_for_a_while() {
     let dir = tempfile::tempdir().unwrap();
     let (program, away) = (installed(dir.path()), dir.path().join("away"));
-    let t = Test { app: app(&program, "0.9.0", LIMITS).unwrap(), dir };
+    let t = Test { app: app(&program, "0.9.0", LIMITS, None).unwrap(), dir };
     std::fs::write(t.source(1), "").unwrap();
     t.app.open(DocId(1), &t.source(1)).unwrap();
     t.kill();
@@ -384,7 +391,7 @@ fn undo_goes_back_although_the_program_cannot_start() {
     let dir = tempfile::tempdir().unwrap();
     let (program, away, file) = (installed(dir.path()), dir.path().join("away"), dir.path().join("a.probe"));
     std::fs::write(&file, "").unwrap();
-    let app = app(&program, "0.9.0", LIMITS).unwrap();
+    let app = app(&program, "0.9.0", LIMITS, None).unwrap();
     let (mut s, _) = Shell::with_programs(Config::default(), vec![], vec![app.clone()]);
     s.run(&Invocation::new("file.open").arg("path", Value::Text(file.to_str().unwrap().into()))).unwrap();
     for _ in 0..2 {
@@ -408,7 +415,7 @@ fn undo_goes_back_although_the_program_cannot_start() {
 fn connecting_and_saying_hello_share_one_time_limit() {
     let dir = tempfile::tempdir().unwrap();
     let program = installed(dir.path());
-    let app = app(&program, "0.9.0", Limits { start: Duration::from_secs(4), ..LIMITS }).unwrap();
+    let app = app(&program, "0.9.0", Limits { start: Duration::from_secs(4), ..LIMITS }, None).unwrap();
     std::fs::write(program.with_extension("slow"), "").unwrap();
     let begin = Instant::now();
     let why = app.open(DocId(1), Path::new("a.probe")).unwrap_err();
@@ -418,7 +425,7 @@ fn connecting_and_saying_hello_share_one_time_limit() {
 
 #[test]
 fn hadal_goes_on_without_an_app_that_clashes() {
-    let again = || -> Arc<dyn Link> { app(Path::new(PROBE), "0.9.0", LIMITS).unwrap() };
+    let again = || -> Arc<dyn Link> { app(Path::new(PROBE), "0.9.0", LIMITS, None).unwrap() };
     let (shell, warning) = Shell::with_programs(Config::default(), vec![], vec![again(), again()]);
     assert_eq!(warning.unwrap(), "app `probe` is left out: app `probe` linked twice");
     assert_eq!(shell.registry().specs().filter(|s| s.id == "probe.up").count(), 1);
@@ -428,7 +435,7 @@ fn hadal_goes_on_without_an_app_that_clashes() {
 #[test]
 fn the_shell_survives_its_apps() {
     let dir = tempfile::tempdir().unwrap();
-    let (program, file) = (app(Path::new(PROBE), "0.9.0", LIMITS).unwrap(), dir.path().join("a.probe"));
+    let (program, file) = (app(Path::new(PROBE), "0.9.0", LIMITS, None).unwrap(), dir.path().join("a.probe"));
     std::fs::write(&file, "").unwrap();
     let (mut s, warning) = Shell::with_programs(Config::default(), vec![], vec![program.clone()]);
     assert_eq!(warning, None);
@@ -445,4 +452,35 @@ fn the_shell_survives_its_apps() {
     let pid = program.pid().unwrap();
     drop(s);
     assert!(!is_running(pid), "it ends with Hadal");
+}
+
+/// Images that take their time, as on a slow network drive.
+struct Slow(Duration);
+
+impl Images for Slow {
+    fn file_types(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn read(&self, _: &Path) -> Result<ImageData, String> {
+        Err("not here".into())
+    }
+    fn size(&self, _: &Path) -> Result<(u32, u32), String> {
+        std::thread::sleep(self.0);
+        Ok((42, 1))
+    }
+    fn write(&self, _: &Path, _: EncodeSpec, _: &mut Fill<'_>) -> Result<u64, String> {
+        Err("not here".into())
+    }
+    fn version(&self) -> Result<String, String> {
+        Err("not here".into())
+    }
+}
+
+/// A command may ask Hadal for an image's size, and waiting for Hadal is not hanging.
+#[test]
+fn a_command_that_waits_for_hadal_does_not_count_as_hanging() {
+    let t = Test::with_images(SHORT, Some(Arc::new(Slow(SHORT.answer + Duration::from_secs(1)))));
+    let pid = t.app.pid();
+    assert_eq!(level(&t.with(1, "probe.measure", Some(Path::new("a.png"))).unwrap()), "42");
+    assert_eq!(t.app.pid(), pid);
 }

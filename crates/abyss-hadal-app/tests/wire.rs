@@ -14,7 +14,9 @@ use abyss_hadal_app::{
     EngineState, ExportOptions, ExportTo, ExportType, Invocation, Kept, Kind, Link, LiveStroke, NewFile, Painter, Panel, ParamKind,
     ParamSpec, PortEngine, Pyramid, Revision, Shown, Synced, Target, Thumbnail, Thumbnails, Value, link,
 };
+use abyss_hadal_app::{Fill as FillTile, IMAGE_FILE_TYPES, ImageData, Images};
 use abyss_hadal_core::{Config, Shell};
+use abyss_hadal_port_image::{Channels, Colour, Depth, EncodeFormat, EncodeSpec, Format, ImageInfo, tiles};
 use brush_model::{Point, Setup, Stroke};
 use gpu_canvas::TILE_BYTES;
 use port_harness::pool::HostPool;
@@ -24,7 +26,7 @@ use std::collections::BTreeMap;
 use std::io::{PipeReader, PipeWriter, Read, Write, pipe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 
 /// Dots: each is a point that was painted.
@@ -236,7 +238,8 @@ enum Between {
 
 /// What a later version could have added: fields, message kinds, and a kind of control. What one side does not
 /// know never reaches the other, whichever of the two it is.
-const MISSING: [&str; 22] = [
+const MISSING: [&str; 23] = [
+    "Welcome.minor",
     "ToApp.list_choices",
     "ToApp.warm_up",
     "ToApp.release",
@@ -366,8 +369,8 @@ fn frame(body: &[u8]) -> Vec<u8> {
 fn far(between: Between) -> (Arc<dyn Link>, JoinHandle<Result<(), String>>) {
     let (from_hadal, to_app) = between.pipe("ToApp");
     let (from_app, to_hadal) = between.pipe("ToHadal");
-    let app = std::thread::spawn(move || serve(from_hadal, to_hadal, link(Sketch), "Sketch", "1.2.3"));
-    (connect(from_app, to_app, "0.9.0").unwrap(), app)
+    let app = std::thread::spawn(move || serve(from_hadal, to_hadal, |_| link(Sketch), "Sketch", "1.2.3"));
+    (connect(from_app, to_app, "0.9.0", None).unwrap(), app)
 }
 
 const DOC: DocId = DocId(1);
@@ -605,12 +608,12 @@ fn say_hello(major: u32) -> Vec<u8> {
 fn a_version_that_does_not_fit_is_refused_and_both_sides_hear_why() {
     let major = wire::VERSION.major + 1;
     let (from_hadal, to_app) = pipe().unwrap();
-    let why = connect(std::io::Cursor::new(say_hello(major)), to_app, "0.9.0").err().unwrap();
+    let why = connect(std::io::Cursor::new(say_hello(major)), to_app, "0.9.0", None).err().unwrap();
     assert!(why.contains(&format!("Sketch 7.0.0 speaks version {major}.4")), "{why}");
     assert!(why.contains(&format!("Hadal 0.9.0 speaks version {}", wire::VERSION)), "{why}");
     // The app's program can say the same.
     let (_reader, to_hadal) = pipe().unwrap();
-    assert_eq!(serve(from_hadal, to_hadal, link(Sketch), "Sketch", "7.0.0"), Err(why));
+    assert_eq!(serve(from_hadal, to_hadal, |_| link(Sketch), "Sketch", "7.0.0"), Err(why));
 }
 
 #[test]
@@ -632,7 +635,7 @@ fn an_app_that_goes_away_ends_what_waits_for_it() {
             from_hadal.read_exact(&mut vec![0; u32::from_le_bytes(len) as usize]).unwrap();
         }
     });
-    let l = connect(from_app, to_app, "0.9.0").unwrap();
+    let l = connect(from_app, to_app, "0.9.0", None).unwrap();
     let answer = sync(&*l, Revision(1), None);
     let why = l.restore(DOC, Revision(1)).unwrap_err();
     assert_eq!(why, "Sketch stopped working");
@@ -713,7 +716,185 @@ fn an_app_finishes_its_work_before_it_ends() {
         drop(to_app);
     });
     let all = std::thread::spawn(move || from_app.read_to_end(&mut vec![]).unwrap());
-    serve(from_hadal, to_hadal, link(Sketch), "Sketch", "1.2.3").unwrap();
+    serve(from_hadal, to_hadal, |_| link(Sketch), "Sketch", "1.2.3").unwrap();
     assert!(path.is_file(), "the export was cut off");
     all.join().unwrap();
+}
+
+/// Hadal's image files, for the tests: `WIDTHxHEIGHT-DEPTH` is a picture of that size.
+#[derive(Default)]
+struct Pictures {
+    written: Mutex<Vec<(PathBuf, EncodeSpec, Vec<Vec<u8>>)>>,
+}
+
+const GAMMA: Colour = Colour { icc: None, srgb_intent: None, gama: Some(80_000), chrm: Some([1, 2, 3, 4, 5, 6, 7, 8]), cicp: None };
+
+impl Pictures {
+    fn info(path: &Path) -> Result<ImageInfo, String> {
+        let name = path.to_str().unwrap();
+        let (size, depth) = name.split_once('-').ok_or_else(|| format!("{name} is no picture"))?;
+        let (width, height) = size.split_once('x').unwrap();
+        let depth = match depth {
+            "8" => Depth::U8,
+            "16" => Depth::U16,
+            _ => Depth::F32,
+        };
+        let (width, height) = (width.parse().unwrap(), height.parse().unwrap());
+        Ok(ImageInfo { format: Format::Tiff, width, height, depth, channels: Channels::Rgb, colour: GAMMA, orientation: 6 })
+    }
+}
+
+/// The pixels of a tile: no two parts of a picture are the same.
+fn tile_of(tx: u32, ty: u32, depth: Depth) -> Vec<u8> {
+    (0..depth.tile_bytes() as u32).map(|i| (i / 251 + i + 7 * tx + 13 * ty) as u8).collect()
+}
+
+impl Images for Pictures {
+    fn file_types(&self) -> &'static [&'static str] {
+        IMAGE_FILE_TYPES
+    }
+    fn read(&self, path: &Path) -> Result<ImageData, String> {
+        let info = Pictures::info(path)?;
+        let all = tiles(info.width, info.height).map(|(x, y)| tile_of(x, y, info.depth).into()).collect();
+        Ok(ImageData::new(info, all))
+    }
+    fn size(&self, path: &Path) -> Result<(u32, u32), String> {
+        Pictures::info(path).map(|i| (i.width, i.height))
+    }
+    fn write(&self, path: &Path, spec: EncodeSpec, fill: &mut FillTile<'_>) -> Result<u64, String> {
+        if spec.format == EncodeFormat::Png && spec.depth == Depth::F32 {
+            return Err("a PNG holds no floats".into());
+        }
+        let mut all = vec![];
+        for (tx, ty) in tiles(spec.width, spec.height) {
+            let mut tile = vec![0; spec.depth.tile_bytes()];
+            fill(tx, ty, &mut tile)?;
+            all.push(tile);
+        }
+        self.written.lock().unwrap().push((path.into(), spec, all));
+        Ok(1234)
+    }
+    fn version(&self) -> Result<String, String> {
+        Ok("pictures 7".into())
+    }
+}
+
+type Connected = (Arc<dyn Link>, Arc<dyn Images>, JoinHandle<Result<(), String>>);
+
+/// The sketch app far away, and the image files it gets.
+fn far_with_images(between: Between, images: Option<Arc<dyn Images>>) -> Connected {
+    let (from_hadal, to_app) = between.pipe("ToApp");
+    let (from_app, to_hadal) = between.pipe("ToHadal");
+    let (gives, given) = channel();
+    let make = move |images| {
+        gives.send(images).unwrap();
+        link(Sketch)
+    };
+    let app = std::thread::spawn(move || serve(from_hadal, to_hadal, make, "Sketch", "1.2.3"));
+    let l = connect(from_app, to_app, "0.9.0", images).unwrap();
+    // The app is ready once it answers.
+    l.open(DOC, Path::new("a.dots")).unwrap();
+    (l, given.recv().unwrap(), app)
+}
+
+#[test]
+fn an_app_reads_images_through_hadal() {
+    for between in [Between::Nothing, Between::Newer] {
+        let (l, images, app) = far_with_images(between, Some(Arc::new(Pictures::default())));
+        // The last has more pixels than there is shared memory for.
+        for name in ["1x1-8", "300x700-16", "1500x1300-32"] {
+            let (far, near) = (images.read(Path::new(name)).unwrap(), Pictures::default().read(Path::new(name)).unwrap());
+            assert_eq!((&far.info, &far.colour, &far.notice), (&near.info, &near.colour, &near.notice), "{name}");
+            assert!(far.tiles == near.tiles, "{name}");
+            assert_eq!(images.size(Path::new(name)).unwrap(), (near.info.width, near.info.height));
+        }
+        assert_eq!(images.read(Path::new("no")).unwrap_err(), "no is no picture");
+        assert_eq!(images.size(Path::new("no")).unwrap_err(), "no is no picture");
+        assert_eq!(images.version().unwrap(), "pictures 7");
+        // Several at once, while the document's own pictures come and go.
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| assert_eq!(images.read(Path::new("900x900-16")).unwrap().tiles.len(), 16));
+            }
+            for x in 1..60 {
+                sync(&*l, Revision(1), live(x, &[point(x as u32, 1)])).recv().unwrap();
+            }
+        });
+        l.stop();
+        app.join().unwrap().unwrap();
+        assert!(images.read(Path::new("1x1-8")).unwrap_err().contains("no Hadal"));
+    }
+}
+
+#[test]
+fn an_app_writes_images_through_hadal() {
+    let pictures = Arc::new(Pictures::default());
+    let (l, images, app) = far_with_images(Between::Newer, Some(pictures.clone()));
+    let spec = |format, depth, channels| EncodeSpec { format, width: 1500, height: 1300, depth, channels, colour: GAMMA };
+    let icc = Colour { icc: Some(vec![5; 3000]), cicp: Some([9, 16, 0, 1]), srgb_intent: Some(2), ..Colour::default() };
+    let specs = [
+        spec(EncodeFormat::Png, Depth::U8, Channels::GrayAlpha),
+        spec(EncodeFormat::Jpeg { quality: 71 }, Depth::U8, Channels::Gray),
+        spec(EncodeFormat::Tiff, Depth::F32, Channels::Rgb),
+        spec(EncodeFormat::WebpLossless, Depth::U8, Channels::Rgba),
+        EncodeSpec { colour: icc, ..spec(EncodeFormat::WebpLossy { quality: 0 }, Depth::U16, Channels::Rgba) },
+    ];
+    for want in specs {
+        let path = Path::new("out");
+        let bytes = images.write(path, want.clone(), &mut |tx, ty, tile| {
+            assert!(tile.iter().all(|b| *b == 0), "cleared before each");
+            tile.copy_from_slice(&tile_of(tx, ty, want.depth));
+            Ok(())
+        });
+        assert_eq!(bytes, Ok(1234));
+        let (to, spec, all) = pictures.written.lock().unwrap().pop().unwrap();
+        assert_eq!((&*to, &spec), (path, &want));
+        assert!(all.iter().zip(tiles(1500, 1300)).all(|(t, (x, y))| *t == tile_of(x, y, want.depth)) && all.len() == 36);
+    }
+    let refused = images.write(Path::new("out"), spec(EncodeFormat::Png, Depth::F32, Channels::Rgba), &mut |_, _, _| Ok(()));
+    assert_eq!(refused.unwrap_err(), "a PNG holds no floats");
+    let mut n = 0;
+    let stopped = images.write(Path::new("out"), spec(EncodeFormat::Tiff, Depth::U8, Channels::Rgba), &mut |_, _, _| {
+        n += 1;
+        if n == 20 { Err("the engine is gone".into()) } else { Ok(()) }
+    });
+    assert_eq!((stopped.unwrap_err().as_str(), n), ("the engine is gone", 20));
+    assert!(pictures.written.lock().unwrap().is_empty());
+    l.stop();
+    app.join().unwrap().unwrap();
+}
+
+#[test]
+fn image_files_that_cannot_be_had_are_an_error_and_never_a_wait() {
+    let read = |images: &Arc<dyn Images>| images.read(Path::new("900x900-8")).unwrap_err();
+    // Hadal is older than the messages about them.
+    let (l, images, app) = far_with_images(Between::Older, Some(Arc::new(Pictures::default())));
+    assert_eq!(read(&images), "Hadal  is too old to read and write images for this app. Update Hadal");
+    l.stop();
+    app.join().unwrap().unwrap();
+    // It has none.
+    let (l, images, app) = far_with_images(Between::Nothing, None);
+    assert_eq!(read(&images), "this Hadal reads and writes no images");
+    l.stop();
+    app.join().unwrap().unwrap();
+    // Either side goes away in the middle: here while a tile is being made.
+    let pictures = Arc::new(Pictures::default());
+    let (l, images, app) = far_with_images(Between::Nothing, Some(pictures.clone()));
+    let spec = EncodeSpec {
+        format: EncodeFormat::Tiff,
+        width: 5000,
+        height: 300,
+        depth: Depth::U8,
+        channels: Channels::Rgba,
+        colour: Colour::default(),
+    };
+    let mut l = Some(l);
+    let gone = images.write(Path::new("out"), spec, &mut |_, _, _| {
+        drop(l.take());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        Ok(())
+    });
+    assert!(gone.unwrap_err().contains("Hadal"));
+    app.join().unwrap().unwrap();
+    assert!(pictures.written.lock().unwrap().is_empty());
 }

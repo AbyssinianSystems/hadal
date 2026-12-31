@@ -11,7 +11,7 @@ const ADAPTER: &[u8] = include_bytes!("../../abyss-hadal-adapter-stub/stub.toml"
 
 fn main() -> std::process::ExitCode {
     let build = abyss_hadal_log::build_line("hadal-app-stub");
-    program::main("Stub", env!("CARGO_PKG_VERSION"), &build, || {
+    program::main("Stub", env!("CARGO_PKG_VERSION"), &build, |_| {
         let adapter = program::adapter_manifest("hadal-adapter-stub.toml", ADAPTER);
         link(StubApp::new(adapter.map_or_else(EngineLaunch::Off, EngineLaunch::Manifest)))
     })
