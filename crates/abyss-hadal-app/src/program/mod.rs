@@ -12,6 +12,7 @@ mod adapter;
 mod app;
 mod host;
 mod manifest;
+mod memory;
 mod state;
 
 pub use adapter::adapter_manifest;

@@ -81,6 +81,7 @@ dependencies = [
  "colour-convert",
  "command-registry",
  "gpu-canvas",
+ "libc",
  "port-harness",
  "prost",
  "serde",

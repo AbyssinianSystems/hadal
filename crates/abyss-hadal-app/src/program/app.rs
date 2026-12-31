@@ -3,7 +3,7 @@
 
 //! The program of an app, seen from inside.
 
-use super::manifest;
+use super::{manifest, memory};
 use crate::images::Images;
 use crate::link::Link;
 use crate::wire::{FarImages, serve};
@@ -34,6 +34,7 @@ pub fn main(name: &str, version: &str, build: &str, app: impl FnOnce(Arc<dyn Ima
             .map_err(|e| format!("cannot write {file}: {e}")),
         [CONNECT, socket] => {
             log(build);
+            memory::keep();
             join(socket)
                 .map_err(|e| format!("cannot connect to Hadal: {e}"))
                 .and_then(|(from, to)| serve(std::io::BufReader::new(from), to, app, name, version))
