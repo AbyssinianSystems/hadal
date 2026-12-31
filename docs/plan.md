@@ -144,9 +144,9 @@ Non-goals for every 0.1: public release, installers and signing, plugin systems,
 
 The phases above group the apps. The work goes in this order:
 
-1. Tyrian test build for people to try (`tyrian` issue #8). Beside it, the engine spike for Moray, the video editor (`moray` issue #2).
+1. Tyrian test build for people to try (`tyrian` issue #8). Beside it, the engine spikes for Moray, the video editor (`moray` issue #2), and Dragonfish, the photo library and RAW app (`dragonfish` issue #2).
 2. The app split: apps run as programs of their own (ADR-062, issues #308 to #312). It starts now, and it is a gate.
-3. After the gate: Moray, ahead of the photo library and the PDF tool.
+3. After the gate: Moray and Dragonfish side by side, ahead of the PDF tool. Dragonfish and Tyrian work towards the Phase 1 gate (issue #20): a workflow develops a folder of RAWs, retouches them and exports.
 
 Gate: Tyrian runs as its own program (#312). Until then no new app is built, so that none is built twice. Not blocked: engine spikes, engine ports, shared widgets such as the timeline (#24), and work on Tyrian. Work on Tyrian that touches the same code as an open split issue waits for that issue.
 
