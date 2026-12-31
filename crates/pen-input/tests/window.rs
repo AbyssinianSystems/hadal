@@ -56,7 +56,7 @@ mod on_windows {
     const MOVES: i32 = 60;
 
     fn pose(at: [i32; 2], i: i32) -> Pose {
-        Pose { at, pressure: (i * 1024 / MOVES) as u32, tilt: [45, 0], rotation: 90, eraser: false }
+        Pose { at, pressure: (i * 1024 / MOVES) as u32, tilt: [45, 0], rotation: 90, eraser: false, raw: [0, 0] }
     }
 
     fn play(pen: &Pen) -> Result<(), String> {
@@ -75,6 +75,16 @@ mod on_windows {
             wait(300);
             Ok::<(), String>(())
         };
+        for raw in [[0, 2], [0, 4], [0, 6], [2, 2], [2, 4], [2, 6], [4, 4], [6, 6], [0, 1]] {
+            println!("PLAY {raw:?}");
+            let pose = Pose { raw, ..pose([60, 100], 30) };
+            for step in [Step::Hover, Step::Hover, Step::Down, Step::Move, Step::Move, Step::Up] {
+                if let Err(e) = pen.play(step, pose) {
+                    println!("{e}");
+                }
+                wait(40);
+            }
+        }
         stroke(50, MOVES, false)?;
         stroke(50, 5, true)?;
         stroke(500, 5, false)

@@ -85,6 +85,10 @@ impl Reader {
     /// Whether the message is about the pen this reader holds. Then it has been dealt with.
     fn takes(&self, hwnd: HWND, msg: u32, w: WPARAM) -> bool {
         let id = (w & 0xFFFF) as u32;
+        if (WM_POINTERUPDATE..=WM_POINTERUP).contains(&msg) && is_pen(id) {
+            let p = pen(id).unwrap();
+            println!("RAW msg={msg:#x} pointer={:#x} pen={:#x} mask={:#x}", p.pointerInfo.pointerFlags, p.penFlags, p.penMask);
+        }
         let held = self.held.get() == Some(id);
         match msg {
             WM_POINTERDOWN if self.held.get().is_none() && is_pen(id) => {
@@ -208,6 +212,7 @@ pub mod inject {
         /// Degrees, 0 to 359.
         pub rotation: u32,
         pub eraser: bool,
+        pub raw: [u32; 2],
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -255,11 +260,7 @@ pub mod inject {
             let down = matches!(step, Step::Down | Step::Move);
             let pen = POINTER_PEN_INFO {
                 pointerInfo: pointer,
-                penFlags: match (pose.eraser, down) {
-                    (false, _) => 0,
-                    (true, false) => PEN_FLAG_INVERTED,
-                    (true, true) => PEN_FLAG_INVERTED | PEN_FLAG_ERASER,
-                },
+                penFlags: pose.raw[usize::from(down)],
                 penMask: PEN_MASK_PRESSURE | PEN_MASK_ROTATION | PEN_MASK_TILT_X | PEN_MASK_TILT_Y,
                 pressure: if down { pose.pressure } else { 0 },
                 rotation: pose.rotation,
