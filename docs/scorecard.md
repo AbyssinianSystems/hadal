@@ -16,7 +16,7 @@ Last reviewed 2026-12-31, at `main` 0dd451d (Tyrian a13f7df). What it answers: w
 | --- | --- | --- | --- |
 | Tyrian: painter, with a mouse | Partly: a painting from a blank canvas to a PNG | 79% (9½ of 12) | Cannot select what is painted, or move it by hand |
 | Tyrian: photo retoucher | No | 54% (6½ of 12) | No tone or colour adjustments |
-| Tyrian: compositor or designer | No | 46% (5½ of 12) | A second picture cannot be placed in a document |
+| Tyrian: compositor or designer | No | 54% (6½ of 12) | Nothing can be selected or cut out |
 | Tyrian: automation | No | 69% (5½ of 8) | Tide refuses Tyrian |
 | Hadal: somebody who installs it | No | 50% (6 of 12) | No build with an app in it |
 | Hadal: pipeline author | No: stub files only | 75% (7½ of 10) | Workflows reach no real app |
@@ -81,7 +81,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Undo, save and reopen | Yes | Tests, test build |
 | Fill with colours, gradients and shapes | Part | One flat colour per fill layer |
 | Export for the web | Part | PNG, JPEG and WebP with a quality, at the document's size. Tests |
-| Place a second picture in a document | No | It opens as another document |
+| Place a second picture in a document | Yes | A command, or a file dropped on the canvas (not on Wayland). The document keeps a copy. It lands in the middle, at its own size. Tests |
 | Move, scale or turn a layer | Part | Commands, by numbers. Tests. No handles for the mouse (#344) |
 | Cut out a subject | No | No selections. A mask painted by hand is the only way |
 | Set type | No | No such command |
@@ -162,7 +162,6 @@ By how many kinds of user a gap stops, then by how early in their work. The orde
 | T2 | Selections | Painter, retoucher, compositor | Only in [tyrian#4](https://github.com/AbyssinianSystems/tyrian/issues/4) |
 | T4 | Adjust tone and colour, as layers. The engine has the first few | Retoucher, automation | #190 |
 | T6 | Tyrian in Tide workflows, policies included | Automation, and the Phase 1 gate (#20) | #337 |
-| T7 | Place a picture as a layer. ADR-063 leaves open whether it is a copy or a link | Compositor | No issue |
 | T8 | Clone and heal brushes. #197 has the engine part of cloning only | Retoucher | No issue |
 | T9 | Slow PNG export (S8) and slow layer edits on large photos (S7) | Retoucher | No issue |
 | T10 | Sharpen, blur, reduce noise | Retoucher | #191 |
