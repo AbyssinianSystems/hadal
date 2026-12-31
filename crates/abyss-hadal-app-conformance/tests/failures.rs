@@ -366,21 +366,42 @@ fn a_program_that_cannot_start_is_left_alone_for_a_while() {
     let (program, away) = (installed(dir.path()), dir.path().join("away"));
     let t = Test { app: app(&program, "0.9.0", LIMITS).unwrap(), dir };
     std::fs::write(t.source(1), "").unwrap();
-    let new = t.app.open(DocId(1), &t.source(1)).unwrap();
-    let one = t.run(1, "probe.up").unwrap();
+    t.app.open(DocId(1), &t.source(1)).unwrap();
     t.kill();
     // Windows lets go of it a moment after it has ended.
     assert!(wait_until(LONG, || std::fs::rename(&program, &away).is_ok()));
-    assert!(t.app.restore(DocId(1), new.revision).unwrap_err().contains("Probe could not start"));
     // The first pauses are shorter than a second.
     let refused = || t.run(1, "probe.up").unwrap_err();
     let is_long = |why: &str| why.contains("Hadal tries again in ") && !why.ends_with(" in 1 s");
     assert!(wait_until(LONG, || is_long(&refused())));
     std::fs::rename(&away, &program).unwrap();
     assert!(is_long(&refused()), "it was tried again at once");
-    // Undo did nothing, and says so now too.
-    assert!(is_long(&t.app.restore(DocId(1), new.revision).unwrap_err()));
-    assert!(is_long(&t.app.restore(DocId(1), one.revision).unwrap_err()));
+}
+
+/// Hadal's history and the document must go back together, or redo does an edit twice.
+#[test]
+fn undo_goes_back_although_the_program_cannot_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (program, away, file) = (installed(dir.path()), dir.path().join("away"), dir.path().join("a.probe"));
+    std::fs::write(&file, "").unwrap();
+    let app = app(&program, "0.9.0", LIMITS).unwrap();
+    let (mut s, _) = Shell::with_programs(Config::default(), vec![], vec![app.clone()]);
+    s.run(&Invocation::new("file.open").arg("path", Value::Text(file.to_str().unwrap().into()))).unwrap();
+    for _ in 0..2 {
+        s.run(&Invocation::new("probe.up")).unwrap();
+    }
+    kill(app.pid().unwrap());
+    assert!(wait_until(LONG, || app.health(PORT).state == EngineState::Down));
+    assert!(wait_until(LONG, || std::fs::rename(&program, &away).is_ok()));
+    // The picture cannot follow, which is an error.
+    let why = s.run(&Invocation::new("history.undo")).map(drop).unwrap_err().to_string();
+    assert!(why.contains("Probe could not start"), "{why}");
+    std::fs::rename(&away, &program).unwrap();
+    // There is a short pause after a failed start.
+    assert!(wait_until(LONG, || s.run(&Invocation::new("history.redo")).is_ok()));
+    assert_eq!(s.active_doc().unwrap().shown().summary, "level=2");
+    s.run(&Invocation::new("history.undo")).unwrap();
+    assert_eq!(s.active_doc().unwrap().shown().summary, "level=1");
 }
 
 #[test]

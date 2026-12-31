@@ -53,7 +53,7 @@ Hadal keeps how each document came to be: its file and the commands and strokes 
 | --- | --- |
 | It ends while it runs a command | Starts it again and runs the command once more. If that fails too: an error, and the document is as it was |
 | It does not answer for 5 s | Ends it. An error, and the document is as it was. The next use starts it again |
-| It cannot start, or takes longer than 10 s to say what it is | An error, also from Undo, and the document is as it was. The next tries wait 0.1 s and 0.2 s, and 60 s from the third failure on, as the engines' restart policy has it. Until then every use gets the error at once |
+| It cannot start, or takes longer than 10 s to say what it is | An error, and the document is as it was. Undo still goes back, but the panels show the later state until the program is there again. The next tries wait 0.1 s and 0.2 s, and 60 s from the third failure on, as the engines' restart policy has it. Until then every use gets the error at once |
 | It starts, but is not what its manifest said | An error, until Hadal is started again. It is not started again before that |
 | It ends or hangs while an engine works | Starts it again and repeats the request, at most twice. Hadal asks every 2 s whether it is still there |
 | It ends while nothing happens | The status bar shows its engines as down. The next use starts it again |

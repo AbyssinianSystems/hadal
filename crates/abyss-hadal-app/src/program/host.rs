@@ -675,20 +675,21 @@ impl Link for AppProgram {
         Ok(name)
     }
 
-    /// Whatever becomes of the running program, the document is in that state from now on: a process that sees it again
-    /// is given that one, and never the later ones, which may be what it cannot take. If none can be started, it
-    /// stays as it was.
+    /// Whatever becomes of the program, the document is in that state from now on: a process that sees it again
+    /// is given that one, and never the later ones, which may be what it cannot take. So this
+    /// is no error if none can be started either: Hadal's history has moved by then. What the panels show is
+    /// that of the later state until the program is back.
     fn restore(&self, id: DocId, to: Revision) -> Result<DocState, String> {
         let (host, work) = (&self.0, &mut *lock(&self.0.work));
         let doc = work.docs.get_mut(&id).ok_or("the app does not have this document")?;
         let state = doc.now.find(to).ok_or("the app no longer has this state")?;
         let before = std::mem::replace(&mut doc.now, state.clone());
-        let was_lost = doc.lost.take();
+        let was_lost = doc.lost.take().is_some();
         lock(&host.seen).lost.remove(&id);
         let Work { running, holds, docs, .. } = &mut *work;
         if let Some(running) = running {
             let there = match running.theirs.get(&to) {
-                _ if was_lost.is_some() => host.replay(holds, running, id, &state),
+                _ if was_lost => host.replay(holds, running, id, &state),
                 Some(theirs) => running.remote.restore(id, *theirs),
                 None => Err("the app no longer has this state".into()),
             };
@@ -699,7 +700,7 @@ impl Link for AppProgram {
                     return Ok(doc.shown.clone());
                 }
                 Err(_) if Host::is_gone(&running.remote) => {}
-                Err(why) if was_lost.is_some() => {
+                Err(why) if was_lost => {
                     running.remote.close(id);
                     host.lose(work, id, &why);
                 }
@@ -710,13 +711,7 @@ impl Link for AppProgram {
             }
         }
         if let Err(why) = host.alive(work) {
-            let doc = work.docs.get_mut(&id).expect("found above");
-            doc.now = before;
-            if let Some(lost) = was_lost {
-                doc.lost = Some(lost.clone());
-                lock(&host.seen).lost.insert(id, lost);
-            }
-            return Err(why);
+            tracing::error!("an earlier state is not shown yet: {why}");
         }
         let doc = work.docs.get_mut(&id).expect("found above");
         doc.shown.revision = to;
