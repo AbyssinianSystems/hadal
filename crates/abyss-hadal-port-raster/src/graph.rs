@@ -132,7 +132,7 @@ impl Layer {
     }
 
     /// How many of its operations read past the pixel they write.
-    fn spreading(&self) -> usize {
+    pub fn spreading(&self) -> usize {
         let op = matches!(&self.content, Content::Adjustment(op) if op.reach() > 0);
         usize::from(op) + self.mask.iter().flat_map(|m| &m.steps).filter(|s| s.reach() > 0).count()
     }

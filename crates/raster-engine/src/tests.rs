@@ -227,11 +227,15 @@ pub const CACHE: usize = 1 << 30;
 
 /// Every tile at `level`, put together as rows of the canvas.
 pub fn tiles(doc: &Document, level: u8) -> Vec<u8> {
+    tiles_by(doc, level, Document::render_tile)
+}
+
+pub fn tiles_by(doc: &Document, level: u8, render: impl Fn(&Document, u8, (u32, u32), &mut [u8]) -> Result<(), Lost>) -> Vec<u8> {
     let (canvas, bytes) = (doc.canvas(level), 4 * doc.depth.sample_bytes());
     let mut out = vec![0; canvas.area() * bytes];
     let mut tile = vec![0; PlaneId::Pixels(0).tile_bytes(doc.depth)];
     for at in canvas.tiles() {
-        doc.render_tile(level, at, &mut tile).unwrap();
+        render(doc, level, at, &mut tile).unwrap();
         let whole = Rect::of_tile(at);
         let rect = whole.and(canvas);
         for y in rect.y0..rect.y1 {

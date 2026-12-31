@@ -187,7 +187,7 @@ The table's CPU figures led to these changes: buffers used again, four-row strip
 ### Left to do
 
 - Blurs: 5 layers under one take about 120 ms at 4K on 20 cores, hardly less than on 4.
-- Find out whether Automatic should prefer the GPU where the CPU is faster.
+- Find out whether Automatic should prefer the GPU where the CPU is faster. For small strokes it does not ([Small strokes on the CPU](#small-strokes-on-the-cpu)).
 - Measure on AMD, Intel and Apple cards.
 - Send several tiles to the GPU at once. Now each tile waits for its own answer.
 - `weighted-blend`, and comparing with GEGL's reference images.
@@ -211,7 +211,7 @@ The setting belongs to the shell and applies to every app (ADR-049). Tyrian has 
 
 | Setting | Meaning |
 | --- | --- |
-| Automatic | The fastest GPU that passes a start-up check, else the CPU |
+| Automatic | The fastest GPU that passes a start-up check, else the CPU. With a GPU, [small strokes run on the CPU](#small-strokes-on-the-cpu) |
 | A named GPU | Listed with its name, type (discrete, integrated) and driver |
 | CPU | Which processor, on machines with more than one, and how many threads |
 
@@ -328,10 +328,37 @@ Tyrian as a program of its own (#312) adds about half a millisecond, and 1.3 ms 
 
 The part in the window has not been run on the graphics card: that computer's screen was locked, and frames then waited 6 to 17 s.
 
+#### Small strokes on the CPU
+
+In the window on the GTX 1660 Ti, 3 to 5% of the moves came a frame or more late, with Tyrian linked in or as its own program (#396). With the engine on the card, a move makes a round trip to the card for the paint and one for each tile that is composited, on a card that also draws the window. On the CPU it waits for neither. So with Automatic, a small stroke is painted and composited on the CPU, and everything else stays on the card. A GPU that the user named keeps its strokes.
+
+A stroke is small if all of these hold (`strokes.rs`, `is_small`):
+
+- The brush is at most 500 px, also where pen pressure or another input changes its size, and with a second tip that lightens.
+- It paints at most 5,000 dab pixels for each pixel of its length: dabs at each step, times size, divided by spacing, times the copies that symmetry makes. A 250 px brush at the default spacing of 0.1 has 2,500.
+- At most 10 layers show, and none of them is a blur, transformed or repeated.
+- The computer has at least 8 hardware threads.
+
+It never goes by a timing, so a stroke that is painted again on the same computer takes the same way. Pixels may differ from the card's as they may anyway, by 1/255 (2/255 with pigment).
+
+`hadal --bench-paint` on that laptop (12 threads, 144 Hz screen: 6.9 ms a frame), 2026-12-31, 12 runs of 300 moves of each build in turn, medians, p50 / p95 / p99. Late is over 1.5 times the median:
+
+| From the pointer's move | Linked in, on the card | Own program, on the card | Own program, small strokes on the CPU |
+| --- | --- | --- | --- |
+| To the new pixels, without the window | 2.1 / 3.0 / 3.7 | 2.2 / 3.2 / 3.8 | 3.1 / 5.3 / 6.2 |
+| To the frame that shows them, in the window | 6.8 / 7.1 / 13.5 | 6.9 / 8.8 / 13.5 | 7.0 / 7.1 / 8.0 |
+| The engine's part of that | 2.6 / 6.2 / 6.8 | 2.8 / 6.4 / 6.9 | 3.2 / 4.1 / 5.7 |
+| Late moves, of 3600 | 156 (4.3%) | 148 (4.1%) | 33 (0.9%) |
+
+- 16 more runs with the limit on dense dabs gave the same: 42 of 4800 moves late (0.9%).
+- Alone, the card is faster. It is slow only at 60 moves a second with pauses between, as a hand paints: `brush_bench --moves` takes 5.7 / 11.7 ms on the card and 2.7 / 3.4 on the CPU. It may lower its clock in the pauses; nobody has checked.
+- Moves over 16.7 ms stay as rare as they were, 0 to 2 of 300 with any build.
+- With a dab every 5 px at 6000 px/s, a 250 px brush takes 20 ms on the CPU with paper grain and 18 with pigment in the wet, and under 5 on the card at p50. The limit of 5,000 keeps such strokes on the card.
+- A 500 px brush at 1500 px/s takes 4 to 6 ms on this CPU, 7 to 10 at p95. At 6000 px/s it is 5 to 8, 8 to 11 at p95. No other processor has been measured.
+
 ### Left to do
 
-- Run `hadal --bench-paint` on a graphics card.
-- Find out why single frames on a graphics card go over the budget.
+- Measure small strokes on a processor with 8 threads, and on a card other than the GTX 1660 Ti.
 - A smudge that drags pixels, not one colour. Dabs that go on while the pen rests, as an airbrush does. Neither is in the list above.
 - Compare with libmypaint's reference strokes from the `tyrian` repo's spike, by output only.
 

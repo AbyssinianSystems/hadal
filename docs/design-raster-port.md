@@ -42,7 +42,7 @@ Port name `raster`, version 1.0.0.
 The types and messages are `port_harness::device`, the same for every port, because the choice is one setting for all apps (ADR-049).
 
 - A device has an id, a name, a type (CPU, discrete, integrated or other GPU), a driver and a thread count.
-- A choice is automatic (the fastest GPU that passes the adapter's start-up check, else the CPU), a GPU by id, or a CPU by id with a limit on threads. An adapter starts on the CPU.
+- A choice is automatic (the fastest GPU that passes the adapter's start-up check, else the CPU; an adapter may still do small work on the CPU, with the same tolerance), a GPU by id, or a CPU by id with a limit on threads. An adapter starts on the CPU.
 - Every engine builds ids the same way, so a saved choice fits all of them: `gpu:<vendor>:<device>:<n>` from the PCI ids, `cpu:<n>` for a processor. `n` tells identical ones apart.
 - A refused choice keeps the old device. An unknown id is `InvalidRequest`; a GPU that fails its check is `EngineError`.
 - An adapter never changes device by itself. After losing its GPU it answers `Lost` to everything about a document, until the next `Use`.

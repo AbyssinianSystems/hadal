@@ -6,9 +6,9 @@
 
 use crate::convert;
 use crate::documents::{Doc, Documents, rect, write};
-use abyss_hadal_port_raster::{LayerId, MAX_OFFSET, Plane, Rect, TILE, check_stroke, check_tile_position};
+use abyss_hadal_port_raster::{Graph, Layer, LayerId, MAX_OFFSET, Plane, Rect, TILE, check_stroke, check_tile_position};
 use brush_engine::{Device, Error, Image, Painted, Stroke, Target};
-use brush_model::{Point, Setup};
+use brush_model::{Join, Point, Setting, Setup};
 use port_harness::PortError;
 use raster_engine::{Document, Lost, PlaneId};
 use std::collections::BTreeSet;
@@ -23,6 +23,8 @@ pub struct OpenStroke {
     stroke: Stroke,
     plane: PlaneId,
     painted: BTreeSet<(i32, i32)>,
+    /// It runs on the CPU, and what it paints is composited there.
+    near: bool,
 }
 
 // What a stroke paints can be written back as a tile.
@@ -40,16 +42,45 @@ impl OpenStroke {
     }
 }
 
+/// The largest brush whose strokes the CPU paints for a GPU, in pixels.
+const NEAR_SIZE: f32 = 500.0;
+/// The most dab pixels it paints for each pixel the stroke is long. Grain and wet pigment, the slowest,
+/// then take about half a frame at 6000 px/s.
+const NEAR_WORK: f32 = 5000.0;
+/// The fewest hardware threads for that,
+const NEAR_THREADS: u32 = 8;
+/// and the most layers.
+const NEAR_LAYERS: usize = 10;
+
+/// Whether the CPU keeps up with a stroke, so that it need not wait for a GPU that also draws the window
+/// (`docs/raster-engine.md`, "Small strokes on the CPU"). It goes by the brush, the layers and the
+/// machine, never by a timing: a stroke that is painted again takes the same way.
+fn is_small(setup: &Setup, graph: &Graph, threads: u32) -> bool {
+    let light = |l: &Layer| l.spreading() == 0 && l.planes().all(|p| !l.is_resampled(p));
+    // Drives multiply, and a curve is highest and lowest at one of its points.
+    let driven = |s: Setting, pick: fn(f32, f32) -> f32| {
+        let ends = setup.brush.drives.iter().filter(|d| d.setting == s).map(|d| d.curve.0.iter().map(|p| p[1]).reduce(pick).unwrap_or(1.0));
+        ends.fold(setup.brush.get(s), |v, end| v * end).clamp(s.info().min, s.info().max)
+    };
+    let (size, count) = (driven(Setting::Size, f32::max), driven(Setting::Count, f32::max).round());
+    let step = (size * driven(Setting::Spacing, f32::min)).max(0.5);
+    // A second tip that lightens can reach past the first.
+    let second = setup.brush.second_tip.as_ref().filter(|t| t.join == Join::Lighten);
+    let width = size * second.map_or(1.0, |t| (t.size + 2.0 * t.scatter).max(1.0));
+    let copies = setup.symmetry.sectors as f32 * if setup.symmetry.mirrored { 2.0 } else { 1.0 };
+    threads >= NEAR_THREADS
+        && width <= NEAR_SIZE
+        && copies * count * width * width / step <= NEAR_WORK
+        && graph.layers.iter().filter(|l| l.visible).count() <= NEAR_LAYERS
+        && graph.layers.iter().all(|l| !l.visible || light(l))
+}
+
 fn no_stroke() -> PortError {
     PortError::InvalidRequest("no such stroke is open".into())
 }
 
 impl Documents {
     pub fn begin_stroke(&self, (doc, id): Which, layer: LayerId, plane: Plane, setup: &Setup, images: [Option<Image>; 3]) -> Done<()> {
-        let device = match self.brush_device() {
-            Ok(device) => device,
-            Err(lost) => return Ok(Err(lost)),
-        };
         let doc = self.get(doc)?;
         let doc = &mut *write(&doc);
         doc.check_not_painting()?;
@@ -61,9 +92,16 @@ impl Documents {
             depth: convert::depth(doc.spec.depth),
             outside: on.outside(plane),
         };
+        let near = is_small(setup, &doc.graph, self.spare_threads.load(Ordering::Relaxed));
+        // `add_to_stroke` says how many threads each time.
+        let device = if near { Ok(Device::Cpu { threads: 1 }) } else { self.brush_device() };
+        let device = match device {
+            Ok(device) => device,
+            Err(lost) => return Ok(Err(lost)),
+        };
         match Stroke::new(&device, target, setup, images) {
             Ok(stroke) => {
-                doc.stroke = Some(OpenStroke { id, stroke, plane: convert::plane(layer, plane), painted: BTreeSet::new() });
+                doc.stroke = Some(OpenStroke { id, stroke, plane: convert::plane(layer, plane), painted: BTreeSet::new(), near });
                 Ok(Ok(()))
             }
             Err(Error::Lost(lost)) => Ok(Err(lost)),
@@ -145,7 +183,6 @@ impl Documents {
     }
 
     fn brush_device(&self) -> Result<Device, Lost> {
-        // `add_to_stroke` says how many threads each time.
         let Some(gpu) = self.gpu() else { return Ok(Device::Cpu { threads: 1 }) };
         let mut brushes = self.brushes.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ready) = brushes.as_ref().filter(|b| b.is_on(&gpu)) {
@@ -158,6 +195,11 @@ impl Documents {
 }
 
 impl Doc {
+    /// Whether tiles are composited on the CPU although the document is on a GPU.
+    pub(crate) fn is_near(&self) -> bool {
+        self.stroke.as_ref().is_some_and(|s| s.near)
+    }
+
     fn take_stroke(&mut self, id: u64) -> Result<OpenStroke, PortError> {
         self.stroke.take_if(|s| s.id == id).ok_or_else(no_stroke)
     }
@@ -176,20 +218,28 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use abyss_hadal_port_raster::{ColorSpace, Content, Depth, DocSpec, Graph, GraphDelta, Layer};
-    use brush_model::{Brush, Setting};
+    use abyss_hadal_port_raster::{ColorSpace, Content, Depth, DocSpec, Graph, GraphDelta, Layer, Op};
+    use brush_model::{Brush, Curve, Input, SecondTip, Symmetry};
 
     /// Along the canvas, over four tiles.
     const POINTS: fn() -> [Point; 2] = || [Point::new(10.0, 50.0, 0.0), Point::new(1040.0, 50.0, 8.0)];
 
     fn open(limit: u64) -> Documents {
         let docs = Documents::with_limit(limit);
+        fill(&docs);
+        begin(&docs);
+        docs
+    }
+
+    fn fill(docs: &Documents) {
         let spec = DocSpec { width: 1024, height: 256, depth: Depth::U8, color_space: ColorSpace::Srgb };
         docs.open(1, spec, Graph { layers: vec![Layer::new(LayerId(1), Content::pixels([0, 0]))] }).unwrap();
         docs.write_tile(1, LayerId(1), Plane::Pixels, (0, 0), Some(&vec![200; Plane::Pixels.tile_bytes(Depth::U8)])).unwrap();
+    }
+
+    fn begin(docs: &Documents) {
         let brush = Brush::default().with(Setting::Size, 40.0);
         docs.begin_stroke((1, 7), LayerId(1), Plane::Pixels, &Setup { brush, ..Setup::default() }, [None, None, None]).unwrap().unwrap();
-        docs
     }
 
     #[test]
@@ -207,6 +257,76 @@ mod tests {
         assert_eq!(docs.used.load(Ordering::Relaxed), tile);
         assert!(matches!(docs.end_stroke((1, 7), 2), Err(PortError::InvalidRequest(_))), "it is over");
         docs.apply(1, &[GraphDelta::Remove(LayerId(1))]).unwrap();
+    }
+
+    #[test]
+    fn only_a_small_stroke_on_a_fast_machine_stays_on_the_cpu() {
+        let setup = |size| Setup { brush: Brush::default().with(Setting::Size, size), ..Setup::default() };
+        let layers = |n| Graph { layers: (1..=n).map(|id| Layer::new(LayerId(id), Content::pixels([0, 0]))).collect() };
+        assert!(is_small(&setup(NEAR_SIZE), &layers(10), 8));
+        assert!(!is_small(&setup(NEAR_SIZE + 1.0), &layers(10), 8));
+        assert!(!is_small(&setup(NEAR_SIZE), &layers(11), 8));
+        assert!(!is_small(&setup(NEAR_SIZE), &layers(10), 7));
+
+        let brush = |b: Brush| Setup { brush: b, ..Setup::default() };
+        let dense = Brush::default().with(Setting::Size, 250.0).with(Setting::Spacing, 0.02);
+        assert!(!is_small(&brush(dense), &layers(1), 8), "dense dabs");
+        let base = || Brush::default().with(Setting::Size, 400.0);
+        assert!(!is_small(&brush(base().with(Setting::Count, 3.0)), &layers(1), 8), "many dabs");
+        let second = |size| Some(SecondTip { size, scatter: 0.0, join: Join::Lighten, ..SecondTip::default() });
+        assert!(is_small(&brush(Brush { second_tip: second(1.1), ..base() }), &layers(1), 8));
+        assert!(!is_small(&brush(Brush { second_tip: second(1.3), ..base() }), &layers(1), 8), "a wide second tip");
+        let copied = |sectors, mirrored| Setup { symmetry: Symmetry { sectors, mirrored, ..Symmetry::default() }, ..setup(250.0) };
+        assert!(is_small(&copied(1, true), &layers(1), 8));
+        assert!(!is_small(&copied(2, true), &layers(1), 8), "many copies");
+        let drive = |s, from, to| base().driven(s, Input::Pressure, 1.0, Curve(vec![[0.0, from], [1.0, to]]));
+        assert!(is_small(&brush(drive(Setting::Size, 0.0, 1.0)), &layers(1), 8));
+        assert!(!is_small(&brush(drive(Setting::Size, 0.0, 2.0)), &layers(1), 8), "grows past the limit");
+        assert!(!is_small(&brush(drive(Setting::Spacing, 0.1, 1.0)), &layers(1), 8), "gets dense");
+
+        let mut blurred = layers(2);
+        blurred.layers.push(Layer::new(LayerId(3), Content::Adjustment(Op::BoxBlur { radius: 5 })));
+        assert!(!is_small(&setup(20.0), &blurred, 8));
+        blurred.layers[2].visible = false;
+        assert!(is_small(&setup(20.0), &blurred, 8), "a hidden layer costs nothing");
+
+        let mut repeated = layers(1);
+        repeated.layers[0].content = Content::Pixels { offset: [0, 0], transform: None, repeat: Some([64, 64]) };
+        assert!(!is_small(&setup(20.0), &repeated, 8));
+    }
+
+    /// Paints with each way of choosing the device; a stroke may only differ by what a GPU may.
+    #[test]
+    fn a_small_stroke_looks_the_same_wherever_it_runs() {
+        let (_, gpu) = crate::devices::start(&port_harness::device::DeviceChoice::Auto, true).unwrap();
+        let Some(gpu) = gpu else { return eprintln!("skipped: no GPU") };
+        let picture = |gpu: Option<Arc<raster_engine::gpu::Gpu>>, spare_threads| {
+            let docs = Documents::with_limit(1 << 30);
+            docs.move_to(gpu, spare_threads);
+            fill(&docs);
+            let show = |tx| {
+                let mut out = vec![0; Plane::Pixels.tile_bytes(Depth::U8)];
+                docs.render_tile(1, 0, (tx, 0), &mut out).unwrap().unwrap();
+                out
+            };
+            let before = show(0);
+            begin(&docs);
+            let kernels_on_gpu = docs.brushes.lock().unwrap().is_some();
+            docs.add_to_stroke((1, 7), &POINTS(), 2).unwrap().unwrap();
+            let during = show(0);
+            let near = || docs.get(1).unwrap().read().unwrap().is_near();
+            assert_eq!(near(), spare_threads > 0);
+            docs.end_stroke((1, 7), 2).unwrap().unwrap();
+            assert!(!near(), "back on the GPU");
+            assert!(before != during, "the stroke shows while it is painted");
+            (kernels_on_gpu, [before, during, show(0), show(3)].concat())
+        };
+        let (_, want) = picture(None, 0);
+        for spare_threads in [0, NEAR_THREADS] {
+            let (kernels_on_gpu, got) = picture(Some(gpu.clone()), spare_threads);
+            assert_eq!(kernels_on_gpu, spare_threads == 0);
+            assert!(want.iter().zip(&got).all(|(a, b)| a.abs_diff(*b) <= 1), "{spare_threads} threads to spare");
+        }
     }
 
     #[test]
