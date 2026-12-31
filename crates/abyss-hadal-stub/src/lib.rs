@@ -15,7 +15,7 @@ mod engine;
 pub use engine::{EngineLaunch, StubEngine};
 
 use abyss_hadal_app::panel::{Button, Control, Fill, Role, Shows};
-use abyss_hadal_app::{App, CommandSpec, Commands, Invocation, Kind, Panel, ParamKind, ParamSpec, PortEngine, Shown};
+use abyss_hadal_app::{App, CommandSpec, Commands, ExportType, Invocation, Kind, Panel, ParamKind, ParamSpec, PortEngine, Shown};
 use design_tokens::Rgba;
 use std::path::Path;
 
@@ -75,8 +75,9 @@ impl App for StubApp {
         Some(STUB_DOC_EXT)
     }
 
-    fn export_type(&self) -> Option<&'static str> {
-        Some(STUB_EXT)
+    fn exports(&self) -> &'static [ExportType] {
+        const STUB: ExportType = ExportType::new("Stub", &[STUB_EXT]);
+        &[STUB]
     }
 
     fn new_doc(&self, _source: &Path) -> StubState {

@@ -15,7 +15,7 @@ use crate::recipe;
 use crate::reply::{CommandResult, Reply};
 use crate::settings::DeviceSetting;
 use crate::ui::{RECOVERIES, Ui, default_layout, with_new_panels};
-use abyss_hadal_app::{Choice, Choices, DocId, EngineHealth, EngineState, Link};
+use abyss_hadal_app::{Choice, Choices, DocId, EngineHealth, EngineState, ExportType, Link};
 use command_registry::{CommandError, HistoryEntry, Invocation, Registry, Value};
 use dock_layout::Layout;
 use port_harness::device::{DeviceChoice, DeviceStatus};
@@ -386,9 +386,9 @@ impl Shell {
         self.ctx.app(self.ctx.docs.get(doc)?.app)?.document_type
     }
 
-    /// The extension of the files the document exports to .
-    pub fn export_type(&self, doc: DocId) -> Option<&'static str> {
-        self.ctx.app(self.ctx.docs.get(doc)?.app)?.export_type
+    /// The kinds of file the document exports to, the usual one first.
+    pub fn exports(&self, doc: DocId) -> &'static [ExportType] {
+        self.ctx.docs.get(doc).and_then(|d| self.ctx.app(d.app)).map_or(&[], |a| a.exports)
     }
 
     /// Unsaved edits an earlier run left when it crashed, oldest first: found at start if edits are

@@ -266,7 +266,7 @@ pub struct Manifest {
     /// Of its own documents.
     #[prost(string, optional, tag = "8")]
     pub document_type: Option<String>,
-    /// Of what it exports.
+    /// Of what it exports: the first of `exports`, for a Hadal that does not know that field.
     #[prost(string, optional, tag = "9")]
     pub export_type: Option<String>,
     /// Brushes work on its documents.
@@ -278,6 +278,27 @@ pub struct Manifest {
     /// Hadal's crop tool runs it. Missing: the app's documents cannot be cropped.
     #[prost(string, optional, tag = "12")]
     pub crop: Option<String>,
+    /// What it exports, the usual one first. Empty: only `export_type`, without options.
+    #[prost(message, repeated, tag = "13")]
+    pub exports: Vec<ExportType>,
+}
+
+/// A kind of file an app exports.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ExportType {
+    /// What people call it.
+    #[prost(string, tag = "1")]
+    pub name: String,
+    /// Lowercase, without the dot, the usual one first.
+    #[prost(string, repeated, tag = "2")]
+    pub extensions: Vec<String>,
+    /// It takes a quality from 1 to 100. This is the one it has if an export gives none, or 0 if it then keeps
+    /// every pixel as it is.
+    #[prost(uint32, optional, tag = "3")]
+    pub quality: Option<u32>,
+    /// It takes the colour that goes behind transparent parts.
+    #[prost(bool, tag = "4")]
+    pub background: bool,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -1070,6 +1091,12 @@ pub struct Export {
     /// The path to write to.
     #[prost(string, tag = "4")]
     pub path: String,
+    /// 1 to 100. Missing: the one the file's type has.
+    #[prost(uint32, optional, tag = "5")]
+    pub quality: Option<u32>,
+    /// Goes behind transparent parts. Its alpha means nothing. Missing: white.
+    #[prost(message, optional, tag = "6")]
+    pub background: Option<Rgba>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]

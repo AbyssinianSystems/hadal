@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The interface between Hadal and an app (hadal ADR-062), version 1.0.
+// The interface between Hadal and an app (hadal ADR-062), version 1.1.
 //
 // Written from crates/abyss-hadal-app/src/wire/messages.rs in AbyssinianSystems/hadal, by
 // `HADAL_UPDATE_INTERFACE=1 cargo test -p abyss-hadal-app --test interface`. It records every field
@@ -175,7 +175,7 @@ message Manifest {
   repeated string file_types = 7;
   // Of its own documents.
   optional string document_type = 8;
-  // Of what it exports.
+  // Of what it exports: the first of `exports`, for a Hadal that does not know that field.
   optional string export_type = 9;
   // Brushes work on its documents.
   bool paints = 10;
@@ -183,6 +183,21 @@ message Manifest {
   // The command that cuts a document to a rectangle, with the whole numbers `x`, `y`, `width` and `height`.
   // Hadal's crop tool runs it. Missing: the app's documents cannot be cropped.
   optional string crop = 12;
+  // What it exports, the usual one first. Empty: only `export_type`, without options.
+  repeated ExportType exports = 13;
+}
+
+// A kind of file an app exports.
+message ExportType {
+  // What people call it.
+  string name = 1;
+  // Lowercase, without the dot, the usual one first.
+  repeated string extensions = 2;
+  // It takes a quality from 1 to 100. This is the one it has if an export gives none, or 0 if it then keeps
+  // every pixel as it is.
+  optional uint32 quality = 3;
+  // It takes the colour that goes behind transparent parts.
+  bool background = 4;
 }
 
 message UpgradeStep {
@@ -697,6 +712,10 @@ message Export {
   uint64 doc = 3;
   // The path to write to.
   string path = 4;
+  // 1 to 100. Missing: the one the file's type has.
+  optional uint32 quality = 5;
+  // Goes behind transparent parts. Its alpha means nothing. Missing: white.
+  Rgba background = 6;
 }
 
 message AskVersion {

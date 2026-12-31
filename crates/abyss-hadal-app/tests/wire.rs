@@ -11,8 +11,8 @@ use abyss_hadal_app::wire::messages::{Ask, Say};
 use abyss_hadal_app::wire::{self, connect, serve};
 use abyss_hadal_app::{
     App, Choice, Choices, CommandSpec, Commands, Device, DeviceChoice, DeviceKind, DocAt, DocId, EngineDocs, EngineHealth, EngineRequest,
-    EngineState, Invocation, Kept, Kind, Link, LiveStroke, NewFile, Painter, Panel, ParamKind, ParamSpec, PortEngine, Pyramid, Revision,
-    Shown, Synced, Target, Thumbnail, Thumbnails, Value, link,
+    EngineState, ExportOptions, ExportTo, ExportType, Invocation, Kept, Kind, Link, LiveStroke, NewFile, Painter, Panel, ParamKind,
+    ParamSpec, PortEngine, Pyramid, Revision, Shown, Synced, Target, Thumbnail, Thumbnails, Value, link,
 };
 use abyss_hadal_core::{Config, Shell};
 use brush_model::{Point, Setup, Stroke};
@@ -78,8 +78,9 @@ impl App for Sketch {
     fn document_type(&self) -> Option<&'static str> {
         Some("dotsdoc")
     }
-    fn export_type(&self) -> Option<&'static str> {
-        Some("txt")
+    fn exports(&self) -> &'static [ExportType] {
+        const TEXT: ExportType = ExportType::new("TXT", &["txt"]);
+        &[TEXT, ExportType::JPEG, ExportType::WEBP]
     }
     fn crop(&self) -> Option<&'static str> {
         Some("sketch.crop")
@@ -179,7 +180,8 @@ impl PortEngine<Dots> for Engine {
         }
         Ok(())
     }
-    fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String> {
+    fn export(&mut self, doc: DocId, to: &mut ExportTo) -> Result<u64, String> {
+        let path = to.path().to_path_buf();
         if path.ends_with("large") {
             self.large = true;
             return Ok(0);
@@ -187,8 +189,12 @@ impl PortEngine<Dots> for Engine {
         if path.ends_with("slow") {
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
-        let text = format!("{:?}", self.drawn[&doc].0);
-        std::fs::write(path, &text).map_err(|e| e.to_string())?;
+        let mut text = format!("{:?}", self.drawn[&doc].0);
+        if to.options().quality.is_some() {
+            text += &format!(" {:?}", to.options());
+            to.say("All dots are round now.");
+        }
+        std::fs::write(&path, &text).map_err(|e| e.to_string())?;
         Ok(text.len() as u64)
     }
     /// More than fits into one slot of the shared memory.
@@ -230,7 +236,7 @@ enum Between {
 
 /// What a later version could have added: fields, message kinds, and a kind of control. What one side does not
 /// know never reaches the other, whichever of the two it is.
-const MISSING: [&str; 19] = [
+const MISSING: [&str; 22] = [
     "ToApp.list_choices",
     "ToApp.warm_up",
     "ToApp.release",
@@ -240,6 +246,9 @@ const MISSING: [&str; 19] = [
     "Manifest.title",
     "Manifest.upgrades",
     "Manifest.crop",
+    "Manifest.exports",
+    "Export.quality",
+    "Export.background",
     "Command.menu",
     "Param.choices",
     "State.blocked",
@@ -442,7 +451,8 @@ fn tour(l: &dyn Link) -> Vec<String> {
     note(state(&l.restore(DOC, Revision(99))));
     let (reply, answer) = channel();
     let path = dir.path().join("out.txt");
-    l.engine(PORT, EngineRequest::Export { docs: vec![doc_at(painted, None)], doc: DOC, path: path.clone(), reply });
+    let options = ExportOptions { quality: Some(71), background: Some([0.25, 0.5, 1.0]) };
+    l.engine(PORT, EngineRequest::Export { docs: vec![doc_at(painted, None)], doc: DOC, path: path.clone(), options, reply });
     note(seen(&answer.recv().unwrap()).0 + &std::fs::read_to_string(path).unwrap());
     l.release(hold);
 
@@ -563,6 +573,7 @@ fn what_an_older_side_lacks_is_as_if_it_was_never_there() {
     let (l, app) = far(Between::Older);
     let m = l.manifest();
     assert!(m.title.is_none() && m.upgrades.is_empty() && m.crop.is_none() && m.commands.len() == 4);
+    assert_eq!(m.exports, [ExportType::new("TXT", &["txt"])], "one kind, and no options that the app would not hear of");
     let first = l.open(DOC, Path::new("a.dots"));
     // It cannot be asked, so there is no list and the field takes any text.
     assert_eq!(l.choices(DOC, "sketch.levels"), Choices::default());
@@ -650,7 +661,16 @@ fn a_thumbnail_that_is_too_large_is_left_out_and_nothing_else() {
     let first = l.open(DOC, Path::new("a.dots"));
     let export = |to: &str| {
         let (reply, answer) = channel();
-        l.engine(PORT, EngineRequest::Export { docs: vec![doc_at(first.revision, None)], doc: DOC, path: to.into(), reply });
+        l.engine(
+            PORT,
+            EngineRequest::Export {
+                docs: vec![doc_at(first.revision, None)],
+                doc: DOC,
+                path: to.into(),
+                options: ExportOptions::default(),
+                reply,
+            },
+        );
         answer.recv().unwrap()
     };
     export("large");
@@ -680,7 +700,8 @@ fn an_app_finishes_its_work_before_it_ends() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("slow");
     let doc = wire::messages::DocAt { doc: 1, revision: 1, source: "a.dots".into(), ..Default::default() };
-    let export = wire::messages::Export { port: PORT.into(), docs: vec![doc], doc: 1, path: path.to_str().unwrap().into() };
+    let export =
+        wire::messages::Export { port: PORT.into(), docs: vec![doc], doc: 1, path: path.to_str().unwrap().into(), ..Default::default() };
     let open = wire::messages::Open { doc: 1, source: "a.dots".into() };
     let asks = [Ask::Welcome(welcome), Ask::Open(open), Ask::Export(export), Ask::Stop(wire::messages::Stop {})];
     for (id, ask) in asks.into_iter().enumerate() {

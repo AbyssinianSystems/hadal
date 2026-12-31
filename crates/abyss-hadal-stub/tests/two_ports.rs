@@ -5,7 +5,7 @@
 //! that port's fake engine. Both engines have a CPU and a pretend GPU with the same ids.
 
 use abyss_hadal_adapter_stub::StubEngine as StubAdapter;
-use abyss_hadal_app::{App, Commands, Device, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, PortEngine, link};
+use abyss_hadal_app::{App, Commands, Device, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, ExportTo, PortEngine, link};
 use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use abyss_hadal_port_raster::{RasterClient, RasterPort};
 use abyss_hadal_port_raster_conformance::fake::FakeEngine;
@@ -65,7 +65,7 @@ impl PortEngine<()> for RasterEngine {
         if self.running.is_some() { self.running().map(drop) } else { Ok(()) }
     }
 
-    fn export(&mut self, _: DocId, _: &Path) -> Result<u64, String> {
+    fn export(&mut self, _: DocId, _: &mut ExportTo) -> Result<u64, String> {
         Err("not in this test".into())
     }
 

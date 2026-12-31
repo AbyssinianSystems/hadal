@@ -28,6 +28,7 @@ mod tabstrip;
 mod unsaved;
 mod viewport;
 
+use abyss_hadal_app::ExportType;
 use abyss_hadal_core::frames::Frames;
 use abyss_hadal_core::{Config, Done, Invocation, Job, ParamKind, Shell, Value, View, panel_title};
 use abyss_hadal_log::TIMING_TARGET;
@@ -103,7 +104,9 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
 const WINDOW: (f32, f32) = (1600.0, 1000.0);
 
 /// Commands whose path parameter names a file to write, so the GUI shows a save dialog.
-const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export", "file.save_as", "app.save_frame_times"];
+const SAVE_DIALOG: &[&str] = &["history.export_recipe", EXPORT, "file.save_as", "app.save_frame_times"];
+
+const EXPORT: &str = "file.export";
 
 const MENUS: &[&str] = &["File", "Edit", "Image", "View", "Window"];
 
@@ -505,14 +508,34 @@ impl App {
                     Task::none()
                 }
             },
-            [p] if p.kind == ParamKind::Path && spec.params.len() == 1 => self.file_dialog(id),
+            // An export's options depend on the kind of file: they come after the dialog.
+            [p] if p.kind == ParamKind::Path && (spec.params.len() == 1 || id == EXPORT) => self.file_dialog(id),
             _ => {
                 let form = palette::Form::new(spec, &self.shell);
-                let t = self.run(Invocation::new("palette.open"));
-                self.palette.form = Some(form);
-                t.chain(iced::widget::operation::focus(palette::field_id(0)))
+                self.open_form(form, 0)
             }
         }
+    }
+
+    /// Shows a form in the palette, with the cursor in one of its fields.
+    fn open_form(&mut self, form: palette::Form, field: usize) -> Task<Message> {
+        let t = self.run(Invocation::new("palette.open"));
+        self.palette.form = Some(form);
+        t.chain(iced::widget::operation::focus(palette::field_id(field)))
+    }
+
+    /// The user named the file for an export: asks for what that kind of file takes, or exports.
+    fn export_to(&mut self, path: String) -> Task<Message> {
+        let types = self.shell.active_doc().map_or(&[][..], |d| self.shell.exports(d.id()));
+        let of = ExportType::of(types, std::path::Path::new(&path)).filter(|t| t.quality.is_some() || t.background);
+        let (Some(of), Some(spec)) = (of, self.shell.registry().spec(EXPORT)) else {
+            return self.run(Invocation::new(EXPORT).arg("path", Value::Text(path)));
+        };
+        let mut form = palette::Form::new(spec, &self.shell);
+        form.set("path", path);
+        form.set("quality", of.quality.unwrap_or_default().to_string());
+        form.leave_out(|name| (name == "quality" && of.quality.is_none()) || (name == "background" && !of.background));
+        self.open_form(form, 1)
     }
 
     /// Asks for the file `id` reads or writes.
@@ -534,8 +557,8 @@ impl App {
                 Task::perform(dialog.save_file(), move |h| Message::PathChosen(id, h.map(|h| h.path().to_path_buf())))
             }
             _ => {
-                let export = self.shell.active_doc().and_then(|d| self.shell.export_type(d.id())).filter(|_| id == "file.export");
-                file_dialog(id, SAVE_DIALOG.contains(&id), export)
+                let doc = self.shell.active_doc().filter(|_| id == EXPORT);
+                file_dialog(id, SAVE_DIALOG.contains(&id), doc.map_or(&[], |d| self.shell.exports(d.id())))
             }
         }
     }
@@ -590,6 +613,7 @@ impl App {
             }
             Message::Unsaved(m) => unsaved::update(self, m),
             Message::CloseRequested => self.run(Invocation::new("app.quit")),
+            Message::PathChosen(EXPORT, Some(p)) => self.export_to(p.display().to_string()),
             Message::PathChosen(id, Some(p)) => self.run(Invocation::new(id).arg("path", Value::Text(p.display().to_string()))),
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
                 self.panes.drop(pane, target);
@@ -1587,20 +1611,21 @@ fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut> {
     Some(Shortcut { primary: m.command(), ctrl: m.control(), shift: m.shift(), alt: m.alt(), key: Key::new(&name) })
 }
 
-/// `export` is the extension `file.export` writes.
-fn file_dialog(id: &'static str, save: bool, export: Option<&'static str>) -> Task<Message> {
+/// `exports` is what `file.export` writes.
+fn file_dialog(id: &'static str, save: bool, exports: &[ExportType]) -> Task<Message> {
     let mut d = rfd::AsyncFileDialog::new();
     if id.contains("recipe") {
         d = d.add_filter("Recipe", &["hcl"]);
-    } else if let Some(ext) = export {
-        d = d.add_filter(format!("{} file", ext.to_uppercase()), &[ext]);
+    }
+    for t in exports {
+        d = d.add_filter(format!("{} file", t.name), t.extensions);
     }
     let chosen = move |h: Option<rfd::FileHandle>| Message::PathChosen(id, h.map(|h| h.path().to_path_buf()));
     if id == "remora.browse" {
         return Task::perform(d.pick_folder(), chosen);
     }
     // Not the name of the file the document came from, which would be a click away from being replaced.
-    let name = export.map_or("history.recipe.hcl".into(), |ext| format!("export.{ext}"));
+    let name = exports.first().map_or("history.recipe.hcl".into(), |t| format!("export.{}", t.extensions[0]));
     if save { Task::perform(d.set_file_name(name).save_file(), chosen) } else { Task::perform(d.pick_file(), chosen) }
 }
 
@@ -1717,6 +1742,67 @@ mod tests {
         let config = Config { documents_dir: Some(dir.into()), ..Config::default() };
         app.shell = Shell::new(config, abyss_hadal_apps::apps(adapters, images)).0;
         app
+    }
+
+    /// Runs a task to its end, with all it starts, as the runtime would.
+    pub(super) fn finish(app: &mut App, task: Task<Message>) {
+        use iced::futures::{StreamExt, executor::block_on};
+        use iced_test::runtime::{Action, task::into_stream};
+        let mut running: Vec<_> = into_stream(task).into_iter().collect();
+        while let Some(mut stream) = running.pop() {
+            while let Some(action) = block_on(stream.next()) {
+                if let Action::Output(m) = action {
+                    running.extend(into_stream(app.update(m)));
+                }
+            }
+        }
+    }
+
+    /// From the save dialog's answer to the file.
+    #[test]
+    fn an_export_asks_for_what_its_format_takes() {
+        let d = tempfile::tempdir().unwrap();
+        let mut app = with_engines(d.path());
+        let new = Invocation::new("tyrian.new").arg("width", Value::Int(64)).arg("height", Value::Int(48));
+        app.shell.run(&new).unwrap();
+        let choose = |app: &mut App, name: &str| {
+            let to = d.path().join(name);
+            let task = app.update(Message::PathChosen(EXPORT, Some(to.clone())));
+            finish(app, task);
+            to
+        };
+        let first = |path: &std::path::Path| std::fs::read(path).unwrap()[..4].to_vec();
+
+        for (name, starts) in [("a.png", &b"\x89PNG"[..]), ("a.tif", b"II*\0")] {
+            let to = choose(&mut app, name);
+            assert!(app.palette.form.is_none() && !app.status_error, "{name}: {}", app.status);
+            assert_eq!(first(&to), starts, "{name}");
+        }
+
+        let webp = choose(&mut app, "a.webp");
+        assert!(app.shell.palette_open() && !webp.exists());
+        assert!(shows(&app, "Export") && !shows(&app, "background (optional): What goes behind transparent parts in a JPEG: RRGGBB, sRGB"));
+        let task = app.update(Message::Palette(palette::Msg::Submit));
+        finish(&mut app, task);
+        assert_eq!(first(&webp), b"RIFF", "{}", app.status);
+
+        let jpeg = choose(&mut app, "a.jpg");
+        assert!(!jpeg.exists());
+        assert!(shows(&app, "background (optional): What goes behind transparent parts in a JPEG: RRGGBB, sRGB"));
+        let mut write = |i: usize, text: &str| drop(app.update(Message::Palette(palette::Msg::Field(i, text.into()))));
+        write(1, "100");
+        write(2, "3080C0");
+        let task = app.update(Message::Palette(palette::Msg::Submit));
+        finish(&mut app, task);
+        assert!(!app.shell.palette_open() && app.status.ends_with("Transparent parts show the background colour."), "{}", app.status);
+        let images = std::sync::Arc::new(abyss_hadal_port_image_host::ImageHost::from_manifest(adapter(
+            "abyss-hadal-adapter-image",
+            "hadal-adapter-image",
+            "HADAL_ADAPTER_IMAGE_BIN",
+            (crate::IMAGE_MANIFEST_NAME, crate::IMAGE_MANIFEST),
+        )));
+        let px = images.open(&jpeg).unwrap().1.pyramid.pixel(0, 20, 20);
+        assert!(px.iter().zip([0x30, 0x80, 0xC0, 0xFF]).all(|(a, b)| a.abs_diff(b) <= 2), "{px:?}");
     }
 
     #[test]

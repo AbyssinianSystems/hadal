@@ -5,6 +5,7 @@
 
 use crate::doc::Choices;
 use crate::engine::PortEngine;
+use crate::export::ExportType;
 use crate::panel::Shown;
 use brush_model::Stroke;
 use brush_model::commands::Target;
@@ -48,10 +49,10 @@ pub trait App: Send + 'static {
         None
     }
 
-    /// The extension of the files `file.export` writes for the app's documents, lowercase, without the
-    /// dot: what the export dialog offers. `None`: they cannot be exported.
-    fn export_type(&self) -> Option<&'static str> {
-        None
+    /// The files `file.export` writes for the app's documents: what the export dialog offers, the usual one
+    /// first. Empty: they cannot be exported. The answer never changes.
+    fn exports(&self) -> &'static [ExportType] {
+        &[]
     }
 
     /// The state of a document freshly opened from `source`.

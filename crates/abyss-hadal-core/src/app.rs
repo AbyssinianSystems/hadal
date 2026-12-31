@@ -7,7 +7,7 @@
 use crate::context::{Context, no_doc};
 use crate::jobs::Job;
 use crate::journal::Folder;
-use abyss_hadal_app::{DocId, EngineHealth, Link, Manifest, ManifestCommand, Revision};
+use abyss_hadal_app::{DocId, EngineHealth, ExportType, Link, Manifest, ManifestCommand, Revision};
 use command_registry::{Args, CommandError, CommandSet, Effect, Kind, Undo};
 use gpu_canvas::Pyramid;
 use std::path::Path;
@@ -25,7 +25,7 @@ pub const SHELL_SET: &str = "hadal";
 
 /// The version of [`SHELL_SET`]. A bump is a planned change: ADR-007, "Bumping a version", says what
 /// is one and what its pull request must hold. `docs/commands/hadal.md` lists them.
-pub const SHELL_SET_VERSION: u32 = 7;
+pub const SHELL_SET_VERSION: u32 = 8;
 
 /// The owner of documents the shell opens itself (image files, test images). Not an app id.
 pub const SHELL_DOCS: &str = "shell";
@@ -71,7 +71,7 @@ pub(crate) struct AppEntry {
     pub(crate) title: Option<&'static str>,
     pub(crate) file_types: &'static [&'static str],
     pub(crate) document_type: Option<&'static str>,
-    pub(crate) export_type: Option<&'static str>,
+    pub(crate) exports: &'static [ExportType],
     pub(crate) paints: bool,
     pub(crate) crop: Option<&'static str>,
     /// The ports the app has engines for, in its order.
@@ -86,7 +86,7 @@ impl AppEntry {
             title: m.title,
             file_types: m.file_types,
             document_type: m.document_type,
-            export_type: m.export_type,
+            exports: m.exports,
             paints: m.paints,
             crop: m.crop,
             ports: m.engines.iter().map(|e| e.port).collect(),

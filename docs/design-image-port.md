@@ -34,7 +34,7 @@ One port reads and writes flat image files for every app and for the shell's `fi
 
 ### Encoding
 
-The adapter never drops or converts. A spec the format cannot hold is refused at `BeginEncode`, and the caller converts first.
+The adapter never drops or converts. A spec the format cannot hold is refused at `BeginEncode`, and the caller converts first. For colour data that only a PNG holds, `colour_convert::profile_of` makes an ICC profile that means the same, so the pixels need no change.
 
 | Format | Depth | Channels | Colour data |
 | --- | --- | --- | --- |

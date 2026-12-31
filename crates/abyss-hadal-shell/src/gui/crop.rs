@@ -116,9 +116,9 @@ pub fn overlay(app: &App, view: View) -> Option<Element<'_, Message>> {
 mod tests {
     use super::super::tests::{app_with, click};
     use super::*;
-    use abyss_hadal_app::{self as api, CommandSpec, Commands, EngineDocs, Kind, ParamKind, ParamSpec, PortEngine, Pyramid};
+    use abyss_hadal_app::{self as api, CommandSpec, Commands, EngineDocs, ExportTo, Kind, ParamKind, ParamSpec, PortEngine, Pyramid};
     use abyss_hadal_core::{Config, Shell};
-    use iced::futures::{StreamExt, executor::block_on};
+    use iced::futures::executor::block_on;
     use iced::keyboard::{self, Key, key::Named};
     use iced::mouse::{Button, Cursor, Event as Mouse};
     use iced_test::core::{clipboard, renderer::Headless};
@@ -173,7 +173,7 @@ mod tests {
             }
             Ok(())
         }
-        fn export(&mut self, _: DocId, _: &Path) -> Result<u64, String> {
+        fn export(&mut self, _: DocId, _: &mut ExportTo) -> Result<u64, String> {
             Err("no".into())
         }
     }
@@ -306,14 +306,7 @@ mod tests {
 
         // Enter, and the jobs it starts.
         let task = enter(&mut app);
-        let mut messages: Vec<_> = iced_test::runtime::task::into_stream(task).into_iter().collect();
-        while let Some(mut stream) = messages.pop() {
-            while let Some(action) = block_on(stream.next()) {
-                if let iced_test::runtime::Action::Output(m) = action {
-                    messages.extend(iced_test::runtime::task::into_stream(app.update(m)));
-                }
-            }
-        }
+        super::super::tests::finish(&mut app, task);
         assert!(!app.status_error && rect(&app).is_none(), "{}", app.status);
         assert_eq!(app.shell.history().0.last().unwrap().invocation.id, "tyrian.crop");
         let after = shown(&app);

@@ -19,6 +19,7 @@
 mod app;
 mod doc;
 mod engine;
+mod export;
 mod images;
 mod link;
 pub mod panel;
@@ -30,6 +31,7 @@ pub use brush_model::commands::Target;
 pub use command_registry::{Args, CommandSpec, Invocation, Kind, ParamKind, ParamSpec, Value};
 pub use doc::{Choice, Choices, DocId, DocState, LiveStroke, Revision, Thumbnail, Thumbnails};
 pub use engine::{EngineDoc, EngineDocs, EngineHealth, EngineState, Kept, NewPixels, PortEngine};
+pub use export::{ExportOptions, ExportTo, ExportType};
 pub use gpu_canvas::Pyramid;
 pub use images::{Fill, ImageData, Images};
 pub use link::{DocAt, EngineInfo, EngineRequest, HoldId, Link, Manifest, ManifestCommand, Synced};

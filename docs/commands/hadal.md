@@ -4,6 +4,7 @@ Versions of the shell's own commands, newest first. A bump is a planned change: 
 
 | Version | Class | Change |
 | --- | --- | --- |
+| 8 | additive | `file.export` takes a `quality` and a `background`, for the formats that have them. Nothing to upgrade. |
 | 7 | additive | `tool.crop`: a drag on the canvas marks a rectangle, and Enter crops to it with the app's own command. Nothing to upgrade. |
 | 6 | additive | `tool.hand`, `tool.brush` and `tool.eraser`: what a drag on the canvas does. Nothing to upgrade. |
 | 5 | additive | `doc.close` and `doc.close_others`, which name their document by tab. Nothing to upgrade. |

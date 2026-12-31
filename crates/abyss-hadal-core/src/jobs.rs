@@ -15,7 +15,9 @@ use crate::app::{AppEntry, OpenedImage};
 use crate::docs::{Document, Documents};
 use crate::journal::Folder;
 use crate::saved;
-use abyss_hadal_app::{DocAt, DocId, EngineHealth, EngineInfo, EngineRequest, HoldId, Kept, Link, LiveStroke, Revision, Synced};
+use abyss_hadal_app::{
+    DocAt, DocId, EngineHealth, EngineInfo, EngineRequest, ExportOptions, HoldId, Kept, Link, LiveStroke, Revision, Synced,
+};
 use abyss_hadal_remora::Listing;
 use port_harness::device::DeviceChoice;
 use std::collections::VecDeque;
@@ -95,6 +97,7 @@ impl Drop for Hold {
 pub(crate) struct Export {
     pub(crate) doc: DocId,
     pub(crate) path: PathBuf,
+    options: ExportOptions,
     pub(crate) ports: VecDeque<&'static str>,
     /// The app's documents as they were when `file.export` ran: the engine syncs to this first, so
     /// the file holds the edits made before the export and none made after.
@@ -104,11 +107,11 @@ pub(crate) struct Export {
 
 impl Export {
     /// Of `doc`, one of `app`'s in `docs`.
-    pub(crate) fn new(app: &AppEntry, doc: DocId, path: PathBuf, mut docs: Vec<Sent>) -> Export {
+    pub(crate) fn new(app: &AppEntry, doc: DocId, path: PathBuf, options: ExportOptions, mut docs: Vec<Sent>) -> Export {
         docs.retain(|d| d.app == app.id);
         let states: Vec<_> = docs.iter().map(|d| (d.id, d.revision)).collect();
         let hold = Hold(HeldBy(app.link.clone()), app.link.hold(&states));
-        Export { doc, path, ports: app.ports.iter().copied().collect(), docs, _hold: hold.into() }
+        Export { doc, path, options, ports: app.ports.iter().copied().collect(), docs, _hold: hold.into() }
     }
 }
 
@@ -405,7 +408,7 @@ impl EngineSlot {
             None => format!("Waiting for {} engine", self.port),
         };
         self.send(match &export {
-            Some(e) => EngineRequest::Export { docs, doc: e.doc, path: e.path.clone(), reply },
+            Some(e) => EngineRequest::Export { docs, doc: e.doc, path: e.path.clone(), options: e.options, reply },
             None => EngineRequest::Sync { docs, list, reply },
         });
         Some(Job { label, kind: JobKind::Engine { port: self.port, reply: answer, export } })

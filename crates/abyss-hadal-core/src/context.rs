@@ -209,7 +209,8 @@ impl Context {
                             port: e.port.to_string(),
                             engine: slot.health().version,
                         });
-                        Ok(Some(format!("Exported {} ({bytes} bytes)", x.path.display())))
+                        let said = if notices.is_empty() { String::new() } else { format!(". {}", notices.join(" ")) };
+                        Ok(Some(format!("Exported {} ({bytes} bytes){said}", x.path.display())))
                     }
                     // The sync failed: that is the reason.
                     Some((_, Err(_))) if synced.is_err() => synced.map(|()| None),

@@ -5,6 +5,7 @@
 
 use crate::doc::{Choices, DocId, DocState, LiveStroke, Revision, Thumbnails};
 use crate::engine::{EngineHealth, Kept, NewPixels};
+use crate::export::{ExportOptions, ExportType};
 use brush_model::Stroke;
 use brush_model::commands::Target;
 use command_registry::{Args, CommandSpec, Invocation};
@@ -84,7 +85,7 @@ pub struct Manifest {
     pub upgrades: Vec<(u32, &'static str)>,
     pub file_types: &'static [&'static str],
     pub document_type: Option<&'static str>,
-    pub export_type: Option<&'static str>,
+    pub exports: &'static [ExportType],
     /// Brushes work on its documents.
     pub paints: bool,
     /// See [`crate::App::crop`].
@@ -136,7 +137,7 @@ pub enum EngineRequest {
         reply: Sender<Synced>,
     },
     /// Brings the engine to `docs` and writes document `doc` to `path`. Their states are current or held.
-    Export { docs: Vec<DocAt>, doc: DocId, path: PathBuf, reply: Sender<Synced> },
+    Export { docs: Vec<DocAt>, doc: DocId, path: PathBuf, options: ExportOptions, reply: Sender<Synced> },
     /// Asks what serves the port ([`crate::PortEngine::version`]).
     Version(Sender<Result<String, String>>),
     /// [`crate::PortEngine::keep`].
@@ -152,7 +153,7 @@ pub struct Synced {
     pub thumbnails: Vec<(DocId, Thumbnails)>,
     pub refused: Vec<DocId>,
     pub refused_stroke: Option<u64>,
-    /// What to tell the user.
+    /// What to tell the user, also about an export.
     pub notices: Vec<String>,
     /// An export only runs if its sync succeeded.
     pub synced: Result<(), String>,
