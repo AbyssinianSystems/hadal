@@ -421,7 +421,9 @@ fn view<'a>(app: &'a App, doc: &'a Document, c: &'a Control) -> Element<'a, Mess
             // Several are narrower, to fit in a narrow panel.
             let side = if buttons.len() > 1 { s.s3 } else { s.s4 };
             let one = |b: &Button| {
-                let look = button(app.label(b.label.clone(), &app.look.t.type_.ui)).padding([s.s2, side]).style(app.look.secondary());
+                // On one line, also where the font's sizes are rounded (Windows) and it seems not to fit.
+                let label = app.label(b.label.clone(), &app.look.t.type_.ui).wrapping(iced::widget::text::Wrapping::None);
+                let look = button(label).padding([s.s2, side]).style(app.look.secondary());
                 app.tip(look.on_press_maybe(b.on.then(|| Message::Run(b.run.clone()))), &b.run.id)
             };
             // In a narrow panel the last one would shrink to nothing.
@@ -894,10 +896,11 @@ mod tests {
         let mut app = app();
         click(&mut app, "Layer 2");
         click(&mut app, "Add mask");
+        // High enough for the list also when the buttons take many lines.
         for width in [700.0, 1024.0, 1600.0] {
             let mut top = [true, false].map(|masked| {
                 click(&mut app, if masked { "Layer 2" } else { "Background" });
-                let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, 1000.0), app.view());
+                let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, 1400.0), app.view());
                 let name = ui.find("Layer 2").unwrap();
                 assert!(name.visible_bounds().is_some_and(|b| b.width > 1.0), "the name shows next to the mask at {width}");
                 name.bounds().y
