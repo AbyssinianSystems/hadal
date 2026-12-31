@@ -5,9 +5,9 @@
 //!
 //! Input becomes commands: a drag runs `view.pan`, the wheel runs `view.zoom_at`. The view itself lives
 //! in the document (core); this module only reads it. With a painting tool a left drag is a stroke
-//! ([`painting`]), and the middle button, or the left one with Space held, still pans.
+//! ([`painting`]), with the crop tool it marks a rectangle ([`crop`]), and the middle button, or the left one with Space held, still pans.
 
-use super::{Message, painting};
+use super::{Message, crop, painting};
 use abyss_hadal_core::frames::Frames;
 use abyss_hadal_core::{Image, Invocation, Value, View};
 use abyss_hadal_log::TIMING_TARGET;
@@ -34,6 +34,8 @@ pub struct Canvas {
     pub image: Image,
     /// Whether a left drag paints.
     pub paints: bool,
+    /// Whether it marks a rectangle to crop to.
+    pub crops: bool,
     /// Something lies over the window. It lets the middle button through.
     pub covered: bool,
     /// In logical pixels.
@@ -71,6 +73,7 @@ enum Drag {
     /// With which button, and where the pointer was last.
     Pan(mouse::Button, iced::Point),
     Paint,
+    Crop,
 }
 
 impl Default for State {
@@ -129,6 +132,7 @@ impl shader::Program<Message> for Canvas {
         // The document's view was computed for the last reported size, which is this one by now.
         let on_image = |p: iced::Point| self.view.screen_to_image([p.x.into(), p.y.into()]);
         let paint = |msg| Some(shader::Action::publish(Message::Paint(msg)).and_capture());
+        let mark = |msg| Some(shader::Action::publish(Message::Crop(msg)).and_capture());
         match ev {
             mouse::Event::ButtonPressed(button @ (mouse::Button::Left | mouse::Button::Middle)) => {
                 if self.covered || state.drag.is_some() {
@@ -139,13 +143,17 @@ impl shader::Program<Message> for Canvas {
                     state.drag = Some(Drag::Paint);
                     return paint(painting::Msg::Begin(on_image(at), Instant::now()));
                 }
+                if self.crops && *button == mouse::Button::Left && !state.space {
+                    state.drag = Some(Drag::Crop);
+                    return mark(crop::Msg::Begin(on_image(at)));
+                }
                 state.drag = Some(Drag::Pan(*button, at));
                 Some(shader::Action::capture())
             }
             mouse::Event::ButtonReleased(button) => {
                 let with = match state.drag? {
                     Drag::Pan(with, _) => with,
-                    Drag::Paint => mouse::Button::Left,
+                    Drag::Paint | Drag::Crop => mouse::Button::Left,
                 };
                 state.drag.take_if(|_| with == *button);
                 None
@@ -154,8 +162,10 @@ impl shader::Program<Message> for Canvas {
                 let drag = state.drag?;
                 // A drag goes on when the cursor leaves the canvas.
                 let to = cursor.position()? - iced::Vector::new(bounds.x, bounds.y);
-                let Drag::Pan(button, from) = drag else {
-                    return paint(painting::Msg::Move(on_image(to), Instant::now()));
+                let (button, from) = match drag {
+                    Drag::Pan(button, from) => (button, from),
+                    Drag::Paint => return paint(painting::Msg::Move(on_image(to), Instant::now())),
+                    Drag::Crop => return mark(crop::Msg::Move(on_image(to))),
                 };
                 state.drag = Some(Drag::Pan(button, to));
                 Some(
@@ -182,8 +192,8 @@ impl shader::Program<Message> for Canvas {
     fn mouse_interaction(&self, state: &State, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
         match state.drag {
             Some(Drag::Pan(..)) => mouse::Interaction::Grabbing,
-            Some(Drag::Paint) => mouse::Interaction::Crosshair,
-            None if self.covered || !self.paints || !cursor.is_over(bounds) => mouse::Interaction::default(),
+            Some(Drag::Paint | Drag::Crop) => mouse::Interaction::Crosshair,
+            None if self.covered || !(self.paints || self.crops) || !cursor.is_over(bounds) => mouse::Interaction::default(),
             None if state.space => mouse::Interaction::Grab,
             None => mouse::Interaction::Crosshair,
         }
@@ -273,6 +283,7 @@ mod tests {
         Canvas {
             image,
             paints: true,
+            crops: false,
             covered: false,
             view: View { center: [2.0, 2.0], zoom: 1.0, size: [64.0, 64.0] },
             surround: [0.0; 4],
@@ -326,6 +337,8 @@ mod tests {
         match c.update(state, &event, BOUNDS, cursor)?.into_inner().0? {
             Message::Paint(painting::Msg::Begin(at, _)) => Some(format!("begin {at:?}")),
             Message::Paint(painting::Msg::Move(at, _)) => Some(format!("move {at:?}")),
+            Message::Crop(crop::Msg::Begin(at)) => Some(format!("mark {at:?}")),
+            Message::Crop(crop::Msg::Move(at)) => Some(format!("to {at:?}")),
             Message::Run(inv) => Some(inv.id),
             m => panic!("{m:?}"),
         }
@@ -379,6 +392,14 @@ mod tests {
         (c.covered, c.paints) = (false, false);
         does(&c, s, [9.0, 9.0], press(Left));
         assert_eq!(does(&c, s, [10.0, 9.0], moved()).unwrap(), "view.pan", "the hand tool");
+        does(&c, s, [9.0, 9.0], release(Left));
+
+        c.crops = true;
+        assert_eq!(does(&c, s, [32.0, 32.0], press(Left)).unwrap(), "mark [2.0, 2.0]");
+        assert_eq!(does(&c, s, [34.0, 70.0], moved()).unwrap(), "to [3.0, 21.0]");
+        does(&c, s, [34.0, 70.0], release(Left));
+        does(&c, s, [9.0, 9.0], press(Middle));
+        assert_eq!(does(&c, s, [10.0, 9.0], moved()).unwrap(), "view.pan");
     }
 
     /// iced makes one state per canvas widget. Two on screen need different ids, or the second

@@ -198,8 +198,7 @@ impl Context {
                     self.ui.device.set_list(e.port, list);
                 }
                 let slot = self.engines.get_mut(e.port).expect("an engine finishes only for a slot it has");
-                slot.busy = false;
-                slot.failed = e.done.synced.is_err();
+                slot.finished(e.done.synced.is_ok());
                 let (synced, notices) = (e.done.synced, e.done.notices);
                 match e.export {
                     None => synced.map(|()| (!notices.is_empty()).then(|| notices.join(" "))),
@@ -241,6 +240,12 @@ impl Context {
     pub(crate) fn out_of_sync(&self, doc: DocId) -> bool {
         let Some(app) = self.docs.get(doc).and_then(|d| self.app(d.app)) else { return false };
         app.ports.iter().any(|p| self.engines.get(p).is_some_and(|e| e.failed))
+    }
+
+    /// Whether the document changed since its engines last gave it pixels.
+    pub(crate) fn is_behind(&self, doc: DocId) -> bool {
+        let Some((d, app)) = self.docs.get(doc).and_then(|d| Some((d, self.app(d.app)?))) else { return false };
+        app.ports.iter().any(|p| self.engines.get(p).is_some_and(|e| !e.has_drawn(doc, d.state.revision)))
     }
 
     /// Takes back what the current top-level command did to the documents' histories (edits,

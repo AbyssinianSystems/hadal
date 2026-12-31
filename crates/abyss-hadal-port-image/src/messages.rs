@@ -164,6 +164,11 @@ pub enum Request {
         name: String,
         file: FileRef,
     },
+    /// Reads what the granted `file` is, as `Open` would say it, but no pixels: quick for an image of any
+    /// size. A size that `Open` never takes is refused here too. `Open` can still refuse the file. Answers `Probed`.
+    Probe {
+        file: FileRef,
+    },
     /// Writes tile (tx, ty) into the write lease `out`.
     ReadTile {
         image: u64,
@@ -200,6 +205,7 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Schema)]
 pub enum Reply {
     Opened { image: u64, info: ImageInfo },
+    Probed { info: ImageInfo },
     TileRead { out: Lease },
     EncodeStarted { encode: u64 },
     Encoded { bytes: u64 },

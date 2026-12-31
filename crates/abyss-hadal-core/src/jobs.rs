@@ -287,6 +287,8 @@ pub(crate) struct EngineSlot {
     pub(crate) busy: bool,
     /// The app's documents as last sent. `None` until the first sync.
     pub(crate) sent: Option<Vec<Sent>>,
+    /// The states its last request that worked was for: what is on screen.
+    drawn: Vec<(DocId, Revision)>,
     /// The last request failed. The next command retries it even if the documents did not
     /// change (as every command synced before ADR-012); finishing a job does not, so a broken
     /// engine cannot loop.
@@ -307,12 +309,26 @@ impl EngineSlot {
             link,
             busy: false,
             sent: None,
+            drawn: vec![],
             failed: false,
             exports: VecDeque::new(),
             has_devices: engine.has_devices,
             sent_device: None,
             list_devices: false,
         }
+    }
+
+    /// Its request is done, and `worked` or not.
+    pub(crate) fn finished(&mut self, worked: bool) {
+        (self.busy, self.failed) = (false, !worked);
+        if worked {
+            self.drawn = self.sent.iter().flatten().map(|d| (d.id, d.revision)).collect();
+        }
+    }
+
+    /// Whether it has done what `doc` is now.
+    pub(crate) fn has_drawn(&self, doc: DocId, revision: Revision) -> bool {
+        self.drawn.contains(&(doc, revision))
     }
 
     pub(crate) fn health(&self) -> EngineHealth {

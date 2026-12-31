@@ -74,7 +74,7 @@ pub fn cancel(app: &mut App) -> Task<Message> {
 
 /// Whether a left drag on the canvas paints. If not, it pans.
 pub fn paints(app: &App) -> bool {
-    app.shell.tool() != Tool::Hand && app.shell.can_paint()
+    matches!(app.shell.tool(), Tool::Brush | Tool::Eraser) && app.shell.can_paint()
 }
 
 fn name(tool: Tool) -> &'static str {
@@ -82,6 +82,7 @@ fn name(tool: Tool) -> &'static str {
         Tool::Hand => "Hand",
         Tool::Brush => "Brush",
         Tool::Eraser => "Eraser",
+        Tool::Crop => "Crop",
     }
 }
 
@@ -89,7 +90,8 @@ pub fn rail(app: &App) -> Element<'_, Message> {
     let l = &app.look;
     // The others keep a clear line of the same thickness, so the labels stay in place.
     let thick = l.tab_indicator(true).map_or(1.0, |(_, w)| w);
-    let tools = Tool::ALL.into_iter().map(|tool| {
+    let shown = Tool::ALL.into_iter().filter(|t| *t != Tool::Crop || app.shell.has_crop());
+    let tools = shown.map(|tool| {
         let id = tool.command();
         let active = app.shell.tool() == tool;
         let label = container(app.label(name(tool), &l.t.type_.label)).center_x(Length::Fill);

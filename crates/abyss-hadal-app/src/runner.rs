@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Puts the messages around an app, in this process. Its engines start their threads now.
 ///
-/// Panics on a bug in the app's code: a command outside its prefix, or two engines for one port.
+/// Panics on a bug in the app's code: a command outside its prefix, two engines for one port, or a [`App::crop`]
+/// it does not have.
 pub fn link<A: App>(app: A) -> Arc<dyn Link> {
     start(app)
 }
@@ -56,6 +57,11 @@ fn start<A: App>(mut app: A) -> Arc<Runner<A>> {
         Handler::Create { ext, .. } => Some(ext),
         Handler::Change { .. } => None,
     };
+    if let Some(id) = app.crop() {
+        let spec = commands.list.iter().map(|c| &c.spec).find(|s| s.id == id);
+        let fits = |s: &crate::CommandSpec| ["x", "y", "width", "height"].iter().all(|n| s.params.iter().any(|p| p.name == *n));
+        assert!(spec.is_some_and(fits), "app `{}` crops with `{id}`, which it has not registered with x, y, width and height", app.id());
+    }
     let manifest = Manifest {
         id: app.id(),
         title: app.title(),
@@ -67,6 +73,7 @@ fn start<A: App>(mut app: A) -> Arc<Runner<A>> {
         document_type: app.document_type(),
         export_type: app.export_type(),
         paints: app.painter().is_some(),
+        crop: app.crop(),
         engines: infos,
     };
     let states = States { docs: BTreeMap::new(), held: BTreeMap::new(), last: 0 };

@@ -369,6 +369,12 @@ impl Shell {
         self.ctx.out_of_sync(doc)
     }
 
+    /// Whether the document changed since its engines last gave it pixels: what is on screen, and how large
+    /// it is, is from before.
+    pub fn is_behind(&self, doc: DocId) -> bool {
+        self.ctx.is_behind(doc)
+    }
+
     /// Whether the document has edits that no Hadal document holds, so that closing it loses them.
     /// `false` where its app has no documents of its own to save.
     pub fn unsaved(&self, doc: DocId) -> bool {
