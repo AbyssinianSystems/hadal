@@ -1915,7 +1915,7 @@ mod tests {
         let _ = app.update(Message::Run(Invocation::new("file.open").arg("path", Value::Text(file.display().to_string()))));
         let doc = app.shell.active_doc().unwrap();
         assert!(doc.name() == "picture.png" && doc.image().is_none(), "{}", app.status);
-        let state = format!("{:?}", doc.state());
+        let state = format!("{:?}", doc.state_as::<abyss_hadal_tyrian::Layers>().unwrap());
         assert_eq!((shows(&app, "Loading"), shows(&app, STUB), shows(&app, &state)), (true, false, false));
         let _ = std::fs::remove_dir_all(dir);
     }

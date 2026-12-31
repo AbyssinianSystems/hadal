@@ -6,10 +6,11 @@
 //! one sync of the latest state, that an export holds the edits made before it and none after,
 //! and that an engine which panics reports an error instead of hanging the shell.
 
-use abyss_hadal_core::{
-    App, AppCommands, Args, CommandSpec, Config, DeviceChoice, DocId, DocState, Done, EngineDocs, EngineHealth, EngineState, Invocation,
-    Job, Kind, ParamKind, ParamSpec, PortEngine, Pyramid, Shell, Thumbnail, Value,
+use abyss_hadal_app::{
+    App, CommandSpec, Commands, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, Kind, ParamKind, ParamSpec, PortEngine,
+    Pyramid, Thumbnail, link,
 };
+use abyss_hadal_core::{Config, Done, Invocation, Job, Shell, Value};
 use brush_model::commands::Target;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -49,35 +50,31 @@ struct Probe {
 struct Counter(Probe);
 
 impl App for Counter {
+    type Doc = u32;
+
     fn id(&self) -> &'static str {
         "counter"
     }
-    fn commands(&self, r: &mut AppCommands<'_>) {
+    fn commands(&self, r: &mut Commands<u32>) {
         r.register(
             CommandSpec::new("counter.bump", "Bump", Kind::Edit).needs_document().param(ParamSpec::required(
                 "by",
                 ParamKind::Int { min: Some(1), max: None },
                 "Step",
             )),
-            |ctx, a: &Args| {
-                let by = a.int("by") as u32;
-                if ctx.active_doc().and_then(|d| d.state_as::<u32>()).is_some_and(|n| n + by > 1000) {
-                    return Err("over 1000".into());
-                }
-                ctx.edit_active(move |n: &mut u32| {
-                    *n += by;
-                    Box::new(move |n: &mut u32| *n -= by)
-                })
+            |n, a| {
+                *n += a.int("by") as u32;
+                if *n > 1000 { Err("over 1000".into()) } else { Ok(()) }
             },
         );
     }
     fn file_types(&self) -> &'static [&'static str] {
         &["cnt"]
     }
-    fn new_doc(&self, source: &Path) -> Box<dyn DocState> {
-        Box::new(std::fs::read_to_string(source).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0))
+    fn new_doc(&self, source: &Path) -> u32 {
+        std::fs::read_to_string(source).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0)
     }
-    fn engines(&mut self) -> Vec<Box<dyn PortEngine>> {
+    fn engines(&mut self) -> Vec<Box<dyn PortEngine<u32>>> {
         vec![Box::new(Engine { probe: self.0.clone(), held: BTreeMap::new() })]
     }
 }
@@ -89,14 +86,14 @@ struct Engine {
     held: BTreeMap<DocId, u32>,
 }
 
-impl PortEngine for Engine {
+impl PortEngine<u32> for Engine {
     fn port(&self) -> &'static str {
         "counter"
     }
-    fn sync(&mut self, docs: &mut EngineDocs) -> Result<(), String> {
+    fn sync(&mut self, docs: &mut EngineDocs<u32>) -> Result<(), String> {
         self.probe.gate.wait();
         self.held.retain(|id, _| docs.get(*id).is_some());
-        let want: Vec<(DocId, u32)> = docs.iter().filter_map(|d| d.state_as::<u32>().map(|n| (d.id(), *n))).collect();
+        let want: Vec<(DocId, u32)> = docs.iter().map(|d| (d.id(), *d.state())).collect();
         for (id, n) in want {
             assert!(n != 99, "99 crashes this engine");
             if n == 50 {
@@ -170,7 +167,7 @@ fn shell(gate: Gate) -> (Shell, Probe) {
         asked: Default::default(),
         cannot_warm_up: Default::default(),
     };
-    let (s, warn) = Shell::new(Config::default(), vec![Box::new(Counter(probe.clone()))]);
+    let (s, warn) = Shell::new(Config::default(), vec![link(Counter(probe.clone()))]);
     assert!(warn.is_none());
     (s, probe)
 }

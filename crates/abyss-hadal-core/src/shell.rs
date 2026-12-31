@@ -3,10 +3,10 @@
 
 //! The one entry point for commands.
 
-use crate::app::{App, AppCommands, EngineHealth, EngineState, ImageOpener, SHELL_SET, SHELL_SET_VERSION, check_app_id};
+use crate::app::{self, AppEntry, ImageOpener, SHELL_SET, SHELL_SET_VERSION, check_app_id};
 use crate::commands;
-use crate::context::{AppEntry, Context};
-use crate::docs::{DocId, Document, Documents};
+use crate::context::Context;
+use crate::docs::{Document, Documents};
 use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Job};
 use crate::journal::{self, Recovery, Syncer};
@@ -14,7 +14,8 @@ use crate::painting;
 use crate::recipe;
 use crate::reply::{CommandResult, Reply};
 use crate::settings::DeviceSetting;
-use crate::ui::{Choices, RECOVERIES, Ui, default_layout, with_new_panels};
+use crate::ui::{RECOVERIES, Ui, default_layout, with_new_panels};
+use abyss_hadal_app::{Choice, Choices, DocId, EngineHealth, EngineState, Link};
 use command_registry::{CommandError, HistoryEntry, Invocation, Registry, Value};
 use dock_layout::Layout;
 use port_harness::device::{DeviceChoice, DeviceStatus};
@@ -60,23 +61,25 @@ impl Shell {
     /// replaced by the default.
     ///
     /// Panics on an app bug: a malformed or duplicate app id, a command outside the app's prefix,
-    /// a duplicate command id or shortcut, a parameter called `version`, or two apps claiming one file type.
-    pub fn new(config: Config, apps: Vec<Box<dyn App>>) -> (Shell, Option<String>) {
+    /// a duplicate command id or shortcut, a parameter called `version`, or two apps claiming one file type
+    /// or one port.
+    pub fn new(config: Config, apps: Vec<Arc<dyn Link>>) -> (Shell, Option<String>) {
         let mut registry = Registry::default();
         commands::register(&mut registry.command_set(SHELL_SET, SHELL_SET_VERSION));
         let mut entries: Vec<AppEntry> = vec![];
         let mut engines = BTreeMap::new();
-        for mut app in apps {
-            let id = app.id();
+        for link in apps {
+            let app = link.manifest();
+            let id = app.id;
             check_app_id(id).unwrap_or_else(|e| panic!("{e}"));
             assert!(entries.iter().all(|a| a.id != id), "app `{id}` linked twice");
-            let file_types = app.file_types();
+            let file_types = app.file_types;
             for t in file_types {
                 if let Some(other) = entries.iter().find(|a| a.file_types.contains(t)) {
                     panic!("apps `{}` and `{id}` both open .{t} files", other.id);
                 }
             }
-            let document_type = app.document_type();
+            let document_type = app.document_type;
             if let Some(t) = document_type {
                 let taken = file_types.contains(&t) || entries.iter().any(|a| a.file_types.contains(&t) || a.document_type == Some(t));
                 assert!(!taken, "app `{id}` saves .{t} documents, which something else already opens");
@@ -85,20 +88,15 @@ impl Shell {
                 !entries.iter().any(|a| a.document_type.is_some_and(|t| file_types.contains(&t))),
                 "app `{id}` opens another app's documents"
             );
-            let set = registry.command_set(id, app.commands_version());
-            app.commands(&mut AppCommands { app: id, set });
-            let mut ports = vec![];
-            for e in app.engines() {
-                let port = e.port();
-                ports.push(port);
-                // One engine per port: the first app to supply one wins, later apps share it.
-                if let std::collections::btree_map::Entry::Vacant(v) = engines.entry(port) {
-                    v.insert(EngineSlot::start(e));
-                }
+            for e in &app.engines {
+                // Each app has engines of its own, and the status line, Tide and `--engines` name them by port.
+                let slot = EngineSlot::new(link.clone(), *e);
+                assert!(engines.insert(e.port, slot).is_none(), "app `{id}` and another both have an engine for port `{}`", e.port);
             }
-            entries.push(AppEntry { app, id, file_types, document_type, ports });
+            entries.push(AppEntry::new(link.clone(), &app));
+            app::register(&mut registry.command_set(id, app.commands_version), &link, app);
         }
-        painting::register(&mut registry, entries.iter().map(|a| &*a.app));
+        painting::register(&mut registry, &entries);
         // `version` in a `command` block is an error that points at the file's pins (ADR-007).
         if let Some(s) = registry.specs().find(|s| s.params.iter().any(|p| p.name == "version")) {
             panic!("`{}` has a parameter `version`: that name is reserved", s.id);
@@ -331,16 +329,16 @@ impl Shell {
     }
 
     /// The valid values of the list named `source` (`ParamSpec::choices`), for pickers. A list of an
-    /// app's ([`App::choices`]) has values only while one of its documents is active.
+    /// app's has values only while one of its documents is active.
     pub fn choices(&self, source: &str) -> Choices {
         if let Some(doc) = self.ctx.docs.active()
             && source.split_once('.').is_some_and(|(app, _)| app == doc.app)
             && let Some(entry) = self.ctx.app(doc.app)
         {
-            return entry.app.choices(doc.state(), source);
+            return entry.link.choices(doc.id, source);
         }
         if source == RECOVERIES {
-            let choice = |r: &Recovery| crate::Choice { value: Value::Text(r.id.clone()), label: r.name.clone() };
+            let choice = |r: &Recovery| Choice { value: Value::Text(r.id.clone()), label: r.name.clone() };
             return Choices { list: self.ctx.recoveries.iter().map(choice).collect(), picked: None };
         }
         Choices { list: self.ctx.ui.choices(source), picked: None }
@@ -372,14 +370,14 @@ impl Shell {
         self.document_type(doc).is_some() && self.ctx.docs.get(doc).is_some_and(|d| d.saved != Some(self.ctx.position(doc)))
     }
 
-    /// The extension the document saves with ([`App::document_type`]).
+    /// The extension the document saves with .
     pub fn document_type(&self, doc: DocId) -> Option<&'static str> {
         self.ctx.app(self.ctx.docs.get(doc)?.app)?.document_type
     }
 
-    /// The extension of the files the document exports to ([`App::export_type`]).
+    /// The extension of the files the document exports to .
     pub fn export_type(&self, doc: DocId) -> Option<&'static str> {
-        self.ctx.app(self.ctx.docs.get(doc)?.app)?.app.export_type()
+        self.ctx.app(self.ctx.docs.get(doc)?.app)?.export_type
     }
 
     /// Unsaved edits an earlier run left when it crashed, oldest first: found at start if edits are
@@ -458,7 +456,7 @@ impl Shell {
         self.ctx.engines.iter().map(|(port, e)| (*port, e.version(self.ctx.ui.device.choice()))).collect()
     }
 
-    /// Has every engine get ready before a document needs it ([`PortEngine::warm_up`](crate::PortEngine)).
+    /// Has every engine get ready before a document needs it ([`EngineRequest::WarmUp`](abyss_hadal_app::EngineRequest)).
     /// Returns at once; work that needs an engine waits until it is done.
     pub fn warm_up(&mut self) {
         let device = (self.ctx.ui.device.generation(), self.ctx.ui.device.choice());

@@ -16,9 +16,10 @@ name = "hadal"
 path = "src/main.rs"
 
 [dependencies]
+abyss-hadal-app.workspace = true
 abyss-hadal-core.workspace = true
 font-library.workspace = true
-# App 0. Every app the suite links is a dependency here (ADR-003).
+# App 0. Every app the suite links is a dependency here, until apps are programs of their own (ADR-062).
 abyss-hadal-stub.workspace = true
 abyss-hadal-tyrian.workspace = true
 # The layers Tyrian's documents hold are in its types.

@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+abyss-hadal-app.workspace = true
 abyss-hadal-core.workspace = true
 colour-convert.workspace = true
 cpu-pool.workspace = true

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use crate::{Args, CommandSpec, Effect, Kind, OpenedImage, ParamKind, ParamSpec, Pyramid, Value};
+use crate::{Args, CommandSpec, Kind, OpenedImage, ParamKind, ParamSpec, Pyramid, Value};
+use abyss_hadal_app::{App, Commands, NewFile, link};
 
 /// A minimal app for the shell's own tests: `.tdoc` files, a flag and an optional label.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -14,64 +15,38 @@ struct T {
 struct TestApp;
 
 impl App for TestApp {
+    type Doc = T;
+
     fn id(&self) -> &'static str {
         "test"
     }
-    fn choices(&self, doc: &dyn crate::DocState, source: &str) -> Choices {
-        let label = doc.as_any().downcast_ref::<T>().unwrap().label.clone();
+    fn choices(&self, doc: &T, source: &str) -> Choices {
         let choice = |l: &String| crate::Choice { value: Value::Text(l.clone()), label: format!("{l} in {source}") };
-        Choices { list: label.iter().map(choice).collect(), picked: label.map(Value::Text) }
+        Choices { list: doc.label.iter().map(choice).collect(), picked: doc.label.clone().map(Value::Text) }
     }
-    fn commands(&self, r: &mut AppCommands<'_>) {
-        r.register(CommandSpec::new("test.toggle", "Toggle", Kind::Edit).needs_document(), |ctx, _| {
-            ctx.edit_active(|s: &mut T| {
-                s.on = !s.on;
-                Box::new(|s: &mut T| s.on = !s.on)
-            })
+    fn commands(&self, r: &mut Commands<T>) {
+        let edit = |id, title| CommandSpec::new(id, title, Kind::Edit).needs_document();
+        r.register(edit("test.toggle", "Toggle"), |s, _| {
+            s.on = !s.on;
+            Ok(())
         });
-        r.register(
-            CommandSpec::new("test.set_label", "Set label", Kind::Edit).needs_document().param(ParamSpec::required(
-                "label",
-                ParamKind::Text,
-                "Label",
-            )),
-            |ctx, a: &Args| {
-                let l = a.text("label").to_string();
-                ctx.edit_active(move |s: &mut T| {
-                    let before = s.label.replace(l);
-                    Box::new(move |s: &mut T| s.label = before)
-                })
-            },
-        );
+        r.register(edit("test.set_label", "Set label").param(ParamSpec::required("label", ParamKind::Text, "Label")), |s, a| {
+            s.label = Some(a.text("label").to_string());
+            Ok(())
+        });
         // Checked: greyed out while there is no label to clear.
         r.register_when(
-            CommandSpec::new("test.clear_label", "Clear label", Kind::Edit).needs_document(),
-            |ctx| match ctx.docs().active().and_then(|d| d.state_as::<T>()) {
-                Some(T { label: Some(_), .. }) => Ok(()),
-                _ => Err(CommandError::Failed("Clear label needs a label".into())),
-            },
-            |ctx, _| {
-                ctx.edit_active(|s: &mut T| {
-                    let before = s.label.take();
-                    Box::new(move |s: &mut T| s.label = before)
-                })
+            edit("test.clear_label", "Clear label"),
+            |s| if s.label.is_some() { Ok(()) } else { Err("Clear label needs a label".into()) },
+            |s, _| {
+                s.label = None;
+                Ok(())
             },
         );
-        r.register(
-            CommandSpec::new("test.link", "Link file", Kind::Edit).needs_document().param(ParamSpec::required(
-                "path",
-                ParamKind::Path,
-                "File to link",
-            )),
-            |ctx, a: &Args| {
-                let l = a.text("path").to_string();
-                ctx.edit_active(move |s: &mut T| {
-                    let before = s.label.replace(l);
-                    Box::new(move |s: &mut T| s.label = before)
-                })
-            },
-        );
-        r.register(CommandSpec::new("test.noop", "No-op", Kind::App), |_, _| Ok(Effect::Done));
+        r.register(edit("test.link", "Link file").param(ParamSpec::required("path", ParamKind::Path, "File to link")), |s, a| {
+            s.label = Some(a.text("path").to_string());
+            Ok(())
+        });
     }
     fn file_types(&self) -> &'static [&'static str] {
         &["tdoc"]
@@ -79,13 +54,13 @@ impl App for TestApp {
     fn document_type(&self) -> Option<&'static str> {
         Some("tsaved")
     }
-    fn new_doc(&self, _: &Path) -> Box<dyn crate::DocState> {
-        Box::new(T::default())
+    fn new_doc(&self, _: &Path) -> T {
+        T::default()
     }
 }
 
 fn new_shell(config: Config) -> (Shell, Option<String>) {
-    Shell::new(config, vec![Box::new(TestApp)])
+    Shell::new(config, vec![link(TestApp)])
 }
 
 fn state(s: &Shell) -> T {
@@ -258,20 +233,20 @@ fn command_file_export_without_a_document_fails_before_writing() {
 fn an_app_edit_must_need_a_document() {
     struct E;
     impl App for E {
+        type Doc = ();
+
         fn id(&self) -> &'static str {
             "e"
         }
-        fn commands(&self, r: &mut AppCommands<'_>) {
-            r.register(CommandSpec::new("e.x", "X", Kind::Edit), |ctx, _| ctx.edit_active(|_: &mut ()| Box::new(|_: &mut ()| ())));
+        fn commands(&self, r: &mut Commands<()>) {
+            r.register(CommandSpec::new("e.x", "X", Kind::Edit), |_, _| Ok(()));
         }
         fn file_types(&self) -> &'static [&'static str] {
             &[]
         }
-        fn new_doc(&self, _: &Path) -> Box<dyn crate::DocState> {
-            Box::new(())
-        }
+        fn new_doc(&self, _: &Path) {}
     }
-    let _ = Shell::new(Config::default(), vec![Box::new(E)]);
+    let _ = Shell::new(Config::default(), vec![link(E)]);
 }
 
 #[test]
@@ -702,62 +677,62 @@ fn export_needs_a_document_with_an_engine() {
 struct Bad(&'static str, &'static str);
 
 impl App for Bad {
+    type Doc = ();
+
     fn id(&self) -> &'static str {
         self.0
     }
-    fn commands(&self, r: &mut AppCommands<'_>) {
-        r.register(CommandSpec::new(self.1, "Bad", Kind::App), |_, _| Ok(Effect::Done));
+    fn commands(&self, r: &mut Commands<()>) {
+        let file = |_: &Args| Ok(NewFile { name: "Bad".into(), make: Box::new(|_| Ok(())) });
+        r.create(CommandSpec::new(self.1, "Bad", Kind::App), "bad", file);
     }
     fn file_types(&self) -> &'static [&'static str] {
-        &[]
+        &["bad"]
     }
-    fn new_doc(&self, _: &Path) -> Box<dyn crate::DocState> {
-        Box::new(())
-    }
+    fn new_doc(&self, _: &Path) {}
 }
 
 #[test]
 #[should_panic(expected = "app commands must be `bad.<verb>`")]
 fn an_app_cannot_register_outside_its_prefix() {
-    let _ = Shell::new(Config::default(), vec![Box::new(Bad("bad", "file.steal"))]);
+    let _ = Shell::new(Config::default(), vec![link(Bad("bad", "file.steal"))]);
 }
 
 #[test]
 #[should_panic(expected = "app commands must be `bad.<verb>`")]
 fn an_app_prefix_must_end_at_a_dot() {
-    let _ = Shell::new(Config::default(), vec![Box::new(Bad("bad", "badger.x"))]);
+    let _ = Shell::new(Config::default(), vec![link(Bad("bad", "badger.x"))]);
 }
 
 #[test]
 #[should_panic(expected = "reserved by the shell")]
 fn an_app_cannot_take_a_shell_group_as_its_id() {
-    let _ = Shell::new(Config::default(), vec![Box::new(Bad("history", "history.wipe"))]);
+    let _ = Shell::new(Config::default(), vec![link(Bad("history", "history.wipe"))]);
 }
 
 #[test]
 #[should_panic(expected = "reserved by the shell")]
 fn an_app_cannot_take_the_shell_command_set_as_its_id() {
-    let _ = Shell::new(Config::default(), vec![Box::new(Bad("hadal", "hadal.x"))]);
+    let _ = Shell::new(Config::default(), vec![link(Bad("hadal", "hadal.x"))]);
 }
 
 /// An app whose set is at version 2: it renamed `up.name` to `up.set_name` and dropped `up.wipe`.
 struct Up;
 
 impl App for Up {
+    type Doc = String;
+
     fn id(&self) -> &'static str {
         "up"
     }
     fn commands_version(&self) -> u32 {
         2
     }
-    fn commands(&self, r: &mut AppCommands<'_>) {
+    fn commands(&self, r: &mut Commands<String>) {
         let name = ParamSpec::required("name", ParamKind::Text, "");
-        r.register(CommandSpec::new("up.set_name", "Set name", Kind::Edit).needs_document().param(name), |ctx, a| {
-            let name = a.text("name").to_string();
-            ctx.edit_active(move |s: &mut String| {
-                let before = std::mem::replace(s, name);
-                Box::new(move |s: &mut String| *s = before)
-            })
+        r.register(CommandSpec::new("up.set_name", "Set name", Kind::Edit).needs_document().param(name), |s, a| {
+            *s = a.text("name").to_string();
+            Ok(())
         });
         r.upgrade(1, "up.name", |mut i| {
             i.id = "up.set_name".into();
@@ -771,8 +746,8 @@ impl App for Up {
     fn file_types(&self) -> &'static [&'static str] {
         &["up"]
     }
-    fn new_doc(&self, _: &Path) -> Box<dyn crate::DocState> {
-        Box::new(String::new())
+    fn new_doc(&self, _: &Path) -> String {
+        String::new()
     }
 }
 
@@ -782,7 +757,7 @@ impl App for Up {
 fn an_old_recipe_is_upgraded_and_exports_at_the_current_version() {
     let d = TempDir::new("upgrade");
     std::fs::write(d.0.join("in.up"), b"x").unwrap();
-    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(Up)]);
+    let (mut s, _) = Shell::new(Config::default(), vec![link(Up)]);
     s.run(&with("file.open", "path", d.0.join("in.up").to_str().unwrap())).unwrap();
     let name = |s: &Shell| s.active_doc().unwrap().state_as::<String>().unwrap().clone();
     let recipe = |version: u32, edits: &str| {
@@ -821,7 +796,7 @@ fn a_file_that_does_not_pin_what_it_uses_runs_nothing() {
 #[test]
 #[should_panic(expected = "linked twice")]
 fn an_app_id_is_linked_once() {
-    let _ = Shell::new(Config::default(), vec![Box::new(TestApp), Box::new(TestApp)]);
+    let _ = Shell::new(Config::default(), vec![link(TestApp), link(TestApp)]);
 }
 
 // ---- Remora ----

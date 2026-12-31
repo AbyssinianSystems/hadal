@@ -57,9 +57,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "abyss-hadal-app"
+version = "0.2.0"
+dependencies = [
+ "abyss-hadal-port-image",
+ "brush-model",
+ "colour-convert",
+ "command-registry",
+ "gpu-canvas",
+ "port-harness",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "abyss-hadal-core"
 version = "0.2.0"
 dependencies = [
+ "abyss-hadal-app",
  "abyss-hadal-remora",
  "atomic-file",
  "brush-model",
@@ -130,6 +145,7 @@ name = "abyss-hadal-port-image-host"
 version = "0.2.0"
 dependencies = [
  "abyss-hadal-adapter-image",
+ "abyss-hadal-app",
  "abyss-hadal-core",
  "abyss-hadal-port-image",
  "abyss-hadal-port-image-conformance",
@@ -214,6 +230,7 @@ dependencies = [
 name = "abyss-hadal-shell"
 version = "0.2.0"
 dependencies = [
+ "abyss-hadal-app",
  "abyss-hadal-core",
  "abyss-hadal-log",
  "abyss-hadal-port-image-host",
@@ -245,6 +262,7 @@ name = "abyss-hadal-stub"
 version = "0.2.0"
 dependencies = [
  "abyss-hadal-adapter-stub",
+ "abyss-hadal-app",
  "abyss-hadal-core",
  "abyss-hadal-port-raster",
  "abyss-hadal-port-raster-conformance",

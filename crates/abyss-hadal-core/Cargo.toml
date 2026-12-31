@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# What an app is to the core: messages (ADR-062).
+abyss-hadal-app.workspace = true
 command-registry.workspace = true
 # The brush every app shares, and its command set.
 brush-model = { workspace = true, features = ["commands"] }

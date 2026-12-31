@@ -1,46 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The document model: open documents, each owned by one app and holding that app's state.
+//! The document model: open documents, each owned by one app, which has its state.
 
 use crate::journal::{Folder, Stamp};
+use abyss_hadal_app::{DocId, DocState, Thumbnail, Thumbnails};
 use brush_model::commands::Target;
 use gpu_canvas::{Pyramid, View};
 use std::any::Any;
-use std::collections::BTreeMap;
-use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DocId(pub u64);
-
-/// An app's per-document state: the desired state its engines sync to and its edits change.
-///
-/// Implemented for every `Clone + PartialEq + Debug + Send + 'static` type, so an app declares a
-/// plain struct and gets this for free. The shell holds it as `Box<dyn DocState>` and never
-/// names the concrete type; the app gets it back with [`Document::state_as`].
-pub trait DocState: Any + Send + Debug {
-    fn clone_box(&self) -> Box<dyn DocState>;
-    fn eq_dyn(&self, other: &dyn DocState) -> bool;
-    fn as_any(&self) -> &dyn Any;
-    fn as_any_mut(&mut self) -> &mut dyn Any;
-}
-
-impl<T: Clone + PartialEq + Debug + Send + 'static> DocState for T {
-    fn clone_box(&self) -> Box<dyn DocState> {
-        Box::new(self.clone())
-    }
-    fn eq_dyn(&self, other: &dyn DocState) -> bool {
-        other.as_any().downcast_ref::<T>() == Some(self)
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zoom {
@@ -99,49 +68,8 @@ impl PartialEq for Image {
     }
 }
 
-/// A small picture of what is on one layer or mask, for a list of them. Cheap to clone: pixels are shared.
-#[derive(Clone, PartialEq)]
-pub struct Thumbnail {
-    width: u32,
-    height: u32,
-    rgba: Arc<[u8]>,
-}
-
-impl Thumbnail {
-    /// The longest side an engine should give one: enough for a list row at twice the normal size, and not so
-    /// much more than that at the normal size that thin lines get lost.
-    pub const EDGE: u32 = 64;
-
-    /// `rgba` is sRGB with straight alpha, 8 bits a channel, rows from the top.
-    ///
-    /// # Panics
-    /// If `rgba` is not `width * height` pixels.
-    pub fn new(width: u32, height: u32, rgba: impl Into<Arc<[u8]>>) -> Thumbnail {
-        let rgba = rgba.into();
-        assert_eq!(rgba.len(), width as usize * height as usize * 4, "a {width}x{height} thumbnail");
-        Thumbnail { width, height, rgba }
-    }
-
-    pub fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
-    pub fn rgba(&self) -> &Arc<[u8]> {
-        &self.rgba
-    }
-}
-
-impl std::fmt::Debug for Thumbnail {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Thumbnail {{ {}x{} }}", self.width, self.height)
-    }
-}
-
-/// The thumbnails of a document's layers and masks.
-pub type Thumbnails = BTreeMap<Target, Thumbnail>;
-
 /// One open document. Fields are private: commands change them, everything else reads.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Document {
     pub(crate) id: DocId,
     pub(crate) source: PathBuf,
@@ -149,7 +77,8 @@ pub struct Document {
     /// The owning app's id, or [`crate::SHELL_DOCS`] for documents the shell opens itself
     /// (image files, test images).
     pub(crate) app: &'static str,
-    pub(crate) state: Box<dyn DocState>,
+    /// As its app last gave it. A document of the shell has none.
+    pub(crate) state: DocState,
     pub(crate) zoom: Zoom,
     /// Image pixel at the viewport centre. `None` centres the image.
     pub(crate) center: Option<[f64; 2]>,
@@ -167,33 +96,13 @@ pub struct Document {
     pub(crate) folder: Option<Arc<Folder>>,
 }
 
-impl Clone for Document {
-    fn clone(&self) -> Document {
-        Document {
-            id: self.id,
-            source: self.source.clone(),
-            name: self.name.clone(),
-            app: self.app,
-            state: self.state.clone_box(),
-            zoom: self.zoom,
-            center: self.center,
-            image: self.image.clone(),
-            thumbnails: self.thumbnails.clone(),
-            file: self.file.clone(),
-            saved: self.saved,
-            stamp: self.stamp,
-            folder: self.folder.clone(),
-        }
-    }
-}
-
 impl PartialEq for Document {
     fn eq(&self, o: &Document) -> bool {
         self.id == o.id
             && self.source == o.source
             && self.name == o.name
             && self.app == o.app
-            && self.state.eq_dyn(&*o.state)
+            && self.state == o.state
             && self.zoom == o.zoom
             && self.center == o.center
             && self.image == o.image
@@ -231,12 +140,10 @@ impl Document {
     pub fn app(&self) -> &'static str {
         self.app
     }
-    pub fn state(&self) -> &dyn DocState {
-        &*self.state
-    }
-    /// The app state as its concrete type; `None` if this document holds another type.
+    /// The app's state as its own type, for panels written for one app until apps describe their panels
+    /// (#309), and for tests. `None` for another type, and for an app that does not share its states.
     pub fn state_as<S: Any>(&self) -> Option<&S> {
-        self.state.as_any().downcast_ref()
+        self.state.view.as_ref()?.downcast_ref()
     }
     pub fn zoom(&self) -> Zoom {
         self.zoom
@@ -293,11 +200,13 @@ pub struct Documents {
     docs: Vec<Document>,
     active: Option<DocId>,
     next_id: u64,
+    /// Closed since [`Documents::take_closed`], with the app of each.
+    closed: Vec<(DocId, &'static str)>,
 }
 
 impl Default for Documents {
     fn default() -> Documents {
-        Documents { docs: vec![], active: None, next_id: 1 }
+        Documents { docs: vec![], active: None, next_id: 1, closed: vec![] }
     }
 }
 
@@ -334,11 +243,12 @@ impl Documents {
         self.active = id;
     }
 
-    /// Adds a document and makes it active.
-    pub(crate) fn add(&mut self, source: PathBuf, name: String, app: &'static str, state: Box<dyn DocState>) -> DocId {
+    /// Adds a document and makes it active. `open` gives it its state.
+    pub(crate) fn add(&mut self, source: PathBuf, name: String, app: &'static str, open: impl FnOnce(DocId, &Path) -> DocState) -> DocId {
         let id = DocId(self.next_id);
         self.next_id += 1;
         let stamp = Stamp::of(&source).ok();
+        let state = open(id, &source);
         self.docs.push(Document {
             id,
             source,
@@ -361,11 +271,17 @@ impl Documents {
     /// Removes a document; the next one (or the last) becomes active if it was.
     pub(crate) fn remove(&mut self, id: DocId) -> bool {
         let Some(i) = self.docs.iter().position(|d| d.id == id) else { return false };
-        self.docs.remove(i);
+        let gone = self.docs.remove(i);
+        self.closed.push((id, gone.app));
         if self.active == Some(id) {
             self.active = self.docs.get(i.min(self.docs.len().saturating_sub(1))).map(|d| d.id);
         }
         true
+    }
+
+    /// The documents that were closed since the last call, for their apps to forget.
+    pub(crate) fn take_closed(&mut self) -> Vec<(DocId, &'static str)> {
+        std::mem::take(&mut self.closed)
     }
 
     /// A fresh image id. Never reused, so a renderer never shows stale tiles.
@@ -413,7 +329,7 @@ mod tests {
     #[test]
     fn an_edit_keeps_the_image_id_and_the_mips_it_did_not_touch() {
         let mut docs = Documents::default();
-        let id = docs.add("a".into(), "a".into(), "app", Box::new(()));
+        let id = docs.add("a".into(), "a".into(), "app", |_, _| DocState::default());
         // Four tiles in a row: two level-1 tiles.
         let mut engine = Pyramid::from_shared_tiles(4 * TILE, TILE, (0..4).map(|_| tile(100)));
         docs.edit_image(id, Arc::new(engine.snapshot()));

@@ -32,6 +32,7 @@ colour-convert = { path = "crates/colour-convert" }
 colour-widgets = { path = "crates/colour-widgets", default-features = false }
 gpu-canvas = { path = "crates/gpu-canvas", default-features = false }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
+abyss-hadal-app = { path = "crates/abyss-hadal-app" }
 abyss-hadal-stub = { path = "crates/abyss-hadal-stub" }
 # Tyrian, from its own repository (ADR-003). Moving it to a new revision ships what changed there.
 abyss-hadal-tyrian = { git = "https://github.com/AbyssinianSystems/tyrian", rev = "a13f7df30fda7eb7b58c6acc7b80269383edd7a5" }
@@ -111,6 +112,7 @@ widestring = "1"
 # Apps from other repositories get this repository's crates as they are here, not at the revision the
 # app pins, so the suite holds one copy of each (ADR-003). Every hadal crate an app names is listed.
 [patch."https://github.com/AbyssinianSystems/hadal"]
+abyss-hadal-app = { path = "crates/abyss-hadal-app" }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
 abyss-hadal-port-image = { path = "crates/abyss-hadal-port-image" }
 abyss-hadal-port-image-host = { path = "crates/abyss-hadal-port-image-host" }

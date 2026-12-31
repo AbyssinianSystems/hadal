@@ -10,7 +10,7 @@
 //! - `source.<ext>`: for a document that has a Hadal document, the file its edits apply to.
 //! - `files/<hash>.<ext>`: the images its strokes' brushes name, as they were when the stroke ran
 //!   (ADR-063).
-//! - `kept-<port>`: what an engine had the document keep ([`crate::PortEngine::keep`]), if it was opened
+//! - `kept-<port>`: what an engine had the document keep ([`abyss_hadal_app::PortEngine::keep`]), if it was opened
 //!   from a Hadal document.
 //! - `journal-<n>.jsonl`: the unsaved edits. The first line ([`Start`]) is the whole history when
 //!   the journal began; each later line is what one command changed, so a command is in it whole or

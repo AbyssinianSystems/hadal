@@ -3,6 +3,7 @@
 
 //! Documents saved with their history, and edits recovered after the process is killed (#67).
 
+use abyss_hadal_app::link;
 use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use abyss_hadal_stub::{EngineLaunch, StubApp, StubState};
 use std::path::{Path, PathBuf};
@@ -41,7 +42,7 @@ fn engine() -> EngineLaunch {
 
 fn shell_with(dir: &Path, launch: EngineLaunch) -> Shell {
     let config = Config { documents_dir: Some(dir.join("state")), journal: true, ..Config::default() };
-    let (s, warning) = Shell::new(config, vec![Box::new(StubApp::new(launch))]);
+    let (s, warning) = Shell::new(config, vec![link(StubApp::new(launch))]);
     assert_eq!(warning, None);
     s
 }

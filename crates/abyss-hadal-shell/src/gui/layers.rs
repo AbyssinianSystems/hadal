@@ -561,6 +561,7 @@ fn swatch_with<'a>(app: &App, inside: Element<'a, Message>, fill: iced::Color, l
 mod tests {
     use super::super::tests::{app_with, click, shows};
     use super::*;
+    use abyss_hadal_app::link;
     use abyss_hadal_core::{Config, Shell};
     use abyss_hadal_port_image_host::ImageHost;
     use abyss_hadal_tyrian::{EngineLaunch, Tyrian};
@@ -855,7 +856,7 @@ mod tests {
         let tyrian = Tyrian::new(EngineLaunch::Manifest(raster), Arc::new(ImageHost::from_manifest(images)));
         let d = tempfile::tempdir().unwrap();
         let mut app = app_with(Config::default());
-        app.shell = Shell::new(Config { documents_dir: Some(d.path().into()), ..Config::default() }, vec![Box::new(tyrian)]).0;
+        app.shell = Shell::new(Config { documents_dir: Some(d.path().into()), ..Config::default() }, vec![link(tyrian)]).0;
         // Waits for the engines, unlike a command of the window.
         let run = |app: &mut App, id: &str, args: &[(&str, Value)]| {
             let inv = args.iter().fold(Invocation::new(id), |i, (k, v)| i.arg(k, v.clone()));

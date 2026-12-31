@@ -1,14 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! ADR-003 proof: apps written against the public API only, as a crate in another repo would
-//! be, register commands, open their own file types, edit with undo, sync an engine and export,
+//! Proof of the app seam (ADR-062): apps written against `abyss-hadal-app` only, as a crate in another
+//! repo would be, register commands, open their own file types, edit with undo, sync an engine and export,
 //! without editing core.
 
-use abyss_hadal_core::{
-    App, AppCommands, Args, CommandSpec, Config, DocId, DocState, EngineDocs, Invocation, Kind, ParamKind, ParamSpec, PortEngine, Pyramid,
-    Shell, Value,
-};
+use abyss_hadal_app::{App, CommandSpec, Commands, DocId, EngineDocs, Kind, NewFile, ParamKind, ParamSpec, PortEngine, Pyramid, link};
+use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -20,33 +18,32 @@ struct Counter {
 }
 
 impl App for Counter {
+    type Doc = u32;
+
     fn id(&self) -> &'static str {
         "counter"
     }
-    fn commands(&self, r: &mut AppCommands<'_>) {
+    fn commands(&self, r: &mut Commands<u32>) {
         r.register(
             CommandSpec::new("counter.bump", "Bump", Kind::Edit).needs_document().param(ParamSpec::required(
                 "by",
                 ParamKind::Int { min: Some(1), max: None },
                 "Step",
             )),
-            |ctx, a: &Args| {
-                let by = a.int("by") as u32;
-                ctx.edit_active(move |n: &mut u32| {
-                    *n += by;
-                    Box::new(move |n: &mut u32| *n -= by)
-                })
+            |n, a| {
+                *n += a.int("by") as u32;
+                Ok(())
             },
         );
     }
     fn file_types(&self) -> &'static [&'static str] {
         &["cnt"]
     }
-    fn new_doc(&self, source: &Path) -> Box<dyn DocState> {
+    fn new_doc(&self, source: &Path) -> u32 {
         // Start from the file's number, so new_doc sees the source.
-        Box::new(std::fs::read_to_string(source).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0))
+        std::fs::read_to_string(source).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0)
     }
-    fn engines(&mut self) -> Vec<Box<dyn PortEngine>> {
+    fn engines(&mut self) -> Vec<Box<dyn PortEngine<u32>>> {
         vec![Box::new(CounterEngine { held: BTreeMap::new(), seen: self.seen.clone() })]
     }
 }
@@ -58,13 +55,13 @@ struct CounterEngine {
     seen: Arc<Mutex<BTreeMap<DocId, u32>>>,
 }
 
-impl PortEngine for CounterEngine {
+impl PortEngine<u32> for CounterEngine {
     fn port(&self) -> &'static str {
         "counter"
     }
-    fn sync(&mut self, docs: &mut EngineDocs) -> Result<(), String> {
+    fn sync(&mut self, docs: &mut EngineDocs<u32>) -> Result<(), String> {
         self.held.retain(|id, _| docs.get(*id).is_some());
-        let want: Vec<(DocId, u32)> = docs.iter().filter_map(|d| d.state_as::<u32>().map(|n| (d.id(), *n))).collect();
+        let want: Vec<(DocId, u32)> = docs.iter().map(|d| (d.id(), *d.state())).collect();
         for (id, n) in want {
             if n == 13 {
                 docs.refuse(id);
@@ -94,33 +91,33 @@ impl PortEngine for CounterEngine {
 struct Notes;
 
 impl App for Notes {
+    type Doc = String;
+
     fn id(&self) -> &'static str {
         "notes"
     }
-    fn commands(&self, r: &mut AppCommands<'_>) {
+    fn commands(&self, r: &mut Commands<String>) {
         r.register(
             CommandSpec::new("notes.append", "Append", Kind::Edit).needs_document().param(ParamSpec::required(
                 "text",
                 ParamKind::Text,
                 "Text",
             )),
-            |ctx, a: &Args| {
-                let t = a.text("text").to_string();
-                ctx.edit_active(move |s: &mut String| {
-                    let len = s.len();
-                    s.push_str(&t);
-                    Box::new(move |s: &mut String| s.truncate(len))
-                })
+            |s, a| {
+                s.push_str(a.text("text"));
+                Ok(())
             },
         );
-        r.register(
+        r.create(
             CommandSpec::new("notes.new", "New note", Kind::App).param(ParamSpec::required("text", ParamKind::Text, "Text")),
-            |ctx, a| {
+            "note",
+            |a| {
                 let text = a.text("text").to_string();
-                ctx.create("notes", "Untitled", "note", move |p| match text.as_str() {
+                let make = move |p: &Path| match text.as_str() {
                     "" => Err("no text".into()),
                     t => std::fs::write(p, t).map_err(|e| e.to_string()),
-                })
+                };
+                Ok(NewFile { name: "Untitled".into(), make: Box::new(make) })
             },
         );
     }
@@ -130,8 +127,8 @@ impl App for Notes {
     fn document_type(&self) -> Option<&'static str> {
         Some("notedoc")
     }
-    fn new_doc(&self, source: &Path) -> Box<dyn DocState> {
-        Box::new(std::fs::read_to_string(source).unwrap_or_default())
+    fn new_doc(&self, source: &Path) -> String {
+        std::fs::read_to_string(source).unwrap_or_default()
     }
 }
 
@@ -152,7 +149,7 @@ impl Drop for TempDir {
 
 fn shell() -> (Shell, Arc<Mutex<BTreeMap<DocId, u32>>>) {
     let seen = Arc::new(Mutex::new(BTreeMap::new()));
-    let (s, warn) = Shell::new(Config::default(), vec![Box::new(Counter { seen: seen.clone() }), Box::new(Notes)]);
+    let (s, warn) = Shell::new(Config::default(), vec![link(Counter { seen: seen.clone() }), link(Notes)]);
     assert!(warn.is_none());
     (s, seen)
 }
@@ -302,7 +299,7 @@ fn an_app_creates_a_document_without_a_file() {
     let state = d.0.join("state");
     let shell = || {
         let config = Config { documents_dir: Some(state.clone()), journal: true, ..Config::default() };
-        Shell::new(config, vec![Box::new(Notes)]).0
+        Shell::new(config, vec![link(Notes)]).0
     };
     let with = |id: &str, name: &str, v: &str| Invocation::new(id).arg(name, Value::Text(v.into()));
     let folders = || std::fs::read_dir(&state).unwrap().flatten().filter(|e| e.path().is_dir()).count();
@@ -332,7 +329,7 @@ fn an_app_creates_a_document_without_a_file() {
     s.run(&open(&file)).unwrap();
     assert_eq!((text(&s).as_str(), s.history().0.len()), ("ab", 1));
 
-    let mut none = Shell::new(Config::default(), vec![Box::new(Notes)]).0;
+    let mut none = Shell::new(Config::default(), vec![link(Notes)]).0;
     let e = none.run(&with("notes.new", "text", "a")).unwrap_err().to_string();
     assert!(e.contains("no state folder"), "{e}");
 }

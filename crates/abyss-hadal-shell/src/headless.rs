@@ -29,13 +29,14 @@ pub fn run(config: Config, file: &Path) -> ExitCode {
     };
     for d in shell.docs().iter() {
         let size = d.image().map(|i| format!("{}x{}", i.pyramid.width, i.pyramid.height)).unwrap_or_else(|| "none".into());
-        // App state: the stub's fields, how many layers a Tyrian document has, any other's debug form.
+        // App state: the stub's fields, how many layers a Tyrian document has.
         let state = if let Some(s) = d.state_as::<StubState>() {
             format!("invert={} tint={}", s.invert, s.tint.map(|c| c.hex()).unwrap_or_else(|| "none".into()))
         } else if let Some(l) = d.state_as::<Layers>() {
             format!("layers={}", l.entries().len())
         } else {
-            format!("state={:?}", d.state())
+            // Documents the shell opened have no app.
+            "state=()".into()
         };
         println!("doc {} {} ({}): {state} zoom={} pixels={size}", d.id().0, d.name(), d.app(), d.zoom_label(shell.viewport()));
     }

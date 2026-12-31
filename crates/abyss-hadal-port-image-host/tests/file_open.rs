@@ -4,6 +4,7 @@
 //! `file.open` on image files: the shell, the image host and the adapter together. And what apps ask the
 //! host for.
 
+use abyss_hadal_app::Images;
 use abyss_hadal_core::{Config, EngineState, ImageOpener, Invocation, Shell, Value};
 use abyss_hadal_port_image::{Channels, Colour, Depth, EncodeFormat, EncodeSpec, ImagePort, Request};
 use abyss_hadal_port_image_conformance::launch::{in_process_launch, process_launch};
@@ -169,28 +170,29 @@ fn an_app_writes_the_pixels_it_has_through_the_adapter_process() {
     let (source, path) = (d.path().join("deep.png"), d.path().join("out.png"));
     deep_png(&source);
     let host = ImageHost::new(|| process_launch(false));
-    let version = host.version().unwrap();
+    let app: &dyn Images = &host;
+    let version = app.version().unwrap();
     assert!(version.contains("hadal-adapter-image") && version.contains("(engine "), "{version}");
-    let image = host.read(&source).unwrap();
+    let image = app.read(&source).unwrap();
     let colour = Colour { gama: Some(80_000), ..Colour::default() };
     let spec = |depth| {
         let (width, height, colour) = (image.info.width, image.info.height, colour.clone());
         EncodeSpec { format: EncodeFormat::Png, width, height, depth, channels: Channels::Rgba, colour }
     };
     let mut tiles = image.tiles.iter();
-    let copy = |_, _, tile: &mut [u8]| {
+    let mut copy = |_, _, tile: &mut [u8]| {
         tile.copy_from_slice(tiles.next().unwrap());
         Ok(())
     };
-    let bytes = host.write(&path, spec(Depth::U16), copy).unwrap();
+    let bytes = app.write(&path, spec(Depth::U16), &mut copy).unwrap();
     assert_eq!(bytes, path.metadata().unwrap().len());
-    let back = host.read(&path).unwrap();
+    let back = app.read(&path).unwrap();
     assert_eq!((back.info.depth, &back.colour, back.tiles == image.tiles), (Depth::U16, &colour, true));
 
     // Neither a format that cannot hold it nor a source that fails touches the file.
-    let e = host.write(&path, spec(Depth::F32), |_, _, _| Ok(())).unwrap_err();
+    let e = app.write(&path, spec(Depth::F32), &mut |_, _, _| Ok(())).unwrap_err();
     assert!(e.contains("not float"), "{e}");
-    let e = host.write(&path, spec(Depth::U16), |_, _, _| Err("no pixels".into())).unwrap_err();
+    let e = app.write(&path, spec(Depth::U16), &mut |_, _, _| Err("no pixels".into())).unwrap_err();
     assert!(e.contains("no pixels"), "{e}");
     assert_eq!((path.metadata().unwrap().len(), host.health().restarts), (bytes, 0));
 }
