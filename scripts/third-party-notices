@@ -13,7 +13,7 @@ PREFIXES = ("LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE")
 # Hadal's crates in the apps' programs, which are not third-party: what deny.toml's allow-git names. A fork
 # of somebody else's code does not belong here.
 OWN_REPOS = ("git+https://github.com/AbyssinianSystems/hadal?",)
-DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-stub", "abyss-hadal-adapter-stub", "abyss-hadal-adapter-image", "abyss-hadal-adapter-raster", "abyss-hadal-tide", "abyss-hadal-remora-cli"]
+DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-stub", "abyss-hadal-adapter-stub", "abyss-hadal-adapter-image", "abyss-hadal-tide", "abyss-hadal-remora-cli"]
 
 
 def host_triple():

@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.request
 from pathlib import Path
 
@@ -381,7 +382,11 @@ def check_libraries(vm, out, version):
 
 def check_version(vm, out, version):
     says = in_app(vm, out, "version", f"for p in {PROGRAMS}; do \"$p\" --version </dev/null 2>&1 || echo \"$p: exit code $?\"; done")
-    wrong = [line for line in says.splitlines() if version not in line.split()]
+    # An app from another repository has a version of its own, but says its commit like the rest.
+    apps = tomllib.loads((Path(__file__).resolve().parent.parent / "apps.toml").read_text(encoding="utf-8"))
+    others = {program for app in apps.values() for program in app["programs"]}
+    wrong = [line for line in says.splitlines()
+             if version not in line.split() and not (line.split()[:1] and line.split()[0] in others and "(commit " in line)]
     if wrong or not says.strip():
         raise Failed("; ".join(wrong) or "there are no programs in the archive")
 
@@ -400,10 +405,10 @@ def check_tide(vm, out, version):
 
 
 def check_image(vm, out, version):
-    # 0.1 and 0.2 were released without the raster adapter, so there an image only opens.
-    edits = vm.ssh("test -e hadal/hadal-adapter-raster", "tester", check=False).returncode == 0
+    # 0.1 and 0.2 were released without Tyrian's program, so there an image only opens.
+    edits = vm.ssh("test -e hadal/hadal-app-tyrian", "tester", check=False).returncode == 0
     if not edits and tuple(map(int, version.split("."))) >= (0, 3, 0):
-        raise Failed("hadal-adapter-raster is not in the archive")
+        raise Failed("hadal-app-tyrian is not in the archive")
     in_app(vm, out, "image", f"rm -rf ~/image && mkdir ~/image && echo {DOT_PNG} | base64 -d > ~/image/dot.png"
            f" && printf %s {shlex.quote(EDIT_HCL if edits else OPEN_HCL)} > ~/image/image.hcl")
     expect(in_app(vm, out, "image", "./hadal run ~/image/image.hcl"), "doc 1 dot.png (", "pixels=1x1")

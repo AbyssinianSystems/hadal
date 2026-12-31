@@ -156,6 +156,8 @@ jobs:
         with:
           name: notes
           path: release
+      # The apps this release was built with. main may have other ones by now.
+      - run: git fetch -q --depth 1 origin "$SHA" && git show "$SHA:apps.toml" > apps.toml
       - run: |
           scripts/package-release "$VERSION" "$SHA" builds release/files
           echo "## $VERSION, from commit $SHA" >> "$GITHUB_STEP_SUMMARY"
@@ -196,7 +198,7 @@ jobs:
             Windows) 7z x -y "release/files/hadal-$VERSION-windows-x86_64.zip" > /dev/null ;;
           esac
           cd "hadal-$VERSION"-*/
-          for b in hadal tide remora hadal-adapter-stub hadal-adapter-image hadal-adapter-raster; do
+          for b in hadal tide remora hadal-app-stub hadal-adapter-stub hadal-adapter-image; do
             line=$("./$b" --version)
             echo "$line"
             grep -qF "$VERSION" <<<"$line"
@@ -206,6 +208,30 @@ jobs:
           echo "$run"
           grep -q '^ok   file.export: Exported ' <<<"$run"
           test -s out/stub/photo.out.hstb
+          # Tyrian and its engine are programs of their own. This starts both, and the image engine.
+          mkdir image
+          echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg== | base64 -d > image/dot.png
+          cat > image/edit.hcl <<'EOF'
+          hadal {
+            required_commands {
+              hadal  = 1
+              tyrian = 1
+            }
+          }
+          command "file.open" {
+            path = "dot.png"
+          }
+          command "tyrian.add_fill_layer" {
+            color = "#3080C080"
+          }
+          command "file.export" {
+            path = "edited.png"
+          }
+          EOF
+          run=$(./hadal run image/edit.hcl)
+          echo "$run"
+          grep -q '^ok   file.export: Exported ' <<<"$run"
+          test -s image/edited.png
 
   ready:
     needs: smoke
