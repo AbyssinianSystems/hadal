@@ -180,6 +180,26 @@ impl CommandSpec {
         }
         Ok(())
     }
+
+    /// Checks every argument against the parameters and fills defaults.
+    pub fn validate(&self, args: &BTreeMap<String, Value>) -> Result<Args, CommandError> {
+        if let Some(name) = args.keys().find(|k| !self.params.iter().any(|p| p.name == k.as_str())) {
+            return Err(CommandError::UnknownParam { id: self.id.into(), name: name.clone() });
+        }
+        let mut out = BTreeMap::new();
+        for p in &self.params {
+            let v = match (args.get(p.name), &p.default) {
+                (Some(v), _) => v.clone(),
+                (None, Some(d)) => d.clone(),
+                (None, None) => {
+                    return Err(CommandError::MissingParam { id: self.id.into(), name: p.name.into() });
+                }
+            };
+            let v = check(&p.kind, v).map_err(|reason| CommandError::BadParam { id: self.id.into(), name: p.name.into(), reason })?;
+            out.insert(p.name.to_string(), v);
+        }
+        Ok(Args(out))
+    }
 }
 
 /// One request to run a command, from any source, written for the current version of its set.
@@ -373,22 +393,7 @@ impl<C> Registry<C> {
     /// Checks every argument against the spec and fills defaults.
     pub fn validate(&self, inv: &Invocation) -> Result<(&CommandSpec, Args), CommandError> {
         let spec = self.spec(&inv.id).ok_or_else(|| CommandError::Unknown(inv.id.clone()))?;
-        if let Some(name) = inv.args.keys().find(|k| !spec.params.iter().any(|p| p.name == k.as_str())) {
-            return Err(CommandError::UnknownParam { id: inv.id.clone(), name: name.clone() });
-        }
-        let mut out = BTreeMap::new();
-        for p in &spec.params {
-            let v = match (inv.args.get(p.name), &p.default) {
-                (Some(v), _) => v.clone(),
-                (None, Some(d)) => d.clone(),
-                (None, None) => {
-                    return Err(CommandError::MissingParam { id: inv.id.clone(), name: p.name.into() });
-                }
-            };
-            let v = check(&p.kind, v).map_err(|reason| CommandError::BadParam { id: inv.id.clone(), name: p.name.into(), reason })?;
-            out.insert(p.name.to_string(), v);
-        }
-        Ok((spec, Args(out)))
+        Ok((spec, spec.validate(&inv.args)?))
     }
 
     /// Validates and runs one command. A command whose [`Check`] fails is refused before its

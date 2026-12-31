@@ -1,0 +1,831 @@
+// SPDX-FileCopyrightText: 2026 Abyssinian Systems
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The interface between Hadal and an app (hadal ADR-062), version 1.0.
+//
+// Written from crates/abyss-hadal-app/src/wire/messages.rs in AbyssinianSystems/hadal, by
+// `HADAL_UPDATE_INTERFACE=1 cargo test -p abyss-hadal-app --test interface`. It records every field
+// there has been: do not edit it. docs/design-app-interface.md there says how it is used.
+
+syntax = "proto3";
+
+package hadal.app.v1;
+
+// From Hadal to the app.
+message ToApp {
+  // Answers carry it back. 0: it wants no answer.
+  uint64 id = 1;
+  oneof ask {
+    // The answer to a hello Hadal can work with. The app answers with its manifest.
+    Welcome welcome = 2;
+    // The answer to any other hello. Nothing comes after it.
+    Refused refused = 3;
+    // More shared memory to fill. No answer.
+    Slots slots = 4;
+    // End: finish what was asked, stop the engines, answer done, and exit.
+    Stop stop = 5;
+    // Open a document. Answer: its state.
+    Open open = 10;
+    // Forget a document and all its states. No answer.
+    Close close = 11;
+    // Run a command on a document. Answer: its state, or failed, with the document as it was.
+    Run run = 12;
+    // Run a command that makes a new document. Answer: created or failed; after created also done or
+    // failed, when the file it starts from is written.
+    Create create = 13;
+    // Undo: go back to an earlier state. The states after it are gone. Answer: the document's state.
+    Restore restore = 14;
+    // The valid values of a parameter. Answer: choices.
+    ListChoices list_choices = 15;
+    // Add a finished stroke to a document. Answer: its state, or failed, with the document as it was.
+    Paint paint = 16;
+    // Keep these states until release, whatever happens to their documents. Answer: held.
+    Hold hold = 17;
+    // No answer.
+    Release release = 18;
+    // Take a command from an older version of the app's command set to the next. Answer: upgraded.
+    Upgrade upgrade = 19;
+    // A document went out of sight or came back. The app need not work ahead for one that is paused. It
+    // still answers for it. No answer.
+    Pause pause = 20;
+    // The user's device setting, for an engine. No answer.
+    SetDevice set_device = 30;
+    // Bring an engine to the documents as listed. Answer: the changed pixels, then synced.
+    Sync sync = 31;
+    // The same, then write one of them to a file. Answer: as for sync.
+    Export export = 32;
+    // What serves a port. Answer: the engine's version, or failed.
+    AskVersion ask_version = 33;
+    // What a saved document should hold for an engine. Answer: parts, then kept.
+    Keep keep = 34;
+    // Get an engine ready before it is needed. Answer: done, also if it did not work.
+    WarmUp warm_up = 35;
+  }
+}
+
+// From the app to Hadal. The first one is a hello. Where an answer has parts, they come before the one that
+// ends it, and Hadal skips those it does not know.
+message ToHadal {
+  // Of the message this answers. 0: it answers none.
+  uint64 id = 1;
+  // The shared memory this message fills. Hadal gives it back after reading, also if it does not know the
+  // message. The message names a slot by its place in this list, from 0.
+  repeated Slot slots = 50;
+  oneof say {
+    Hello hello = 2;
+    Manifest manifest = 3;
+    // It did not work, or this version of the app does not know what was asked.
+    Failed failed = 4;
+    Done done = 5;
+    // An engine's condition changed. Answers nothing; it comes before the answer that shows the change.
+    Health health = 6;
+    State state = 10;
+    Created created = 11;
+    Choices choices = 12;
+    Held held = 13;
+    Upgraded upgraded = 14;
+    // Part of the answer to a sync or an export. There can be several for one document.
+    Pixels pixels = 20;
+    // As pixels.
+    Thumbnails thumbnails = 21;
+    // Part of the answer to keep: the next bytes of the file.
+    Part part = 22;
+    // Ends the answer to a sync or an export.
+    Synced synced = 23;
+    // Ends the answer to keep.
+    Kept kept = 24;
+    EngineVersion engine_version = 25;
+  }
+}
+
+// What an app says first. Every major version keeps this message as it is, and the numbers of it, of
+// welcome and of refused: they are how two sides find out that they do not fit.
+message Hello {
+  // The version of the interface the app speaks.
+  uint32 major = 1;
+  uint32 minor = 2;
+  // The app's name, for the user.
+  string app = 3;
+  // The app's own version, for the user.
+  string version = 4;
+}
+
+message Welcome {
+  // The version of the interface Hadal speaks to this app: the app's major version.
+  uint32 major = 1;
+  uint32 minor = 2;
+  // Hadal's own version, for the user.
+  string version = 3;
+  // The shared memory for pixels.
+  Pool pool = 4;
+  // The first slots the app may fill.
+  Slots free = 5;
+}
+
+message Refused {
+  // A full sentence that names both versions.
+  string why = 1;
+}
+
+// Shared memory of `slots` slots, made by Hadal.
+message Pool {
+  // As the system names it.
+  string name = 1;
+  // At least a tile: 256 x 256 pixels of 4 bytes.
+  uint64 slot_bytes = 2;
+  uint32 slots = 3;
+}
+
+// A slot the app may fill once.
+message Slot {
+  uint32 slot = 1;
+  // Another one each time the slot is used again.
+  uint32 generation = 2;
+}
+
+message Slots {
+  repeated Slot free = 1;
+}
+
+message Stop {
+}
+
+message Done {
+}
+
+message Failed {
+  // For the user.
+  string why = 1;
+}
+
+// What an app is and has. It never changes while it runs.
+message Manifest {
+  // Lowercase ASCII letters, digits and `_`. The ids of the app's commands begin with it and a dot.
+  string id = 1;
+  // What the window calls itself while one of the app's documents is in front.
+  optional string title = 2;
+  // The version of the app's command set.
+  uint32 commands_version = 3;
+  // The oldest version of it that files may be pinned at.
+  uint32 oldest = 4;
+  repeated Command commands = 5;
+  // What there is an upgrade for.
+  repeated UpgradeStep upgrades = 6;
+  // Extensions the app opens, lowercase, without the dot. So are the next two.
+  repeated string file_types = 7;
+  // Of its own documents.
+  optional string document_type = 8;
+  // Of what it exports.
+  optional string export_type = 9;
+  // Brushes work on its documents.
+  bool paints = 10;
+  repeated Engine engines = 11;
+}
+
+message UpgradeStep {
+  // From this version of the command set to the next.
+  uint32 from = 1;
+  string command = 2;
+}
+
+message Engine {
+  string port = 1;
+  // It follows the device setting.
+  bool has_devices = 2;
+}
+
+message Command {
+  string id = 1;
+  string title = 2;
+  CommandKind kind = 3;
+  // The top-level menu it is in.
+  optional string menu = 4;
+  // For example `Mod+Shift+Z`. `Mod` is Cmd on macOS and Ctrl elsewhere.
+  optional string shortcut = 5;
+  // More of them, which menus do not show.
+  repeated string also = 6;
+  repeated Param params = 7;
+  string help = 8;
+  bool needs_document = 9;
+  // It makes a new document, which starts from a file with this extension.
+  optional string creates = 10;
+}
+
+// Hadal leaves out a command of a kind it does not know.
+enum CommandKind {
+  COMMAND_KIND_UNSPECIFIED = 0;
+  // Changes a document. In its history.
+  COMMAND_KIND_EDIT = 1;
+  // Changes how a document is shown. Not in its history.
+  COMMAND_KIND_VIEW = 2;
+  COMMAND_KIND_APP = 3;
+}
+
+message Param {
+  string name = 1;
+  string help = 2;
+  // Without one the parameter is required.
+  Value default = 3;
+  // The app has a list of valid values under this name.
+  optional string choices = 4;
+  oneof type {
+    AnyBool bool = 10;
+    IntRange int = 11;
+    FloatRange float = 12;
+    AnyText text = 13;
+    // Text: `#RRGGBB` or `#RRGGBBAA`, sRGB.
+    AnyColor color = 14;
+    // Text: a file system path.
+    AnyPath path = 15;
+  }
+}
+
+message AnyBool {
+}
+
+message IntRange {
+  optional int64 min = 1;
+  optional int64 max = 2;
+}
+
+message FloatRange {
+  optional double min = 1;
+  optional double max = 2;
+}
+
+message AnyText {
+}
+
+message AnyColor {
+}
+
+message AnyPath {
+}
+
+message Value {
+  oneof is {
+    bool bool = 1;
+    int64 int = 2;
+    double float = 3;
+    string text = 4;
+  }
+}
+
+// A command with its arguments, by parameter.
+message Invocation {
+  string command = 1;
+  map<string, Value> args = 2;
+}
+
+// `doc` in these messages is Hadal's number for a document. It never gives one to two documents.
+message Open {
+  uint64 doc = 1;
+  // The file's path.
+  string source = 2;
+}
+
+message Close {
+  uint64 doc = 1;
+}
+
+message Run {
+  uint64 doc = 1;
+  // Every parameter of the command has a value of its type.
+  Invocation run = 2;
+}
+
+message Create {
+  Invocation run = 1;
+  // Where to write the file the document starts from.
+  string to = 2;
+}
+
+message Created {
+  // The document's.
+  string name = 1;
+}
+
+message Restore {
+  uint64 doc = 1;
+  uint64 revision = 2;
+}
+
+message ListChoices {
+  uint64 doc = 1;
+  // The list's name, from the parameter.
+  string source = 2;
+}
+
+message Choices {
+  repeated Choice list = 1;
+  // What a required parameter starts with.
+  Value picked = 2;
+}
+
+message Choice {
+  Value value = 1;
+  string label = 2;
+}
+
+message Upgrade {
+  uint32 from = 1;
+  Invocation run = 2;
+}
+
+message Upgraded {
+  Invocation run = 1;
+}
+
+message Pause {
+  uint64 doc = 1;
+  bool paused = 2;
+}
+
+message Hold {
+  repeated HeldState states = 1;
+}
+
+message HeldState {
+  uint64 doc = 1;
+  uint64 revision = 2;
+}
+
+message Held {
+  uint64 hold = 1;
+}
+
+message Release {
+  uint64 hold = 1;
+}
+
+// The state a document is in, and all that Hadal asks about it often, so that it does not have to.
+message State {
+  uint64 doc = 1;
+  // The app's name for this state. No other state has it. After a command that changed nothing it is
+  // the same as before.
+  uint64 revision = 2;
+  // The state in one line, for people and scripts.
+  string summary = 3;
+  repeated Panel panels = 4;
+  // The commands that cannot run now. All others can.
+  repeated Blocked blocked = 5;
+  // What a stroke paints on.
+  Target target = 6;
+  // Why there is no target.
+  string no_target = 7;
+}
+
+message Blocked {
+  string command = 1;
+  string why = 2;
+}
+
+// What an app shows in one of Hadal's panels. Hadal draws it. Colours in it are the document's.
+message Panel {
+  // `properties`, `layers`, or `canvas` for what stands there while the document has no pixels.
+  string id = 1;
+  // From the top down.
+  repeated Control controls = 2;
+}
+
+message Control {
+  // What a person would call it. All that a Hadal shows of a kind of control it does not know.
+  string name = 1;
+  oneof shows {
+    Text text = 10;
+    Buttons buttons = 11;
+    ControlRow row = 12;
+    Pick pick = 13;
+    Slider slider = 14;
+    Colour colour = 15;
+    List list = 16;
+  }
+}
+
+message Text {
+  string text = 1;
+  Role role = 2;
+}
+
+enum Role {
+  // An explanation. Also what a role reads as that Hadal does not know.
+  ROLE_NOTE = 0;
+  // Over the controls it names.
+  ROLE_HEADING = 1;
+  // One line on what the controls work on now.
+  ROLE_STATUS = 2;
+  // Values, in letters of one width.
+  ROLE_VALUES = 3;
+}
+
+// Next to each other, on more lines if there is no room.
+message Buttons {
+  repeated Button buttons = 1;
+}
+
+message Button {
+  string label = 1;
+  Invocation run = 2;
+  // Of one that is off, only the command counts: its tooltip names it.
+  bool on = 3;
+}
+
+// Controls next to each other, each as wide as the others.
+message ControlRow {
+  repeated Control controls = 1;
+}
+
+// One value out of a list.
+message Pick {
+  // Without any it cannot be used.
+  repeated Choice options = 1;
+  Value picked = 2;
+  // Shown while nothing is picked.
+  string empty = 3;
+  Fill fill = 4;
+}
+
+// A number from 0 to 1. The command runs when it is let go.
+message Slider {
+  double value = 1;
+  // One that is off only shows its value.
+  bool on = 2;
+  Fill fill = 3;
+}
+
+// A colour that can be absent: sRGB, `#RRGGBB`.
+message Colour {
+  optional string value = 1;
+  // What it offers until there has been one.
+  string start = 2;
+  Fill fill = 3;
+  Button clear = 4;
+}
+
+// A command that is complete but for the value from a control.
+message Fill {
+  Invocation run = 1;
+  // The parameter that takes the value.
+  string arg = 2;
+}
+
+// Rows in a tree, from the top down.
+message List {
+  // Each row is followed by those in it.
+  repeated Row rows = 1;
+  // Shown without rows.
+  string empty = 2;
+  // Where a row is dropped: as a row's bottom, for the list itself.
+  MoreArgs bottom = 3;
+}
+
+// Arguments that complete a command.
+message MoreArgs {
+  map<string, Value> args = 1;
+}
+
+message Row {
+  // No other row in the document's panels has it, and it stays the same while the row is there.
+  uint64 id = 1;
+  // How many rows it is in.
+  uint32 depth = 2;
+  string name = 3;
+  bool selected = 4;
+  Invocation select = 5;
+  Switch visible = 6;
+  repeated Picture pictures = 7;
+  // At the right end.
+  repeated string notes = 8;
+  Fill rename = 9;
+  // Moves the row when it is dropped, completed by where: `above` of the row that will be right under
+  // it, or, without one, the `bottom` of what it will be in.
+  Invocation moves = 10;
+  MoreArgs above = 11;
+  // Only a row with this can have others in it.
+  MoreArgs bottom = 12;
+}
+
+// Something that is on or off.
+message Switch {
+  bool on = 1;
+  // Changes it to the other.
+  Invocation run = 2;
+}
+
+// A small picture in a row.
+message Picture {
+  // The thumbnail it shows.
+  Target of = 1;
+  // It has no effect: it is crossed out.
+  bool off = 2;
+  // What a click runs.
+  Invocation pick = 3;
+  bool picked = 4;
+  oneof blank {
+    // The mark of a row that has others in it.
+    GroupMark group = 10;
+    Rgba colour = 11;
+  }
+}
+
+message GroupMark {
+}
+
+// sRGB with straight alpha, each from 0 to 1.
+message Rgba {
+  float r = 1;
+  float g = 2;
+  float b = 3;
+  float a = 4;
+}
+
+// What a stroke paints on.
+message Target {
+  uint64 layer = 1;
+  // A painted shape of the layer's mask, instead of its pixels.
+  optional uint32 mask = 2;
+}
+
+message Paint {
+  uint64 doc = 1;
+  Target target = 2;
+  Setup setup = 3;
+  repeated Point points = 4;
+}
+
+// Everything about a stroke but its points.
+message Setup {
+  Brush brush = 1;
+  Symmetry symmetry = 2;
+  // Where random numbers start.
+  uint64 seed = 3;
+}
+
+// The names in here are those of Hadal's recipes. An app skips a setting or an input it does not know, and
+// refuses the stroke for a mode or a join it does not know.
+message Brush {
+  // By setting, for example `size`. One that is missing has its default.
+  map<string, float> values = 1;
+  repeated Drive drives = 2;
+  // `paint`, `behind` or `erase`.
+  string mode = 3;
+  // Red, green, blue, in the document's own numbers.
+  repeated float color = 4;
+  repeated float second_color = 5;
+  // Mixes like paint instead of like light.
+  bool pigment = 6;
+  // An image's path. Without one the tip is round.
+  optional string tip = 7;
+  SecondTip second_tip = 8;
+  Grain grain = 9;
+  float smoothing = 10;
+  float string = 11;
+  float taper_in = 12;
+  float taper_out = 13;
+  float taper_size = 14;
+  float taper_opacity = 15;
+}
+
+// An input that changes a setting.
+message Drive {
+  string setting = 1;
+  // For example `pressure`.
+  string input = 2;
+  // What counts as 1 for speed, distance and time.
+  float span = 3;
+  repeated CurvePoint curve = 4;
+}
+
+message CurvePoint {
+  float x = 1;
+  float y = 2;
+}
+
+message SecondTip {
+  // An image's path. Without one it is round.
+  optional string image = 1;
+  float size = 2;
+  float angle = 3;
+  float scatter = 4;
+  // `multiply`, `subtract`, `darken` or `lighten`.
+  string join = 5;
+}
+
+message Grain {
+  // An image's path.
+  string image = 1;
+  float scale = 2;
+  // As for a second tip, but not `lighten`.
+  string join = 3;
+  // Goes along with the brush instead of lying still.
+  bool moves = 4;
+}
+
+// Copies of a stroke around a point.
+message Symmetry {
+  // In canvas pixels.
+  float x = 1;
+  float y = 2;
+  // Of the mirror's line, in turns.
+  float angle = 3;
+  uint32 sectors = 4;
+  bool mirrored = 5;
+}
+
+// Where the pointer was, in canvas pixels: the middle of the first one is at (0.5, 0.5).
+message Point {
+  float x = 1;
+  float y = 2;
+  // 0 to 1. A mouse has 1.
+  float pressure = 3;
+  float tilt = 4;
+  float tilt_direction = 5;
+  float rotation = 6;
+  // In milliseconds, from any start.
+  float time = 7;
+}
+
+// A stroke that is not finished: the pointer's input as it comes.
+message LiveStroke {
+  // No other stroke has it.
+  uint64 id = 1;
+  Target target = 2;
+  // Only the first time this engine is told of the stroke.
+  Setup setup = 3;
+  // How many points the engine was told before.
+  uint64 from = 4;
+  // Those that came after them.
+  repeated Point points = 5;
+}
+
+// A document as an engine is to have it.
+message DocAt {
+  uint64 doc = 1;
+  uint64 revision = 2;
+  // The path of the file it was opened from.
+  string source = 3;
+  string name = 4;
+  // The path of a file with what this engine had the document keep.
+  optional string kept = 5;
+  // The stroke under the pointer, if it is on this document.
+  LiveStroke stroke = 6;
+}
+
+message SetDevice {
+  string port = 1;
+  // `auto`, `cpu`, or a device's id.
+  string device = 2;
+  // The most threads to use, for a CPU.
+  optional uint32 threads = 3;
+}
+
+message Sync {
+  string port = 1;
+  // All documents of the app. The engine closes others it has.
+  repeated DocAt docs = 2;
+  // Also list the engine's devices.
+  bool list_devices = 3;
+}
+
+message Export {
+  string port = 1;
+  // As for a sync. Their states are current or held.
+  repeated DocAt docs = 2;
+  uint64 doc = 3;
+  // The path to write to.
+  string path = 4;
+}
+
+message AskVersion {
+  string port = 1;
+}
+
+message EngineVersion {
+  string version = 1;
+}
+
+message Keep {
+  string port = 1;
+  uint64 doc = 2;
+}
+
+// The first `bytes` bytes of the message's first slot.
+message Part {
+  uint64 bytes = 1;
+}
+
+message Kept {
+  // There is something to keep: the parts before this.
+  bool any = 1;
+}
+
+message WarmUp {
+  string port = 1;
+}
+
+// Tiles of a document's picture.
+message Pixels {
+  uint64 doc = 1;
+  // Of the picture.
+  uint32 width = 2;
+  uint32 height = 3;
+  // The picture the document shows, edited, rather than another one.
+  bool edited = 4;
+  // Every tile of the picture comes. Otherwise those that do not come stay as they were.
+  bool whole = 5;
+  repeated Tile tiles = 6;
+}
+
+// 256 x 256 pixels, row by row: sRGB with straight alpha, 8 bits a channel, red first. What lies outside
+// the picture is not read.
+message Tile {
+  // Column and row, in tiles.
+  uint32 x = 1;
+  uint32 y = 2;
+  // Which of the message's slots has it.
+  uint32 at = 3;
+}
+
+// Small pictures of a document's layers and masks. An answer can have several of these for one document;
+// pictures that none of them names are gone.
+message Thumbnails {
+  uint64 doc = 1;
+  repeated Thumbnail list = 2;
+}
+
+message Thumbnail {
+  Target of = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  // Which of the message's slots has its pixels, row by row, in the format of a tile. Without it they are
+  // as they were.
+  optional uint32 at = 4;
+}
+
+message Synced {
+  // Why the engine could not follow.
+  optional string failed = 1;
+  // Documents it cannot open. Hadal closes them.
+  repeated uint64 refused = 2;
+  // A live stroke it will not paint.
+  optional uint64 refused_stroke = 3;
+  // Sentences for the user.
+  repeated string notices = 4;
+  // Only after an export.
+  Exported exported = 5;
+  // Only if they were asked for.
+  Devices devices = 6;
+}
+
+message Exported {
+  optional string failed = 1;
+  uint64 bytes = 2;
+}
+
+message Devices {
+  optional string failed = 1;
+  repeated Device list = 2;
+}
+
+message Device {
+  // For example `cpu:0` or `gpu:10de:2684:0`.
+  string id = 1;
+  // For the user.
+  string name = 2;
+  DeviceKind kind = 3;
+  // A GPU's driver and its version, for the user.
+  string driver = 4;
+  // Hardware threads of a CPU.
+  uint32 threads = 5;
+}
+
+enum DeviceKind {
+  // Virtual, software or unknown.
+  DEVICE_KIND_OTHER_GPU = 0;
+  DEVICE_KIND_CPU = 1;
+  DEVICE_KIND_DISCRETE_GPU = 2;
+  DEVICE_KIND_INTEGRATED_GPU = 3;
+}
+
+// An engine's condition.
+message Health {
+  string port = 1;
+  EngineState state = 2;
+  // Of the engine's process.
+  optional uint32 pid = 3;
+  uint32 restarts = 4;
+  // Why it last went down or could not start.
+  optional string last_loss = 5;
+  optional string version = 6;
+  // The device in use.
+  Device device = 7;
+  // Why that is not the device the user chose, if it is not.
+  optional string fell_back = 8;
+}
+
+enum EngineState {
+  ENGINE_STATE_NOT_STARTED = 0;
+  ENGINE_STATE_UP = 1;
+  // It stopped and did not come back. Its next request starts it again.
+  ENGINE_STATE_DOWN = 2;
+}

@@ -351,7 +351,8 @@ impl EngineSlot {
             self.sent_device = Some(device.0);
             self.send(EngineRequest::Device(device.1.clone()));
         }
-        self.send(EngineRequest::WarmUp);
+        // Nobody waits for it.
+        self.send(EngineRequest::WarmUp(mpsc::channel().0));
     }
 
     /// Starts the next request this slot owes, if it is idle: queued exports first (each

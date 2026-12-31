@@ -106,6 +106,8 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | tokio | 1 | MIT | port-harness (host supervisor), stub and raster port clients, conformance |
 | interprocess | 2 | 0BSD OR Apache-2.0 | port-harness (local sockets: named pipes on Windows, Unix domain sockets elsewhere) |
 | postcard | 1 | MIT OR Apache-2.0 | port-harness (wire format) |
+| prost | 0.14 | Apache-2.0 | abyss-hadal-app (messages between Hadal and an app, ADR-062). Brings `prost-derive` (Apache-2.0), `anyhow` and `itertools` (MIT OR Apache-2.0). |
+| syn | 2 | MIT OR Apache-2.0 | abyss-hadal-app, dev-dependency only (reads the message types for the version check). Already in the tree. |
 | postcard-schema | 0.2 | MIT OR Apache-2.0 | port-harness, abyss-hadal-port-stub, abyss-hadal-port-image, abyss-hadal-port-raster, brush-model (compile-time hash of the message types, #65). Brings `postcard-derive` (MIT OR Apache-2.0). |
 | libc | 0.2 | MIT OR Apache-2.0 | port-harness (Unix: shared memory, rlimits, parent-death signal, parent watch, `SCM_RIGHTS` file grants, Landlock and seccomp syscalls, macOS `sandbox_init`); abyss-hadal-adapter-stub (Unix: `SIGSTOP` debug op) |
 | windows-sys | 0.101 | MIT OR Apache-2.0 | port-harness (Windows: file mappings, job objects, ToolHelp, parent watch, handle duplication, AppContainer, ACLs). The stub adapter declares `NtSuspendProcess` (ntdll) itself for its hang debug op. |

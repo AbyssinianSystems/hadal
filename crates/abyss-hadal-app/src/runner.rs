@@ -263,7 +263,7 @@ impl<A: App> Link for Runner<A> {
             EngineRequest::Export { docs, doc, path, reply } => Work::Export { docs: inner.engine_docs(docs), doc, path, reply },
             EngineRequest::Version(reply) => Work::Version(reply),
             EngineRequest::Keep(doc, reply) => Work::Keep(doc, reply),
-            EngineRequest::WarmUp => Work::WarmUp,
+            EngineRequest::WarmUp(reply) => Work::WarmUp(reply),
         });
     }
 
