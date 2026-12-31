@@ -83,10 +83,11 @@ fn pen_section(app: &App) -> Element<'_, Message> {
     column![
         app.label("PEN (BETA)", &ty.label).color(l.text_muted),
         row![
-            app.label(state, &ty.ui).color(l.text_secondary),
-            Space::new().width(Length::Fill),
+            // A long reason wraps. It must not push the switch out.
+            app.label(state, &ty.ui).color(l.text_secondary).width(Length::Fill),
             app.tip(button(app.label(label, &ty.ui)).padding([s.s2, s.s4]).style(l.secondary()).on_press(switch), "pen.use"),
         ]
+        .spacing(s.s3)
         .align_y(Alignment::Center),
         app.label(super::pen::WARNING, &ty.ui).color(l.warn),
         app.label("To make a brush react, press the button after a setting in the Brush panel and add pressure or tilt.", &ty.ui)
@@ -258,7 +259,8 @@ mod tests {
         assert!(shows(&app, "PEN (BETA)") && shows(&app, super::super::pen::WARNING));
         app.pen.reader = Some(Err(pen_input::Unavailable::System));
         assert!(shows(&app, "On, but pen input is not available on this system yet"));
-        assert_eq!(click(&mut app, "Turn pen off"), 1);
+        // Narrow, so that the reason has to wrap whatever the system's font is.
+        assert_eq!(super::super::tests::click_in(&mut app, (420.0, 768.0), "Turn pen off"), 1);
         assert!(!app.shell.pen_input() && shows(&app, "Off"));
         assert!(!app_with(config()).shell.pen_input(), "for good");
         assert_eq!(click(&mut app, "Turn pen on"), 1);
