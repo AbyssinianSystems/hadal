@@ -16,7 +16,7 @@ fn built_from(package: &str) -> Vec<String> {
 
 #[test]
 fn no_app_depends_on_the_shell_core() {
-    for app in ["abyss-hadal-app", "abyss-hadal-stub", "abyss-hadal-tyrian"] {
+    for app in ["abyss-hadal-app", "abyss-hadal-stub"] {
         let all = built_from(app);
         assert!(all[0] == app && all.iter().any(|p| p == "command-registry"), "{app}: {all:?}");
         assert!(!all.iter().any(|p| p == "abyss-hadal-core"), "{app} depends on the shell core");
@@ -24,12 +24,11 @@ fn no_app_depends_on_the_shell_core() {
     assert!(built_from("abyss-hadal-shell").iter().any(|p| p == "abyss-hadal-core"), "the check can see it");
 }
 
-/// Only `abyss-hadal-apps` names the apps, so nothing in the shell can be written for one of them (#309).
+/// Apps are programs that Hadal finds, so nothing in Hadal can be written for one of them (ADR-062).
 #[test]
-fn the_shell_depends_on_no_app_directly() {
-    let shell = include_str!("../../abyss-hadal-shell/Cargo.toml");
-    assert!(shell.contains("\nabyss-hadal-apps."), "the check can see dependencies");
+fn hadal_is_built_without_any_app() {
+    let shell = built_from("abyss-hadal-shell");
     for app in ["abyss-hadal-stub", "abyss-hadal-tyrian"] {
-        assert!(!shell.contains(app), "the shell depends on {app}");
+        assert!(!shell.iter().any(|p| p == app), "the shell depends on {app}");
     }
 }

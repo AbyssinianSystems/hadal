@@ -15,6 +15,8 @@ version=0.5.4
 case "${1:-}" in '' | --source-only) ;; *) sed -n 's/^# Usage: /usage: /p' "$0" >&2; exit 2 ;; esac
 
 cargo build --locked -p abyss-hadal-guide -p abyss-hadal-shell -p abyss-hadal-stub -p abyss-hadal-adapter-stub --bins
+# The command reference has every app's commands.
+scripts/build-apps
 display=()
 if [ "$(uname -s)" = Linux ] && command -v xvfb-run >/dev/null; then
   # The window is 3200x2000 pixels.

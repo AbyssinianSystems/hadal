@@ -104,14 +104,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "abyss-hadal-apps"
-version = "0.2.0"
-dependencies = [
- "abyss-hadal-app",
- "abyss-hadal-tyrian",
-]
-
-[[package]]
 name = "abyss-hadal-core"
 version = "0.2.0"
 dependencies = [
@@ -296,7 +288,6 @@ version = "0.2.0"
 dependencies = [
  "abyss-hadal-app",
  "abyss-hadal-app-conformance",
- "abyss-hadal-apps",
  "abyss-hadal-core",
  "abyss-hadal-log",
  "abyss-hadal-port-image-host",
@@ -359,27 +350,6 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "toml",
- "tracing",
-]
-
-[[package]]
-name = "abyss-hadal-tyrian"
-version = "0.1.0"
-source = "git+https://github.com/AbyssinianSystems/tyrian?rev=66213cfff37237e5c4ff7e20d0b8cf7447cbf8df#66213cfff37237e5c4ff7e20d0b8cf7447cbf8df"
-dependencies = [
- "abyss-hadal-app",
- "abyss-hadal-port-image",
- "abyss-hadal-port-raster",
- "brush-model",
- "colour-convert",
- "cpu-pool",
- "design-tokens",
- "gpu-canvas",
- "port-harness",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tokio",
  "tracing",
 ]
 

@@ -1,6 +1,6 @@
 # Design: the interface between Hadal and an app
 
-Status: version 1.4, built 2026-12-31 (#310; 1.1 adds the kinds of file an app exports and an export's options, #346; 1.2 adds the ping and the manifest file, #311; 1.3 adds picking several rows of a list, #347; 1.4 adds image files, #312). The stub app uses it. Tyrian is next (#312). Decision: ADR-062. Contract: `hadal-app-interface` in `AbyssinianSystems/Contracts`, as a draft.
+Status: version 1.4, built 2026-12-31 (#310; 1.1 adds the kinds of file an app exports and an export's options, #346; 1.2 adds the ping and the manifest file, #311; 1.3 adds picking several rows of a list, #347; 1.4 adds image files, #312). The stub app and Tyrian use it. Decision: ADR-062. Contract: `hadal-app-interface` in `AbyssinianSystems/Contracts`, as a draft.
 
 An app that is a program of its own exchanges messages with Hadal over a local connection. The messages carry everything that crosses `abyss_hadal_app::Link`, so Hadal cannot tell such an app from one that is linked in.
 
@@ -41,7 +41,7 @@ An app reads and writes no image file itself. It asks Hadal, whose image engine 
 
 ## An app's program
 
-An app is one program, `hadal-app-NAME`, whose `main` is `abyss_hadal_app::program::main`. Hadal looks for them in its own folder, or in `HADAL_APP_DIR`.
+An app is one program, `hadal-app-NAME`, whose `main` is `abyss_hadal_app::program::main`. Hadal looks for them in its own folder, or in `HADAL_APP_DIR`. Apps from other repositories are built from the commits in `apps.toml`, by `scripts/build-apps`. Such an app brings its engine's adapter along, under a name of its own (`tyrian-adapter-raster`), because it may be built from another revision of Hadal than the one it runs with.
 
 | Call | What it does |
 | --- | --- |
@@ -54,7 +54,7 @@ An app is one program, `hadal-app-NAME`, whose `main` is `abyss_hadal_app::progr
 - **End.** The program ends when Hadal does, however Hadal ends, and its engines end with it: by a parent-death signal on Linux, a job object on Windows, and watching the parent on macOS.
 - **No sandbox.** The program runs with the user's rights (ADR-062). Its engines are sandboxed as before.
 - **Log.** What it writes to stderr goes to Hadal's log, at the level the line starts with.
-- **Clashes.** An app that wants an id, shortcut, file type or port that is taken is left out, with a warning. Apps that are linked in come first, then programs by name.
+- **Clashes.** An app that wants an id, shortcut, file type or port that is taken is left out, with a warning. Programs are taken in the order of their names. An app that a test links in comes before them.
 
 ## When a program stops working
 

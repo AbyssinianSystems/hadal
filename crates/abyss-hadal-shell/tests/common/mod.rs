@@ -3,14 +3,13 @@
 
 //! `hadal` as a test runs it.
 
-use port_harness::conformance::AdapterBinary;
+pub mod apps;
+
 use std::process::Command;
 
-static STUB: AdapterBinary = AdapterBinary::new("abyss-hadal-stub", "hadal-app-stub", "HADAL_APP_STUB_BIN", env!("CARGO_MANIFEST_DIR"));
-
-/// `hadal`, which finds the stub app's program.
+/// `hadal`, which finds the apps' programs.
 pub fn hadal() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_hadal"));
-    c.env("HADAL_APP_DIR", STUB.path().unwrap().parent().unwrap());
+    c.env("HADAL_APP_DIR", apps::folder());
     c
 }
