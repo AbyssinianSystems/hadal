@@ -663,7 +663,7 @@ fn a_thumbnail_that_is_too_large_is_left_out_and_nothing_else() {
     app.join().unwrap().unwrap();
 }
 
-/// Hadal says stop and goes away at once.
+/// Hadal says stop and goes away before that is done.
 #[test]
 fn an_app_finishes_its_work_before_it_ends() {
     let (from_hadal, mut to_app) = pipe().unwrap();
@@ -686,7 +686,11 @@ fn an_app_finishes_its_work_before_it_ends() {
     for (id, ask) in asks.into_iter().enumerate() {
         to_app.write_all(&frame(&wire::messages::ToApp { id: id as u64, ask: Some(ask) }.encode_to_vec())).unwrap();
     }
-    drop(to_app);
+    std::thread::spawn(move || {
+        // The stop is under way by then, and the export is not done.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(to_app);
+    });
     let all = std::thread::spawn(move || from_app.read_to_end(&mut vec![]).unwrap());
     serve(from_hadal, to_hadal, link(Sketch), "Sketch", "1.2.3").unwrap();
     assert!(path.is_file(), "the export was cut off");
