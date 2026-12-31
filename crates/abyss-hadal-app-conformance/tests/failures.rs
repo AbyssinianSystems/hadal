@@ -235,6 +235,27 @@ fn a_document_that_cannot_come_back_is_given_up_and_undo_brings_it_back() {
     assert_eq!(level(&t.run(1, "probe.up").unwrap()), "2");
 }
 
+/// The processes that died on the way had given numbers to the held states, and the next one gives them again.
+#[test]
+fn releasing_one_state_keeps_the_others_after_a_crash_on_the_way_back() {
+    let t = Test::new();
+    let first = t.run(1, "probe.up").unwrap();
+    let left = t.run(1, "probe.up").unwrap();
+    let hold_left = t.app.hold(&[(DocId(1), left.revision)]);
+    t.app.restore(DocId(1), first.revision).unwrap();
+    let other = t.run(1, "probe.up").unwrap();
+    let hold_other = t.app.hold(&[(DocId(1), other.revision)]);
+    t.with(1, "probe.crash_later", Some(&t.dir.path().join("once"))).unwrap();
+    t.kill();
+    t.run(2, "probe.up").unwrap();
+    t.app.release(hold_other);
+    let out = t.dir.path().join("out.txt");
+    let done = t.export((1, left.revision), &out).recv_timeout(LONG).unwrap();
+    assert!(matches!(done.export, Some(Ok(_))), "{:?} {:?}", done.synced, done.export);
+    assert_eq!(text_in(&out), "2");
+    t.app.release(hold_left);
+}
+
 #[test]
 fn undo_works_while_the_program_is_gone() {
     let t = Test::new();
@@ -334,6 +355,44 @@ fn an_app_that_changed_since_is_not_used() {
     let app = app(&program, "0.9.0", LIMITS).unwrap();
     let why = app.open(DocId(1), Path::new("a.probe")).unwrap_err();
     assert!(why.contains("Probe was changed since Hadal started"), "{why}");
+    // It is not even started again.
+    assert!(wait_until(LONG, || std::fs::remove_file(&program).is_ok()));
+    assert_eq!(app.open(DocId(1), Path::new("a.probe")).unwrap_err(), why);
+}
+
+#[test]
+fn a_program_that_cannot_start_is_left_alone_for_a_while() {
+    let dir = tempfile::tempdir().unwrap();
+    let (program, away) = (installed(dir.path()), dir.path().join("away"));
+    let t = Test { app: app(&program, "0.9.0", LIMITS).unwrap(), dir };
+    std::fs::write(t.source(1), "").unwrap();
+    let new = t.app.open(DocId(1), &t.source(1)).unwrap();
+    let one = t.run(1, "probe.up").unwrap();
+    t.kill();
+    // Windows lets go of it a moment after it has ended.
+    assert!(wait_until(LONG, || std::fs::rename(&program, &away).is_ok()));
+    assert!(t.app.restore(DocId(1), new.revision).unwrap_err().contains("Probe could not start"));
+    // The first pauses are shorter than a second.
+    let refused = || t.run(1, "probe.up").unwrap_err();
+    let is_long = |why: &str| why.contains("Hadal tries again in ") && !why.ends_with(" in 1 s");
+    assert!(wait_until(LONG, || is_long(&refused())));
+    std::fs::rename(&away, &program).unwrap();
+    assert!(is_long(&refused()), "it was tried again at once");
+    // Undo did nothing, and says so now too.
+    assert!(is_long(&t.app.restore(DocId(1), new.revision).unwrap_err()));
+    assert!(is_long(&t.app.restore(DocId(1), one.revision).unwrap_err()));
+}
+
+#[test]
+fn connecting_and_saying_hello_share_one_time_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = installed(dir.path());
+    let app = app(&program, "0.9.0", Limits { start: Duration::from_secs(4), ..LIMITS }).unwrap();
+    std::fs::write(program.with_extension("slow"), "").unwrap();
+    let begin = Instant::now();
+    let why = app.open(DocId(1), Path::new("a.probe")).unwrap_err();
+    assert!(why.contains("within 4 s"), "{why}");
+    assert!(begin.elapsed() < Duration::from_secs(6), "it took {:?}", begin.elapsed());
 }
 
 #[test]

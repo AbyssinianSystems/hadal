@@ -136,5 +136,16 @@ impl PortEngine<Doc> for Levels {
 }
 
 fn main() -> std::process::ExitCode {
-    program::main("Probe", "1.0.0", "app-probe 1.0.0", || link(Probe))
+    // With this file next to it, it connects late and then says nothing.
+    let slow = std::env::current_exe().unwrap().with_extension("slow");
+    let is_slow = slow.exists() && std::env::args().any(|a| a == "--connect");
+    if is_slow {
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    program::main("Probe", "1.0.0", "app-probe 1.0.0", || {
+        if is_slow {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+        link(Probe)
+    })
 }

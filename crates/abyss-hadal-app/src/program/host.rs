@@ -11,19 +11,20 @@ use super::state::{State, Step};
 use crate::doc::{Choices, DocId, DocState, Revision};
 use crate::engine::{EngineHealth, EngineState, Kept};
 use crate::link::{DocAt, EngineRequest, HoldId, Link, Manifest, Synced};
-use crate::wire::{self, Remote, messages as m};
+use crate::wire::{self, NoApp, Remote, messages as m};
 use brush_model::Stroke;
 use brush_model::commands::Target;
 use command_registry::{Args, Invocation};
 use port_harness::device::DeviceChoice;
 use port_harness::program::Program;
+use port_harness::supervisor::RestartPolicy;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often one request may find that the program has stopped working.
 const TRIES: u32 = 3;
@@ -47,7 +48,7 @@ struct Host {
     expected: m::Manifest,
     manifest: Manifest,
     stopped: AtomicBool,
-    /// Held while the program answers or starts. After `seen`, never the other way round.
+    /// Held while the program answers or starts. `seen` may be locked inside it, never the other way round.
     work: Mutex<Work>,
     /// What the window's thread reads for every frame. Only ever held for a moment.
     seen: Mutex<Seen>,
@@ -80,8 +81,18 @@ struct Work {
     devices: BTreeMap<String, DeviceChoice>,
     warm: BTreeSet<String>,
     ports: BTreeMap<String, Port>,
+    /// The last starts all failed.
+    failed: Option<Failed>,
     /// To say with the next answer of an engine.
     notices: Vec<String>,
+}
+
+/// Starts that failed, one after the other.
+struct Failed {
+    count: u32,
+    why: String,
+    /// Not before then. `None`: never, because the program is not the one that Hadal knows.
+    again: Option<Instant>,
 }
 
 struct Running {
@@ -173,15 +184,18 @@ impl Host {
             if self.stopped.load(Ordering::SeqCst) {
                 return Err(format!("{} was ended", self.name));
             }
-            let started = self.start(work).inspect_err(|why| {
-                tracing::error!("{why}");
-                let mut seen = lock(&self.seen);
-                (seen.down, seen.last_loss) = (true, Some(why.clone()));
-            })?;
+            if let Some(why) = work.failed.as_ref().and_then(Failed::wait) {
+                return Err(why);
+            }
+            let started = match self.start(work) {
+                Ok(started) => started,
+                Err(e) => return Err(self.failed(work, e)),
+            };
             if !self.bring_back(work, started) {
                 // At most `DEATHS` times for each document.
                 continue;
             }
+            work.failed = None;
             let running = work.running.as_ref().expect("brought back");
             let mut seen = lock(&self.seen);
             seen.down = false;
@@ -196,12 +210,29 @@ impl Host {
         Ok(work.running.as_mut().expect("checked above"))
     }
 
-    /// A new process that has said what it is.
-    fn start(&self, work: &mut Work) -> Result<Running, String> {
+    /// Notes a failed start, and when the next one may be. Each can hold the window for a while, so they
+    /// follow the engines' restart policy: a longer pause after each, and a long one after a few.
+    fn failed(&self, work: &mut Work, e: NoApp) -> String {
+        let policy = RestartPolicy::default();
+        let why = format!("{} could not start: {}", self.name, e.why);
+        tracing::error!("{why}");
+        let count = work.failed.as_ref().map_or(0, |f| f.count) + 1;
+        let pause = match count < policy.attempts {
+            true => policy.backoff_max.min(policy.backoff_initial * 2u32.pow(count - 1)),
+            false => policy.window,
+        };
+        work.failed = Some(Failed { count, why: why.clone(), again: (!e.changed).then(|| Instant::now() + pause) });
+        let mut seen = lock(&self.seen);
+        (seen.down, seen.last_loss) = (true, Some(why.clone()));
+        why
+    }
+
+    /// A new process that has said what it is, within the time limit.
+    fn start(&self, work: &mut Work) -> Result<Running, NoApp> {
         work.generation += 1;
-        let cannot = |why: String| format!("{} could not start: {why}", self.name);
-        let pool = wire::pool().map_err(cannot)?;
-        let started = port_harness::program::start(self.manifest.id, &self.path, &pool, self.limits.start).map_err(cannot)?;
+        let until = Instant::now() + self.limits.start;
+        let pool = wire::pool()?;
+        let started = port_harness::program::start(self.manifest.id, &self.path, &pool, self.limits.start)?;
         tracing::info!(pid = started.program.pid(), "{} started", self.name);
         let settings = wire::Settings {
             version: self.hadal.clone(),
@@ -214,9 +245,9 @@ impl Host {
         // It ends when the program does, which is killed below if it takes too long.
         let connect = move || drop(reply.send(wire::connect_as(from, to, settings)));
         let thread = std::thread::Builder::new().name(format!("hadal-start-{}", self.manifest.id));
-        thread.spawn(connect).map_err(|e| cannot(e.to_string()))?;
-        let slow = |_| Err(format!("it did not say what it is within {} s", self.limits.start.as_secs_f32()));
-        let remote = answer.recv_timeout(self.limits.start).unwrap_or_else(slow).map_err(cannot)?;
+        thread.spawn(connect).map_err(|e| e.to_string())?;
+        let slow = |_| Err(format!("it did not say what it is within {} s", self.limits.start.as_secs_f32()).into());
+        let remote = answer.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or_else(slow)?;
         for (port, choice) in &work.devices {
             remote.engine(port, EngineRequest::Device(choice.clone()));
         }
@@ -230,9 +261,6 @@ impl Host {
     fn bury(&self, work: &mut Work) {
         let Some(running) = work.running.take() else { return };
         self.gone(running);
-        for hold in work.holds.values_mut() {
-            hold.theirs.clear();
-        }
     }
 
     fn gone(&self, running: Running) {
@@ -251,6 +279,8 @@ impl Host {
 
     /// Gives a new process the documents, and the states that are held. False: it stopped working on the way.
     fn bring_back(&self, work: &mut Work, mut running: Running) -> bool {
+        // Those of the process before, which may also have stopped on the way.
+        work.holds.values_mut().for_each(|h| h.theirs.clear());
         let mut ids: BTreeSet<DocId> = work.docs.keys().copied().collect();
         ids.extend(work.holds.values().flat_map(|h| h.states.iter().map(|(doc, _)| *doc)));
         for id in ids {
@@ -574,6 +604,15 @@ impl Host {
     }
 }
 
+impl Failed {
+    /// Why the program cannot be started now.
+    fn wait(&self) -> Option<String> {
+        let Some(again) = self.again else { return Some(self.why.clone()) };
+        let left = again.checked_duration_since(Instant::now())?.as_secs();
+        Some(format!("{}. Hadal tries again in {} s", self.why, left + 1))
+    }
+}
+
 impl Running {
     /// Runs one step, and notes this process's revision of the state it leads to.
     fn step(&mut self, id: DocId, state: &State) -> Result<DocState, String> {
@@ -636,19 +675,20 @@ impl Link for AppProgram {
         Ok(name)
     }
 
-    /// Whatever becomes of the program, the document is in that state from now on: a process that sees it again
-    /// is given that one, and never the later ones, which may be what it cannot take.
+    /// Whatever becomes of the running program, the document is in that state from now on: a process that sees it again
+    /// is given that one, and never the later ones, which may be what it cannot take. If none can be started, it
+    /// stays as it was.
     fn restore(&self, id: DocId, to: Revision) -> Result<DocState, String> {
         let (host, work) = (&self.0, &mut *lock(&self.0.work));
         let doc = work.docs.get_mut(&id).ok_or("the app does not have this document")?;
         let state = doc.now.find(to).ok_or("the app no longer has this state")?;
         let before = std::mem::replace(&mut doc.now, state.clone());
-        let was_lost = doc.lost.take().is_some();
+        let was_lost = doc.lost.take();
         lock(&host.seen).lost.remove(&id);
         let Work { running, holds, docs, .. } = &mut *work;
         if let Some(running) = running {
             let there = match running.theirs.get(&to) {
-                _ if was_lost => host.replay(holds, running, id, &state),
+                _ if was_lost.is_some() => host.replay(holds, running, id, &state),
                 Some(theirs) => running.remote.restore(id, *theirs),
                 None => Err("the app no longer has this state".into()),
             };
@@ -659,7 +699,7 @@ impl Link for AppProgram {
                     return Ok(doc.shown.clone());
                 }
                 Err(_) if Host::is_gone(&running.remote) => {}
-                Err(why) if was_lost => {
+                Err(why) if was_lost.is_some() => {
                     running.remote.close(id);
                     host.lose(work, id, &why);
                 }
@@ -670,7 +710,13 @@ impl Link for AppProgram {
             }
         }
         if let Err(why) = host.alive(work) {
-            tracing::error!("an earlier state is not shown yet: {why}");
+            let doc = work.docs.get_mut(&id).expect("found above");
+            doc.now = before;
+            if let Some(lost) = was_lost {
+                doc.lost = Some(lost.clone());
+                lock(&host.seen).lost.insert(id, lost);
+            }
+            return Err(why);
         }
         let doc = work.docs.get_mut(&id).expect("found above");
         doc.shown.revision = to;

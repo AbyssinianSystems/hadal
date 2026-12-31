@@ -157,6 +157,7 @@ jobs:
           # hadal writes a manifest that is missing. Many start at once here, so one could read what
           # another is still writing.
           for a in stub image raster; do cp "crates/abyss-hadal-adapter-$a/$a.toml" "target/test-bins/hadal-adapter-$a.toml"; done
+          for a in hadal-app-stub app-probe; do "target/test-bins/$a$exe" --manifest "target/test-bins/$a.hadal-app"; done
           # Git Bash's $PWD is /d/a/...; the tests need a path Windows can open.
           bins="$PWD/target/test-bins"
           if [ "$RUNNER_OS" = "Windows" ]; then bins=$(cygpath -m "$bins"); fi

@@ -18,7 +18,7 @@ mod serve;
 
 pub(crate) use convert::manifest as read_manifest;
 pub use host::connect;
-pub(crate) use host::{Remote, Settings, connect_as, pool};
+pub(crate) use host::{NoApp, Remote, Settings, connect_as, pool};
 pub use serve::serve;
 
 use std::fmt;

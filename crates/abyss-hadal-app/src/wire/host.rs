@@ -65,7 +65,20 @@ pub fn connect(from: impl Read + Send + 'static, to: impl Write + Send + 'static
     let pool = pool()?;
     let spec = pool.spec();
     let settings = Settings { version: version.into(), pool: (pool, spec), answer_within: ANSWER_WITHIN, manifest: None };
-    connect_as(from, to, settings).map(|remote| remote as Arc<dyn Link>)
+    connect_as(from, to, settings).map(|remote| remote as Arc<dyn Link>).map_err(|e| e.why)
+}
+
+/// Why there is no connection to an app.
+pub(crate) struct NoApp {
+    pub why: String,
+    /// The program is not the one that Hadal read the manifest of.
+    pub changed: bool,
+}
+
+impl From<String> for NoApp {
+    fn from(why: String) -> NoApp {
+        NoApp { why, changed: false }
+    }
 }
 
 /// As [`connect`]. It waits for as long as the app takes to say what it is.
@@ -73,20 +86,20 @@ pub(crate) fn connect_as(
     from: impl Read + Send + 'static,
     mut to: impl Write + Send + 'static,
     settings: Settings,
-) -> Result<Arc<Remote>, String> {
+) -> Result<Arc<Remote>, NoApp> {
     let Settings { version, pool: (pool, spec), answer_within, manifest: expected } = settings;
     // A message is read in two parts.
     let mut from = std::io::BufReader::new(from);
     let broke = |e: std::io::Error| format!("the connection to the app broke: {e}");
     let mut next = || receive::<m::ToHadal>(&mut from).map_err(broke)?.ok_or("the app stopped before it was ready".to_string());
     let Some(Say::Hello(hello)) = next()?.say else {
-        return Err("the app did not say which version of the app interface it speaks".into());
+        return Err("the app did not say which version of the app interface it speaks".to_string().into());
     };
     let its = Version { major: hello.major, minor: hello.minor };
     if let Err(why) = settle(VERSION, &format!("Hadal {version}"), its, &format!("{} {}", hello.app, hello.version)) {
         // It may not wait for the answer.
         let _ = send(&mut to, &m::ToApp { id: 0, ask: Some(Ask::Refused(m::Refused { why: why.clone() })) });
-        return Err(why);
+        return Err(NoApp { why, changed: true });
     }
     let free = (0..SLOTS).map(|_| fresh(&pool)).collect::<Result<_, _>>()?;
     let welcome = m::Welcome {
@@ -98,10 +111,11 @@ pub(crate) fn connect_as(
     };
     send(&mut to, &m::ToApp { id: 0, ask: Some(Ask::Welcome(welcome)) }).map_err(broke)?;
     let Some(Say::Manifest(manifest)) = next()?.say else {
-        return Err(format!("{} did not say what it can do", hello.app));
+        return Err(format!("{} did not say what it can do", hello.app).into());
     };
     if expected.is_some_and(|e| e != manifest) {
-        return Err(format!("{} was changed since Hadal started. Start Hadal again to use it", hello.app));
+        let why = format!("{} was changed since Hadal started. Start Hadal again to use it", hello.app);
+        return Err(NoApp { why, changed: true });
     }
     let manifest = convert::manifest(manifest)?;
 
