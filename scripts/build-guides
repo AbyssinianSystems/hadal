@@ -15,8 +15,18 @@ version=0.5.4
 case "${1:-}" in '' | --source-only) ;; *) sed -n 's/^# Usage: /usage: /p' "$0" >&2; exit 2 ;; esac
 
 cargo build --locked -p abyss-hadal-guide -p abyss-hadal-shell -p abyss-hadal-stub -p abyss-hadal-adapter-stub --bins
-# The command reference has every app's commands.
-scripts/build-apps
+# The command reference has the commands of every app that is released. Hadal lists what lies next to it, so one
+# that an earlier build left there goes.
+scripts/build-apps --released
+python3 - <<'EOF'
+import os, pathlib, tomllib
+
+apps = tomllib.loads(pathlib.Path("apps.toml").read_text(encoding="utf-8")).values()
+debug = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
+for program in (app["programs"][0] for app in apps if not app.get("released", True)):
+    for file in (program, f"{program}.exe", f"{program}.hadal-app"):
+        (debug / file).unlink(missing_ok=True)
+EOF
 display=()
 if [ "$(uname -s)" = Linux ] && command -v xvfb-run >/dev/null; then
   # The window is 3200x2000 pixels.

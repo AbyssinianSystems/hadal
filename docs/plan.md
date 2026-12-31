@@ -146,7 +146,7 @@ The phases above group the apps. The work goes in this order:
 
 1. Tyrian test build for people to try (`tyrian` issue #8). Beside it, the engine spikes for Moray, the video editor (`moray` issue #2), and Dragonfish, the photo library and RAW app (`dragonfish` issue #2).
 2. The app split: apps run as programs of their own (ADR-062, issues #308 to #312). It is done.
-3. After the gate: Moray and Dragonfish side by side, ahead of the PDF tool. Dragonfish and Tyrian work towards the Phase 1 gate (issue #20): a workflow develops a folder of RAWs, retouches them and exports.
+3. After the gate: Moray and Dragonfish side by side, ahead of the PDF tool. Moray 0.1 is built (`moray` issue #4); releases do not have it yet, and macOS has no video engine. Dragonfish and Tyrian work towards the Phase 1 gate (issue #20): a workflow develops a folder of RAWs, retouches them and exports.
 
 Gate: Tyrian runs as its own program (#312). Passed on 2026-12-31: it does, and on a graphics card fewer brush moves come late than when it was linked in (0.9% against 4.3%), after Rihoj asked for the delay to be cut first (#396, `docs/raster-engine.md`). New apps can be built.
 

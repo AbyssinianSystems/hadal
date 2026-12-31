@@ -1,6 +1,6 @@
 # Design: video port
 
-Status: built, 2026-12-31 (moray#3), with an adapter on FFmpeg behind it (#370). No app uses it yet, and no release holds it. Decision: ADR-067 (FFmpeg's libraries with our own timeline). Harness, file grants, sandbox and conformance runner: `design-engine-ports.md`. Measurements behind it: `docs/engine-spike.md` in the `moray` repo.
+Status: built, 2026-12-31 (moray#3), with an adapter on FFmpeg behind it (#370). Moray uses it, a program from its own repository (`apps.toml`). No release holds either yet. Decision: ADR-067 (FFmpeg's libraries with our own timeline). Harness, file grants, sandbox and conformance runner: `design-engine-ports.md`. Measurements behind it: `docs/engine-spike.md` in the `moray` repo.
 
 One port turns media files, cut and layered on a timeline, into pictures, sound and exported files. The messages speak of tracks and clips, never in an engine's own terms. Out of scope: effects, titles, colour grading, capture, timeline exchange files (OpenTimelineIO).
 

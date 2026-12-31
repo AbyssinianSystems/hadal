@@ -190,7 +190,7 @@ jobs:
       # start hadal while another test's build had removed it (macOS, 2026-12-20, PR 113's merge).
       # Build them once here, copy them where cargo never writes, and point the helpers at the
       # copies; HADAL_BIN, HADAL_APP_{STUB,PROBE}_BIN and HADAL_ADAPTER_{STUB,IMAGE,RASTER}_BIN skip the nested builds.
-      # Tyrian comes from its own repository, at the revision in apps.toml.
+      # Tyrian and Moray come from their own repositories, at the revisions in apps.toml.
       - name: Prebuild hadal, its apps and the adapters for the tests
         shell: bash
         run: |
@@ -202,10 +202,11 @@ jobs:
           rm -rf target/test-bins && mkdir -p target/test-bins
           cp "target/debug/hadal$exe" "target/debug/hadal-app-stub$exe" "target/debug/app-probe$exe" "target/debug/hadal-adapter-stub$exe" "target/debug/hadal-adapter-image$exe" "target/debug/hadal-adapter-raster$exe" target/test-bins/
           cp "target/debug/hadal-app-tyrian$exe" "target/debug/tyrian-adapter-raster$exe" target/test-bins/
+          cp "target/debug/hadal-app-moray$exe" "target/debug/moray-adapter-video$exe" target/test-bins/
           # hadal writes a manifest that is missing. Many start at once here, so one could read what
           # another is still writing.
           for a in stub image raster; do cp "crates/abyss-hadal-adapter-$a/$a.toml" "target/test-bins/hadal-adapter-$a.toml"; done
-          for a in hadal-app-stub hadal-app-tyrian app-probe; do "target/test-bins/$a$exe" --manifest "target/test-bins/$a.hadal-app"; done
+          for a in hadal-app-stub hadal-app-tyrian hadal-app-moray app-probe; do "target/test-bins/$a$exe" --manifest "target/test-bins/$a.hadal-app"; done
           # Git Bash's $PWD is /d/a/...; the tests need a path Windows can open.
           bins="$PWD/target/test-bins"
           if [ "$RUNNER_OS" = "Windows" ]; then bins=$(cygpath -m "$bins"); fi
@@ -247,6 +248,23 @@ jobs:
           echo "$image"
           grep -q '^doc 1 dot.png (tyrian): .* pixels=1x1$' <<<"$image"
           test -s out/image/edited.png
+          # A film in Moray, cut, crossfaded and exported. macOS has no FFmpeg yet.
+          if [ "$RUNNER_OS" != macOS ]; then
+            rm -rf out/film
+            mkdir -p out/film
+            cp crates/abyss-hadal-adapter-video/tests/files/coarse.mkv out/film/film.mkv
+            printf '%s\n' 'hadal {' '  required_commands {' '    hadal = 1' '    moray = 1' '  }' '}' \
+              'command "file.open" {' '  path = "film.mkv"' '}' \
+              'command "moray.split" {' '  clip = 1' '  at   = 30' '}' \
+              'command "moray.crossfade" {' '  clip   = 5' '  frames = 10' '}' \
+              'command "file.export" {' '  path = "cut.mp4"' '}' \
+              'command "file.export" {' '  path = "cut.otio"' '}' > out/film/edit.hcl
+            film=$(env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/hadal run out/film/edit.hcl)
+            echo "$film"
+            grep -q '^doc 1 film.mkv (moray): clips=4 ' <<<"$film"
+            test -s out/film/cut.mp4
+            test -s out/film/cut.otio
+          fi
           # Own state file, so the first build starts from nothing and the second from the first.
           wf=examples/workflows/stub.tide.hcl
           state="$RUNNER_TEMP/smoke.tide.state.json"
@@ -291,6 +309,15 @@ jobs:
           timeout 120 xvfb-run -a -s "-screen 0 1920x1200x24" ./target/debug/hadal --run out/image/edit.hcl --shot out/image/window.png
           test -s out/image/window.png
           cmp out/image/headless.png out/image/edited.png
+      - name: Moray in the window (virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir out/film/headless
+          mv out/film/cut.* out/film/headless/
+          timeout 120 xvfb-run -a -s "-screen 0 1920x1200x24" ./target/debug/hadal --run out/film/edit.hcl --shot out/film/window.png
+          test -s out/film/window.png
+          cmp out/film/headless/cut.mp4 out/film/cut.mp4
+          cmp out/film/headless/cut.otio out/film/cut.otio
       # The `guides` test already ran every guide's commands. This finds what only the window can: a
       # label a guide outlines, or a panel it crops to, that is gone (ADR-038).
       - name: Guide screenshots (virtual display)

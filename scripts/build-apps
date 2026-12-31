@@ -4,9 +4,11 @@
 #
 # Builds the apps in apps.toml, each from its own repository and with its own Cargo.lock, into this
 # repository's target folder, next to `hadal`, where Hadal and the tests look for them.
-# Usage: scripts/build-apps [--release] [--from APP=DIR]   build all; --from takes an app from a checkout of yours
+# Usage: scripts/build-apps [--release | --released] [--from APP=DIR]
+#                          build all; --from takes an app from a checkout of yours; --release is a release build, without
+#                          the apps with `released = false`; --released leaves them out of a debug build
 #        scripts/build-apps --fetch                        only check them out, into target/apps/APP, if their `rev` is on main
-#        scripts/build-apps --list                         print the programs they build, one a line
+#        scripts/build-apps --list                         print the programs that --release builds, one a line
 import argparse, os, pathlib, subprocess, sys, tempfile, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -52,6 +54,7 @@ def check_pin(name, app):
 def main():
     args = argparse.ArgumentParser()
     args.add_argument("--release", action="store_true")
+    args.add_argument("--released", action="store_true")
     args.add_argument("--from", action="append", default=[], dest="sources", metavar="APP=DIR")
     args.add_argument("--fetch", action="store_true")
     args.add_argument("--list", action="store_true")
@@ -60,6 +63,10 @@ def main():
     sources = dict(s.partition("=")[::2] for s in args.sources)
     if unknown := sources.keys() - apps.keys():
         sys.exit(f"build-apps: apps.toml has no {', '.join(sorted(unknown))}")
+    if args.list or args.release or args.released:
+        if unreleased := sorted(name for name in sources if not apps[name].get("released", True)):
+            sys.exit(f"build-apps: {', '.join(unreleased)} has `released = false` in apps.toml, so this leaves it out")
+        apps = {name: app for name, app in apps.items() if app.get("released", True)}
     if args.list:
         print("\n".join(p for app in apps.values() for p in app["programs"]))
         return
@@ -71,6 +78,8 @@ def main():
             continue
         # The programs say which commit they are from. The tests compare it with apps.toml.
         env = {**os.environ, f"{name.upper()}_COMMIT": "" if own else app["rev"]}
+        # Moray's engine needs FFmpeg, from scripts/build-ffmpeg. Without it, it is a program that says so.
+        env.setdefault("HADAL_FFMPEG", str(ROOT / "target" / "engines" / "ffmpeg"))
         profile = "release" if args.release else "debug"
         bins = [a for p in app["programs"] for a in ("--bin", p)]
         run("cargo", "build", "--locked", *(["--release"] if args.release else []), "--target-dir", TARGET, *bins, cwd=source, env=env)
