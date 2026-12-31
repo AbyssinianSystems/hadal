@@ -242,7 +242,8 @@ Every item under "Brushes" is a setting or a choice of `Brush`, has a command in
 - **Jitter** is the input `random`, which can drive any setting. `stroke_random` is one number for the whole stroke.
 - **Opacity and flow:** a stroke builds up by flow and never covers more than its opacity.
 - **Smudge** above 0 paints in the wet: each dab picks up the average colour under it, mixes it with the brush's own paint and works it into the layer. Drag says how long colour stays on the brush, load how soon its own paint runs out, thinning how weak that paint is.
-- **Pigment** is two-constant Kubelka-Munk mixing over six bands. The spectra of red, green and blue are our own, fitted to published approximations of the CIE curves (Wyman, Sloan and Shirley, 2013).
+- **Pigment** changes how colours mix, not whether they do. Paint that covers (opacity and flow 1, no smudge) leaves nothing to mix with, so it looks the same with pigment on or off, and the Brush panel says so. It is two-constant Kubelka-Munk mixing over six bands. The spectra of red, green and blue are our own, fitted to published approximations of the CIE curves (Wyman, Sloan and Shirley, 2013).
+- **A second tip** that is round, as large as the first and in the same place takes next to nothing away. The Brush panel starts with one that is half as large and strays by half a size.
 - **Image tips and grain** are 8-bit grey, up to 1024 pixels each way, with smaller copies for small dabs.
 - **Masks** take the paint's brightness. Erasing paints 0, painting behind is refused, and pigment is off.
 - **Tapers at the end** show when the stroke ends: it is then painted again.
@@ -252,6 +253,7 @@ How it works:
 - `path.rs` turns points into dabs on the CPU, in `f64`, for both devices. The result depends on the points in order, not on how many came at once.
 - `stroke.rs` says which dabs touch which tiles. `Kernels` has the few functions that touch pixels, with a CPU (`cpu.rs`) and a GPU (`gpu.rs`, `kernels.wgsl`) behind it. Formulas for one pixel are in `formulas.rs`, written once (ADR-054).
 - The same stroke gives the same bits on the same device, with any number of threads. The GPU keeps to the CPU's result within one step of 255, two with pigment, and 0.0002 on average (`compare.rs`). Alpha is compared by itself, colours by how much they cover.
+- `choices.rs` tests each setting alone against numbers worked out by hand, every input with every setting, and 35 strokes in which every two choices meet at least once where both have an effect. Those strokes must replay bit for bit, stay in range, look as recorded, and match on the GPU. A fault that takes three choices at once can still slip through.
 - On Mesa's software GPU, 22 strokes with every feature differed by one step of 255 at most in `U8`, 0.00012 in `U16` and 0.000005 in `F32`.
 
 ### Limits

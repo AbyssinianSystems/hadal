@@ -172,7 +172,7 @@ pub fn register<C: BrushHost>(registry: &mut Registry<C>) {
         c.brush().second_color = colour(args.text("color"));
         Ok(Effect::Done)
     });
-    let spec = command("brush.pigment", "Mix Like Paint", "Mixes colours like paint, so that blue and yellow make green.")
+    let spec = command("brush.pigment", "Mix Like Paint", "Mixes colours like paint, so that blue and yellow make green. It shows where paint is see-through (opacity below 1) or wet (smudge above 0).")
         .param(ParamSpec::optional("on", ParamKind::Bool, Value::Bool(true), "Off mixes like light."));
     set.register(spec, |c, args| {
         c.brush().pigment = args.bool("on");
@@ -186,7 +186,7 @@ pub fn register<C: BrushHost>(registry: &mut Registry<C>) {
         Ok(Effect::Done)
     });
     let join = "`multiply`, `subtract`, `darken`, or for a second tip `lighten`.";
-    let spec = command("brush.second_tip", "Second Brush Tip", "Combines every dab with a second tip.")
+    let spec = command("brush.second_tip", "Second Brush Tip", "Combines every dab with a second tip. A round one shows once it is smaller than the first, strays from it, or lightens and is larger.")
         .param(ParamSpec::optional("on", ParamKind::Bool, Value::Bool(true), "Off takes it away."))
         .param(path("A grey image. Empty for a round tip."))
         .param(number("size", 0.01, 10.0, 1.0, "Against the size of the first tip."))
