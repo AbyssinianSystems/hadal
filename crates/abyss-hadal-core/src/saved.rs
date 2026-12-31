@@ -9,17 +9,16 @@
 //! - `source.<ext>`: the file the edits apply to, byte for byte;
 //! - `files/<hash>.<ext>`: the images that brushes name. The histories name them like this;
 //! - `kept/<port>`: what an engine wants back when the document opens, such as painted tiles
-//!   ([`PortEngine::keep`](crate::PortEngine::keep)). A cache: without it the document is the same.
+//!   ([`PortEngine::keep`](abyss_hadal_app::PortEngine::keep)). A cache: without it the document is the same.
 //!
 //! The last two are what format 2 adds. A document without them is written as format 1, which older
 //! builds read. Only `kept` entries are compressed.
 //!
 //! Every app's documents share this layout; the extension says whose they are.
 
-use crate::app::Kept;
-use crate::docs::DocId;
 use crate::journal::{Folder, Stamp, is_captured_name};
 use crate::recipe::{self, CommandFile};
+use abyss_hadal_app::{DocId, Kept};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::File;

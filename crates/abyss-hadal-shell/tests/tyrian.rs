@@ -4,6 +4,7 @@
 //! Tyrian in the suite, end to end: `hadal run` with the real adapters, each in its own process. What
 //! each command does to the pixels is tested in Tyrian's own repository.
 
+use abyss_hadal_app::link;
 use abyss_hadal_core::schema::Schema;
 use abyss_hadal_core::{Config, Invocation, Job, Shell, Value};
 use abyss_hadal_port_image_host::ImageHost;
@@ -263,7 +264,7 @@ fn shell_with(adapters: &Path, config: Config) -> Shell {
     let manifest = |name: &str| adapters.join(name).with_extension("toml");
     let images = Arc::new(ImageHost::from_manifest(manifest("hadal-adapter-image")));
     let tyrian = Tyrian::new(EngineLaunch::Manifest(manifest("hadal-adapter-raster")), images);
-    let (s, warning) = Shell::new(config, vec![Box::new(tyrian)]);
+    let (s, warning) = Shell::new(config, vec![link(tyrian)]);
     assert_eq!(warning, None);
     s
 }

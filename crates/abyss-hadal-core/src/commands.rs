@@ -8,7 +8,7 @@
 
 use crate::app::OpenedImage;
 use crate::context::{Context, no_doc, read_command_file};
-use crate::docs::{DocId, Zoom, name_of};
+use crate::docs::{Zoom, name_of};
 use crate::frames;
 use crate::jobs::{Export, Job, snapshot};
 use crate::painting::Tool;
@@ -16,11 +16,11 @@ use crate::queue::{self, Queue};
 use crate::recipe;
 use crate::shell::on_device;
 use crate::ui::{DEVICES, GROUPS, PANELS, SIDES, default_layout};
+use abyss_hadal_app::DocId;
 use brush_model::commands::rename_images;
 use command_registry::{Args, CommandError, CommandSet, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Value};
 use dock_layout::Layout;
 use port_harness::device::DeviceChoice;
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -113,9 +113,8 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
         // An app that declares the file type owns the document; its engines give it pixels
         // after this returns.
         if let Some(app) = ctx.app_for(&abs) {
-            let (id, state) = (app.id, app.app.new_doc(&abs));
-            let name = name_of(&abs);
-            ctx.open_in(id, abs, name, state);
+            let (id, name) = (app.id, name_of(&abs));
+            ctx.open_in(id, abs, name);
             return Ok(Effect::Done);
         }
         // Image files no app claims open as shell documents, through the image port (ADR-009).
@@ -138,14 +137,13 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             let path = path_arg(a, "path");
             let id = active_id(ctx)?;
             let doc = ctx.docs.get(id).ok_or_else(no_doc)?;
-            let ports: VecDeque<&'static str> =
-                ctx.app(doc.app).map(|a| a.ports.iter().copied().filter(|p| ctx.engines.contains_key(p)).collect()).unwrap_or_default();
-            let Some(first) = ports.front().copied() else { return Err(format!("`{}` has no engine to export it", doc.name)) };
+            let app = ctx.app(doc.app).filter(|a| !a.ports.is_empty());
+            let app = app.ok_or_else(|| format!("`{}` has no engine to export it", doc.name))?;
             create_parent(&path)?;
             // The engine writes the file on its own thread, after syncing to the documents as
             // they are now. The status line becomes "Exported ..." when it is done.
-            let docs = snapshot(&ctx.docs);
-            ctx.engines.get_mut(first).expect("filtered").exports.push_back(Export { doc: id, path: path.clone(), ports, docs });
+            let export = Export::new(app, id, path.clone(), snapshot(&ctx.docs, None));
+            ctx.engines.get_mut(export.ports[0]).expect("each port has one").exports.push_back(export);
             ctx.say(format!("Exporting {}", path.display()));
             Ok(Effect::Done)
         },

@@ -180,7 +180,7 @@ Second looks:
 
 Built: one version per command set, pinned once in a `hadal` header by command files, recipes and Tide workflows, and an upgrade chain that brings older files to the current version as they are read.
 
-- Code: `crates/command-registry/src/set.rs` (sets, pins, upgrade steps), `abyss-hadal-core/src/recipe.rs` (the header), `App::commands_version` and `AppCommands::upgrade` in `abyss-hadal-core/src/app.rs`. The changelogs are `docs/commands/hadal.md` and `docs/commands/stub.md`.
+- Code: `crates/command-registry/src/set.rs` (sets, pins, upgrade steps), `abyss-hadal-core/src/recipe.rs` (the header), `App::commands_version` and `Commands::upgrade` in `abyss-hadal-app/src/app.rs`. The changelogs are `docs/commands/hadal.md` and `docs/commands/stub.md`.
 - Both sets are at version 1, so no real upgrade step exists yet. Tests use made-up sets: the chain in `command-registry/src/tests.rs`, an old recipe through a whole shell in `abyss-hadal-core/src/shell/tests.rs`.
 - Files from before this do not load. The error says where the version goes.
 - Recipe `format` is 2, the `hadal serve` protocol is 2, and Tide's key format is `tide-key-5`: existing state reruns every input once and its pauses ask again.

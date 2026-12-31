@@ -10,13 +10,15 @@
 //!
 //! The viewport takes sRGB RGBA8, so [`ImageHost::open`] converts from the file's depth and
 //! colour space (ADR-043). The file's colour data comes back untouched in [`ImageInfo::colour`].
-//! An app that edits the pixels takes them as the file has them, from [`ImageHost::read`], and writes
-//! them with [`ImageHost::write`].
+//! An app that edits the pixels takes them as the file has them and writes them back, through [`Images`]
+//! (ADR-062).
 
 mod colour;
 
-use abyss_hadal_core::{EngineHealth, EngineState, ImageOpener, OpenedImage};
-use abyss_hadal_port_image::{Colour, EncodeSpec, ImageClient, ImageInfo, ImagePort, OpenImage};
+pub use abyss_hadal_app::ImageData;
+use abyss_hadal_app::{EngineHealth, EngineState, Fill, Images};
+use abyss_hadal_core::{ImageOpener, OpenedImage};
+use abyss_hadal_port_image::{EncodeSpec, ImageClient, ImageInfo, ImagePort, OpenImage};
 use colour::Picked;
 use colour_convert::ToSrgb;
 use cpu_pool::{Pool, Priority};
@@ -38,22 +40,6 @@ type MakeLaunch = dyn Fn() -> Result<Launch<ImagePort>, String> + Send + Sync;
 struct Running {
     rt: SharedRuntime,
     client: ImageClient,
-}
-
-/// An image file's own pixels ([`ImageHost::read`]).
-#[derive(Debug)]
-pub struct ImageData {
-    pub info: ImageInfo,
-    /// Row by row, each [`abyss_hadal_port_image::Depth::tile_bytes`] long: upright RGBA with straight
-    /// alpha, at the file's depth and in its colours.
-    pub tiles: Vec<Arc<[u8]>>,
-    /// The part of [`ImageInfo::colour`] that describes the pixels. Empty if the file has none that
-    /// can be used: then they are sRGB, or linear light with sRGB primaries if they are float.
-    pub colour: Colour,
-    /// Converts such pixels for the viewport.
-    pub to_srgb: ToSrgb,
-    /// What the user should know about the colours: a full sentence.
-    pub notice: Option<String>,
 }
 
 #[derive(Default)]
@@ -153,13 +139,35 @@ impl ImageHost {
     }
 }
 
+/// The extensions of the files the port reads.
+const FILE_TYPES: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "webp"];
+
+/// What an app gets of it.
+impl Images for ImageHost {
+    fn file_types(&self) -> &'static [&'static str] {
+        FILE_TYPES
+    }
+
+    fn read(&self, path: &Path) -> Result<ImageData, String> {
+        ImageHost::read(self, path)
+    }
+
+    fn write(&self, path: &Path, spec: EncodeSpec, fill: &mut Fill<'_>) -> Result<u64, String> {
+        ImageHost::write(self, path, spec, fill)
+    }
+
+    fn version(&self) -> Result<String, String> {
+        ImageHost::version(self)
+    }
+}
+
 impl ImageOpener for ImageHost {
     fn port(&self) -> &'static str {
         ImagePort::NAME
     }
 
     fn file_types(&self) -> &'static [&'static str] {
-        &["png", "jpg", "jpeg", "tif", "tiff", "webp"]
+        FILE_TYPES
     }
 
     fn open(&self, path: &Path) -> Result<OpenedImage, String> {

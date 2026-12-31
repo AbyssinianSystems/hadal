@@ -6,6 +6,7 @@
 
 use crate::remora::{Browser, OLD_PANEL, PANEL};
 use crate::settings::DeviceSetting;
+use abyss_hadal_app::Choice;
 use command_registry::Value;
 use dock_layout::{Axis, Group, Layout, Node, Side};
 use std::path::PathBuf;
@@ -55,28 +56,6 @@ pub const RECOVERIES: &str = "recoveries";
 pub const SIDES: &str = "layout.sides";
 /// What an engine can run on, as far as the engines have listed it. Fills `device.use` `device`.
 pub const DEVICES: &str = "device.devices";
-
-/// One valid value of a parameter, with the label a UI shows for it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Choice {
-    pub value: Value,
-    pub label: String,
-}
-
-/// The valid values of a parameter now, for a picker.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Choices {
-    pub list: Vec<Choice>,
-    /// The value a required parameter starts with, for example the selected layer. `None`: the user has
-    /// to pick one.
-    pub picked: Option<Value>,
-}
-
-impl std::fmt::Display for Choice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.label)
-    }
-}
 
 impl Ui {
     /// The valid values of the list named `source` (see `ParamSpec::choices`), for pickers.

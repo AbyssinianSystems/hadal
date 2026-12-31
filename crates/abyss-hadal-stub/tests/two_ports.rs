@@ -5,10 +5,8 @@
 //! that port's fake engine. Both engines have a CPU and a pretend GPU with the same ids.
 
 use abyss_hadal_adapter_stub::StubEngine as StubAdapter;
-use abyss_hadal_core::{
-    App, AppCommands, Config, Device, DeviceChoice, DocId, DocState, EngineDocs, EngineHealth, EngineState, Invocation, PortEngine, Shell,
-    Value,
-};
+use abyss_hadal_app::{App, Commands, Device, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, PortEngine, link};
+use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use abyss_hadal_port_raster::{RasterClient, RasterPort};
 use abyss_hadal_port_raster_conformance::fake::FakeEngine;
 use abyss_hadal_port_stub::Stub;
@@ -58,12 +56,12 @@ impl RasterEngine {
     }
 }
 
-impl PortEngine for RasterEngine {
+impl PortEngine<()> for RasterEngine {
     fn port(&self) -> &'static str {
         RasterPort::NAME
     }
 
-    fn sync(&mut self, _: &mut EngineDocs) -> Result<(), String> {
+    fn sync(&mut self, _: &mut EngineDocs<()>) -> Result<(), String> {
         if self.running.is_some() { self.running().map(drop) } else { Ok(()) }
     }
 
@@ -93,17 +91,17 @@ impl PortEngine for RasterEngine {
 struct RasterApp;
 
 impl App for RasterApp {
+    type Doc = ();
+
     fn id(&self) -> &'static str {
         "layers"
     }
-    fn commands(&self, _: &mut AppCommands<'_>) {}
+    fn commands(&self, _: &mut Commands<()>) {}
     fn file_types(&self) -> &'static [&'static str] {
         &[]
     }
-    fn new_doc(&self, _: &Path) -> Box<dyn DocState> {
-        Box::new(())
-    }
-    fn engines(&mut self) -> Vec<Box<dyn PortEngine>> {
+    fn new_doc(&self, _: &Path) {}
+    fn engines(&mut self) -> Vec<Box<dyn PortEngine<()>>> {
         vec![Box::new(RasterEngine::default())]
     }
 }
@@ -112,7 +110,7 @@ fn shell(config: Config) -> (Shell, Option<String>) {
     let stub = EngineLaunch::Custom(Arc::new(|| {
         Launch::InProcess(Arc::new(|| Box::new(StubAdapter::new(true, None).with_pretend_gpu()) as Box<dyn Handler<Stub>>))
     }));
-    Shell::new(config, vec![Box::new(StubApp::new(stub)), Box::new(RasterApp)])
+    Shell::new(config, vec![link(StubApp::new(stub)), link(RasterApp)])
 }
 
 fn settings(name: &str) -> PathBuf {

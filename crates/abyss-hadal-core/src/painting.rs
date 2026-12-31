@@ -2,47 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Painting. The shell holds the brush in hand and the stroke under the pointer. An app whose
-//! documents can be painted on says so with a [`Painter`], and every such app shares the brush and the
-//! command set `brush` (crate `brush-model`).
+//! documents can be painted on says so in its manifest, and every such app shares the brush and the
+//! command set `brush` (crate `brush-model`). It gets the brush with each stroke.
 //!
 //! A stroke is one `brush.stroke`, which runs when the stroke is finished. Until then it is a
 //! [`LiveStroke`]: no document has it, but the engine gets it with the documents and shows it.
 
-use crate::app::App;
+use crate::app::{AppEntry, back_to};
 use crate::context::{Context, no_doc};
-use crate::docs::{DocId, DocState, Documents};
+use crate::docs::Documents;
 use crate::jobs::Job;
 use crate::shell::Shell;
+use abyss_hadal_app::{DocId, Link, LiveStroke};
 use brush_model::commands::{BrushHost, Target, stroke_invocation};
 use brush_model::{Brush, Mode, Point, Setup, Stroke, Symmetry};
 use command_registry::{CommandError, Undo};
 use std::sync::Arc;
-
-/// How an app's documents are painted on ([`App::painter`]).
-pub trait Painter {
-    /// What a stroke of the pointer paints on in this document, or why there is nothing.
-    fn target(&self, doc: &dyn DocState) -> Result<Target, String>;
-
-    /// Adds a finished stroke to the document's state. Undo brings back the state from before, and so
-    /// does an error.
-    fn paint(&self, doc: &mut dyn DocState, target: Target, stroke: Stroke) -> Result<(), String>;
-}
-
-/// A stroke that is not finished. Cheap to clone.
-#[derive(Clone, Debug)]
-pub struct LiveStroke {
-    /// No other stroke has it. A stroke only ever gains points.
-    pub id: u64,
-    pub target: Target,
-    pub setup: Arc<Setup>,
-    pub points: Arc<Vec<Point>>,
-}
-
-impl PartialEq for LiveStroke {
-    fn eq(&self, o: &LiveStroke) -> bool {
-        (self.id, self.points.len()) == (o.id, o.points.len())
-    }
-}
 
 /// What a drag with the left button does on the canvas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,8 +85,9 @@ fn no_painter(doc: &str) -> String {
 }
 
 impl Context {
-    fn painter(&self, app: &str) -> Option<&dyn Painter> {
-        self.app(app)?.app.painter()
+    /// The app `app`, if it paints.
+    fn painter(&self, app: &str) -> Option<&Arc<dyn Link>> {
+        self.app(app).filter(|a| a.paints).map(|a| &a.link)
     }
 }
 
@@ -128,24 +104,17 @@ impl BrushHost for Context {
         if stroke.points.is_empty() {
             return Err("a stroke needs at least one point".into());
         }
-        let doc = self.docs.active_mut().ok_or_else(no_doc)?;
-        let painter = self.apps.iter().find(|a| a.id == doc.app).and_then(|a| a.app.painter()).ok_or_else(|| no_painter(&doc.name))?;
-        let (id, before) = (doc.id, doc.state.clone_box());
-        if let Err(e) = painter.paint(&mut *doc.state, target, stroke) {
-            doc.state = before;
-            return Err(e);
-        }
-        Ok(Box::new(move |ctx| {
-            if let Some(doc) = ctx.docs.get_mut(id) {
-                doc.state = before;
-            }
-        }))
+        let doc = self.docs.active().ok_or_else(no_doc)?;
+        let (id, before) = (doc.id, doc.state.revision);
+        let state = self.painter(doc.app).ok_or_else(|| no_painter(&doc.name))?.paint(id, target, stroke)?;
+        self.docs.active_mut().expect("found above").state = state;
+        Ok(back_to(id, before))
     }
 }
 
 /// Adds the command set `brush` if one of `apps` paints.
-pub(crate) fn register<'a>(registry: &mut command_registry::Registry<Context>, mut apps: impl Iterator<Item = &'a dyn App>) {
-    if apps.any(|a| a.painter().is_some()) {
+pub(crate) fn register(registry: &mut command_registry::Registry<Context>, apps: &[AppEntry]) {
+    if apps.iter().any(|a| a.paints) {
         brush_model::commands::register(registry);
     }
 }
@@ -190,7 +159,7 @@ impl Shell {
         }
         at.validate()?;
         let doc = self.ctx.docs.active().ok_or_else(no_doc)?;
-        let target = self.ctx.painter(doc.app).ok_or_else(|| no_painter(&doc.name))?.target(&*doc.state)?;
+        let target = self.ctx.painter(doc.app).ok_or_else(|| no_painter(&doc.name))?.target(doc.id)?;
         let id = doc.id;
         // As the finished stroke will name them.
         let mut brush = self.ctx.painting.brush.clone();
@@ -236,7 +205,8 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AppCommands, Config, EngineDocs, Invocation, PortEngine, Value};
+    use crate::{Config, Invocation, Value};
+    use abyss_hadal_app::{App, Commands, EngineDoc, EngineDocs, Painter, PortEngine, link};
     use brush_model::Setting;
     use std::path::Path;
     use std::sync::Mutex;
@@ -253,16 +223,33 @@ mod tests {
 
     struct Engine(&'static str, Seen);
 
+    /// How many strokes a document has.
+    trait Strokes {
+        fn strokes(&self) -> usize;
+    }
+
+    impl Strokes for Canvas {
+        fn strokes(&self) -> usize {
+            self.strokes.len()
+        }
+    }
+
+    impl Strokes for () {
+        fn strokes(&self) -> usize {
+            0
+        }
+    }
+
     /// More points than this in a stroke, and the engine will not paint it.
     const TOO_LONG: usize = 4;
 
-    impl PortEngine for Engine {
+    impl<D: Strokes> PortEngine<D> for Engine {
         fn port(&self) -> &'static str {
             self.0
         }
-        fn sync(&mut self, docs: &mut EngineDocs) -> Result<(), String> {
-            let points = |d: &crate::EngineDoc| d.stroke().map_or(0, |s| s.points.len());
-            let of = |d: &crate::EngineDoc| (d.state_as::<Canvas>().map_or(0, |c| c.strokes.len()), points(d));
+        fn sync(&mut self, docs: &mut EngineDocs<D>) -> Result<(), String> {
+            let points = |d: &EngineDoc<D>| d.stroke().map_or(0, |s| s.points.len());
+            let of = |d: &EngineDoc<D>| (d.state().strokes(), points(d));
             self.1.lock().unwrap().push(docs.iter().map(of).collect());
             match docs.iter().find(|d| points(d) > TOO_LONG).and_then(|d| Some(d.stroke()?.id)) {
                 Some(id) => {
@@ -280,31 +267,32 @@ mod tests {
     struct Paints(Seen);
 
     impl App for Paints {
+        type Doc = Canvas;
+
         fn id(&self) -> &'static str {
             "paints"
         }
-        fn commands(&self, _: &mut AppCommands<'_>) {}
+        fn commands(&self, _: &mut Commands<Canvas>) {}
         fn file_types(&self) -> &'static [&'static str] {
             &["paint"]
         }
-        fn new_doc(&self, source: &Path) -> Box<dyn DocState> {
-            Box::new(Canvas { locked: source.ends_with("locked.paint"), strokes: vec![] })
+        fn new_doc(&self, source: &Path) -> Canvas {
+            Canvas { locked: source.ends_with("locked.paint"), strokes: vec![] }
         }
-        fn painter(&self) -> Option<&dyn Painter> {
+        fn painter(&self) -> Option<&dyn Painter<Canvas>> {
             Some(self)
         }
-        fn engines(&mut self) -> Vec<Box<dyn PortEngine>> {
+        fn engines(&mut self) -> Vec<Box<dyn PortEngine<Canvas>>> {
             vec![Box::new(Engine("canvas", self.0.clone()))]
         }
     }
 
-    impl Painter for Paints {
-        fn target(&self, doc: &dyn DocState) -> Result<Target, String> {
-            let canvas = doc.as_any().downcast_ref::<Canvas>().unwrap();
+    impl Painter<Canvas> for Paints {
+        fn target(&self, canvas: &Canvas) -> Result<Target, String> {
             if canvas.locked { Err("it is locked".into()) } else { Ok(Target { layer: 1, mask: None }) }
         }
-        fn paint(&self, doc: &mut dyn DocState, target: Target, stroke: Stroke) -> Result<(), String> {
-            doc.as_any_mut().downcast_mut::<Canvas>().unwrap().strokes.push(stroke);
+        fn paint(&self, canvas: &mut Canvas, target: Target, stroke: Stroke) -> Result<(), String> {
+            canvas.strokes.push(stroke);
             if target.layer == 1 { Ok(()) } else { Err(format!("no layer {}", target.layer)) }
         }
     }
@@ -313,17 +301,17 @@ mod tests {
     struct Plain(Seen);
 
     impl App for Plain {
+        type Doc = ();
+
         fn id(&self) -> &'static str {
             "plain"
         }
-        fn commands(&self, _: &mut AppCommands<'_>) {}
+        fn commands(&self, _: &mut Commands<()>) {}
         fn file_types(&self) -> &'static [&'static str] {
             &["plain"]
         }
-        fn new_doc(&self, _: &Path) -> Box<dyn DocState> {
-            Box::new(())
-        }
-        fn engines(&mut self) -> Vec<Box<dyn PortEngine>> {
+        fn new_doc(&self, _: &Path) {}
+        fn engines(&mut self) -> Vec<Box<dyn PortEngine<()>>> {
             vec![Box::new(Engine("other", self.0.clone()))]
         }
     }
@@ -338,7 +326,7 @@ mod tests {
     impl Test {
         fn new() -> Test {
             let (seen, other) = (Seen::default(), Seen::default());
-            let apps: Vec<Box<dyn App>> = vec![Box::new(Paints(seen.clone())), Box::new(Plain(other.clone()))];
+            let apps = vec![link(Paints(seen.clone())), link(Plain(other.clone()))];
             Test { shell: Shell::new(Config::default(), apps).0, dir: tempfile::tempdir().unwrap(), seen, other }
         }
 
@@ -504,7 +492,7 @@ mod tests {
     #[test]
     fn without_an_app_that_paints_there_are_no_brush_commands() {
         let sets = |apps| Shell::new(Config::default(), apps).0.registry().sets().map(|s| s.name).collect::<Vec<_>>();
-        assert_eq!(sets(vec![Box::new(Plain(Seen::default()))]), ["hadal", "plain"]);
-        assert_eq!(sets(vec![Box::new(Paints(Seen::default()))]), ["hadal", "paints", "brush"]);
+        assert_eq!(sets(vec![link(Plain(Seen::default()))]), ["hadal", "plain"]);
+        assert_eq!(sets(vec![link(Paints(Seen::default()))]), ["hadal", "paints", "brush"]);
     }
 }

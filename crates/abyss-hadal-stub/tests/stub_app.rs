@@ -4,6 +4,7 @@
 //! The stub app through the shell, with the stub engine in process (out of process in the gate
 //! test, `crates/abyss-hadal-tide/tests/gate.rs`).
 
+use abyss_hadal_app::link;
 use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use abyss_hadal_stub::{EngineLaunch, StubApp, StubState};
 use design_tokens::Rgba;
@@ -70,7 +71,7 @@ fn engine_shell_with(config: Config) -> Shell {
                 as Box<dyn port_harness::adapter::Handler<abyss_hadal_port_stub::Stub>>
         }))
     }));
-    let (s, warn) = Shell::new(config, vec![Box::new(StubApp::new(launch))]);
+    let (s, warn) = Shell::new(config, vec![link(StubApp::new(launch))]);
     assert!(warn.is_none());
     s
 }
@@ -199,7 +200,7 @@ fn without_an_engine_stub_files_fail_clearly() {
     let src = stub_file(&d.0);
     // The reason the engine is off reaches the error, not only "no engine".
     let why = "cannot write the adapter manifest /x/stub.toml: read-only";
-    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(EngineLaunch::Off(why.into())))]);
+    let (mut s, _) = Shell::new(Config::default(), vec![link(StubApp::new(EngineLaunch::Off(why.into())))]);
     let err = s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap_err();
     assert!(err.to_string().contains(&format!("no stub engine: {why}")), "{err}");
     assert!(s.docs().is_empty());
@@ -247,7 +248,7 @@ fn a_dead_engine_reports_down_and_recovers_on_the_next_command() {
                 as Box<dyn port_harness::adapter::Handler<abyss_hadal_port_stub::Stub>>
         }))
     }));
-    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(launch))]);
+    let (mut s, _) = Shell::new(Config::default(), vec![link(StubApp::new(launch))]);
     let status = |s: &Shell| s.engines().into_iter().next().unwrap();
 
     assert_eq!(status(&s).health.state, EngineState::NotStarted);
@@ -313,7 +314,7 @@ fn a_document_reopened_with_state_matches_the_reference_renderer() {
                 as Box<dyn port_harness::adapter::Handler<abyss_hadal_port_stub::Stub>>
         }))
     }));
-    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(launch))]);
+    let (mut s, _) = Shell::new(Config::default(), vec![link(StubApp::new(launch))]);
     s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
     s.run(&inv("stub.invert")).unwrap();
     s.run(&with("stub.set_tint", "color", "#ff8800")).unwrap();
@@ -383,7 +384,7 @@ fn asking_for_engine_versions_starts_the_engine_or_says_why_not() {
     assert_eq!((versions[0].0, versions[0].1.clone().ok()), ("stub", s.engines()[0].health.version.clone()));
     assert!(versions[0].1.is_ok(), "{versions:?}");
 
-    let (s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(EngineLaunch::Off("not here".into())))]);
+    let (s, _) = Shell::new(Config::default(), vec![link(StubApp::new(EngineLaunch::Off("not here".into())))]);
     assert!(s.engine_versions()[0].1.as_ref().unwrap_err().contains("not here"));
 }
 
@@ -467,7 +468,7 @@ fn watched_shell(dir: &Path, tiles: &Tiles) -> Shell {
                 as Box<dyn port_harness::adapter::Handler<abyss_hadal_port_stub::Stub>>
         }))
     }));
-    let (mut s, _) = Shell::new(Config::default(), vec![Box::new(StubApp::new(launch))]);
+    let (mut s, _) = Shell::new(Config::default(), vec![link(StubApp::new(launch))]);
     s.run(&with("file.open", "path", src.to_str().unwrap())).unwrap();
     s
 }

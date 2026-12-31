@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [package]
 name = "abyss-hadal-stub"
-description = "App 0, the shell 0.1 stub app: stub files (.hstb), invert and tint, behind the App trait (ADR-003)"
+description = "App 0, the shell 0.1 stub app: stub files (.hstb), invert and tint, on the app crate (ADR-062)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-abyss-hadal-core.workspace = true
+abyss-hadal-app.workspace = true
 design-tokens.workspace = true
 gpu-canvas.workspace = true
 # The stub port: host client and supervisor. Never the adapter (it runs out of process).
@@ -22,6 +22,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+abyss-hadal-core.workspace = true
 # In-process stub engine for tests only (design-engine-ports.md 3.6 testing exception).
 abyss-hadal-adapter-stub.workspace = true
 # The CPU reference renderer, for whole-image compares (issue #57).

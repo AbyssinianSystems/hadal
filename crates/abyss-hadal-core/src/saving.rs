@@ -5,12 +5,13 @@
 //! ADR-056). The files themselves are in `saved.rs` and `journal.rs`.
 
 use crate::context::{Context, no_doc};
-use crate::docs::{DocId, name_of};
+use crate::docs::name_of;
 use crate::jobs::Job;
 use crate::journal::{self, Folder, Journal, Start};
 use crate::recipe::{CommandFile, encode_recipe};
 use crate::saved::{self, FILES, Opened, Save};
 use crate::ui::RECOVERIES;
+use abyss_hadal_app::DocId;
 use brush_model::commands::rename_images;
 use command_registry::{
     CommandError, CommandSet, CommandSpec, Effect, History, HistoryEntry, Invocation, Kind, ParamKind, ParamSpec, Value,
@@ -216,10 +217,10 @@ impl Context {
         if !known {
             return Err(format!("app `{app}` does not open {}", source.display()));
         }
-        let (app, state) = (entry.id, entry.app.new_doc(&source));
+        let app = entry.id;
         let was_active = self.docs.active_id();
         // Edits act on the active document, which this now is.
-        let id = self.open_in(app, source, name, state);
+        let id = self.open_in(app, source, name);
         let registry = Arc::clone(&self.registry);
         match History::restore(&registry, self, done, undone) {
             Ok(h) => {

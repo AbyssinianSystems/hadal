@@ -4,7 +4,8 @@
 //! What a saved document holds besides its source and its edits (ADR-063): the images its brushes name,
 //! and what its engine wants kept.
 
-use abyss_hadal_core::{App, AppCommands, Config, DocId, DocState, EngineDocs, Invocation, Kept, Painter, PortEngine, Shell, Value};
+use abyss_hadal_app::{App, Commands, DocId, EngineDocs, Kept, Painter, PortEngine, link};
+use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use brush_model::Stroke;
 use brush_model::commands::Target;
 use std::path::{Path, PathBuf};
@@ -19,33 +20,35 @@ struct Canvas(Vec<Stroke>);
 struct Paints(Found);
 
 impl App for Paints {
+    type Doc = Canvas;
+
     fn id(&self) -> &'static str {
         "paints"
     }
-    fn commands(&self, _: &mut AppCommands<'_>) {}
+    fn commands(&self, _: &mut Commands<Canvas>) {}
     fn file_types(&self) -> &'static [&'static str] {
         &["paint"]
     }
     fn document_type(&self) -> Option<&'static str> {
         Some("painted")
     }
-    fn new_doc(&self, _: &Path) -> Box<dyn DocState> {
-        Box::new(Canvas::default())
+    fn new_doc(&self, _: &Path) -> Canvas {
+        Canvas::default()
     }
-    fn painter(&self) -> Option<&dyn Painter> {
+    fn painter(&self) -> Option<&dyn Painter<Canvas>> {
         Some(self)
     }
-    fn engines(&mut self) -> Vec<Box<dyn PortEngine>> {
+    fn engines(&mut self) -> Vec<Box<dyn PortEngine<Canvas>>> {
         vec![Box::new(Engine { found: self.0.clone(), strokes: 0 })]
     }
 }
 
-impl Painter for Paints {
-    fn target(&self, _: &dyn DocState) -> Result<Target, String> {
+impl Painter<Canvas> for Paints {
+    fn target(&self, _: &Canvas) -> Result<Target, String> {
         Ok(Target { layer: 1, mask: None })
     }
-    fn paint(&self, doc: &mut dyn DocState, _: Target, stroke: Stroke) -> Result<(), String> {
-        doc.as_any_mut().downcast_mut::<Canvas>().unwrap().0.push(stroke);
+    fn paint(&self, doc: &mut Canvas, _: Target, stroke: Stroke) -> Result<(), String> {
+        doc.0.push(stroke);
         Ok(())
     }
 }
@@ -56,15 +59,14 @@ struct Engine {
     strokes: usize,
 }
 
-impl PortEngine for Engine {
+impl PortEngine<Canvas> for Engine {
     fn port(&self) -> &'static str {
         "canvas"
     }
-    fn sync(&mut self, docs: &mut EngineDocs) -> Result<(), String> {
+    fn sync(&mut self, docs: &mut EngineDocs<Canvas>) -> Result<(), String> {
         for d in docs.iter() {
-            self.strokes = d.state_as::<Canvas>().unwrap().0.len();
-            assert_eq!(d.kept("other"), None);
-            self.found.lock().unwrap().push(d.kept("canvas").map(|p| std::fs::read(p).unwrap()));
+            self.strokes = d.state().0.len();
+            self.found.lock().unwrap().push(d.kept().map(|p| std::fs::read(p).unwrap()));
         }
         Ok(())
     }
@@ -87,7 +89,7 @@ impl Test {
     fn new(dir: &Path) -> Test {
         let found = Found::default();
         let config = Config { documents_dir: Some(dir.join("state")), journal: true, ..Config::default() };
-        let s = Shell::new(config, vec![Box::new(Paints(found.clone()))]).0;
+        let s = Shell::new(config, vec![link(Paints(found.clone()))]).0;
         Test { s, found, dir: dir.into() }
     }
     fn path(&mut self, id: &str, name: &str) -> Result<String, String> {

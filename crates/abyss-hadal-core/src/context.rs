@@ -2,14 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The one handler context. Every command, the shell's and every app's, runs through
-//! [`Registry::execute`] with a `&mut Context` (ADR-003, "Handler context").
-//!
-//! Apps see only the public methods: read the documents, edit the active document's own state
-//! with an undo, set the status line. Everything else (UI state, history, engines, other
-//! commands) is `pub(crate)`, so only the shell's commands reach it.
+//! [`Registry::execute`] with a `&mut Context`. An app's commands are a message to the app from there
+//! (`app.rs`).
 
-use crate::app::{App, ImageOpener};
-use crate::docs::{DocId, DocState, Document, Documents};
+use crate::app::{AppEntry, ImageOpener};
+use crate::docs::{Document, Documents};
 use crate::frames::Frames;
 use crate::jobs::{Done, EngineSlot, Finished, Job, snapshot};
 use crate::journal::{Folder, Journal, Recovery, Syncer};
@@ -18,24 +15,15 @@ use crate::recipe;
 use crate::reply::Exported;
 use crate::saved::Save;
 use crate::ui::Ui;
+use abyss_hadal_app::{DocId, DocState};
 use brush_model::commands::rename_images;
-use command_registry::{CommandError, Effect, History, Invocation, Kind, ParamKind, Registry, Value};
-use std::any::Any;
+use command_registry::{CommandError, History, Invocation, Kind, ParamKind, Registry, Value};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-/// An app as the shell keeps it.
-pub(crate) struct AppEntry {
-    pub(crate) app: Box<dyn App>,
-    pub(crate) id: &'static str,
-    pub(crate) file_types: &'static [&'static str],
-    pub(crate) document_type: Option<&'static str>,
-    /// The ports the app supplied engines for, in its order.
-    pub(crate) ports: Vec<&'static str>,
-}
-
+/// What the commands of the core act on. An app never sees it (`abyss-hadal-app` has what an app gets).
 pub struct Context {
     /// Built once at start and never changed; shared so a handler can run other commands.
     pub(crate) registry: Arc<Registry<Context>>,
@@ -83,17 +71,12 @@ pub(crate) fn no_doc() -> String {
 }
 
 impl Context {
-    /// The open documents.
-    pub fn docs(&self) -> &Documents {
-        &self.docs
-    }
-
-    pub fn active_doc(&self) -> Option<&Document> {
+    pub(crate) fn active_doc(&self) -> Option<&Document> {
         self.docs.active()
     }
 
     /// Sets the line the command reports (status bar, log), instead of its title.
-    pub fn say(&mut self, msg: impl Into<String>) {
+    pub(crate) fn say(&mut self, msg: impl Into<String>) {
         self.status = Some(msg.into());
     }
 
@@ -109,43 +92,6 @@ impl Context {
             [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
         };
         Err(CommandError::Failed(format!("{title} works on {types} files, not on `{}`", doc.name)))
-    }
-
-    /// Edits the active document's app state of type `S`. `f` changes it and returns the undo;
-    /// the undo later finds the same document by id. Fails with no document, or if the active
-    /// document holds another app's state.
-    pub fn edit_active<S: Any>(&mut self, f: impl FnOnce(&mut S) -> Box<dyn FnOnce(&mut S) + Send>) -> Result<Effect<Context>, String> {
-        let doc = self.docs.active_mut().ok_or_else(no_doc)?;
-        let id = doc.id;
-        let name = doc.name.clone();
-        let state = (*doc.state).as_any_mut().downcast_mut::<S>().ok_or_else(|| format!("this command does not apply to `{name}`"))?;
-        let undo = f(state);
-        Ok(Effect::Undoable(Box::new(move |ctx: &mut Context| {
-            if let Some(s) = ctx.docs.get_mut(id).and_then(|d| (*d.state).as_any_mut().downcast_mut::<S>()) {
-                undo(s)
-            }
-        })))
-    }
-
-    /// Opens a new document of `app` that comes from no file of the user's. `make` writes the file it
-    /// starts from, of a type `app` opens: `ext` is its extension. Hadal keeps that file while the
-    /// document is open, so saving, recipes and crash recovery work as for any other. `make` runs off
-    /// the caller's thread and may block. The document appears once it is done.
-    pub fn create(
-        &mut self,
-        app: &str,
-        name: impl Into<String>,
-        ext: &str,
-        make: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
-    ) -> Result<Effect<Context>, String> {
-        let entry = self.app(app).ok_or_else(|| format!("this build has no app `{app}`"))?;
-        if !entry.file_types.contains(&ext) {
-            return Err(format!("app `{app}` does not open .{ext} files"));
-        }
-        let app = entry.id;
-        let folder = Folder::create(self.documents_dir.as_deref().ok_or(crate::saving::NO_FOLDER)?)?;
-        self.jobs.push(Job::create(app, name.into(), folder.source(ext), folder, Box::new(make)));
-        Ok(Effect::Done)
     }
 
     /// Runs `inv`. Relative path parameters resolve against `base` (a command file's folder).
@@ -187,22 +133,8 @@ impl Context {
         let mut jobs = std::mem::take(&mut self.jobs);
         let device = (self.ui.device.generation(), self.ui.device.choice());
         if !self.engines.is_empty() {
-            let docs = snapshot(&self.docs);
-            // The stroke under the pointer goes only to the engines of its document's app: the others
-            // would sync for every move of it.
-            let mut painted = None;
-            if let Some((id, live)) = self.painting.live()
-                && let Some(at) = docs.iter().position(|d| d.id == *id)
-            {
-                let mut docs = docs.clone();
-                docs[at].stroke = Some(live.clone());
-                painted = self.app(docs[at].app).map(|a| (a.ports.clone(), docs));
-            }
-            let docs_for = |port| match &painted {
-                Some((ports, painted)) if ports.contains(port) => painted,
-                _ => &docs,
-            };
-            jobs.extend(self.engines.iter_mut().filter_map(|(port, e)| e.pump(docs_for(port), device, retry)));
+            let docs = snapshot(&self.docs, self.painting.live());
+            jobs.extend(self.engines.values_mut().filter_map(|e| e.pump(&docs, device, retry)));
         }
         jobs
     }
@@ -213,7 +145,7 @@ impl Context {
         match done.0 {
             Finished::Load { name, source, result } => {
                 let image = result.map_err(|e| format!("{}: {e}", source.display()))?;
-                let id = self.open_in(crate::SHELL_DOCS, source, name.clone(), Box::new(()));
+                let id = self.docs.add(source, name.clone(), crate::SHELL_DOCS, |_, _| DocState::default());
                 self.docs.set_image(id, image.pyramid);
                 Ok(Some(match image.notice {
                     Some(notice) => format!("Opened {name}. {notice}"),
@@ -222,8 +154,7 @@ impl Context {
             }
             Finished::Create { app, name, source, folder, result } => {
                 result.map_err(|e| format!("{name}: {e}"))?;
-                let state = self.app(app).expect("checked when it was queued").app.new_doc(&source);
-                let id = self.open_in(app, source, name.clone(), state);
+                let id = self.open_in(app, source, name.clone());
                 let d = self.docs.get_mut(id).expect("just opened");
                 (d.folder, d.stamp) = (Some(folder), None);
                 Ok(Some(format!("Created {name}")))
@@ -241,36 +172,37 @@ impl Context {
             }
             Finished::Engine(e) => {
                 let e = *e;
-                for p in e.pixels {
+                for p in e.done.pixels {
                     if p.edited {
                         self.docs.edit_image(p.doc, p.pyramid);
                     } else {
                         self.docs.set_image(p.doc, p.pyramid);
                     }
                 }
-                for (id, thumbnails) in e.thumbnails {
+                for (id, thumbnails) in e.done.thumbnails {
                     if let Some(d) = self.docs.get_mut(id) {
                         d.thumbnails = thumbnails;
                     }
                 }
                 // A document the engine refused is gone again, with its history.
-                for id in &e.refused {
+                for id in &e.done.refused {
                     // Not the user closing it: a journal stays, to be offered again.
                     self.journals.remove(id);
                     self.docs.remove(*id);
                 }
                 self.prune();
-                if let Some(id) = e.refused_stroke {
+                if let Some(id) = e.done.refused_stroke {
                     self.painting.refused(id);
                 }
-                if let Some(list) = e.devices {
+                if let Some(list) = e.done.devices {
                     self.ui.device.set_list(e.port, list);
                 }
                 let slot = self.engines.get_mut(e.port).expect("an engine finishes only for a slot it has");
                 slot.busy = false;
-                slot.failed = e.synced.is_err();
+                slot.failed = e.done.synced.is_err();
+                let (synced, notices) = (e.done.synced, e.done.notices);
                 match e.export {
-                    None => e.synced.map(|()| (!e.notices.is_empty()).then(|| e.notices.join(" "))),
+                    None => synced.map(|()| (!notices.is_empty()).then(|| notices.join(" "))),
                     Some((x, Ok(bytes))) => {
                         self.exported = Some(Exported {
                             path: x.path.display().to_string(),
@@ -281,7 +213,7 @@ impl Context {
                         Ok(Some(format!("Exported {} ({bytes} bytes)", x.path.display())))
                     }
                     // The sync failed: that is the reason.
-                    Some((_, Err(_))) if e.synced.is_err() => e.synced.map(|()| None),
+                    Some((_, Err(_))) if synced.is_err() => synced.map(|()| None),
                     // This engine cannot export it: try the app's next port, if any.
                     Some((mut x, Err(why))) => {
                         x.ports.pop_front();
@@ -364,8 +296,11 @@ impl Context {
             .collect()
     }
 
-    /// Forgets the histories and journals of documents that are closed.
+    /// Forgets the histories and journals of documents that are closed, and has their apps forget them.
     fn prune(&mut self) {
+        for (id, app) in self.docs.take_closed() {
+            self.app(app).inspect(|a| a.link.close(id));
+        }
         let docs = &self.docs;
         self.histories.retain(|id, _| docs.get(*id).is_some());
         self.painting.prune(docs);
@@ -384,9 +319,10 @@ impl Context {
         self.apps.iter().find(|a| a.id == id)
     }
 
-    /// Adds a document owned by `app`, with that app's fresh state, and makes it active.
-    pub(crate) fn open_in(&mut self, app: &'static str, source: PathBuf, name: String, state: Box<dyn DocState>) -> DocId {
-        self.docs.add(source, name, app, state)
+    /// Opens a document of `app`, which has to be here, and makes it active.
+    pub(crate) fn open_in(&mut self, app: &'static str, source: PathBuf, name: String) -> DocId {
+        let link = self.app(app).expect("the caller has found it").link.clone();
+        self.docs.add(source, name, app, |id, source| link.open(id, source))
     }
 
     /// `inv` with `f` of each of its path parameters. An empty one names no file and stays.

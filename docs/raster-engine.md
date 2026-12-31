@@ -307,6 +307,13 @@ On the laptop described under [On a laptop card in Linux](#on-a-laptop-card-in-l
 - Without the window it is well within 16.7 ms.
 - In the window every move missed it here. This machine has no graphics card, so the window is drawn by the same 4 CPUs, about 50 ms a frame whatever it shows (`hadal --bench` too), and an answer of the engine waits for the frame under way. It says nothing about a computer with a card, where this has not been run yet.
 
+Splitting the core so that an app keeps its own documents (ADR-062, #308) did not change this. 2026-12-31, on a cloud machine with 4 virtual CPUs, the middle of three runs of each build in turn, p50 / p95 / p99:
+
+| From the pointer's move | Before | After |
+| --- | --- | --- |
+| To the new pixels, without the window | 2.8 / 3.9 / 4.8 | 2.7 / 3.7 / 4.2 |
+| To the frame that shows them, in the window | 45.0 / 53.4 / 57.4 | 44.6 / 54.6 / 56.6 |
+
 ### Left to do
 
 - Run `hadal --bench-paint` on a graphics card.

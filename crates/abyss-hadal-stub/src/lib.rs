@@ -1,20 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! App 0: the shell 0.1 stub app, behind the [`App`] trait (ADR-003, "Proof").
+//! App 0: the shell 0.1 stub app, behind the [`App`] trait (ADR-062).
 //!
 //! It opens stub files (`.hstb`), keeps the stub port's desired state per document
 //! ([`StubState`]: `invert`, `tint`), and gets pixels from the stub engine, out of process
 //! ([`engine::StubEngine`]). Its command ids are the 0.1 ones (`stub.invert`, `stub.set_tint`,
 //! `stub.clear_tint`), so existing workflow files and recipes still run.
 //!
-//! It uses only `abyss-hadal-core`'s public API, as an app in its own repo would.
+//! It uses `abyss-hadal-app` and not `abyss-hadal-core`, as an app in its own repo would.
 
 mod engine;
 
 pub use engine::{EngineLaunch, StubEngine};
 
-use abyss_hadal_core::{App, AppCommands, CommandSpec, DocState, Kind, ParamKind, ParamSpec, PortEngine};
+use abyss_hadal_app::{App, CommandSpec, Commands, Kind, ParamKind, ParamSpec, PortEngine};
 use design_tokens::Rgba;
 use std::path::Path;
 
@@ -43,36 +43,26 @@ impl StubApp {
 }
 
 impl App for StubApp {
+    type Doc = StubState;
+
     fn id(&self) -> &'static str {
         "stub"
     }
 
-    fn commands(&self, r: &mut AppCommands<'_>) {
-        r.register(CommandSpec::new("stub.invert", "Invert", Kind::Edit).needs_document().menu("Image").shortcut("Mod+I"), |ctx, _| {
-            ctx.edit_active(|s: &mut StubState| {
-                s.invert = !s.invert;
-                Box::new(|s: &mut StubState| s.invert = !s.invert)
-            })
+    fn commands(&self, r: &mut Commands<StubState>) {
+        let edit = |id, title| CommandSpec::new(id, title, Kind::Edit).needs_document().menu("Image");
+        r.register(edit("stub.invert", "Invert").shortcut("Mod+I"), |s, _| {
+            s.invert = !s.invert;
+            Ok(())
         });
-        r.register(
-            CommandSpec::new("stub.set_tint", "Set tint", Kind::Edit).needs_document().menu("Image").param(ParamSpec::required(
-                "color",
-                ParamKind::Color,
-                "Tint colour, sRGB RRGGBB, with or without #",
-            )),
-            |ctx, a| {
-                let c = Rgba::parse(a.text("color")).ok_or("bad colour")?;
-                ctx.edit_active(move |s: &mut StubState| {
-                    let before = s.tint.replace(c);
-                    Box::new(move |s: &mut StubState| s.tint = before)
-                })
-            },
-        );
-        r.register(CommandSpec::new("stub.clear_tint", "Clear tint", Kind::Edit).needs_document().menu("Image"), |ctx, _| {
-            ctx.edit_active(|s: &mut StubState| {
-                let before = s.tint.take();
-                Box::new(move |s: &mut StubState| s.tint = before)
-            })
+        let color = ParamSpec::required("color", ParamKind::Color, "Tint colour, sRGB RRGGBB, with or without #");
+        r.register(edit("stub.set_tint", "Set tint").param(color), |s, a| {
+            s.tint = Some(Rgba::parse(a.text("color")).ok_or("bad colour")?);
+            Ok(())
+        });
+        r.register(edit("stub.clear_tint", "Clear tint"), |s, _| {
+            s.tint = None;
+            Ok(())
         });
     }
 
@@ -88,11 +78,11 @@ impl App for StubApp {
         Some(STUB_EXT)
     }
 
-    fn new_doc(&self, _source: &Path) -> Box<dyn DocState> {
-        Box::new(StubState::default())
+    fn new_doc(&self, _source: &Path) -> StubState {
+        StubState::default()
     }
 
-    fn engines(&mut self) -> Vec<Box<dyn PortEngine>> {
-        self.launch.take().map(|l| Box::new(StubEngine::new(l)) as Box<dyn PortEngine>).into_iter().collect()
+    fn engines(&mut self) -> Vec<Box<dyn PortEngine<StubState>>> {
+        self.launch.take().map(|l| Box::new(StubEngine::new(l)) as Box<dyn PortEngine<StubState>>).into_iter().collect()
     }
 }

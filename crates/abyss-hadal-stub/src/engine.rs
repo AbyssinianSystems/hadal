@@ -17,7 +17,7 @@
 //! thread (ADR-012), so they never block the window.
 
 use crate::StubState;
-use abyss_hadal_core::{Device, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, PortEngine, Pyramid};
+use abyss_hadal_app::{Device, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, PortEngine, Pyramid};
 use abyss_hadal_port_stub::{Stub, StubClient, StubDelta, StubDoc};
 use port_harness::PortDescriptor;
 use port_harness::manifest::LoadedManifest;
@@ -159,7 +159,7 @@ impl StubEngine {
         self.docs.clear();
     }
 
-    fn open(&mut self, docs: &mut EngineDocs, id: DocId, source: &Path, state: &StubState) -> Result<(), String> {
+    fn open(&mut self, docs: &mut EngineDocs<StubState>, id: DocId, source: &Path, state: &StubState) -> Result<(), String> {
         let r = self.running()?;
         let path = source.to_path_buf();
         let source = source.to_str().ok_or("path is not valid UTF-8")?;
@@ -177,7 +177,7 @@ impl StubEngine {
         Ok(())
     }
 
-    fn update(&mut self, docs: &mut EngineDocs, id: DocId, want: &StubState) -> Result<(), String> {
+    fn update(&mut self, docs: &mut EngineDocs<StubState>, id: DocId, want: &StubState) -> Result<(), String> {
         self.running()?;
         let r = self.running.as_ref().expect("running");
         let s = self.docs.get_mut(&id).expect("synced doc");
@@ -195,14 +195,14 @@ impl StubEngine {
     }
 }
 
-impl PortEngine for StubEngine {
+impl PortEngine<StubState> for StubEngine {
     fn port(&self) -> &'static str {
         Stub::NAME
     }
 
     /// Brings the engine to the documents' desired state. On a failed open the document is
     /// refused, so a file the engine cannot open never shows as open.
-    fn sync(&mut self, docs: &mut EngineDocs) -> Result<(), String> {
+    fn sync(&mut self, docs: &mut EngineDocs<StubState>) -> Result<(), String> {
         self.drop_if_ended();
         if self.running.is_some() {
             // Moves to a device chosen since.
@@ -226,7 +226,7 @@ impl PortEngine for StubEngine {
         let new: Vec<(DocId, PathBuf, StubState)> = docs
             .iter()
             .filter(|d| !self.docs.contains_key(&d.id()))
-            .filter_map(|d| d.state_as::<StubState>().map(|s| (d.id(), d.source().to_path_buf(), s.clone())))
+            .map(|d| (d.id(), d.source().to_path_buf(), d.state().clone()))
             .collect();
         for (id, source, state) in new {
             if let Err(e) = self.open(docs, id, &source, &state) {
@@ -242,7 +242,7 @@ impl PortEngine for StubEngine {
         let changed: Vec<(DocId, StubState)> = docs
             .iter()
             .filter_map(|d| {
-                let want = d.state_as::<StubState>()?;
+                let want = d.state();
                 self.docs
                     .get(&d.id())
                     .filter(|s| s.state.as_ref() != Some(want) || !s.doc.pending.is_empty())

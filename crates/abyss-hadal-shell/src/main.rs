@@ -38,7 +38,8 @@ mod headless;
 mod ipc;
 mod stage;
 
-use abyss_hadal_core::{App, Config, DeviceChoice, Shell, steps};
+use abyss_hadal_app::link;
+use abyss_hadal_core::{Config, DeviceChoice, Link, Shell, steps};
 use abyss_hadal_log::Paths;
 use abyss_hadal_port_image_host::ImageHost;
 use abyss_hadal_stub::StubApp;
@@ -80,8 +81,8 @@ fn shell(config: Config) -> (Shell, Option<String>) {
     Shell::new(Config { images: Some(images.clone()), ..config }, apps(images))
 }
 
-/// Every app the suite links, in link order (ADR-003). App 0 is the stub.
-fn apps(images: Arc<ImageHost>) -> Vec<Box<dyn App>> {
+/// Every app the suite links, in link order (ADR-062). App 0 is the stub.
+fn apps(images: Arc<ImageHost>) -> Vec<Arc<dyn Link>> {
     let stub = match adapter_manifest(STUB_MANIFEST_NAME, STUB_MANIFEST) {
         Ok(manifest) => abyss_hadal_stub::EngineLaunch::Manifest(manifest),
         Err(why) => abyss_hadal_stub::EngineLaunch::Off(why),
@@ -90,7 +91,7 @@ fn apps(images: Arc<ImageHost>) -> Vec<Box<dyn App>> {
         Ok(manifest) => abyss_hadal_tyrian::EngineLaunch::Manifest(manifest),
         Err(why) => abyss_hadal_tyrian::EngineLaunch::Off(why),
     };
-    vec![Box::new(StubApp::new(stub)), Box::new(Tyrian::new(raster, images))]
+    vec![link(StubApp::new(stub)), link(Tyrian::new(raster, images))]
 }
 
 /// The image codec port, for the apps and for `file.open` on image files none of them claims.

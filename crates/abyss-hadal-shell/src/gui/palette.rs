@@ -351,7 +351,8 @@ fn capitalise(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use abyss_hadal_core::{AppCommands, DocState, Effect, Kind};
+    use abyss_hadal_app::{Commands, link};
+    use abyss_hadal_core::Kind;
 
     fn form(kind: ParamKind, draft: &str) -> Form {
         Form {
@@ -382,23 +383,23 @@ mod tests {
 
     /// An app whose one command takes a value from a list its document fills.
     struct Listed;
-    impl abyss_hadal_core::App for Listed {
+    impl abyss_hadal_app::App for Listed {
+        type Doc = ();
+
         fn id(&self) -> &'static str {
             "listed"
         }
-        fn commands(&self, r: &mut AppCommands<'_>) {
+        fn commands(&self, r: &mut Commands<()>) {
             let text = |name, source| ParamSpec::required(name, ParamKind::Text, "").choices(source);
             let kept = ParamSpec::optional("kept", ParamKind::Text, Value::Text("one".into()), "").choices("listed.some");
             let spec = CommandSpec::new("listed.take", "Take", Kind::App).needs_document();
-            r.register(spec.param(text("some", "listed.some")).param(text("none", "listed.none")).param(kept), |_, _| Ok(Effect::Done));
+            r.register(spec.param(text("some", "listed.some")).param(text("none", "listed.none")).param(kept), |_, _| Ok(()));
         }
         fn file_types(&self) -> &'static [&'static str] {
             &["listed"]
         }
-        fn new_doc(&self, _: &std::path::Path) -> Box<dyn DocState> {
-            Box::new(())
-        }
-        fn choices(&self, _: &dyn DocState, source: &str) -> Choices {
+        fn new_doc(&self, _: &std::path::Path) {}
+        fn choices(&self, _: &(), source: &str) -> Choices {
             if source != "listed.some" {
                 return Choices::default();
             }
@@ -412,7 +413,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.listed");
         std::fs::write(&path, b"").unwrap();
-        let (mut shell, _) = Shell::new(abyss_hadal_core::Config::default(), vec![Box::new(Listed)]);
+        let (mut shell, _) = Shell::new(abyss_hadal_core::Config::default(), vec![link(Listed)]);
         shell.run(&Invocation::new("file.open").arg("path", Value::Text(path.display().to_string()))).unwrap();
         let f = Form::new(shell.registry().spec("listed.take").unwrap(), &shell);
         assert_eq!(f.drafts, ["two", "", "one"], "a default stays");

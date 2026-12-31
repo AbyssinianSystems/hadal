@@ -57,9 +57,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "abyss-hadal-app"
+version = "0.2.0"
+dependencies = [
+ "abyss-hadal-port-image",
+ "brush-model",
+ "colour-convert",
+ "command-registry",
+ "gpu-canvas",
+ "port-harness",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "abyss-hadal-core"
 version = "0.2.0"
 dependencies = [
+ "abyss-hadal-app",
  "abyss-hadal-remora",
  "atomic-file",
  "brush-model",
@@ -130,6 +145,7 @@ name = "abyss-hadal-port-image-host"
 version = "0.2.0"
 dependencies = [
  "abyss-hadal-adapter-image",
+ "abyss-hadal-app",
  "abyss-hadal-core",
  "abyss-hadal-port-image",
  "abyss-hadal-port-image-conformance",
@@ -214,6 +230,7 @@ dependencies = [
 name = "abyss-hadal-shell"
 version = "0.2.0"
 dependencies = [
+ "abyss-hadal-app",
  "abyss-hadal-core",
  "abyss-hadal-log",
  "abyss-hadal-port-image-host",
@@ -245,6 +262,7 @@ name = "abyss-hadal-stub"
 version = "0.2.0"
 dependencies = [
  "abyss-hadal-adapter-stub",
+ "abyss-hadal-app",
  "abyss-hadal-core",
  "abyss-hadal-port-raster",
  "abyss-hadal-port-raster-conformance",
@@ -282,11 +300,10 @@ dependencies = [
 [[package]]
 name = "abyss-hadal-tyrian"
 version = "0.1.0"
-source = "git+https://github.com/AbyssinianSystems/tyrian?rev=a13f7df30fda7eb7b58c6acc7b80269383edd7a5#a13f7df30fda7eb7b58c6acc7b80269383edd7a5"
+source = "git+https://github.com/AbyssinianSystems/tyrian?rev=e60f1853c7daecc64f1467b97fb73d9f6f08d5f6#e60f1853c7daecc64f1467b97fb73d9f6f08d5f6"
 dependencies = [
- "abyss-hadal-core",
+ "abyss-hadal-app",
  "abyss-hadal-port-image",
- "abyss-hadal-port-image-host",
  "abyss-hadal-port-raster",
  "brush-model",
  "colour-convert",
