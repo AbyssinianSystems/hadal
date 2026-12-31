@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The interface between Hadal and an app (hadal ADR-062), version 1.4.
+// The interface between Hadal and an app (hadal ADR-062), version 1.5.
 //
 // Written from crates/abyss-hadal-app/src/wire/messages.rs in AbyssinianSystems/hadal, by
 // `HADAL_UPDATE_INTERFACE=1 cargo test -p abyss-hadal-app --test interface`. It records every field
@@ -223,6 +223,9 @@ message Manifest {
   optional string crop = 12;
   // What it exports, the usual one first. Empty: only `export_type`, without options.
   repeated ExportType exports = 13;
+  // The command that puts a file into a document, an edit that needs only the text `path`. Hadal runs it for
+  // a file of one of `file_types` that is dropped on a document. Missing: such a file opens by itself.
+  optional string place = 14;
 }
 
 // A kind of file an app exports.
@@ -284,6 +287,9 @@ message Param {
   Value default = 3;
   // The app has a list of valid values under this name.
   optional string choices = 4;
+  // Only for a path of an edit. The document keeps a copy of the file, and the command gets the copy's path.
+  // The text parameter that this names gets what the file was called, if it is empty.
+  optional string kept = 5;
   oneof type {
     AnyBool bool = 10;
     IntRange int = 11;

@@ -91,6 +91,8 @@ pub struct Manifest {
     pub paints: bool,
     /// See [`crate::App::crop`].
     pub crop: Option<&'static str>,
+    /// See [`crate::App::place`].
+    pub place: Option<&'static str>,
     pub engines: Vec<EngineInfo>,
 }
 
