@@ -647,15 +647,12 @@ fn swatch<'a>(app: &App, inside: Element<'a, Message>, fill: iced::Color, line: 
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{app_with, click, history, open_stub, shows};
+    use super::super::tests::{app_with, click, history, open_stub, shows, with_engines};
     use super::*;
     use abyss_hadal_app::{CommandSpec, Commands, Kind, ParamKind, ParamSpec, Shown, link};
-    use abyss_hadal_apps::Adapters;
     use abyss_hadal_core::{Config, Shell};
-    use abyss_hadal_port_image_host::ImageHost;
     use iced::mouse::{Button, Event as Mouse};
     use iced::{Point, Rectangle};
-    use port_harness::conformance::AdapterBinary;
 
     fn run(app: &mut App, id: &str, args: &[(&str, Value)]) {
         let inv = args.iter().fold(Invocation::new(id), |i, (k, v)| i.arg(k, v.clone()));
@@ -948,28 +945,11 @@ mod tests {
         assert_eq!((on_mask(&app), last(&app).0), ((2, true), edits), "from another layer, and no edit");
     }
 
-    /// Where the adapter `name` is, with the manifest that hadal gives it.
-    fn adapter(name: &'static str, bin: &'static str, variable: &'static str, (file, manifest): (&str, &[u8])) -> std::path::PathBuf {
-        let built = AdapterBinary::new(name, bin, variable, env!("CARGO_MANIFEST_DIR")).path().unwrap();
-        let path = built.parent().unwrap().join(file);
-        if std::fs::read(&path).ok().as_deref() != Some(manifest) {
-            std::fs::write(&path, manifest).unwrap();
-        }
-        path
-    }
-
     /// The only test here with engines: what is painted reaches the panel.
     #[test]
     fn thumbnails_show_what_is_painted() {
-        let raster = (crate::RASTER_MANIFEST_NAME, crate::RASTER_MANIFEST);
-        let raster = adapter("abyss-hadal-adapter-raster", "hadal-adapter-raster", "HADAL_ADAPTER_RASTER_BIN", raster);
-        let images = (crate::IMAGE_MANIFEST_NAME, crate::IMAGE_MANIFEST);
-        let images = adapter("abyss-hadal-adapter-image", "hadal-adapter-image", "HADAL_ADAPTER_IMAGE_BIN", images);
-        let adapters = Adapters { stub: Err("not here".into()), raster: Ok(raster) };
-        let apps = abyss_hadal_apps::apps(adapters, Arc::new(ImageHost::from_manifest(images)));
         let d = tempfile::tempdir().unwrap();
-        let mut app = app_with(Config::default());
-        app.shell = Shell::new(Config { documents_dir: Some(d.path().into()), ..Config::default() }, apps).0;
+        let mut app = with_engines(d.path());
         // Waits for the engines, unlike a command of the window.
         let run = |app: &mut App, id: &str, args: &[(&str, Value)]| {
             let inv = args.iter().fold(Invocation::new(id), |i, (k, v)| i.arg(k, v.clone()));

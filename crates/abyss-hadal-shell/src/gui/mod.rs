@@ -1695,6 +1695,30 @@ mod tests {
         App::boot(config, look, Options::default()).0
     }
 
+    /// Where the adapter `name` is, with the manifest that hadal gives it.
+    fn adapter(name: &'static str, bin: &'static str, variable: &'static str, (file, manifest): (&str, &[u8])) -> std::path::PathBuf {
+        let built = port_harness::conformance::AdapterBinary::new(name, bin, variable, env!("CARGO_MANIFEST_DIR")).path().unwrap();
+        let path = built.parent().unwrap().join(file);
+        if std::fs::read(&path).ok().as_deref() != Some(manifest) {
+            std::fs::write(&path, manifest).unwrap();
+        }
+        path
+    }
+
+    /// With the real apps and their engines, each in its own process, and documents in `dir`.
+    pub(super) fn with_engines(dir: &std::path::Path) -> App {
+        let raster = (crate::RASTER_MANIFEST_NAME, crate::RASTER_MANIFEST);
+        let raster = adapter("abyss-hadal-adapter-raster", "hadal-adapter-raster", "HADAL_ADAPTER_RASTER_BIN", raster);
+        let images = (crate::IMAGE_MANIFEST_NAME, crate::IMAGE_MANIFEST);
+        let images = adapter("abyss-hadal-adapter-image", "hadal-adapter-image", "HADAL_ADAPTER_IMAGE_BIN", images);
+        let adapters = abyss_hadal_apps::Adapters { stub: Err("not here".into()), raster: Ok(raster) };
+        let images = std::sync::Arc::new(abyss_hadal_port_image_host::ImageHost::from_manifest(images));
+        let mut app = app_with(Config::default());
+        let config = Config { documents_dir: Some(dir.into()), ..Config::default() };
+        app.shell = Shell::new(config, abyss_hadal_apps::apps(adapters, images)).0;
+        app
+    }
+
     #[test]
     fn the_watchdog_sees_updates_views_and_the_last_command() {
         let mut a = app();

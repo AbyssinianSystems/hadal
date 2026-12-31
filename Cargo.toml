@@ -36,7 +36,7 @@ abyss-hadal-app = { path = "crates/abyss-hadal-app" }
 abyss-hadal-apps = { path = "crates/abyss-hadal-apps" }
 abyss-hadal-stub = { path = "crates/abyss-hadal-stub" }
 # Tyrian, from its own repository (ADR-003). Moving it to a new revision ships what changed there.
-abyss-hadal-tyrian = { git = "https://github.com/AbyssinianSystems/tyrian", rev = "0bbf4b2e69b8b7bb9c35fa21cf0d6259e4dc92f3" }
+abyss-hadal-tyrian = { git = "https://github.com/AbyssinianSystems/tyrian", rev = "2792cd607549951a8ef58f62205461342fccda94" }
 port-harness = { path = "crates/port-harness" }
 abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
 abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }

@@ -227,6 +227,46 @@ fn a_layer_is_moved_scaled_and_turned_in_the_export() {
     assert_eq!(paint("turned.png", [(20, 15), (10, 24), (10, 18)]), [false, true, false]);
 }
 
+#[test]
+fn the_image_is_cropped_resized_and_turned_in_the_export() {
+    let d = tempfile::tempdir().unwrap();
+    picture(&d.path().join("in.png"));
+    let export = |file: &str| format!("command \"file.export\" {{\n  path = \"{file}\"\n}}\n");
+    let file = [
+        "command \"file.open\" {\n  path = \"in.png\"\n}\n".into(),
+        "command \"tyrian.crop\" {\n  x      = 100\n  y      = 50\n  width  = 120\n  height = 80\n}\n".into(),
+        export("cropped.png"),
+        "command \"tyrian.rotate_image\" {\n  degrees = 90\n}\n".into(),
+        export("turned.png"),
+        "command \"file.save_as\" {\n  path = \"doc\"\n}\ncommand \"file.close\" {}\ncommand \"file.open\" {\n  path = \"doc.tyr\"\n}\n"
+            .into(),
+        export("reopened.png"),
+        "command \"tyrian.resize_image\" {\n  width = 40\n}\n".into(),
+        export("small.png"),
+        "command \"tyrian.resize_canvas\" {\n  width  = 50\n  height = 60\n  anchor = \"top-left\"\n}\n".into(),
+        "command \"tyrian.flip_image\" {\n  direction = \"horizontal\"\n}\n".into(),
+        export("wide.png"),
+    ];
+    run_with(d.path(), 5, &file.concat());
+    let png = |name: &str| read(d.path().join(name));
+    let pixel = |p: &Png, x: u32, y: u32| {
+        let px = &p.bytes.as_chunks::<8>().0[(y * p.size.0 + x) as usize];
+        [0, 2, 4, 6].map(|c| u16::from_be_bytes([px[c], px[c + 1]]))
+    };
+    let (cropped, turned) = (png("cropped.png"), png("turned.png"));
+    assert_eq!((cropped.size, turned.size), ((120, 80), (80, 120)));
+    for (x, y) in [(0, 0), (119, 0), (60, 41), (119, 79)] {
+        let [r, g, b] = sample(100 + x, 50 + y);
+        assert_eq!(pixel(&cropped, x, y), [r, g, b, 65535], "{x},{y}");
+        let there = pixel(&turned, 79 - y, x);
+        assert!(there.iter().zip([r, g, b, 65535]).all(|(a, b)| a.abs_diff(b) <= 2), "{x},{y}: {there:?}");
+    }
+    assert!(png("reopened.png").bytes == turned.bytes);
+    let (small, wide) = (png("small.png"), png("wide.png"));
+    assert_eq!((small.size, wide.size), ((40, 60), (50, 60)));
+    assert_eq!((pixel(&wide, 0, 30)[3], pixel(&wide, 30, 30)[3]), (65535, 65535), "what the crop cut off is there again");
+}
+
 /// The brush in hand as the Brush panel makes it, with a tip and a grain from files.
 #[test]
 fn the_pointer_paints_with_a_tip_and_a_grain_from_image_files() {
