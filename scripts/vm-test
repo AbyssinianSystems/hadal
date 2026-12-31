@@ -382,11 +382,12 @@ def check_libraries(vm, out, version):
 
 def check_version(vm, out, version):
     says = in_app(vm, out, "version", f"for p in {PROGRAMS}; do \"$p\" --version </dev/null 2>&1 || echo \"$p: exit code $?\"; done")
-    # An app from another repository has a version of its own, but says its commit like the rest.
+    # An app from another repository has a version of its own. It still has to name the commit it is from,
+    # which a build from somebody's checkout does not (`dev`).
     apps = tomllib.loads((Path(__file__).resolve().parent.parent / "apps.toml").read_text(encoding="utf-8"))
     others = {program for app in apps.values() for program in app["programs"]}
     wrong = [line for line in says.splitlines()
-             if version not in line.split() and not (line.split()[:1] and line.split()[0] in others and "(commit " in line)]
+             if version not in line.split() and not (line.split()[:1] and line.split()[0] in others and re.search(r"\(commit [0-9a-f]{40}, ", line))]
     if wrong or not says.strip():
         raise Failed("; ".join(wrong) or "there are no programs in the archive")
 

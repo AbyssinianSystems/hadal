@@ -231,6 +231,7 @@ jobs:
           run=$(./hadal run image/edit.hcl)
           echo "$run"
           grep -q '^ok   file.export: Exported ' <<<"$run"
+          grep -q 'layers=2 ' <<<"$run"
           test -s image/edited.png
 
   ready:
