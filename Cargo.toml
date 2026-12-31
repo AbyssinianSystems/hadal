@@ -47,6 +47,7 @@ abyss-hadal-port-image-conformance = { path = "crates/abyss-hadal-port-image-con
 abyss-hadal-adapter-image = { path = "crates/abyss-hadal-adapter-image" }
 abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
 abyss-hadal-port-raster-conformance = { path = "crates/abyss-hadal-port-raster-conformance" }
+abyss-hadal-port-video = { path = "crates/abyss-hadal-port-video" }
 raster-engine = { path = "crates/raster-engine" }
 brush-model = { path = "crates/brush-model" }
 brush-engine = { path = "crates/brush-engine" }
@@ -129,6 +130,10 @@ port-harness = { path = "crates/port-harness" }
 
 # Compares whole pictures pixel by pixel: unoptimised, its tests take ten times as long.
 [profile.dev.package.abyss-hadal-port-raster-conformance]
+opt-level = 2
+
+# Draws and compares pictures pixel by pixel.
+[profile.dev.package.abyss-hadal-port-video-conformance]
 opt-level = 2
 
 # They fill and copy every tile byte by byte: unoptimised, that took a third of the raster suites.
