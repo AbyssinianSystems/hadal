@@ -1,0 +1,238 @@
+# Scorecard: how ready Tyrian and Hadal are
+
+Last reviewed 2026-12-31, at `main` 0dd451d (Tyrian a13f7df). What it answers: who can do real work with this today, what stops the others, and how fast it is. What is built is in `phase-0b-progress.md` and `phase-0c-progress.md`; this page starts from the user.
+
+**Nobody can replace their current tool with it yet.** The nearest is somebody who paints with a mouse. No release has Tyrian in it: the newest, v0.2.0 of 2026-12-22, is older than Tyrian's place in the suite.
+
+## How to read it
+
+- Each kind of user has a list of jobs. A job counts 1 if it works, ½ if part of it does, 0 if not. The score is the share of jobs.
+- "Works" needs evidence: a test, a measured run or a command in `hadal commands`.
+- **Estimates:** which jobs are on a list, that they all weigh the same, and every "Real work today?" are judgement. No outside user has checked them. The score says how much is there, not how good it is, and one missing job can stop somebody at 75%.
+- Read "Real work today?" before the score.
+- A pen is not scored. The window ignores pressure and tilt (iced 0.14 drops them), so a pen paints like a mouse. For somebody who paints with a pen, the painter's score does not hold.
+
+| Kind of user | Real work today? | Score | What stops them first |
+| --- | --- | --- | --- |
+| Tyrian: painter, with a mouse | Partly: a painting from a blank canvas to a PNG | 67% (8 of 12) | Cannot move or select what is painted |
+| Tyrian: photo retoucher | No | 46% (5½ of 12) | No tone or colour adjustments |
+| Tyrian: compositor or designer | No | 42% (5 of 12) | A second picture cannot be placed in a document |
+| Tyrian: automation | No | 56% (4½ of 8) | Tide refuses Tyrian; no edit a batch job needs |
+| Hadal: somebody who installs it | No | 50% (6 of 12) | No build with an app in it |
+| Hadal: pipeline author | No: stub files only | 75% (7½ of 10) | Workflows reach no real app |
+| Hadal: builder of the next app | Not yet: gated on #312 | 50% (5 of 10) | Apps cannot run as their own program |
+
+## Tyrian
+
+Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/tyrian/issues/8)), run on 2026-12-31 on the desktop (see "Machines") at edb22a4.
+
+- Everything on its list passed, and no bug was filed.
+- 121 app tests passed. In a scripted run 254 of 255 checks passed. The other expected pigment mixing to change a grey mask, which it should not.
+- With a real mouse in the window: paint, erase, add and reorder a layer, paint a mask, save, close, reopen. The PNG was the same, byte for byte, before and after reopening.
+- Not done by hand: delete, hide, blend mode, opacity, and most of the Brush panel. Tests cover those. Not tried: a pen, another PC.
+
+"Tests" below are `tests/app.rs` and `tests/saving.rs` in the `tyrian` repo, `crates/abyss-hadal-shell/tests/tyrian.rs`, and the raster port's conformance suite.
+
+### Painter, with a mouse
+
+| Job | Now | Evidence |
+| --- | --- | --- |
+| Start a blank canvas, 8 or 16 bit | Yes | Tests, test build |
+| Paint and erase with every brush setting | Yes | Tests, test build |
+| Smudge, and mix colours as pigment | Yes | Tests, test build |
+| Add, group, reorder, hide, blend and clip layers | Yes | Tests, test build |
+| Paint on masks | Yes | Tests, test build |
+| Undo and redo everything | Yes | Tests, test build |
+| Save, reopen, and lose no stroke in a crash | Yes | Tests, one of which kills Hadal while it paints |
+| Have the paint keep up with the hand | Part | S1: 1 or 2 of 300 moves were late on the laptop. The desktop's window has not been measured |
+| Keep a set of brushes and switch between them | Part | `brush.use` takes a brush as text. The window has no control for it |
+| Pick up a colour from the canvas | No | No such command |
+| Select, move or transform what is painted | No | No such command |
+| Crop or resize the canvas | No | No such command |
+
+### Photo retoucher
+
+| Job | Now | Evidence |
+| --- | --- | --- |
+| Open a PNG, JPEG, TIFF or WebP | Yes | Tests, test build |
+| Hide parts of a layer with a painted mask | Yes | Tests, test build |
+| Paint corrections on a blended layer | Yes | Tests, test build |
+| Undo, save and reopen | Yes | Tests, test build |
+| See the photo's true colours | Part | Profiles are read and shown as sRGB. Wide-gamut screens wait for 0.2 (#180) |
+| Export for delivery | Part | PNG only |
+| Work on a 24 MP photo without waiting | Part | S6 to S9 |
+| Adjust tone and colour | No | The engine has levels and slope, offset, power. No command reaches them |
+| Select an area | No | No such command |
+| Clone or heal | No | No such command |
+| Crop, straighten or resize | No | No such command |
+| Sharpen, blur or reduce noise | No | The engine has a box blur. No command reaches it |
+
+### Compositor or designer
+
+| Job | Now | Evidence |
+| --- | --- | --- |
+| Open a picture as a layer of a new document | Yes | Tests, test build |
+| Group, blend and fade layers | Yes | Tests, test build. All blend modes have a name and a test |
+| Mask and clip layers | Yes | Tests, test build |
+| Undo, save and reopen | Yes | Tests, test build |
+| Fill with colours, gradients and shapes | Part | One flat colour per fill layer |
+| Export for the web | Part | PNG only, at the document's size |
+| Place a second picture in a document | No | It opens as another document |
+| Move, scale or turn a layer | No | Built in the engine (`raster-engine.md`, "Batch 2"). No command reaches it |
+| Cut out a subject | No | No selections. A mask painted by hand is the only way |
+| Set type | No | No such command |
+| Add shadows and glows | No | Not built |
+| Exchange files with Photoshop | No | Not built |
+
+### Automation
+
+| Job | Now | Evidence |
+| --- | --- | --- |
+| Run every edit without a window | Yes | Tests, test build |
+| Find a bad file before anything runs | Yes | `hadal check`, tried on Tyrian's commands |
+| Keep old files working | Yes | Command sets have versions (ADR-035). Tyrian's 1 and 2 run unchanged; no real upgrade step has been needed yet |
+| Get the same pixels as in the window | Yes | Tests |
+| Read and write the usual formats | Part | Reads four, writes PNG |
+| Run over a folder with Tide | No | Tried: "unknown app `tyrian`" (#337) |
+| Resize, convert or adjust in a batch | No | No such commands |
+| Check an export against a policy | No | Policies read stub files only |
+
+## Hadal
+
+### Somebody who installs it
+
+| Job | Now | Evidence |
+| --- | --- | --- |
+| Find a command: menus, palette, shortcuts | Yes | Tests, owner check 2026-12-20 |
+| Arrange panels and keep the layout | Yes | Tests, owner check 2026-12-20 |
+| Lose nothing in a crash | Yes | Tests kill the process. One test of the offer to recover is flaky (#303) |
+| Pan and zoom a huge image smoothly | Yes | S3 |
+| Choose the graphics card or the processor | Yes | Tests (ADR-049) |
+| Download a build | Part | v0.2.0 has archives for three systems, without an app |
+| Learn it from a guide | Part | Two guides, both about the shell. None about Tyrian |
+| Install it, signed | No | No installer, nothing signed (ADR-032) |
+| Get updates | No | Not decided (#316) |
+| Change a shortcut | No | No such command or setting |
+| Use a screen reader | No | iced 0.14 has no accessibility support. By keyboard alone the palette reaches the commands, but buttons take no focus |
+| Use a second window or screen | No | Not built (#68, #313) |
+
+### Pipeline author
+
+| Job | Now | Evidence |
+| --- | --- | --- |
+| Describe a batch as text and see the plan first | Yes | `tide` tests `plan.rs` |
+| Run only what changed | Yes | `plan.rs` |
+| Stop for an approval | Yes | `gate.rs` |
+| Queue work and carry on after a crash | Yes | `queue.rs`. Two of its tests are flaky on Windows (#319, #334) |
+| Start on new files in a folder | Yes | `queue.rs`, the 0c gate |
+| Pick files by rating or tag | Yes | `plan.rs`, source `remora` |
+| Drive Hadal from another program | Yes | `hadal serve`, JSON replies (ADR-028) |
+| Refuse an export that breaks a rule | Part | Size, bytes and format, of stub files |
+| Use a real app in a step | No | `KNOWN_APPS` in Tide is the stub (#337) |
+| Make one output from several inputs | No | #36 |
+
+### Builder of the next app
+
+| Job | Now | Evidence |
+| --- | --- | --- |
+| Run an engine behind a port, in its own process | Yes | Three ports do |
+| Prove an engine right with a conformance suite | Yes | Three suites |
+| Get palette, forms, recipes and headless runs from typed commands | Yes | Tyrian does |
+| Get saving, undo and crash recovery from the shell | Yes | Tyrian does |
+| Use a shared canvas and colour controls | Yes | Tyrian does |
+| Run the app as its own program | No | ADR-062, #308 to #312 |
+| Describe panels without changing the shell | No | #309 |
+| Use a timeline | No | #24. Moray needs it |
+| Use a node graph | No | #25 |
+| Offer the app in workflows | No | Tide's list of apps is fixed in its code (#337) |
+
+## Gaps, ranked
+
+By how many kinds of user a gap stops, then by how early in their work. The order is a judgement. There are no hours: nothing here has been estimated.
+
+### Tyrian
+
+| # | Gap | Stops | Issue |
+| --- | --- | --- | --- |
+| T1 | Move, scale and turn layers. The engine does it; commands and handles are missing | Painter, compositor, automation | #189 |
+| T2 | Selections | Painter, retoucher, compositor | Only in [tyrian#4](https://github.com/AbyssinianSystems/tyrian/issues/4) |
+| T3 | Crop, and resize the canvas or the image | Painter, retoucher, automation | No issue |
+| T4 | Adjust tone and colour, as layers. The engine has the first few | Retoucher, automation | #190 |
+| T5 | Export JPEG and TIFF. The image port already writes both, and WebP | Retoucher, compositor, automation | Only in tyrian#4 |
+| T6 | Tyrian in Tide workflows, policies included | Automation, and the Phase 1 gate (#20) | #337 |
+| T7 | Place a picture as a layer. ADR-063 leaves open whether it is a copy or a link | Compositor | No issue |
+| T8 | Clone and heal brushes. #197 has the engine part of cloning only | Retoucher | No issue |
+| T9 | Slow PNG export (S8) and slow layer edits on large photos (S7) | Retoucher | No issue |
+| T10 | Sharpen, blur, reduce noise | Retoucher | #191 |
+| T11 | Type | Compositor | No issue |
+| T12 | Colour picker on the canvas, and a brush library | Painter, a detour each time | No issue |
+| T13 | Gradients, shadows and glows | Compositor | #195, #193 |
+| T14 | PSD files | Compositor | #34 |
+
+Set aside by the owner, so not ranked: pen pressure and tilt. No issue.
+
+### Hadal
+
+| # | Gap | Stops | Issue |
+| --- | --- | --- | --- |
+| H1 | Apps as their own programs | App builder, and every app after Tyrian | #308 to #312 |
+| H2 | Workflows with a real app and real files | Pipeline author | #337 |
+| H3 | A release with an app in it, then a way to install and update it | Anybody outside the project | #316, #317 |
+| H4 | Accessibility | Everybody who needs it, completely | #35 |
+| H5 | A guide to Tyrian | Anybody new | No issue |
+| H6 | The timeline widget | Moray | #24 |
+| H7 | One output from several inputs | Pipeline author | #36 |
+| H8 | Second windows | Anybody with two screens | #68, #313 |
+| H9 | Shortcuts that can be changed | A detour | No issue |
+| H10 | Flaky tests around recovery and the queue. The cause is not known, so a fault in Hadal is not ruled out | Trust in "loses nothing" | #303, #319, #334 |
+| H11 | Autosave | Few: the crash journal covers most of it | #216 |
+
+## Speed
+
+Status: **met**, **over**, **unclear** (measured, but not enough to say), or **not measured**. A target in *italics* is Claude's proposal, not yet confirmed. The others are from `design-engine-ports.md` (3.6), #199 or the pass line of 2026-12-20.
+
+| Id | What | Target | Last number | Where and when | Status |
+| --- | --- | --- | --- | --- | --- |
+| S1 | Mouse move to the frame that shows the paint: soft 250 px brush, 5 layers, 3840 x 2160 | ≤ 16.7 ms | p50 6.8 and 6.9, p95 7.0 and 7.1, max 17.6 and 17.3 ms. 1 and 2 of 300 moves over | Laptop, 2026-12-26, 5307011, 2 runs of `hadal --bench-paint` | Unclear: met at p95, single moves over |
+| S2 | The same without the window | ≤ 16.7 ms | p50 2.0, p95 3.1, max 7.4 ms | Laptop, engine on the card, 2026-12-29, fa3c0a3 | Met |
+| S3 | Pan and zoom, 100 MP | 60 fps, window p99 < 25 ms | p99 17.7 to 21.3 ms, six runs. Two hitches, of 62 and 417 ms | Desktop, 2026-12-19, archive PR #12, `hadal --bench` | Met, but see #145 |
+| S4 | Slider preview, engine only: 5 layers, 33 MP, shown at 3840 x 2160 | ≤ 50 ms | Desktop 10 (CPU), 21 (GPU). Laptop 23 (CPU), 31 (GPU). Medians | 2026-12-23 and 2026-12-24, `layers_bench` | Met |
+| S5 | The same bench, hard cases at 3840 x 2160 | ≤ 50 ms | 20 px blur over 5 layers: desktop 120 (CPU), 28 (GPU); laptop 84 (CPU), 46 (GPU). Turned layer: laptop 97 (CPU), 39 (GPU). Medians | As S4 | Over on the CPU |
+| S6 | Open a 24 MP JPEG or PNG | *≤ 1 s* | 310 and 331 ms (12 MP JPEG: 159) | Cloud, 2026-12-31, 0dd451d, 5 runs | Met |
+| S7 | Change a layer's opacity in a photo, whole command | ≤ 50 ms | 24 MP: 85 to 92 ms. 12 MP: 47 | Cloud, as S6 | Over at 24 MP |
+| S8 | Export a 24 MP photo as PNG | *≤ 2 s* | 4.3 s (12 MP: 2.3) | Cloud, 2026-12-31, 0dd451d, 3 runs | Over |
+| S9 | Save as `.tyr`, then open it, 24 MP | *≤ 1 s each* | Save 15 ms (65 from a PNG), open 304 to 340 ms | Cloud, as S6 | Met |
+| S10 | Open a document with 3,000 strokes, 4096 x 4096 | *≤ 1 s* | 0.7 s. Painting them again would take 9.9 s | Cloud, before 2026-12-30, ADR-063 | Met |
+| S11 | First canvas after start | *≤ 50 ms* | 5 ms once the engine is warm. Warming up took 3.1 s, and a canvas opened earlier waits for the rest | Desktop, 2026-12-30, one run (#297) | Unclear |
+| S12 | Small message to an engine and back | p99 < 1 ms | 0.31 and 0.32 ms | Desktop, 2026-12-22, e0b9372, debug build | Met |
+| S13 | Start Hadal to a window that can be used | *≤ 2 s* | | | Not measured |
+| S14 | Memory with a 24 MP photo and 5 layers | *≤ 2 GB* | | | Not measured |
+| S15 | Batch export | Within 10% of in-process | | Needs a real batch (#337) | Not measured |
+| S16 | Engine restart, document back | < 2 s | | Tests check the pixels, not the time | Not measured |
+
+How S6 to S9 were measured: `hadal serve` with the engine on the CPU, its default without a window, and one `hadal send` per command, timed from outside. That adds about 5 ms. Numbers are medians, in a 1280 x 800 view. The photos are generated (waves and noise), so real ones will compress differently. The one-minute load was 0.25 to 0.42 on 4 processors before and after the runs.
+
+### Second looks
+
+- **S7 does not fit S4.** The engine alone shows a 33 MP document at 1920 x 1080 in 12 ms on the same kind of cloud machine, but one opacity change in Hadal took 85 ms or more at 24 MP. Nobody has looked for the reason.
+- **S8 depends on the picture.** The same export of one flat colour took 0.5 s, so most of the time is probably compression. Not profiled.
+- **S1 is one laptop.** The log named the graphics card for the engine in a later run, not in these two, and never for the window. A rerun on 2026-12-29 hung in the window half, probably because the screen was locked; no cause was confirmed.
+- No number here is from an AMD, Intel or Apple graphics card, and none of Tyrian's is from macOS.
+
+### Machines
+
+| Name | What it is |
+| --- | --- |
+| Desktop | The owner's: Windows 11, Core Ultra 7 265F (20 cores), RTX 5060 Ti |
+| Laptop | Fedora 45, Ryzen 5 3600 (12 threads), GTX 1660 Ti mobile, NVIDIA driver 620.85.02. Background load was 2.4 to 5.2 in S4 and S5, and not noted in S1 and S2 |
+| Cloud | Linux container, 4 virtual CPUs of a shared 2.3 GHz Xeon, no graphics card. Another machine of the same kind can differ by 20% |
+
+## Keeping it honest
+
+- When a pull request closes a gap or changes a job's answer, change its row, the score and the date at the top in that pull request.
+- Give each number its date, commit, machine and number of runs. Do not measure on a loaded machine. If you had to, write the load beside the number.
+- Do not raise a job to "yes" because the engine can do it. A user has to reach it.
+- Mark what is guessed. Replace a guess when somebody outside the project has tried it.
+- A kind of user is added when an app for them exists.
+
+The shape comes from [photocraft](https://github.com/storytold/photocraft)'s roadmap, gaps and scorecard pages. The text and the numbers are our own.
