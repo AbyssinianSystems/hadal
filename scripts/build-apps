@@ -24,15 +24,17 @@ def run(*command, **more):
 def check_out(name, app):
     """The app's repository at its `rev`, which nothing else writes to."""
     to = ROOT / "target" / "apps" / name
-    git = ("git", "-C", to)
-    if not (to / ".git").exists():
+    # Named outright: with a broken `.git` here, git would take the repository around it, which is ours, and
+    # check the app out over it. CI's cache keeps the folders of target/ and deletes the files in them.
+    git = ("git", "--git-dir", to / ".git", "--work-tree", to)
+    if not (to / ".git" / "HEAD").is_file():
         to.mkdir(parents=True, exist_ok=True)
         run("git", "init", "-q", to)
     says = lambda *args: subprocess.run([*map(str, git), *args], capture_output=True, text=True).stdout.strip()
     if says("rev-parse", "-q", "--verify", "HEAD") != app["rev"]:
         run(*git, "fetch", "-q", "--depth", "1", app["repository"], app["rev"])
         run(*git, "-c", "advice.detachedHead=false", "checkout", "-q", "--force", app["rev"])
-    if says("status", "--porcelain"):
+    if run(*git, "status", "--porcelain", stdout=subprocess.PIPE).stdout:
         sys.exit(f"build-apps: {to} was edited. Delete it, or build a checkout of your own with --from {name}=DIR")
     return to
 
