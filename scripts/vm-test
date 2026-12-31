@@ -16,6 +16,7 @@ Needs Linux with KVM, QEMU, ssh and genisoimage. No root and no libvirt.
 import argparse
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -37,29 +38,29 @@ ARCHIVE = re.compile(r"hadal-(\d+\.\d+\.\d+)-linux-x86_64\.tar\.gz")
 STAGES = {
     "bare": "as installed, no desktop",
     "x11": "a small X11 desktop with software graphics",
-    "x11-keyboard": "the same with libxkbcommon-x11, which small desktops lack",
+    "x11-libs": "the same with the libraries that Hadal needs and small desktops lack",
     "wayland": "the same with a Wayland compositor",
 }
 CHECKS = {
     "bare": ["libraries", "version", "run", "tide", "image"],
     "x11": ["window", "window-run"],
-    "x11-keyboard": ["window", "window-run"],
+    "x11-libs": ["window", "window-run"],
     "wayland": ["window-run"],
 }
 
 APT = "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends "
 # `x11` has the desktop's own packages only. A library that Hadal needs and these do not bring has to
 # show up as a failure, so do not add one there to make a check pass: give it a stage of its own, so
-# that what comes after it is still tested.
+# that what comes after it is still tested. The test's own tools count: xdotool brings libxkbcommon and libXi.
 MACHINES = {
     "ubuntu-24.04": {
         "about": "Ubuntu 24.04, the oldest glibc Hadal supports (ADR-041)",
         "url": "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img",
         "sums": "SHA256SUMS",
         "hash": "sha256",
-        "x11": APT + "linux-image-generic xserver-xorg-core xserver-xorg-input-libinput openbox dbus xdotool"
+        "x11": APT + "linux-image-generic xserver-xorg-core xserver-xorg-input-libinput openbox dbus x11-utils"
         " x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers fonts-dejavu-core",
-        "x11-keyboard": APT + "libxkbcommon-x11-0",
+        "x11-libs": APT + "libxkbcommon-x11-0",
         "wayland": APT + "weston",
     },
     "debian-13": {
@@ -68,10 +69,10 @@ MACHINES = {
         "sums": "SHA512SUMS",
         "hash": "sha512",
         # The cloud kernel has no graphics drivers.
-        "x11": APT + "linux-image-amd64 xserver-xorg-core xserver-xorg-input-libinput openbox dbus xdotool"
+        "x11": APT + "linux-image-amd64 xserver-xorg-core xserver-xorg-input-libinput openbox dbus x11-utils"
         " x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers fonts-dejavu-core"
         " && apt-get purge -y 'linux-image*cloud-amd64'",
-        "x11-keyboard": APT + "libxkbcommon-x11-0",
+        "x11-libs": APT + "libxkbcommon-x11-0",
         "wayland": APT + "weston",
     },
     "fedora-45": {
@@ -81,8 +82,8 @@ MACHINES = {
         "sums": "Fedora-Cloud-45-1.4-x86_64-CHECKSUM",
         "hash": "sha256",
         "x11": "dnf install -y --setopt=install_weak_deps=False xorg-x11-server-Xorg xorg-x11-drv-libinput"
-        " openbox dbus-tools xdotool xset mesa-dri-drivers mesa-vulkan-drivers dejavu-sans-fonts",
-        "x11-keyboard": "dnf install -y --setopt=install_weak_deps=False libxkbcommon-x11",
+        " openbox dbus-tools xwininfo xset mesa-dri-drivers mesa-vulkan-drivers dejavu-sans-fonts",
+        "x11-libs": "dnf install -y --setopt=install_weak_deps=False libxkbcommon-x11 libXi",
         "wayland": "dnf install -y --setopt=install_weak_deps=False weston",
     },
 }
@@ -119,6 +120,15 @@ def run(*command):
     if done.returncode:
         raise Failed(f"{command[0]} failed ({done.returncode}):\n{done.stdout[-3000:]}")
     return done.stdout
+
+
+@contextlib.contextmanager
+def failing(what):
+    """Turns network, file and socket errors into Failed, so that the other machines are still tested."""
+    try:
+        yield
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        raise Failed(f"{what}: {type(e).__name__}: {e}") from None
 
 
 def wait_for(what, seconds, check):
@@ -192,10 +202,10 @@ class Vm:
                 self.ssh_command(command, user), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout)
         except subprocess.TimeoutExpired as e:
+            said = (e.stdout or b"").decode(errors="replace")
             if not check:
-                return subprocess.CompletedProcess(command, 124, "")
-            said = (e.stdout or b"").decode(errors="replace").strip()[-1000:]
-            raise Failed(f"no end after {timeout} s: {command[-120:]}\n{said}") from None
+                return subprocess.CompletedProcess(command, 124, said)
+            raise Failed(f"no end after {timeout} s: {command[-120:]}\n{said.strip()[-1000:]}") from None
         if check and done.returncode:
             raise Failed(f"exit code {done.returncode}: {done.stdout.strip()[-3000:]}")
         return done
@@ -214,7 +224,7 @@ class Vm:
             raise Failed("the virtual machine did not shut down") from None
 
     def screenshot(self, path, kind="png"):
-        with socket.socket(socket.AF_UNIX) as s:
+        with failing("screenshot"), socket.socket(socket.AF_UNIX) as s:
             s.settimeout(30)
             s.connect(f"{self.tmp}/qmp")
             lines = s.makefile("rw")
@@ -297,7 +307,10 @@ def make_bare(home, disk, log):
         run("genisoimage", "-quiet", "-o", str(tmp / "seed.iso"), "-V", "cidata", "-r", "-J",
             str(tmp / "user-data"), str(tmp / "meta-data"))
         with Vm(home, disk, log, ["-drive", f"file={tmp / 'seed.iso'},if=virtio,format=raw,readonly=on"]) as vm:
-            vm.ssh("cloud-init status --wait", check=False, timeout=600)
+            done = vm.ssh("cloud-init status --wait", check=False, timeout=600)
+            # 2 means that it finished with warnings.
+            if done.returncode not in (0, 2):
+                raise Failed(f"the first start did not finish ({done.returncode}): {done.stdout.strip()[-1000:]}")
             # Later starts have no seed, and must keep this user and network.
             vm.ssh("touch /etc/cloud/cloud-init.disabled")
             vm.shut_down()
@@ -345,7 +358,7 @@ def in_app(vm, out, check, command, timeout=120):
     with open(out / f"{check}.log", "a") as log:
         log.write(f"$ {command}\n{done.stdout}[exit code {done.returncode}]\n")
     if done.returncode == 124:
-        raise Failed(f"no end after {timeout} s: {command}")
+        raise Failed(f"no end after {timeout} s: {done.stdout.strip()[-1500:]}")
     if done.returncode:
         raise Failed(f"exit code {done.returncode}: {done.stdout.strip()[-1500:]}")
     return done.stdout
@@ -387,8 +400,10 @@ def check_tide(vm, out, version):
 
 
 def check_image(vm, out, version):
-    # Archives up to 0.2 have no raster adapter, so there an image only opens.
+    # 0.1 and 0.2 were released without the raster adapter, so there an image only opens.
     edits = vm.ssh("test -e hadal/hadal-adapter-raster", "tester", check=False).returncode == 0
+    if not edits and tuple(map(int, version.split("."))) >= (0, 3, 0):
+        raise Failed("hadal-adapter-raster is not in the archive")
     in_app(vm, out, "image", f"rm -rf ~/image && mkdir ~/image && echo {DOT_PNG} | base64 -d > ~/image/dot.png"
            f" && printf %s {shlex.quote(EDIT_HCL if edits else OPEN_HCL)} > ~/image/image.hcl")
     expect(in_app(vm, out, "image", "./hadal run ~/image/image.hcl"), "doc 1 dot.png (", "pixels=1x1")
@@ -421,7 +436,7 @@ def start_wayland(vm):
         raise Failed(f"{e}: {vm.ssh('tail -n 20 weston.log', 'tester', check=False).stdout}") from None
 
 
-START = {"x11": start_x11, "x11-keyboard": start_x11, "wayland": start_wayland}
+START = {"x11": start_x11, "x11-libs": start_x11, "wayland": start_wayland}
 X11 = "env -u WAYLAND_DISPLAY DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/$(id -u)"
 WAYLAND = "env -u DISPLAY WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/$(id -u)"
 
@@ -455,13 +470,17 @@ def check_window(vm, out, version):
     with window_open(vm, out / "window.log") as alive:
         try:
             wait_for("a visible window", 60, lambda: alive() and vm.ssh(
-                "DISPLAY=:0 xdotool search --onlyvisible --name Hadal", "tester", check=False).returncode == 0)
+                "DISPLAY=:0 xwininfo -name Hadal | grep -q IsViewable", "tester", check=False).returncode == 0)
             # Text has smooth edges, so a drawn window has many colors.
             wait_for("a drawn window", 60, lambda: alive() and vm.colors() > before + 60)
             time.sleep(5)
             alive()
-        finally:
-            vm.screenshot(out / "window.png")
+        except Failed:
+            # The reason above matters more than a picture that cannot be taken.
+            with contextlib.suppress(Failed):
+                vm.screenshot(out / "window.png")
+            raise
+        vm.screenshot(out / "window.png")
 
 
 def check_window_run(display):
@@ -523,10 +542,10 @@ def summary(reason):
 
 
 def table(rows):
-    lines = [f"{'machine':14} {'stage':12} {'check':11} result"]
+    lines = [f"{'machine':14} {'stage':8} {'check':11} result"]
     for name, stage, check, reason in rows:
         short = "ok" if reason is None else "FAIL " + summary(reason)[:200]
-        lines.append(f"{name:14} {stage:12} {check:11} {short}")
+        lines.append(f"{name:14} {stage:8} {check:11} {short}")
     return "\n".join(lines)
 
 
@@ -557,6 +576,12 @@ def self_test():
             raise AssertionError("kept a file with a wrong checksum")
         except Failed:
             assert not list(target.iterdir())
+        try:
+            with failing("preparing"):
+                download({**machine, "sums": "missing"}, target)
+            raise AssertionError("downloaded without checksums")
+        except Failed as e:
+            assert "URLError" in str(e), e
         (source / "SUMS").write_text(f"{hashlib.sha256(b'image').hexdigest()}  one.img\n")
         assert download(machine, target).read_text() == "image"
     ids = {recipe_id(m, s) for m in MACHINES.values() for s in STAGES}
@@ -616,7 +641,8 @@ def main():
     rows = []
     for name in names or MACHINES:
         try:
-            disks = prepare(home, name)
+            with failing("preparing"):
+                disks = prepare(home, name)
         except Failed as e:
             say(f"{name}: could not prepare the images: {e}")
             rows += [(name, s, c, "the images could not be prepared") for s in STAGES for c in CHECKS[s]]

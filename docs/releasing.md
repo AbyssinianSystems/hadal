@@ -57,7 +57,7 @@ scripts/vm-test --list                                       # the machines, sta
 
 For a release that waits for approval, use the Linux archive in the run's `release` artifact.
 
-Every stage starts from a clean copy: `bare` (as installed: the programs, the example command file and workflow, an image), `x11` (the window on a small desktop), `x11-keyboard` (the same with `libxkbcommon-x11`, which not every desktop has) and `wayland` (the window under a compositor without a screen). The graphics are Mesa's software driver. The result is a table, and the exit code is 1 when a check failed. Look at the screenshots too, because a check only sees that something was drawn.
+Every stage starts from a clean copy: `bare` (as installed: the programs, the example command file and workflow, an image), `x11` (the window on a small desktop), `x11-libs` (the same with the libraries Hadal needs that not every desktop has, such as `libxkbcommon-x11`) and `wayland` (the window under a compositor without a screen). The graphics are Mesa's software driver. The result is a table, and the exit code is 1 when a check failed. Look at the screenshots too, because a check only sees that something was drawn.
 
 Everything is in `~/hadal-vms` (`--dir` or `HADAL_VM_DIR` changes it): logs and screenshots in `results/`, images in `images/` and `prepared/`. The first run downloads and prepares the machines. Delete `prepared/` for newer packages, or the whole folder to start over. To add a distribution with a cloud-init image, add an entry to `MACHINES` in the script.
 
