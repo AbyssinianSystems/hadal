@@ -42,6 +42,9 @@ impl OpenStroke {
 
 /// The largest brush whose strokes the CPU paints for a GPU, in pixels.
 const NEAR_SIZE: f32 = 500.0;
+/// The most dab pixels it paints for each pixel the stroke is long. Grain and wet pigment, the slowest,
+/// then take about half a frame at 6000 px/s.
+const NEAR_WORK: f32 = 5000.0;
 /// The fewest hardware threads for that,
 const NEAR_THREADS: u32 = 8;
 /// and the most layers.
@@ -52,8 +55,16 @@ const NEAR_LAYERS: usize = 10;
 /// machine, never by a timing: a stroke that is painted again takes the same way.
 fn is_small(setup: &Setup, graph: &Graph, threads: u32) -> bool {
     let light = |l: &Layer| l.spreading() == 0 && l.planes().all(|p| !l.is_resampled(p));
+    // Drives multiply, and a curve is highest and lowest at one of its points.
+    let driven = |s: Setting, pick: fn(f32, f32) -> f32| {
+        let ends = setup.brush.drives.iter().filter(|d| d.setting == s).map(|d| d.curve.0.iter().map(|p| p[1]).reduce(pick).unwrap_or(1.0));
+        ends.fold(setup.brush.get(s), |v, end| v * end).clamp(s.info().min, s.info().max)
+    };
+    let (size, count) = (driven(Setting::Size, f32::max), driven(Setting::Count, f32::max).round());
+    let step = (size * driven(Setting::Spacing, f32::min)).max(0.5);
     threads >= NEAR_THREADS
-        && setup.brush.get(Setting::Size) <= NEAR_SIZE
+        && size <= NEAR_SIZE
+        && count * size * size / step <= NEAR_WORK
         && graph.layers.iter().filter(|l| l.visible).count() <= NEAR_LAYERS
         && graph.layers.iter().all(|l| !l.visible || light(l))
 }
@@ -200,7 +211,7 @@ impl Doc {
 mod tests {
     use super::*;
     use abyss_hadal_port_raster::{ColorSpace, Content, Depth, DocSpec, Graph, GraphDelta, Layer, Op};
-    use brush_model::Brush;
+    use brush_model::{Brush, Curve, Input};
 
     /// Along the canvas, over four tiles.
     const POINTS: fn() -> [Point; 2] = || [Point::new(10.0, 50.0, 0.0), Point::new(1040.0, 50.0, 8.0)];
@@ -248,6 +259,16 @@ mod tests {
         assert!(!is_small(&setup(NEAR_SIZE + 1.0), &layers(10), 8));
         assert!(!is_small(&setup(NEAR_SIZE), &layers(11), 8));
         assert!(!is_small(&setup(NEAR_SIZE), &layers(10), 7));
+
+        let brush = |b: Brush| Setup { brush: b, ..Setup::default() };
+        let dense = Brush::default().with(Setting::Size, 250.0).with(Setting::Spacing, 0.02);
+        assert!(!is_small(&brush(dense), &layers(1), 8), "dense dabs");
+        let base = || Brush::default().with(Setting::Size, 400.0);
+        assert!(!is_small(&brush(base().with(Setting::Count, 3.0)), &layers(1), 8), "many dabs");
+        let drive = |s, from, to| base().driven(s, Input::Pressure, 1.0, Curve(vec![[0.0, from], [1.0, to]]));
+        assert!(is_small(&brush(drive(Setting::Size, 0.0, 1.0)), &layers(1), 8));
+        assert!(!is_small(&brush(drive(Setting::Size, 0.0, 2.0)), &layers(1), 8), "grows past the limit");
+        assert!(!is_small(&brush(drive(Setting::Spacing, 0.1, 1.0)), &layers(1), 8), "gets dense");
 
         let mut blurred = layers(2);
         blurred.layers.push(Layer::new(LayerId(3), Content::Adjustment(Op::BoxBlur { radius: 5 })));
