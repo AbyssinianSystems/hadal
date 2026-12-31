@@ -77,3 +77,4 @@ Rules:
 | [ADR-065](ADR-065-clean-room-formats.md) | Formats without a public spec are worked out clean-room, with a record per format | Approved |
 | [ADR-066](ADR-066-raw-decoding-and-developing.md) | RAW files are decoded by rawler, then LibRaw, and developed by our own code | Approved |
 | [ADR-067](ADR-067-video-engine.md) | Moray edits with FFmpeg's libraries and a timeline of our own | Approved |
+| [ADR-068](ADR-068-placed-pictures-are-copies.md) | A picture placed in a document is a copy | Approved |
