@@ -8,7 +8,7 @@ use crate::convert;
 use crate::documents::{Doc, Documents, rect, write};
 use abyss_hadal_port_raster::{Graph, Layer, LayerId, MAX_OFFSET, Plane, Rect, TILE, check_stroke, check_tile_position};
 use brush_engine::{Device, Error, Image, Painted, Stroke, Target};
-use brush_model::{Point, Setting, Setup};
+use brush_model::{Join, Point, Setting, Setup};
 use port_harness::PortError;
 use raster_engine::{Document, Lost, PlaneId};
 use std::collections::BTreeSet;
@@ -23,6 +23,8 @@ pub struct OpenStroke {
     stroke: Stroke,
     plane: PlaneId,
     painted: BTreeSet<(i32, i32)>,
+    /// It runs on the CPU, and what it paints is composited there.
+    near: bool,
 }
 
 // What a stroke paints can be written back as a tile.
@@ -62,9 +64,13 @@ fn is_small(setup: &Setup, graph: &Graph, threads: u32) -> bool {
     };
     let (size, count) = (driven(Setting::Size, f32::max), driven(Setting::Count, f32::max).round());
     let step = (size * driven(Setting::Spacing, f32::min)).max(0.5);
+    // A second tip that lightens can reach past the first.
+    let second = setup.brush.second_tip.as_ref().filter(|t| t.join == Join::Lighten);
+    let width = size * second.map_or(1.0, |t| (t.size + 2.0 * t.scatter).max(1.0));
+    let copies = setup.symmetry.sectors as f32 * if setup.symmetry.mirrored { 2.0 } else { 1.0 };
     threads >= NEAR_THREADS
-        && size <= NEAR_SIZE
-        && count * size * size / step <= NEAR_WORK
+        && width <= NEAR_SIZE
+        && copies * count * width * width / step <= NEAR_WORK
         && graph.layers.iter().filter(|l| l.visible).count() <= NEAR_LAYERS
         && graph.layers.iter().all(|l| !l.visible || light(l))
 }
@@ -95,8 +101,7 @@ impl Documents {
         };
         match Stroke::new(&device, target, setup, images) {
             Ok(stroke) => {
-                doc.engine.stay_near(near);
-                doc.stroke = Some(OpenStroke { id, stroke, plane: convert::plane(layer, plane), painted: BTreeSet::new() });
+                doc.stroke = Some(OpenStroke { id, stroke, plane: convert::plane(layer, plane), painted: BTreeSet::new(), near });
                 Ok(Ok(()))
             }
             Err(Error::Lost(lost)) => Ok(Err(lost)),
@@ -115,7 +120,6 @@ impl Documents {
         let doc = &mut *write(&doc);
         let done = self.go_on(doc, stroke, threads, |stroke, engine, plane| stroke.finish(|at| engine.tile(plane, at)))?;
         let painted = doc.stroke.take().map(|s| s.painted).unwrap_or_default();
-        doc.engine.stay_near(false);
         doc.count();
         Ok(done.map(|dirty| (dirty, painted.into_iter().collect())))
     }
@@ -191,13 +195,17 @@ impl Documents {
 }
 
 impl Doc {
+    /// Whether tiles are composited on the CPU although the document is on a GPU.
+    pub(crate) fn is_near(&self) -> bool {
+        self.stroke.as_ref().is_some_and(|s| s.near)
+    }
+
     fn take_stroke(&mut self, id: u64) -> Result<OpenStroke, PortError> {
         self.stroke.take_if(|s| s.id == id).ok_or_else(no_stroke)
     }
 
     /// Leaves the layer as it was before the stroke.
     fn take_back(&mut self, open: OpenStroke) -> Vec<Rect> {
-        self.engine.stay_near(false);
         let mut dirty = vec![];
         for (at, before) in open.stroke.before().filter(|(at, _)| open.painted.contains(at)) {
             dirty.extend(self.engine.write_tile(open.plane, at, before.as_deref()).into_iter().map(rect));
@@ -211,7 +219,7 @@ impl Doc {
 mod tests {
     use super::*;
     use abyss_hadal_port_raster::{ColorSpace, Content, Depth, DocSpec, Graph, GraphDelta, Layer, Op};
-    use brush_model::{Brush, Curve, Input};
+    use brush_model::{Brush, Curve, Input, SecondTip, Symmetry};
 
     /// Along the canvas, over four tiles.
     const POINTS: fn() -> [Point; 2] = || [Point::new(10.0, 50.0, 0.0), Point::new(1040.0, 50.0, 8.0)];
@@ -265,6 +273,12 @@ mod tests {
         assert!(!is_small(&brush(dense), &layers(1), 8), "dense dabs");
         let base = || Brush::default().with(Setting::Size, 400.0);
         assert!(!is_small(&brush(base().with(Setting::Count, 3.0)), &layers(1), 8), "many dabs");
+        let second = |size| Some(SecondTip { size, scatter: 0.0, join: Join::Lighten, ..SecondTip::default() });
+        assert!(is_small(&brush(Brush { second_tip: second(1.1), ..base() }), &layers(1), 8));
+        assert!(!is_small(&brush(Brush { second_tip: second(1.3), ..base() }), &layers(1), 8), "a wide second tip");
+        let copied = |sectors, mirrored| Setup { symmetry: Symmetry { sectors, mirrored, ..Symmetry::default() }, ..setup(250.0) };
+        assert!(is_small(&copied(1, true), &layers(1), 8));
+        assert!(!is_small(&copied(2, true), &layers(1), 8), "many copies");
         let drive = |s, from, to| base().driven(s, Input::Pressure, 1.0, Curve(vec![[0.0, from], [1.0, to]]));
         assert!(is_small(&brush(drive(Setting::Size, 0.0, 1.0)), &layers(1), 8));
         assert!(!is_small(&brush(drive(Setting::Size, 0.0, 2.0)), &layers(1), 8), "grows past the limit");
@@ -300,7 +314,10 @@ mod tests {
             let kernels_on_gpu = docs.brushes.lock().unwrap().is_some();
             docs.add_to_stroke((1, 7), &POINTS(), 2).unwrap().unwrap();
             let during = show(0);
+            let near = || docs.get(1).unwrap().read().unwrap().is_near();
+            assert_eq!(near(), spare_threads > 0);
             docs.end_stroke((1, 7), 2).unwrap().unwrap();
+            assert!(!near(), "back on the GPU");
             assert!(before != during, "the stroke shows while it is painted");
             (kernels_on_gpu, [before, during, show(0), show(3)].concat())
         };

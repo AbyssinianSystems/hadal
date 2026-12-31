@@ -334,8 +334,8 @@ In the window on the GTX 1660 Ti, 3 to 5% of the moves came a frame or more late
 
 A stroke is small if all of these hold (`strokes.rs`, `is_small`):
 
-- The brush is at most 500 px, also where pen pressure or another input changes its size.
-- It paints at most 5,000 dab pixels for each pixel of its length: dabs at each step, times size, divided by spacing. A 250 px brush at the default spacing of 0.1 has 2,500.
+- The brush is at most 500 px, also where pen pressure or another input changes its size, and with a second tip that lightens.
+- It paints at most 5,000 dab pixels for each pixel of its length: dabs at each step, times size, divided by spacing, times the copies that symmetry makes. A 250 px brush at the default spacing of 0.1 has 2,500.
 - At most 10 layers show, and none of them is a blur, transformed or repeated.
 - The computer has at least 8 hardware threads.
 

@@ -172,7 +172,7 @@ impl Documents {
         check_canvas_tile((doc.spec.width, doc.spec.height), level, at)?;
         let out = out.get_mut(..Plane::Pixels.tile_bytes(doc.spec.depth));
         let out = out.ok_or_else(|| PortError::InvalidRequest("the lease is too small for a tile".into()))?;
-        Ok(doc.engine.render_tile(level, at, out))
+        Ok(if doc.is_near() { doc.engine.render_tile_near(level, at, out) } else { doc.engine.render_tile(level, at, out) })
     }
 }
 

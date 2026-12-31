@@ -15,7 +15,7 @@ use crate::paint::{Kind, Style};
 use crate::place::Job;
 use crate::program::How;
 use crate::region::{Picture, Px, Rect, Region};
-use crate::tests::{CACHE, CHANNELS, MODES, OPERATORS, Rng, edit, fill, layer, random, seeds, tiles};
+use crate::tests::{CACHE, CHANNELS, MODES, OPERATORS, Rng, edit, fill, layer, random, seeds, tiles, tiles_by};
 use crate::{Depth, Document, Engine, Lost, PlaneId, TILE, render};
 use std::sync::{Arc, OnceLock};
 
@@ -390,24 +390,21 @@ fn nothing_old_stays_on_the_gpu() {
 }
 
 #[test]
-fn a_document_that_stays_near_equals_one_on_the_cpu() {
-    let Some(gpu) = gpu("a_document_that_stays_near_equals_one_on_the_cpu") else { return };
+fn tiles_rendered_near_equal_those_of_the_cpu() {
+    let Some(gpu) = gpu("tiles_rendered_near_equal_those_of_the_cpu") else { return };
     seeds(4, |seed| {
         let (mut rng, mut last, doc) = random(seed);
         let mut doc = on_gpu(&doc, gpu, CACHE);
         for step in 0..4 {
             // Both caches have to notice an edit, also the one that is not in use.
-            doc.stay_near(true);
-            tiles(&doc, 1);
-            doc.stay_near(false);
+            tiles_by(&doc, 1, Document::render_tile_near);
             tiles(&doc, 1);
             let (what, _) = edit(&mut rng, &mut last, &mut doc);
             let cpu = fill(&doc, Document::new(doc.size, doc.depth, 0));
             let there = on_gpu(&doc, gpu, 0);
             for level in 0..2 {
-                doc.stay_near(true);
-                assert!(tiles(&doc, level) == tiles(&cpu, level), "seed {seed}, step {step}, {what}: near, level {level}");
-                doc.stay_near(false);
+                let near = tiles_by(&doc, level, Document::render_tile_near);
+                assert!(near == tiles(&cpu, level), "seed {seed}, step {step}, {what}: near, level {level}");
                 assert!(tiles(&doc, level) == tiles(&there, level), "seed {seed}, step {step}, {what}: far, level {level}");
             }
         }

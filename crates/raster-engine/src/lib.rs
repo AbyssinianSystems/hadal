@@ -106,15 +106,9 @@ impl std::error::Error for Lost {}
 /// What a document runs on, with what it keeps there.
 enum Engine {
     Cpu(Cache<Cpu>),
+    /// The second cache is for [`Document::render_tile_near`].
     #[cfg(feature = "wgpu")]
-    Gpu(std::sync::Arc<gpu::Gpu>, Cache<gpu::Recorder>, Near),
-}
-
-/// The CPU, for small work in a document on a GPU ([`Document::stay_near`]).
-#[cfg(feature = "wgpu")]
-struct Near {
-    on: bool,
-    cache: Cache<Cpu>,
+    Gpu(std::sync::Arc<gpu::Gpu>, Cache<gpu::Recorder>, Cache<Cpu>),
 }
 
 impl Engine {
@@ -124,7 +118,7 @@ impl Engine {
             #[cfg(feature = "wgpu")]
             Engine::Gpu(_, cache, near) => {
                 cache.set_limit(bytes);
-                near.cache.set_limit(bytes);
+                near.set_limit(bytes);
             }
         }
     }
@@ -136,7 +130,7 @@ impl Engine {
             #[cfg(feature = "wgpu")]
             Engine::Gpu(_, cache, near) => {
                 cache.retain(&keep);
-                near.cache.retain(keep);
+                near.retain(keep);
             }
         }
     }
@@ -185,20 +179,11 @@ impl Document {
     }
 
     /// An empty document that renders on a GPU. `cache_bytes` limits what it keeps there, which
-    /// besides the above is a copy of the tiles in use. The tiles it is given stay in main memory.
+    /// besides the above is a copy of the tiles in use. The tiles it is given stay in main memory, and
+    /// what [`Document::render_tile_near`] keeps does too, up to `cache_bytes` more.
     #[cfg(feature = "wgpu")]
     pub fn on_gpu(gpu: std::sync::Arc<gpu::Gpu>, size: (u32, u32), depth: Depth, cache_bytes: usize) -> Document {
-        Document::with(size, depth, Engine::Gpu(gpu, Cache::new(cache_bytes), Near { on: false, cache: Cache::new(cache_bytes) }))
-    }
-
-    /// Renders on the CPU from now on, or not any more, if the document is on a GPU. A few tiles at a time
-    /// come back sooner that way: a trip to a GPU can wait for what else it draws. The pixels may differ as
-    /// they do between the two.
-    pub fn stay_near(&mut self, #[allow(unused)] on: bool) {
-        #[cfg(feature = "wgpu")]
-        if let Engine::Gpu(_, _, near) = &mut self.engine {
-            near.on = on;
-        }
+        Document::with(size, depth, Engine::Gpu(gpu, Cache::new(cache_bytes), Cache::new(cache_bytes)))
     }
 
     fn with(size: (u32, u32), depth: Depth, engine: Engine) -> Document {
@@ -318,15 +303,29 @@ impl Document {
     ///
     /// Fails only on a GPU, and then for good; `out` is undefined.
     pub fn render_tile(&self, level: u8, (tx, ty): (u32, u32), out: &mut [u8]) -> Result<(), Lost> {
-        assert_eq!(out.len(), PlaneId::Pixels(0).tile_bytes(self.depth), "a buffer of the wrong size");
-        self.edits.rendered.store(true, Ordering::Relaxed);
+        self.start_render(out);
         match &self.engine {
             Engine::Cpu(cache) => render::tile(self, &Cpu, cache, level, (tx, ty), out),
             #[cfg(feature = "wgpu")]
-            Engine::Gpu(_, _, near) if near.on => render::tile(self, &Cpu, &near.cache, level, (tx, ty), out),
-            #[cfg(feature = "wgpu")]
             Engine::Gpu(gpu, cache, _) => render::tile(self, &gpu::Recorder::new(gpu), cache, level, (tx, ty), out),
         }
+    }
+
+    /// The same on the CPU, also if the document is on a GPU. A few tiles at a time come back sooner that
+    /// way: a trip to a GPU can wait for what else it draws. The pixels may differ as they do between the two.
+    pub fn render_tile_near(&self, level: u8, (tx, ty): (u32, u32), out: &mut [u8]) -> Result<(), Lost> {
+        self.start_render(out);
+        let cache = match &self.engine {
+            Engine::Cpu(cache) => cache,
+            #[cfg(feature = "wgpu")]
+            Engine::Gpu(_, _, near) => near,
+        };
+        render::tile(self, &Cpu, cache, level, (tx, ty), out)
+    }
+
+    fn start_render(&self, out: &[u8]) {
+        assert_eq!(out.len(), PlaneId::Pixels(0).tile_bytes(self.depth), "a buffer of the wrong size");
+        self.edits.rendered.store(true, Ordering::Relaxed);
     }
 }
 
