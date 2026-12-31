@@ -7,6 +7,7 @@ Code copied or adapted from other projects. One entry per import: upstream repo,
 | Files | Upstream | Commit | Licence there | Changes |
 | --- | --- | --- | --- | --- |
 | `tools/release/merge-up.mjs`, `review.mjs`, `git.mjs` and their tests, `workflows.test.mjs`; `.github/workflows/merge-up.yml` and parts of `release.yml` | https://github.com/RustyTavern/RustyTavern, `scripts/release/` and `.github/workflows/` | `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` | AGPL-3.0-or-later, Copyright (c) 2026 Rihoj | Paths and job names for Hadal, no database migrations, `review.mjs` reads every commit. Here under GPL-3.0-or-later, by the same owner |
+| `scripts/vm-test` | https://github.com/RustyTavern/RustyTavern, `scripts/vm-test` | `12f5d5056263473b2b559b69f310b4ed89e5f9a076f1d1d9bfdc87a5b8e96de9` | AGPL-3.0-or-later, Copyright (c) 2026 Rihoj | The virtual machine and image parts, with Hadal's own machines, stages and checks. No kept machines or upgrades. Here under GPL-3.0-or-later, by the same owner |
 
 ## Bundled assets
 
