@@ -211,6 +211,10 @@ pub(crate) async fn ways(rc: &RasterClient) -> Result<(), String> {
     s.stroke(1, Plane::Pixels, setup(behind), NONE, &across(80.0)).await?;
     s.expect("behind an opaque pixel", (100, 80), grey).await?;
     s.expect("behind nothing", (TILE + 10, 80), orange).await?;
+    let inside = Brush { mode: Mode::Inside, ..hard(20.0) };
+    s.stroke(1, Plane::Pixels, setup(inside), NONE, &across(110.0)).await?;
+    s.expect("inside an opaque pixel", (100, 110), orange).await?;
+    s.expect("inside nothing", (TILE + 10, 110), [0.0; 4]).await?;
     // White on its left half.
     let half = BrushImage { width: 8, height: 4, px: [255, 255, 255, 255, 0, 0, 0, 0].repeat(4).into() };
     let tip = Brush { tip: Some("half".into()), ..hard(60.0).with(Setting::Roundness, 0.5) };
@@ -228,7 +232,9 @@ pub(crate) async fn ways(rc: &RasterClient) -> Result<(), String> {
     s.expect("the rest of the mask", (100, 215), [0.2, 0.4, 0.6, 0.25]).await?;
     s.check("the host has the mask").await?;
     let on_mask = rc.begin_stroke(&mut s.doc, LayerId(1), Plane::Mask(0), setup(white(Mode::Behind)), NONE).await;
-    expect_invalid("painting behind a mask", on_mask)
+    expect_invalid("painting behind a mask", on_mask)?;
+    let on_mask = rc.begin_stroke(&mut s.doc, LayerId(1), Plane::Mask(0), setup(white(Mode::Inside)), NONE).await;
+    expect_invalid("painting inside a mask", on_mask)
 }
 
 pub(crate) async fn wet(rc: &RasterClient) -> Result<(), String> {

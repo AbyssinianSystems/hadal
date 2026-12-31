@@ -559,6 +559,10 @@ message Row {
   MoreArgs above = 11;
   // Only a row with this can have others in it.
   MoreArgs bottom = 12;
+  // What a click with Ctrl, or Cmd on a Mac, runs instead of `select`.
+  Invocation also = 13;
+  // What a click with Shift runs instead of `select`.
+  Invocation through = 14;
 }
 
 // Something that is on or off.
@@ -623,7 +627,7 @@ message Brush {
   // By setting, for example `size`. One that is missing has its default.
   map<string, float> values = 1;
   repeated Drive drives = 2;
-  // `paint`, `behind` or `erase`.
+  // `paint`, `behind`, `erase` or `inside`.
   string mode = 3;
   // Red, green, blue, in the document's own numbers.
   repeated float color = 4;

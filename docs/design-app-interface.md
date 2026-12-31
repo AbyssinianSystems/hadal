@@ -1,6 +1,6 @@
 # Design: the interface between Hadal and an app
 
-Status: version 1.2, built 2026-12-31 (#310; 1.1 adds the kinds of file an app exports and an export's options, #346; 1.2 adds the ping and the manifest file, #311). The stub app uses it. Tyrian is next (#312). Decision: ADR-062. Contract: `hadal-app-interface` in `AbyssinianSystems/Contracts`, as a draft.
+Status: version 1.4, built 2026-12-31 (#310; 1.1 adds the kinds of file an app exports and an export's options, #346; 1.2 adds the ping and the manifest file, #311; 1.3 adds picking several rows of a list, #347; 1.4 adds image files, #312). The stub app uses it. Tyrian is next (#312). Decision: ADR-062. Contract: `hadal-app-interface` in `AbyssinianSystems/Contracts`, as a draft.
 
 An app that is a program of its own exchanges messages with Hadal over a local connection. The messages carry everything that crosses `abyss_hadal_app::Link`, so Hadal cannot tell such an app from one that is linked in.
 
@@ -10,6 +10,7 @@ An app that is a program of its own exchanges messages with Hadal over a local c
 | The same as a `.proto` file, and the record of every field there has been | `crates/abyss-hadal-app/interface/v1.proto` |
 | Hadal's end: `wire::connect` gives a `Link` | `src/wire/host.rs` |
 | The app's end: `wire::serve` puts a `Link` behind a connection | `src/wire/serve.rs` |
+| Image files over the connection, both ends | `src/wire/images.rs` |
 | What to do about a part the other side left out | `src/wire/convert.rs` |
 | An app's program: its `main`, its manifest, how Hadal finds, starts and restarts it | `src/program/` |
 | The socket and the process | `crates/port-harness/src/program.rs` |
@@ -27,6 +28,16 @@ What each message means is written at its type.
 - What Hadal asks all the time comes with each state: which commands cannot run and why, and what a stroke would paint on. Drawing a menu sends nothing.
 
 - Either side ends the connection by closing it. Hadal asks the app to stop first, and the app's engines finish their work.
+
+### Image files
+
+An app reads and writes no image file itself. It asks Hadal, whose image engine does the work, while Hadal waits for the app to answer something else, such as a command that opens a picture.
+
+- **Read.** The app names the file. Hadal answers with its size and format, then the tiles in shared memory of their own: 64 more slots, so that the pictures of documents cannot use them up. The app gives each slot back when it has read it. The app can also ask for the size alone.
+- **Write.** The app names the file and the options. Hadal asks for a number of tiles, at most 16 ahead of what it has written, and the app sends them in the slots it uses for pictures. Hadal writes the file whole or not at all.
+- **End.** Every request ends with one message: done, or why not. If the app stops, Hadal gives up what it was doing for it and leaves no part of a file behind. If the next tile does not come within 60 s, the write fails.
+- **Time.** The 5 s for an answer do not run while Hadal itself is looking up a size for the app.
+- A Hadal older than 1.4 cannot do this. The app gets an error that says to update Hadal.
 
 ## An app's program
 
@@ -86,7 +97,7 @@ It refuses to write a forbidden change. The same file goes to `AbyssinianSystems
 
 ## Left open
 
-- Reading and writing image files through Hadal (`Images`), and fonts, have no messages yet. Tyrian needs the first (#312).
+- Fonts have no messages yet.
 - Pausing a tab has a message. Hadal does not send it and an app does nothing with it yet.
 - Hadal keeps every stroke of a document's history a second time, to give it to a new process.
 - On macOS shared memory has no name, so it is passed to the program as a file descriptor. That is built and not tried: CI runs macOS only for a release.

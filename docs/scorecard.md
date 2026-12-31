@@ -41,6 +41,9 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Paint and erase with every brush setting | Yes | Tests, test build |
 | Smudge, and mix colours as pigment | Yes | Tests, test build |
 | Add, group, reorder, hide, blend and clip layers | Yes | Tests, test build |
+| Duplicate, merge and flatten layers | Yes | Buttons and commands. The tests compare the picture before and after. A layer that mixes with what is below merges only along with that |
+| Lock a layer, or only its transparency | Yes | Buttons and commands. Tests |
+| Work on several layers at once | Part | Select with Ctrl or Cmd and Shift, then move, delete, group, hide or merge. Opacity, blend mode and locks go one by one. Tests |
 | Paint on masks | Yes | Tests, test build |
 | Undo and redo everything | Yes | Tests, test build |
 | Save, reopen, and lose no stroke in a crash | Yes | Tests, one of which kills Hadal while it paints |
@@ -74,6 +77,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Open a picture as a layer of a new document | Yes | Tests, test build |
 | Group, blend and fade layers | Yes | Tests, test build. All blend modes have a name and a test |
 | Mask and clip layers | Yes | Tests, test build |
+| Duplicate, merge, lock and select several layers | Yes | As for the painter |
 | Undo, save and reopen | Yes | Tests, test build |
 | Fill with colours, gradients and shapes | Part | One flat colour per fill layer |
 | Export for the web | Part | PNG, JPEG and WebP with a quality, at the document's size. Tests |
