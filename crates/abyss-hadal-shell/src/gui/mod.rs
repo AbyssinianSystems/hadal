@@ -10,6 +10,7 @@ mod colour;
 mod crop;
 mod dock;
 mod doctabs;
+mod drops;
 pub mod frames;
 mod gallery;
 mod loads;
@@ -119,6 +120,8 @@ pub enum Message {
     Command(&'static str),
     /// A file dialog for `id`'s path parameter closed.
     PathChosen(&'static str, Option<PathBuf>),
+    /// A file was dropped on the window.
+    FileDropped(PathBuf),
     /// Open or close a top-level menu (presentational, not a command).
     MenuToggle(usize),
     MenuClose,
@@ -515,8 +518,13 @@ impl App {
                     Task::none()
                 }
             },
-            // An export's options depend on the kind of file: they come after the dialog.
-            [p] if p.kind == ParamKind::Path && (spec.params.len() == 1 || id == EXPORT) => self.file_dialog(id),
+            // An export's options depend on the kind of file: they come after the dialog. What is placed can be
+            // moved and renamed after.
+            [p] if p.kind == ParamKind::Path
+                && (spec.params.len() == 1 || id == EXPORT || self.shell.place().is_some_and(|(place, _)| place == id)) =>
+            {
+                self.file_dialog(id)
+            }
             _ => {
                 let form = palette::Form::new(spec, &self.shell);
                 self.open_form(form, 0)
@@ -565,7 +573,8 @@ impl App {
             }
             _ => {
                 let doc = self.shell.active_doc().filter(|_| id == EXPORT);
-                file_dialog(id, SAVE_DIALOG.contains(&id), doc.map_or(&[], |d| self.shell.exports(d.id())))
+                let placed = self.shell.place().filter(|(place, _)| *place == id).map(|(_, types)| types);
+                file_dialog(id, SAVE_DIALOG.contains(&id), doc.map_or(&[], |d| self.shell.exports(d.id())), placed)
             }
         }
     }
@@ -624,6 +633,7 @@ impl App {
                 self.asks.waiting = None;
                 Task::none()
             }
+            Message::FileDropped(p) => drops::update(self, p),
             Message::Unsaved(m) => unsaved::update(self, m),
             Message::CloseRequested => self.run(Invocation::new("app.quit")),
             Message::PathChosen(EXPORT, Some(p)) => self.export_to(p.display().to_string()),
@@ -962,6 +972,7 @@ impl App {
             iced::event::listen_with(left_button),
             iced::event::listen_with(focus_change),
             iced::event::listen_with(modifiers),
+            iced::event::listen_with(drops::dropped),
             self.queue.subscription(&self.shell),
         ])
     }
@@ -1644,9 +1655,12 @@ fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut> {
     Some(Shortcut { primary: m.command(), ctrl: m.control(), shift: m.shift(), alt: m.alt(), key: Key::new(&name) })
 }
 
-/// `exports` is what `file.export` writes.
-fn file_dialog(id: &'static str, save: bool, exports: &[ExportType]) -> Task<Message> {
+/// `exports` is what `file.export` writes, and `placed` what the command that places a file takes.
+fn file_dialog(id: &'static str, save: bool, exports: &[ExportType], placed: Option<&[&str]>) -> Task<Message> {
     let mut d = rfd::AsyncFileDialog::new();
+    if let Some(types) = placed {
+        d = d.add_filter("Files to place", types);
+    }
     if id.contains("recipe") {
         d = d.add_filter("Recipe", &["hcl"]);
     }
@@ -1695,6 +1709,7 @@ mod tests {
         ("colour.rs", include_str!("colour.rs")),
         ("dock.rs", include_str!("dock.rs")),
         ("doctabs.rs", include_str!("doctabs.rs")),
+        ("drops.rs", include_str!("drops.rs")),
         ("frames.rs", include_str!("frames.rs")),
         ("gallery.rs", include_str!("gallery.rs")),
         ("panels.rs", include_str!("panels.rs")),

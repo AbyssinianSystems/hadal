@@ -114,7 +114,8 @@ impl Context {
             let doc = self.docs.active_id().ok_or_else(|| CommandError::Failed(no_doc()))?;
             // Before it runs: its document's state and its history name the copies.
             let mut inv = inv;
-            rename_images(&mut inv, |image| self.capture(doc, image)).map_err(CommandError::Failed)?;
+            name_kept(&reg, &mut inv);
+            rename_files(&reg, &mut inv, |file| self.capture(doc, file)).map_err(CommandError::Failed)?;
             let mut h = self.histories.remove(&doc).unwrap_or_default();
             let r = h.execute(&reg, self, &inv);
             self.histories.insert(doc, h);
@@ -331,10 +332,11 @@ impl Context {
         self.docs.add(source, name, app, |id, source| link.open(id, source))
     }
 
-    /// `inv` with `f` of each of its path parameters. An empty one names no file and stays.
+    /// `inv` with `f` of each of its path parameters but those whose file the document keeps. An empty one names
+    /// no file and stays.
     fn map_params(&self, inv: &Invocation, f: impl Fn(&Path) -> String) -> Invocation {
         let mut inv = inv.clone();
-        for p in self.registry.spec(&inv.id).iter().flat_map(|s| &s.params).filter(|p| p.kind == ParamKind::Path) {
+        for p in self.registry.spec(&inv.id).iter().flat_map(|s| &s.params).filter(|p| p.kind == ParamKind::Path && p.kept.is_none()) {
             if let Some(Value::Text(s)) = inv.args.get_mut(p.name)
                 && !s.is_empty()
             {
@@ -344,10 +346,10 @@ impl Context {
         inv
     }
 
-    /// `inv` with `f` of each path in it: its parameters, and the images of a stroke's brush.
+    /// `inv` with `f` of each path in it: its parameters, and the files a document keeps.
     fn map_paths(&self, inv: &Invocation, f: impl Fn(&Path) -> String) -> Invocation {
         let mut inv = self.map_params(inv, &f);
-        let Ok(()) = rename_images(&mut inv, |p| Ok::<_, Infallible>(f(Path::new(p))));
+        let Ok(()) = rename_files(&self.registry, &mut inv, |p| Ok::<_, Infallible>(f(Path::new(p))));
         inv
     }
 
@@ -362,14 +364,14 @@ impl Context {
         self.map_paths(inv, |p| crate::paths::portable(dir, p))
     }
 
-    /// As [`Context::portable_paths`], but the images of a stroke's brush stay as they are.
+    /// As [`Context::portable_paths`], but the files a document keeps stay as they are.
     pub(crate) fn portable_params(&self, inv: &Invocation, dir: &Path) -> Invocation {
         self.map_params(inv, |p| crate::paths::portable(dir, p))
     }
 
-    /// Copies a brush's image into the working folder of `doc` and returns the copy's path, which the
-    /// stroke then names instead (ADR-063). So the stroke stays the same after the file changed or went,
-    /// and saving finds it. Without a folder for documents the image stays where it is.
+    /// Copies a file that an edit has the document keep into the working folder of `doc` and returns the
+    /// copy's path, which the edit then names instead (ADR-063, #348). So the edit stays the same after the
+    /// file changed or went, and saving finds it. Without a folder for documents the file stays where it is.
     pub(crate) fn capture(&mut self, doc: DocId, path: &str) -> Result<String, String> {
         let (Some(root), Some(d)) = (&self.documents_dir, self.docs.get_mut(doc)) else { return Ok(path.into()) };
         let folder = match &d.folder {
@@ -377,6 +379,34 @@ impl Context {
             None => d.folder.insert(Folder::create(root)?),
         };
         folder.capture(Path::new(path)).map(|p| p.display().to_string())
+    }
+}
+
+/// Puts `f` of each file that a document keeps in its place in an edit: the images of a stroke's brush, and the
+/// parameters that say so ([`ParamSpec::kept`](command_registry::ParamSpec::kept)).
+pub(crate) fn rename_files<E>(
+    registry: &Registry<Context>,
+    inv: &mut Invocation,
+    mut f: impl FnMut(&str) -> Result<String, E>,
+) -> Result<(), E> {
+    for p in registry.spec(&inv.id).iter().flat_map(|s| &s.params).filter(|p| p.kept.is_some()) {
+        if let Some(Value::Text(s)) = inv.args.get_mut(p.name).filter(|v| **v != Value::Text(String::new())) {
+            *s = f(s)?;
+        }
+    }
+    rename_images(inv, f)
+}
+
+/// Writes down what the files that an edit has the document keep are called, where nothing else is said: their
+/// copies have other names.
+fn name_kept(registry: &Registry<Context>, inv: &mut Invocation) {
+    for p in registry.spec(&inv.id).iter().flat_map(|s| &s.params) {
+        let Some((to, Value::Text(path))) = p.kept.and_then(|to| Some((to, inv.args.get(p.name)?))) else { continue };
+        let name = Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned());
+        let said = matches!(inv.args.get(to), Some(Value::Text(s)) if !s.is_empty());
+        if let Some(name) = name.filter(|_| !said) {
+            inv.args.insert(to.into(), Value::Text(name));
+        }
     }
 }
 

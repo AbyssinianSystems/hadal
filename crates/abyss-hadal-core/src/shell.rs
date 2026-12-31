@@ -381,6 +381,21 @@ impl Shell {
         self.ctx.app(self.ctx.docs.get(doc)?.app)?.document_type
     }
 
+    /// The command that puts a file into the active document, and the extensions of the files it takes, if its app
+    /// has one ([`abyss_hadal_app::App::place`]).
+    pub fn place(&self) -> Option<(&'static str, &'static [&'static str])> {
+        let app = self.ctx.app(self.active_doc()?.app)?;
+        Some((app.place?, app.file_types))
+    }
+
+    /// What dropping the file `path` on the window does: it goes into the active document if that takes such files,
+    /// or else it opens.
+    pub fn drop_file(&self, path: &Path) -> Invocation {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        let place = self.place().filter(|(_, types)| types.iter().any(|t| t.eq_ignore_ascii_case(ext)));
+        Invocation::new(place.map_or("file.open", |(id, _)| id)).arg("path", Value::Text(path.display().to_string()))
+    }
+
     /// The kinds of file the document exports to, the usual one first.
     pub fn exports(&self, doc: DocId) -> &'static [ExportType] {
         self.ctx.docs.get(doc).and_then(|d| self.ctx.app(d.app)).map_or(&[], |a| a.exports)

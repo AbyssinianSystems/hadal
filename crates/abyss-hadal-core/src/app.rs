@@ -74,6 +74,7 @@ pub(crate) struct AppEntry {
     pub(crate) exports: &'static [ExportType],
     pub(crate) paints: bool,
     pub(crate) crop: Option<&'static str>,
+    pub(crate) place: Option<&'static str>,
     /// The ports the app has engines for, in its order.
     pub(crate) ports: Vec<&'static str>,
 }
@@ -89,6 +90,7 @@ impl AppEntry {
             exports: m.exports,
             paints: m.paints,
             crop: m.crop,
+            place: m.place,
             ports: m.engines.iter().map(|e| e.port).collect(),
         }
     }
