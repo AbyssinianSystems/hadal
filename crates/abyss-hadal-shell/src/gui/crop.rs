@@ -69,7 +69,13 @@ pub fn rect(app: &App) -> Option<[i64; 4]> {
 
 pub fn apply(app: &mut App) -> Task<Message> {
     let (Some(rect), Some(id)) = (rect(app), app.shell.crop_command()) else { return Task::none() };
-    if app.shell.docs().active_id().is_some_and(|doc| app.shell.is_behind(doc)) {
+    let doc = app.shell.docs().active_id();
+    // Only another command makes a failed engine try again.
+    if doc.is_some_and(|doc| app.shell.out_of_sync(doc)) {
+        app.set_status("The engine could not draw the last change. Undo it, then crop".into(), true);
+        return Task::none();
+    }
+    if doc.is_some_and(|doc| app.shell.is_behind(doc)) {
         app.set_status("The last change is still being drawn. Press Enter again when it shows".into(), false);
         return Task::none();
     }
@@ -159,6 +165,9 @@ mod tests {
         }
         fn sync(&mut self, docs: &mut EngineDocs<Vec<[i64; 4]>>) -> Result<(), String> {
             let want: Vec<_> = docs.iter().map(|d| (d.id(), d.state().last().map_or([100, 80], |r| [r[2] as u32, r[3] as u32]))).collect();
+            if want.iter().any(|(_, [w, _])| *w == 13) {
+                return Err("13 is too much".into());
+            }
             for (id, [w, h]) in want {
                 docs.set_pixels(id, Pyramid::from_rgba8(w, h, &vec![255; (w * h * 4) as usize]));
             }
@@ -341,6 +350,24 @@ mod tests {
         drag(&mut app, [10.0, 10.0], [30.0, 20.0]);
         let _ = enter(&mut app);
         assert_eq!(cuts(&app), [[0, 0, 50, 40], [10, 10, 20, 10]]);
+    }
+
+    #[test]
+    fn enter_says_when_the_engine_failed() {
+        let mut app = app();
+        let cut = ["x", "y", "width", "height"].into_iter().zip([0, 0, 13, 9]);
+        let inv = cut.fold(Invocation::new("pictures.cut"), |i, (n, v)| i.arg(n, Value::Int(v)));
+        let (r, jobs) = app.shell.submit(&inv);
+        r.unwrap();
+        for job in jobs {
+            app.shell.finish(job.run()).0.unwrap_err();
+        }
+        drag(&mut app, [10.0, 10.0], [30.0, 20.0]);
+        let _ = enter(&mut app);
+        assert!(cuts(&app).len() == 1 && app.status_error && app.status.contains("Undo it"), "{}", app.status);
+        app.shell.run(&Invocation::new("history.undo")).unwrap();
+        let _ = enter(&mut app);
+        assert_eq!(cuts(&app), [[10, 10, 20, 10]]);
     }
 
     #[test]
