@@ -32,7 +32,7 @@ The spike (AbyssinianSystems/dragonfish#2, `docs/raw-spike.md` there) ran rawler
 - Demosaic, white balance, exposure and colour are our own code. Neither library's develop code is used.
 - DNG opens and develops from the first version. There is no conversion to DNG.
 
-**Proposed from the spike**
+**Proposed from the spike, approved by Rihoj on 2026-12-31**
 
 - One RAW port returns sensor data and what is needed to develop it: black and white levels, filter pattern, white balance, colour matrix, crop and rotation. It also says which library read the file. rawler and LibRaw are two adapters behind it, each in its own process with a memory limit.
 - The host falls back per file, when the rawler adapter refuses or dies. A short list of cameras and formats goes straight to LibRaw. That list is how a file that rawler opens wrongly is handled.
