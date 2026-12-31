@@ -6,7 +6,7 @@
 //! Hadal keeps the documents' histories, saving, recipes and the crash journal. An app keeps the state of
 //! its documents, the handlers of its commands and the host side of its engines. The two know each other
 //! only through [`Link`]: Hadal names documents by [`DocId`] and their states by [`Revision`], and never
-//! needs to read a state.
+//! needs to read a state. What it shows of one, the app describes ([`Shown`]).
 //!
 //! An app implements [`App`], and [`link`] puts the messages around it. What several apps need is Hadal's
 //! and comes through here too: image files through [`Images`], and the brush in hand with each stroke
@@ -20,15 +20,17 @@ mod doc;
 mod engine;
 mod images;
 mod link;
+pub mod panel;
 mod runner;
 
 pub use app::{App, Commands, NewFile, Painter};
 pub use brush_model::commands::Target;
 pub use command_registry::{Args, CommandSpec, Invocation, Kind, ParamKind, ParamSpec, Value};
-pub use doc::{Choice, Choices, DocId, DocState, LiveStroke, Revision, Thumbnail, Thumbnails, View};
+pub use doc::{Choice, Choices, DocId, DocState, LiveStroke, Revision, Thumbnail, Thumbnails};
 pub use engine::{EngineDoc, EngineDocs, EngineHealth, EngineState, Kept, NewPixels, PortEngine};
 pub use gpu_canvas::Pyramid;
 pub use images::{Fill, ImageData, Images};
 pub use link::{DocAt, EngineInfo, EngineRequest, HoldId, Link, Manifest, ManifestCommand, Synced};
+pub use panel::{Panel, Shown};
 pub use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceStatus};
-pub use runner::link;
+pub use runner::{Peek, link, link_and_peek};

@@ -23,3 +23,13 @@ fn no_app_depends_on_the_shell_core() {
     }
     assert!(built_from("abyss-hadal-shell").iter().any(|p| p == "abyss-hadal-core"), "the check can see it");
 }
+
+/// Only `abyss-hadal-apps` names the apps, so nothing in the shell can be written for one of them (#309).
+#[test]
+fn the_shell_depends_on_no_app_directly() {
+    let shell = include_str!("../../abyss-hadal-shell/Cargo.toml");
+    assert!(shell.contains("\nabyss-hadal-apps."), "the check can see dependencies");
+    for app in ["abyss-hadal-stub", "abyss-hadal-tyrian"] {
+        assert!(!shell.contains(app), "the shell depends on {app}");
+    }
+}

@@ -38,12 +38,10 @@ mod headless;
 mod ipc;
 mod stage;
 
-use abyss_hadal_app::link;
-use abyss_hadal_core::{Config, DeviceChoice, Link, Shell, steps};
+use abyss_hadal_apps::Adapters;
+use abyss_hadal_core::{Config, DeviceChoice, Shell, steps};
 use abyss_hadal_log::Paths;
 use abyss_hadal_port_image_host::ImageHost;
-use abyss_hadal_stub::StubApp;
-use abyss_hadal_tyrian::Tyrian;
 use design_tokens::Tokens;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -78,20 +76,11 @@ fn config(paths: &Paths) -> Config {
 /// The shell with every app of the suite. They share one image adapter with it.
 fn shell(config: Config) -> (Shell, Option<String>) {
     let images = Arc::new(images());
-    Shell::new(Config { images: Some(images.clone()), ..config }, apps(images))
-}
-
-/// Every app the suite links, in link order (ADR-062). App 0 is the stub.
-fn apps(images: Arc<ImageHost>) -> Vec<Arc<dyn Link>> {
-    let stub = match adapter_manifest(STUB_MANIFEST_NAME, STUB_MANIFEST) {
-        Ok(manifest) => abyss_hadal_stub::EngineLaunch::Manifest(manifest),
-        Err(why) => abyss_hadal_stub::EngineLaunch::Off(why),
+    let adapters = Adapters {
+        stub: adapter_manifest(STUB_MANIFEST_NAME, STUB_MANIFEST),
+        raster: adapter_manifest(RASTER_MANIFEST_NAME, RASTER_MANIFEST),
     };
-    let raster = match adapter_manifest(RASTER_MANIFEST_NAME, RASTER_MANIFEST) {
-        Ok(manifest) => abyss_hadal_tyrian::EngineLaunch::Manifest(manifest),
-        Err(why) => abyss_hadal_tyrian::EngineLaunch::Off(why),
-    };
-    vec![link(StubApp::new(stub)), link(Tyrian::new(raster, images))]
+    Shell::new(Config { images: Some(images.clone()), ..config }, abyss_hadal_apps::apps(adapters, images))
 }
 
 /// The image codec port, for the apps and for `file.open` on image files none of them claims.

@@ -19,11 +19,8 @@ path = "src/main.rs"
 abyss-hadal-app.workspace = true
 abyss-hadal-core.workspace = true
 font-library.workspace = true
-# App 0. Every app the suite links is a dependency here, until apps are programs of their own (ADR-062).
-abyss-hadal-stub.workspace = true
-abyss-hadal-tyrian.workspace = true
-# The layers Tyrian's documents hold are in its types.
-abyss-hadal-port-raster.workspace = true
+# The apps, until they are programs of their own (ADR-062). Nothing here may name one of their types.
+abyss-hadal-apps.workspace = true
 # The image codec port, for the apps, and for image files none of them claims (ADR-009).
 abyss-hadal-port-image-host.workspace = true
 abyss-hadal-log.workspace = true
@@ -47,5 +44,6 @@ profiling.workspace = true
 [dev-dependencies]
 # Finds or builds the adapters for the end-to-end test.
 port-harness.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 iced_test.workspace = true

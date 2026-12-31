@@ -4,8 +4,9 @@
 //! Documents saved with their history, and edits recovered after the process is killed (#67).
 
 use abyss_hadal_app::link;
-use abyss_hadal_core::{Config, Invocation, Shell, Value};
+use abyss_hadal_core::{Config, Document, Invocation, Shell, Value};
 use abyss_hadal_stub::{EngineLaunch, StubApp, StubState};
+use design_tokens::Rgba;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -70,8 +71,14 @@ fn stub_file(p: &Path, px: [u8; 4]) {
 fn pixel(s: &Shell) -> [u8; 4] {
     s.active_doc().unwrap().image().expect("engine pixels").pyramid.pixel(0, 1, 1)
 }
+/// What the summary says of a document.
+fn state_of(d: &Document) -> StubState {
+    let said = d.shown().summary.strip_prefix("invert=").unwrap();
+    let (invert, tint) = said.split_once(" tint=").unwrap();
+    StubState { invert: invert.parse().unwrap(), tint: Rgba::parse(tint) }
+}
 fn state(s: &Shell) -> StubState {
-    s.active_doc().unwrap().state_as::<StubState>().unwrap().clone()
+    state_of(s.active_doc().unwrap())
 }
 fn history(s: &Shell) -> (Vec<Invocation>, Vec<Invocation>) {
     let (done, undone) = s.history();
@@ -172,7 +179,7 @@ fn a_killed_shell_gives_back_every_edit() {
     let check = |s: &Shell| {
         let docs: Vec<_> = s.docs().iter().collect();
         assert_eq!(docs.iter().map(|d| d.name()).collect::<Vec<_>>(), ["a.hstb", "b.hstubdoc"]);
-        let states: Vec<_> = docs.iter().map(|d| d.state_as::<StubState>().unwrap()).collect();
+        let states: Vec<_> = docs.iter().map(|d| state_of(d)).collect();
         assert_eq!(
             states.iter().map(|s| (s.invert, s.tint.unwrap().hex())).collect::<Vec<_>>(),
             [(true, "#808080".to_string()), (true, "#445566".to_string())]

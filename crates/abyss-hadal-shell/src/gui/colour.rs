@@ -42,8 +42,11 @@ pub fn graph_look(l: &Look) -> GraphLook {
     }
 }
 
+/// What a pointer event on a widget sends.
+pub type OnInput<'a> = Box<dyn Fn(Input) -> Message + 'a>;
+
 /// `on_input`: `None` draws the picker and ignores the pointer.
-pub fn picker<'a>(l: &Look, picker: &Picker, layout: &PickerLayout, on_input: Option<fn(Input) -> Message>) -> Element<'a, Message> {
+pub fn picker<'a>(l: &Look, picker: &Picker, layout: &PickerLayout, on_input: Option<OnInput<'a>>) -> Element<'a, Message> {
     let p = dc::picker(&l.t);
     let look = PickerLook {
         radius: p.radius,
@@ -55,28 +58,23 @@ pub fn picker<'a>(l: &Look, picker: &Picker, layout: &PickerLayout, on_input: Op
 }
 
 /// A widget's shapes at their own size. `space`: what its gradients are in.
-pub fn surface<'a>(
-    shapes: Vec<Shape>,
-    (width, height): (f32, f32),
-    space: Space,
-    on_input: Option<fn(Input) -> Message>,
-) -> Element<'a, Message> {
+pub fn surface<'a>(shapes: Vec<Shape>, (width, height): (f32, f32), space: Space, on_input: Option<OnInput<'a>>) -> Element<'a, Message> {
     shader(Surface { shapes, space, on_input }).width(width).height(height).into()
 }
 
-struct Surface {
+struct Surface<'a> {
     shapes: Vec<Shape>,
     space: Space,
-    on_input: Option<fn(Input) -> Message>,
+    on_input: Option<OnInput<'a>>,
 }
 
-impl shader::Program<Message> for Surface {
+impl shader::Program<Message> for Surface<'_> {
     /// Whether the left button went down here and is still held.
     type State = bool;
     type Primitive = Primitive;
 
     fn update(&self, held: &mut bool, event: &iced::Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<shader::Action<Message>> {
-        let on_input = self.on_input?;
+        let on_input = self.on_input.as_ref()?;
         let send = |i: Input| Some(shader::Action::publish(on_input(i)).and_capture());
         match event {
             iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -158,10 +156,14 @@ mod tests {
     const BOUNDS: Rectangle = Rectangle { x: 100.0, y: 50.0, width: 40.0, height: 40.0 };
 
     fn send(held: &mut bool, event: iced::Event, at: (f32, f32)) -> Option<Input> {
-        let s = Surface { shapes: vec![], space: Space::srgb(), on_input: Some(Message::TintPick) };
+        let s = Surface {
+            shapes: vec![],
+            space: Space::srgb(),
+            on_input: Some(Box::new(|i| Message::Brush(super::super::brush::Msg::Pick(i)))),
+        };
         let action = s.update(held, &event, BOUNDS, mouse::Cursor::Available(at.into()))?;
         match action.into_inner().0 {
-            Some(Message::TintPick(i)) => Some(i),
+            Some(Message::Brush(super::super::brush::Msg::Pick(i))) => Some(i),
             other => panic!("{other:?}"),
         }
     }

@@ -4,10 +4,9 @@
 //! The document model: open documents, each owned by one app, which has its state.
 
 use crate::journal::{Folder, Stamp};
-use abyss_hadal_app::{DocId, DocState, Thumbnail, Thumbnails};
+use abyss_hadal_app::{DocId, DocState, Panel, Shown, Thumbnail, Thumbnails};
 use brush_model::commands::Target;
 use gpu_canvas::{Pyramid, View};
-use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -140,10 +139,13 @@ impl Document {
     pub fn app(&self) -> &'static str {
         self.app
     }
-    /// The app's state as its own type, for panels written for one app until apps describe their panels
-    /// (#309), and for tests. `None` for another type, and for an app that does not share its states.
-    pub fn state_as<S: Any>(&self) -> Option<&S> {
-        self.state.view.as_ref()?.downcast_ref()
+    /// What the app has to show of it. Empty for a document of the shell.
+    pub fn shown(&self) -> &Shown {
+        &self.state.shown
+    }
+    /// What the app has to show in the panel `id`.
+    pub fn panel(&self, id: &str) -> Option<&Panel> {
+        self.shown().panels.iter().find(|p| p.id == id)
     }
     pub fn zoom(&self) -> Zoom {
         self.zoom

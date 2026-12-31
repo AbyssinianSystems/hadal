@@ -23,6 +23,7 @@ port-harness.workspace = true
 # Image files, which Hadal reads and writes for every app.
 abyss-hadal-port-image.workspace = true
 colour-convert.workspace = true
+serde.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
