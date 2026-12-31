@@ -141,8 +141,8 @@ pub enum EngineRequest {
     Version(Sender<Result<String, String>>),
     /// [`crate::PortEngine::keep`].
     Keep(DocId, Sender<Option<Kept>>),
-    /// [`crate::PortEngine::warm_up`]. Nobody waits for it.
-    WarmUp,
+    /// [`crate::PortEngine::warm_up`]. The answer comes when it is over, also if it failed.
+    WarmUp(Sender<()>),
 }
 
 /// An engine's answer to a sync or an export.

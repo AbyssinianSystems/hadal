@@ -241,7 +241,7 @@ pub(crate) enum Work<D> {
     Export { docs: Vec<EngineDoc<D>>, doc: DocId, path: PathBuf, reply: Sender<Synced> },
     Version(Sender<Result<String, String>>),
     Keep(DocId, Sender<Option<Kept>>),
-    WarmUp,
+    WarmUp(Sender<()>),
 }
 
 /// An engine on its worker thread. Dropping it waits until the engine has done what it was asked and has
@@ -317,7 +317,7 @@ fn work<D>(mut engine: Box<dyn PortEngine<D>>, rx: mpsc::Receiver<Work<D>>, heal
                 let _ = reply.send(engine.keep(doc));
                 continue;
             }
-            Work::WarmUp => {
+            Work::WarmUp(reply) => {
                 match engine.warm_up() {
                     Ok(()) => {
                         tracing::debug!(port, ms = ms(), "engine warmed up");
@@ -326,6 +326,7 @@ fn work<D>(mut engine: Box<dyn PortEngine<D>>, rx: mpsc::Receiver<Work<D>>, heal
                     // Its health stays as it was: nobody has asked for this engine yet.
                     Err(why) => tracing::warn!(port, "the engine did not warm up: {why}"),
                 }
+                let _ = reply.send(());
                 continue;
             }
         };

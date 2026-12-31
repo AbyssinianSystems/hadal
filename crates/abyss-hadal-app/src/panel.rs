@@ -237,7 +237,7 @@ pub enum Blank {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn run(id: &str) -> Invocation {
@@ -245,7 +245,7 @@ mod tests {
     }
 
     /// One of each kind.
-    fn everything() -> Shown {
+    pub(crate) fn everything() -> Shown {
         let mask = Target { layer: 2, mask: Some(0) };
         let row = Row {
             id: 2,

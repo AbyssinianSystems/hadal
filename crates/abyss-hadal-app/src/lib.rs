@@ -12,7 +12,8 @@
 //! and comes through here too: image files through [`Images`], and the brush in hand with each stroke
 //! ([`LiveStroke`], [`Painter`]).
 //!
-//! For now every app runs inside the `hadal` process. This crate must not depend on `abyss-hadal-core`,
+//! For now every app runs inside the `hadal` process. [`wire`] has the messages for one that does not, and
+//! both ends of the connection. This crate must not depend on `abyss-hadal-core`,
 //! so that an app can leave it.
 
 mod app;
@@ -22,6 +23,7 @@ mod images;
 mod link;
 pub mod panel;
 mod runner;
+pub mod wire;
 
 pub use app::{App, Commands, NewFile, Painter};
 pub use brush_model::commands::Target;

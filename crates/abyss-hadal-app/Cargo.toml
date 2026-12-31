@@ -25,6 +25,13 @@ abyss-hadal-port-image.workspace = true
 colour-convert.workspace = true
 serde.workspace = true
 tracing.workspace = true
+# The messages to a Hadal that is another program (`wire`).
+prost.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+# Reads the message types' source: the check of the interface's version rules.
+syn = { version = "2", features = ["full"] }
+# Hadal's side of the tests of `wire`.
+abyss-hadal-core.workspace = true
+tempfile.workspace = true
