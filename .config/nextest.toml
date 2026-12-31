@@ -11,3 +11,8 @@ raster-suites = { max-threads = 2 }
 [[profile.default.overrides]]
 filter = "binary_id(abyss-hadal-adapter-raster::conformance) | binary_id(abyss-hadal-port-raster-conformance::conformance)"
 test-group = "raster-suites"
+
+# They play a pen on the screen, which there is one of: a window of another test would get in its way.
+[[profile.default.overrides]]
+filter = "binary_id(pen-input::window) | binary_id(abyss-hadal-shell::pen)"
+threads-required = "num-test-threads"

@@ -20,6 +20,5 @@ jobs:
         with:
           toolchain: "1.100.1"
       - run: cargo test -p pen-input --locked -- --nocapture
-        continue-on-error: true
       - run: python scripts/build-apps
       - run: cargo test -p abyss-hadal-shell --locked --test pen -- --nocapture

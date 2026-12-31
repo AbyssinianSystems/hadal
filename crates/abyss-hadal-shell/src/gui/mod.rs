@@ -655,7 +655,7 @@ impl App {
             }
             Message::LeftButton(false) => match self.tab_drag.release(self.shell.layout()) {
                 Some((panel, drop)) => self.run(tab_drop(panel, drop)),
-                None if self.shell.is_painting() => painting::end(self),
+                None if self.shell.is_painting() && !self.pen.paints() => painting::end(self),
                 None => panels::release(self),
             },
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {

@@ -33,6 +33,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.pen.let_go();
             begin(app, point(at, 0.0), false)
         }
+        Msg::Move(..) if app.pen.paints() => Task::none(),
         Msg::Move(at, when) => {
             let ms = when.saturating_duration_since(app.stroke_start).as_secs_f32() * 1000.0;
             let jobs = app.shell.add_to_stroke(&[point(at, ms)]);

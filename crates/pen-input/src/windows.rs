@@ -12,6 +12,7 @@
 use crate::{End, Event, Region, Sample, Unavailable, lean};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
@@ -49,12 +50,13 @@ pub fn listen(window: &(impl HasWindowHandle + ?Sized), region: Arc<Region>, sin
     // SAFETY: writes one i64 to a valid place.
     unsafe { QueryPerformanceFrequency(&mut frequency) };
     let ticks = frequency.max(1) as f64 / 1000.0;
-    let reader = Box::into_raw(Box::new(Reader { region, sink, held: Cell::new(None), ticks }));
-    // SAFETY: `window` lends a live window. `reader` stays allocated until `procedure` hears that the window
-    // is gone, its last message. Its address tells this reader from another on the same window.
+    let reader = Rc::into_raw(Rc::new(Reader { region, sink, held: Cell::new(None), ticks }));
+    // SAFETY: `window` lends a live window. The count that `into_raw` left behind keeps the reader until
+    // `procedure` hears that the window is gone, its last message. The reader's address tells it from another
+    // on the same window.
     if unsafe { SetWindowSubclass(hwnd, Some(procedure), reader as usize, reader as usize) } == 0 {
-        // SAFETY: from `Box::into_raw` above, and Windows did not take it.
-        drop(unsafe { Box::from_raw(reader) });
+        // SAFETY: from `Rc::into_raw` above, and Windows did not take it.
+        drop(unsafe { Rc::from_raw(reader) });
         // It refuses a window of another thread, too.
         return Err(Unavailable::Refused("cannot read this window's messages".into()));
     }
@@ -62,17 +64,21 @@ pub fn listen(window: &(impl HasWindowHandle + ?Sized), region: Arc<Region>, sin
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, id: usize, data: usize) -> LRESULT {
+    let reader = data as *const Reader;
     if msg == WM_NCDESTROY {
-        // SAFETY: the window's own thread, with the values `listen` registered. No message comes after
-        // this one, so nothing else uses the reader.
+        // SAFETY: the window's own thread, with the values `listen` registered. No message comes after this
+        // one, so the count from `listen` is given back once.
         unsafe {
             RemoveWindowSubclass(hwnd, Some(procedure), id);
-            drop(Box::from_raw(data as *mut Reader));
+            drop(Rc::from_raw(reader));
         }
     } else {
-        // SAFETY: `data` is the reader from `listen`, which lives until `WM_NCDESTROY`. Only shared
-        // references to it are ever made, and only on this thread.
-        let reader = unsafe { &*(data as *const Reader) };
+        // SAFETY: from `Rc::into_raw` in `listen`, whose count is given back only at `WM_NCDESTROY`, and only
+        // on this thread. The count of its own keeps the reader if the sink closes the window.
+        let reader = unsafe {
+            Rc::increment_strong_count(reader);
+            Rc::from_raw(reader)
+        };
         if reader.takes(hwnd, msg, w) {
             return 0;
         }
@@ -87,7 +93,15 @@ impl Reader {
         let id = (w & 0xFFFF) as u32;
         let held = self.held.get() == Some(id);
         match msg {
-            WM_POINTERDOWN if self.held.get().is_none() && is_pen(id) => {
+            WM_POINTERDOWN if is_pen(id) => {
+                // A pen whose end never came must not keep out all that follow. Its number may be used again.
+                if self.held.get().is_some_and(|old| old == id || pen(old).is_none()) {
+                    self.held.set(None);
+                    (self.sink)(vec![Event::Lost]);
+                }
+                if self.held.get().is_some() {
+                    return false;
+                }
                 let Some(sample) = pen(id).map(|p| self.sample(hwnd, &p)) else { return false };
                 if !self.region.contains(sample.at) {
                     return false;

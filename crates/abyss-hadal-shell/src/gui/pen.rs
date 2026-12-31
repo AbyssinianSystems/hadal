@@ -122,12 +122,15 @@ fn begin(app: &mut App, s: &Sample) -> Task<Message> {
         return Task::none();
     }
     app.pen.stroke = Some(Held { began: s.time, last: 0.0 });
-    let Some(at) = point(app, s) else { return Task::none() };
+    let Some(at) = point(app, s) else {
+        app.pen.let_go();
+        return Task::none();
+    };
     // A click would take the keyboard from a text field. Asking for one that is not there does the same.
     let leave = iced::widget::operation::focus(Id::new("no field"));
     let task = painting::begin(app, at, s.end == End::Eraser);
     if !app.shell.is_painting() {
-        app.pen.stroke = None;
+        app.pen.let_go();
     }
     Task::batch([leave, task])
 }
@@ -162,6 +165,11 @@ fn end(app: &mut App) -> Task<Message> {
 }
 
 impl Pen {
+    /// Whether the stroke under way is the pen's. The mouse then has no part in it.
+    pub fn paints(&self) -> bool {
+        self.stroke.is_some()
+    }
+
     /// The stroke is over, or another has begun: what the pen still does is not part of it.
     pub fn let_go(&mut self) {
         self.stroke = None;
@@ -254,13 +262,21 @@ mod tests {
         did(&mut app, vec![Event::Move(sample(500.0, 4.0)), Event::Up(sample(500.0, 8.0))]);
         assert_eq!((app.shell.is_painting(), edits(&app).len()), (false, 0));
 
+        // A mouse that is still pressed, and lets go.
+        did(&mut app, vec![Event::Down(sample(480.0, 0.0))]);
+        let _ = app.update(Message::Paint(painting::Msg::Move([9.0, 9.0], Instant::now())));
+        let _ = app.update(Message::LeftButton(false));
+        assert!(app.shell.is_painting());
+        did(&mut app, vec![Event::Up(sample(480.0, 1.0))]);
+        assert_eq!(points(&app, 0).len(), 1);
+
         // The mouse takes over: the pen adds nothing to its stroke, and does not end it.
         did(&mut app, vec![Event::Down(sample(480.0, 0.0))]);
         let _ = app.update(Message::Paint(painting::Msg::Begin([1.0, 2.0], Instant::now())));
         did(&mut app, vec![Event::Move(sample(500.0, 4.0)), Event::Up(sample(500.0, 8.0))]);
         assert!(app.shell.is_painting());
         let _ = app.update(Message::LeftButton(false));
-        assert_eq!((points(&app, 0).len(), points(&app, 1).len()), (1, 1));
+        assert_eq!((points(&app, 1).len(), points(&app, 2).len()), (1, 1));
     }
 
     #[test]
