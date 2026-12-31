@@ -60,8 +60,8 @@ Licences of the C and C++ engines in `docs/plan.md`, reviewed 2026-12-22 from up
 | GEGL | LGPL-3.0-or-later; some filters GPL-3.0-or-later | Yes | Not shipped, no code taken (ADR-047): its output is a test reference. Build with Poppler off: it is GPL-2.0-only or GPL-3.0-only |
 | babl | LGPL-3.0-or-later; five extension files GPL-3.0-or-later | Yes | |
 | libmypaint | ISC | Yes | Not shipped, no code taken (ADR-047): its output is a test reference |
-| FFmpeg | LGPL-2.1-or-later; GPL-2.0-or-later with `--enable-gpl` | Yes | Never `--enable-nonfree`. Check each external codec. |
-| MLT | LGPL-2.1-or-later, with GPL modules | Mostly | Leave out the `xine` module: `yadif.c` and `yadif.h` state no GPL version |
+| FFmpeg | LGPL-2.1-or-later; GPL-2.0-or-later with `--enable-gpl` | Yes | Moray's engine (ADR-067). Never `--enable-nonfree`. Check each external codec. |
+| MLT | LGPL-2.1-or-later, with GPL modules | Mostly | Not shipped (ADR-067). Leave out the `xine` module: `yadif.c` and `yadif.h` state no GPL version |
 | Lensfun | LGPL; database CC-BY-SA-3.0 | Yes | README says version 3, the public header version 2 or later. The database needs attribution. |
 | LibRaw | LGPL-2.1 or CDDL-1.0 | Yes | Use it under the LGPL |
 | lib2geom | LGPL-2.1-only or MPL-1.1 | Yes | Use it under the LGPL, whose section 3 allows a newer GPL |
