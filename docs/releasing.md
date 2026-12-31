@@ -44,6 +44,25 @@ Never squash or rebase this pull request, never cherry-pick a fix, and never mer
 - **`release/0.4` comes out as 0.3.1:** nothing since 0.3.0 is a `feat` or a breaking change. Release it as a patch, or wait for a feature.
 - **`release/0.3` comes out as 0.4.0 after 0.3.0:** a `feat` or a breaking change got into a patch branch. Reverting it does not lower the version. Create the branch again from the tag, with only the fixes.
 
+## Testing the Linux archive on a clean computer
+
+CI's runners have the graphics and keyboard libraries Hadal needs, because CI installs them. `scripts/vm-test` finds what they hide. It unpacks a Linux archive in clean virtual machines (Ubuntu 24.04, Debian 13 and Fedora 45) and starts it. Run it by hand on a Linux computer with KVM. It needs QEMU, `ssh` and `genisoimage`, and no root.
+
+```
+gh release download v0.2.0 -p '*linux-x86_64.tar.gz'
+scripts/vm-test hadal-0.2.0-linux-x86_64.tar.gz              # every machine
+scripts/vm-test hadal-0.2.0-linux-x86_64.tar.gz debian-13    # one of them
+scripts/vm-test --list                                       # the machines, stages and checks
+```
+
+For a release that waits for approval, use the Linux archive in the run's `release` artifact.
+
+Every stage starts from a clean copy: `bare` (as installed: the programs, the example command file and workflow, an image), `x11` (the window on a small desktop), `x11-libs` (the same with the libraries Hadal needs that not every desktop has, such as `libxkbcommon-x11`) and `wayland` (the window under a compositor without a screen). The graphics are Mesa's software driver. The result is a table, and the exit code is 1 when a check failed. Look at the screenshots too, because a check only sees that something was drawn.
+
+Everything is in `~/hadal-vms` (`--dir` or `HADAL_VM_DIR` changes it): logs and screenshots in `results/`, images in `images/` and `prepared/`. The first run downloads and prepares the machines. Delete `prepared/` for newer packages, or the whole folder to start over. To add a distribution with a cloud-init image, add an entry to `MACHINES` in the script.
+
+It does not test an upgrade from the previous version, real graphics hardware, Windows or macOS.
+
 ## Setup
 
 The approval, in Settings, Environments. The workflow refuses to run without the reviewer, because GitHub creates a missing environment without one.
@@ -76,6 +95,7 @@ The label `merge-up` has to exist.
 - `.github/workflows/merge-up.yml` and `tools/release/merge-up.mjs`: merging up.
 - `scripts/release`: the checks and the version commit. `JOBS` in it names every job that must pass before the approval, so change it when a job is added or renamed.
 - `scripts/package-release`: the release files (ADR-032).
+- `scripts/vm-test`: tests a Linux archive in clean virtual machines, by hand.
 - `tools/release`: pins semantic-release, which reads the version and notes from the commit titles. `review.mjs` lists what to look at before approving. `workflows.test.mjs` checks what the workflows must keep doing.
 
 The scripts' tests run on every pull request, in the `conventional commits and branch` check.
