@@ -93,6 +93,7 @@ impl From<link::Manifest> for m::Manifest {
             exports,
             paints,
             crop,
+            place,
             engines,
         } = a;
         let engine = |e: link::EngineInfo| m::Engine { port: e.port.into(), has_devices: e.has_devices };
@@ -110,6 +111,7 @@ impl From<link::Manifest> for m::Manifest {
             crop: crop.map(Into::into),
             engines: engines.into_iter().map(engine).collect(),
             exports: exports.iter().map(export_type).collect(),
+            place: place.map(Into::into),
         }
     }
 }
@@ -160,6 +162,7 @@ fn param(p: ParamSpec) -> m::Param {
         help: p.help.into(),
         default: p.default.map(Into::into),
         choices: p.choices.map(Into::into),
+        kept: p.kept.map(Into::into),
         r#type: Some(r#type),
     }
 }
@@ -218,6 +221,11 @@ pub(crate) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
         }
         let name = c.id.clone();
         match manifest_command(c) {
+            Some(c) if !crate::runner::can_keep(&c.spec) => {
+                return wrong(format!(
+                    "has the document keep a file in `{name}` that is no path of an edit, or without a text for its name"
+                ));
+            }
             Some(c) => {
                 let used: Vec<_> = commands.iter().flat_map(|have| shortcuts(&have.spec)).collect();
                 if let Some(s) = shortcuts(&c.spec).find(|s| used.contains(s)) {
@@ -232,6 +240,13 @@ pub(crate) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
         let fits = commands.iter().any(|c| c.spec.id == *crop && crate::runner::can_crop(&c.spec));
         if !fits {
             tracing::warn!("app `{id}` cannot crop: it names `{crop}`, which is no command of its own with x, y, width and height");
+        }
+        fits
+    });
+    let place = a.place.map(keep).filter(|place| {
+        let fits = commands.iter().any(|c| c.spec.id == *place && crate::runner::can_place(&c.spec));
+        if !fits {
+            tracing::warn!("app `{id}` cannot place files: it names `{place}`, which is no edit of its own that needs only a path");
         }
         fits
     });
@@ -270,6 +285,7 @@ pub(crate) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
         exports: exports.leak(),
         paints: a.paints,
         crop,
+        place,
         engines: a.engines.into_iter().map(|e| link::EngineInfo { port: keep(e.port), has_devices: e.has_devices }).collect(),
     })
 }
@@ -310,7 +326,7 @@ fn manifest_param(p: m::Param) -> Option<ParamSpec> {
         m::ParamType::Path(_) => ParamKind::Path,
     };
     let default = p.default.map(|v| value(v).ok_or(())).transpose().ok()?;
-    Some(ParamSpec { name: keep(p.name), kind, default, help: keep(p.help), choices: p.choices.map(keep) })
+    Some(ParamSpec { name: keep(p.name), kind, default, help: keep(p.help), choices: p.choices.map(keep), kept: p.kept.map(keep) })
 }
 
 // Documents.
@@ -910,6 +926,17 @@ mod tests {
         assert_eq!(manifest(a.clone()).unwrap().crop, None, "it takes no rectangle");
         a.commands[0].params = ["x", "y", "width", "height"].map(|n| m::Param { name: n.into(), ..text() }).into();
         assert_eq!(manifest(a.clone()).unwrap().crop, Some("a.x"));
+        a.place = Some("a.x".into());
+        assert_eq!(manifest(a.clone()).unwrap().place, None, "it needs more than a path");
+        let path = |kept: &str| m::Param { name: "path".into(), kept: Some(kept.into()), ..param(Some(m::ParamType::Path(m::AnyPath {}))) };
+        let named = m::Param { name: "name".into(), default: Some(Value::Text(String::new()).into()), ..text() };
+        a.commands.push(m::Command { params: vec![path("name"), named.clone()], ..c("a.put", 1, text()) });
+        a.place = Some("a.put".into());
+        let read = manifest(a.clone()).unwrap();
+        assert_eq!((read.place, read.commands[1].spec.params[0].kept), (Some("a.put"), Some("name")));
+        a.commands.last_mut().unwrap().params = vec![path("nothing"), named];
+        assert!(manifest(a.clone()).unwrap_err().contains("keep a file in `a.put`"));
+        a.commands.pop();
         a.commands.push(c("a.x", 1, text()));
         assert!(manifest(a.clone()).unwrap_err().contains("two commands `a.x`"));
         a.commands[0].id = "file.open".into();

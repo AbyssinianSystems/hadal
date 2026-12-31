@@ -4,7 +4,7 @@
 //! Saving documents with their history, and getting unsaved edits back after a crash (ADR-045,
 //! ADR-056). The files themselves are in `saved.rs` and `journal.rs`.
 
-use crate::context::{Context, no_doc};
+use crate::context::{Context, no_doc, rename_files};
 use crate::docs::name_of;
 use crate::jobs::Job;
 use crate::journal::{self, Folder, Journal, Start};
@@ -12,7 +12,6 @@ use crate::recipe::{CommandFile, encode_recipe};
 use crate::saved::{self, FILES, Opened, Save};
 use crate::ui::RECOVERIES;
 use abyss_hadal_app::DocId;
-use brush_model::commands::rename_images;
 use command_registry::{
     CommandError, CommandSet, CommandSpec, Effect, History, HistoryEntry, Invocation, Kind, ParamKind, ParamSpec, Value,
 };
@@ -151,7 +150,7 @@ fn save(ctx: &mut Context, path: PathBuf) -> Done {
             Ok::<_, String>(own)
         };
         let mut edits: Vec<_> = edits.iter().map(|e| ctx.portable_params(e, dir)).collect();
-        edits.iter_mut().try_for_each(|e| rename_images(e, &mut own))?;
+        edits.iter_mut().try_for_each(|e| rename_files(&ctx.registry, e, &mut own))?;
         Ok::<_, String>(encode_recipe(&ctx.registry.pins_for(&edits), copy.file_name().map(Path::new), &edits))
     };
     let (done, undone) = (text(done)?, text(undone)?);
@@ -242,12 +241,12 @@ impl Context {
             // Also not one elsewhere on this computer: saving would put it in the document.
             let own = |p: &str| match p.strip_prefix(FILES).filter(|name| o.files.contains(*name)) {
                 Some(name) => Ok(o.folder.file(name).display().to_string()),
-                None => Err(format!("its history names the image `{p}`, which it does not hold")),
+                None => Err(format!("its history names the file `{p}`, which it does not hold")),
             };
-            // Other paths in the history are relative to the document (ADR-008). Its images are absolute by then.
+            // Other paths in the history are relative to the document (ADR-008). Its own files are absolute by then.
             let edits = |file| {
                 let mut edits = ctx.edits(file)?;
-                edits.iter_mut().try_for_each(|e| rename_images(e, own))?;
+                edits.iter_mut().try_for_each(|e| rename_files(&ctx.registry, e, own))?;
                 Ok::<_, String>(edits.iter().map(|e| ctx.resolve_paths(e, path.parent())).collect::<Vec<_>>())
             };
             let (done, undone) = (edits(&o.done)?, edits(&o.undone)?);
@@ -340,7 +339,7 @@ impl Context {
         let capture = |mut e: Invocation| {
             // Older journals name the images themselves. One that is gone stays named, and its stroke says so.
             let copy = |p: &str| Ok::<_, Infallible>(folder.capture(Path::new(p)).map_or_else(|_| p.into(), |to| to.display().to_string()));
-            let Ok(()) = rename_images(&mut e, copy);
+            let Ok(()) = rename_files(&self.registry, &mut e, copy);
             e
         };
         let (done, undone) = (edits(start.done)?, edits(start.undone)?);

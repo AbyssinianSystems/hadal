@@ -46,6 +46,7 @@ Medians of 5 runs, 2026-12-31, 70a005e. They include about 5 ms for sending the 
 | S14 | Memory with a 24 MP photo and 5 layers, without the card's own | ≤ 2048 MB | 1407 MB. Met | 1593 MB. Met |
 | S17 | New 1920 x 1080 canvas, engine running | ≤ 100 ms | 76 ms. Met | 71 ms. Met |
 | S18 | New 1920 x 1080 canvas, engine not started | ≤ 500 ms | 480 ms. Met, barely | 102 ms. Met |
+| S19 | Place a 24 MP PNG as a layer of a 24 MP photo | ≤ 1 s | 699 ms (9689a32). Met | 697 ms (9689a32). Met |
 
 ### Why these numbers
 
@@ -53,6 +54,7 @@ Medians of 5 runs, 2026-12-31, 70a005e. They include about 5 ms for sending the 
 - **50 ms** is the preview budget of `design-engine-ports.md`, 3.6. That one asks for p99. Here it is the median, because the bench prints a median and a worst.
 - **S3** is the line Rihoj approved on 2026-12-20 for the desktop, on a 60 Hz screen.
 - **The rest** are Claude's proposals, approved with the others. S6, S8, S9b, S10, S13 and S14 come from the scorecard. S9a is tighter than its 1 s there, which left ten times today's time as room. S17 and S18 are new.
+- **S19** came with #348, chosen before it was measured: placing a picture reads and shows as much as opening it (S6). Claude's proposal, not confirmed yet.
 
 ## The rules
 
@@ -77,7 +79,7 @@ cargo build --release -p raster-engine --example layers_bench
 
 | Rows | Card | Two cores |
 | --- | --- | --- |
-| S6 to S10, S14, S17, S18 | `scripts/measure-limits --runs 5` | `taskset -c 0-3 scripts/measure-limits --device cpu --threads 4 --runs 5` |
+| S6 to S10, S14, S17 to S19 | `scripts/measure-limits --runs 5` | `taskset -c 0-3 scripts/measure-limits --device cpu --threads 4 --runs 5` |
 | S4, S5a, S5b | `target/release/examples/layers_bench --runs 20 --gpu 0` | `taskset -c 0-3 target/release/examples/layers_bench --runs 20 --threads 4` |
 | S1, S2 | `target/release/hadal --bench-paint` | No command that also holds the engine to the CPU yet |
 | S3 | `target/release/hadal --bench` | `taskset -c 0-3 target/release/hadal --bench`. The card still draws the window |

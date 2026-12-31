@@ -338,6 +338,10 @@ pub struct Manifest {
     /// What it exports, the usual one first. Empty: only `export_type`, without options.
     #[prost(message, repeated, tag = "13")]
     pub exports: Vec<ExportType>,
+    /// The command that puts a file into a document, an edit that needs only the text `path`. Hadal runs it for
+    /// a file of one of `file_types` that is dropped on a document. Missing: such a file opens by itself.
+    #[prost(string, optional, tag = "14")]
+    pub place: Option<String>,
 }
 
 /// A kind of file an app exports.
@@ -428,6 +432,10 @@ pub struct Param {
     /// The app has a list of valid values under this name.
     #[prost(string, optional, tag = "4")]
     pub choices: Option<String>,
+    /// Only for a path of an edit. The document keeps a copy of the file, and the command gets the copy's path.
+    /// The text parameter that this names gets what the file was called, if it is empty.
+    #[prost(string, optional, tag = "5")]
+    pub kept: Option<String>,
     /// Hadal leaves out a command with a type it does not know.
     #[prost(oneof = "ParamType", tags = "10, 11, 12, 13, 14, 15")]
     pub r#type: Option<ParamType>,

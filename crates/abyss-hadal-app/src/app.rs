@@ -76,6 +76,14 @@ pub trait App: Send + 'static {
         None
     }
 
+    /// The command that puts a file into a document that is open, such as a picture as a new layer: an edit
+    /// that needs nothing but the text `path`. Hadal runs it when a file the app opens ([`App::file_types`])
+    /// is dropped on one of its documents, and asks for the file when it is picked from a menu. `None`: the
+    /// file opens as a document of its own. The answer never changes.
+    fn place(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The valid values of the list named `source` for `doc`, so a form offers a picker
     /// ([`ParamSpec::choices`](crate::ParamSpec::choices)). The app names its lists `<id>.<list>`. An
     /// empty list leaves a text field.

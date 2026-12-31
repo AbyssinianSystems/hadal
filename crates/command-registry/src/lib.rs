@@ -83,18 +83,27 @@ pub struct ParamSpec {
     /// in the current layout), so a UI can offer a picker instead of a free-text field. Invocations
     /// still carry the plain value and are checked against `kind`; the handler checks membership.
     pub choices: Option<&'static str>,
+    /// Only for a path. The document an edit changes keeps a copy of the file, so the file can change or go.
+    /// Names the text parameter that says what the file was called: the host fills it in if it is empty,
+    /// because a copy can have another name.
+    pub kept: Option<&'static str>,
 }
 
 impl ParamSpec {
     pub fn required(name: &'static str, kind: ParamKind, help: &'static str) -> ParamSpec {
-        ParamSpec { name, kind, default: None, help, choices: None }
+        ParamSpec { name, kind, default: None, help, choices: None, kept: None }
     }
     pub fn optional(name: &'static str, kind: ParamKind, default: Value, help: &'static str) -> ParamSpec {
-        ParamSpec { name, kind, default: Some(default), help, choices: None }
+        ParamSpec { name, kind, default: Some(default), help, choices: None, kept: None }
     }
     /// Valid values come from the host's list named `source`.
     pub fn choices(mut self, source: &'static str) -> ParamSpec {
         self.choices = Some(source);
+        self
+    }
+    /// The document keeps a copy of the file, whose name goes in the text parameter `name` ([`ParamSpec::kept`]).
+    pub fn kept(mut self, name: &'static str) -> ParamSpec {
+        self.kept = Some(name);
         self
     }
 }
