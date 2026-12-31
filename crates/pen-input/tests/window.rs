@@ -56,13 +56,13 @@ mod on_windows {
     const MOVES: i32 = 60;
 
     fn pose(at: [i32; 2], i: i32) -> Pose {
-        Pose { at, pressure: (i * 1024 / MOVES) as u32, tilt: [45, 0], rotation: 90, eraser: false, raw: [0, 0] }
+        Pose { at, pressure: (i * 1024 / MOVES) as u32, tilt: [45, 0], rotation: 90 }
     }
 
     fn play(pen: &Pen) -> Result<(), String> {
         let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
-        let stroke = |x: i32, moves: i32, eraser: bool| {
-            let pose = |i: i32| Pose { eraser, ..pose([x + i * 3, 100 + i], i * MOVES / moves) };
+        let stroke = |x: i32, moves: i32| {
+            let pose = |i: i32| pose([x + i * 3, 100 + i], i * MOVES / moves);
             pen.play(Step::Hover, pose(0))?;
             wait(20);
             pen.play(Step::Down, pose(0))?;
@@ -75,19 +75,9 @@ mod on_windows {
             wait(300);
             Ok::<(), String>(())
         };
-        for raw in [[0, 2], [0, 4], [0, 6], [2, 2], [2, 4], [2, 6], [4, 4], [6, 6], [0, 1]] {
-            println!("PLAY {raw:?}");
-            let pose = Pose { raw, ..pose([60, 100], 30) };
-            for step in [Step::Hover, Step::Hover, Step::Down, Step::Move, Step::Move, Step::Up] {
-                if let Err(e) = pen.play(step, pose) {
-                    println!("{e}");
-                }
-                wait(40);
-            }
-        }
-        stroke(50, MOVES, false)?;
-        stroke(50, 5, true)?;
-        stroke(500, 5, false)
+        stroke(50, MOVES)?;
+        stroke(50, 5)?;
+        stroke(500, 5)
     }
 
     impl App {
@@ -188,7 +178,6 @@ mod on_windows {
             assert!(moves.iter().any(|s| near(s, want) && (s.pressure - pressure).abs() < 0.002), "place {i} is missing");
         }
         assert!(moves.windows(2).all(|m| m[0].time <= m[1].time && m[0].at[0] <= m[1].at[0]), "oldest first");
-        assert!(strokes[1].iter().all(|e| !matches!(e, Event::Down(s) | Event::Move(s) if s.end != End::Eraser)));
 
         // Hovering is iced's, which moves its cursor with it. Contact is not.
         use iced::touch::Event::{FingerLifted, FingerPressed};

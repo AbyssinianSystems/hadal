@@ -302,6 +302,7 @@ dependencies = [
  "iced",
  "iced_test",
  "interprocess",
+ "pen-input",
  "png",
  "port-harness",
  "profiling",

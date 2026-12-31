@@ -85,10 +85,6 @@ impl Reader {
     /// Whether the message is about the pen this reader holds. Then it has been dealt with.
     fn takes(&self, hwnd: HWND, msg: u32, w: WPARAM) -> bool {
         let id = (w & 0xFFFF) as u32;
-        if (WM_POINTERUPDATE..=WM_POINTERUP).contains(&msg) && is_pen(id) {
-            let p = pen(id).unwrap();
-            println!("RAW msg={msg:#x} pointer={:#x} pen={:#x} mask={:#x}", p.pointerInfo.pointerFlags, p.penFlags, p.penMask);
-        }
         let held = self.held.get() == Some(id);
         match msg {
             WM_POINTERDOWN if self.held.get().is_none() && is_pen(id) => {
@@ -199,6 +195,10 @@ pub mod inject {
     use windows_sys::Win32::UI::Input::Pointer::{
         InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, SWP_NOSIZE, SetWindowPos,
+        WS_EX_TOOLWINDOW,
+    };
 
     /// What to do with the pen. As in [`Event`], but in the system's own units.
     #[derive(Clone, Copy, Debug)]
@@ -211,8 +211,6 @@ pub mod inject {
         pub tilt: [i32; 2],
         /// Degrees, 0 to 359.
         pub rotation: u32,
-        pub eraser: bool,
-        pub raw: [u32; 2],
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -233,7 +231,24 @@ pub mod inject {
     impl Pen {
         /// A pen over `window`, which has to stay open and in front.
         pub fn over(window: &(impl HasWindowHandle + ?Sized)) -> Result<Pen, String> {
-            let window = hwnd(window).map_err(|e| e.to_string())? as isize;
+            Pen::over_window(hwnd(window).map_err(|e| e.to_string())? as isize)
+        }
+
+        /// A pen over the window of another process, which it moves to the top left of the screen and in
+        /// front of all others. `None` while that has no window.
+        pub fn over_process(pid: u32) -> Option<Result<Pen, String>> {
+            let mut search = (pid, 0isize);
+            // SAFETY: `found` gets the address of `search`, which outlives the call and nothing else uses.
+            unsafe { EnumWindows(Some(found), &raw mut search as LPARAM) };
+            let window = Some(search.1).filter(|w| *w != 0)?;
+            // SAFETY: plain values. For a window that is gone it fails.
+            if unsafe { SetWindowPos(window as HWND, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE) } == 0 {
+                return Some(Err(format!("cannot move the window: {}", std::io::Error::last_os_error())));
+            }
+            Some(Pen::over_window(window))
+        }
+
+        fn over_window(window: isize) -> Result<Pen, String> {
             // SAFETY: plain values.
             let device = unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT) } as isize;
             if device == 0 {
@@ -260,7 +275,9 @@ pub mod inject {
             let down = matches!(step, Step::Down | Step::Move);
             let pen = POINTER_PEN_INFO {
                 pointerInfo: pointer,
-                penFlags: pose.raw[usize::from(down)],
+                // Windows drops the flags of the eraser end from a pen like this one, so there is no way to
+                // play it (Windows Server 2025).
+                penFlags: 0,
                 penMask: PEN_MASK_PRESSURE | PEN_MASK_ROTATION | PEN_MASK_TILT_X | PEN_MASK_TILT_Y,
                 pressure: if down { pose.pressure } else { 0 },
                 rotation: pose.rotation,
@@ -276,10 +293,53 @@ pub mod inject {
         }
     }
 
+    /// Keeps the first window of the process that a person could see, and ends the search there.
+    unsafe extern "system" fn found(window: HWND, search: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: from `over_process`: a valid pair for as long as the search runs.
+        let (pid, first) = unsafe { &mut *(search as *mut (u32, isize)) };
+        let mut owner = 0;
+        // SAFETY: a window of the search, and a valid place for its process.
+        let (seen, style) = unsafe {
+            GetWindowThreadProcessId(window, &mut owner);
+            (IsWindowVisible(window) != 0, GetWindowLongPtrW(window, GWL_EXSTYLE))
+        };
+        if owner != *pid || !seen || style as u32 & WS_EX_TOOLWINDOW != 0 {
+            return 1;
+        }
+        *first = window as isize;
+        0
+    }
+
     impl Drop for Pen {
         fn drop(&mut self) {
             // SAFETY: made in `over`, destroyed once.
             unsafe { DestroySyntheticPointerDevice(self.device as HSYNTHETICPOINTERDEVICE) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What an injected pen cannot show: its eraser end, and a pen that measures nothing.
+    #[test]
+    #[allow(non_snake_case)]
+    fn a_sample_has_what_the_pen_says_it_measured() {
+        let reader = Reader { region: Arc::default(), sink: Box::new(|_| ()), held: Cell::new(None), ticks: 1000.0 };
+        let pointerInfo = POINTER_INFO { ptPixelLocation: POINT { x: 30, y: 40 }, PerformanceCount: 5_000, ..Default::default() };
+        let sample = |penFlags, penMask| {
+            let pen = POINTER_PEN_INFO { pointerInfo, penFlags, penMask, pressure: 512, rotation: 90, tiltX: 0, tiltY: 45 };
+            reader.sample(std::ptr::null_mut(), &pen)
+        };
+        let all = PEN_MASK_PRESSURE | PEN_MASK_ROTATION | PEN_MASK_TILT_X | PEN_MASK_TILT_Y;
+        let s = sample(0, all);
+        assert_eq!((s.at, s.pressure, s.rotation, s.time, s.end), ([30.0, 40.0], 0.5, 0.25, 5.0, End::Tip));
+        assert!((s.tilt - 0.5).abs() < 1e-6 && (s.tilt_direction - 0.25).abs() < 1e-6, "{s:?}");
+        let s = sample(0, 0);
+        assert_eq!((s.pressure, s.tilt, s.tilt_direction, s.rotation), (1.0, 0.0, 0.0, 0.0));
+        for flags in [PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_FLAG_ERASER | PEN_FLAG_INVERTED] {
+            assert_eq!(sample(flags, all).end, End::Eraser);
         }
     }
 }

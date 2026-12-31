@@ -7,7 +7,7 @@
 //! in the document (core); this module only reads it. With a painting tool a left drag is a stroke
 //! ([`painting`]), with the crop tool it marks a rectangle ([`crop`]), and the middle button, or the left one with Space held, still pans.
 
-use super::{Message, crop, painting};
+use super::{Message, crop, painting, pen};
 use abyss_hadal_core::frames::Frames;
 use abyss_hadal_core::{Image, Invocation, Value, View};
 use abyss_hadal_log::TIMING_TARGET;
@@ -38,6 +38,8 @@ pub struct Canvas {
     pub crops: bool,
     /// Something lies over the window. It lets the middle button through.
     pub covered: bool,
+    /// Told where the canvas is, and whether it takes a pen there.
+    pub pens: (Arc<pen::Place>, bool),
     /// In logical pixels.
     pub view: View,
     /// Linear RGBA.
@@ -208,6 +210,7 @@ impl shader::Program<Message> for Canvas {
             view,
             surround: self.surround,
             checker: self.checker,
+            pens: self.pens.clone(),
             log: self.log.clone(),
             pending: self.pending.clone(),
             frames: self.frames.clone(),
@@ -221,6 +224,7 @@ pub struct Primitive {
     view: View,
     surround: [f64; 4],
     checker: Checker,
+    pens: (Arc<pen::Place>, bool),
     log: Option<FrameLog>,
     pending: Arc<AtomicUsize>,
     frames: Arc<Frames>,
@@ -247,6 +251,8 @@ impl shader::Primitive for Primitive {
         // The renderer works in physical pixels; iced sets the pass viewport to these bounds.
         let scale = viewport.scale_factor() as f64;
         let view = self.view.scaled(scale);
+        let (place, takes) = &self.pens;
+        place.draw(bounds, scale, *takes);
         let _span = tracing::info_span!(target: TIMING_TARGET, "canvas prepare").entered();
         let at = std::time::Instant::now();
         p.0.checker = Some(Checker { size: self.checker.size * scale as f32, ..self.checker });
@@ -285,6 +291,7 @@ mod tests {
             paints: true,
             crops: false,
             covered: false,
+            pens: Default::default(),
             view: View { center: [2.0, 2.0], zoom: 1.0, size: [64.0, 64.0] },
             surround: [0.0; 4],
             checker: Checker { light: [0.0; 3], dark: [0.0; 3], size: 8.0 },

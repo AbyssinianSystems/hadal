@@ -27,6 +27,7 @@ design-tokens = { path = "crates/design-tokens" }
 design-components = { path = "crates/design-components" }
 command-registry = { path = "crates/command-registry" }
 dock-layout = { path = "crates/dock-layout" }
+pen-input = { path = "crates/pen-input" }
 cpu-pool = { path = "crates/cpu-pool" }
 colour-convert = { path = "crates/colour-convert" }
 colour-widgets = { path = "crates/colour-widgets", default-features = false }

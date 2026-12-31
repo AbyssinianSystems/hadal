@@ -5,7 +5,7 @@
 //! `pub(crate)`), so an app crate cannot reach it.
 
 use crate::remora::{Browser, OLD_PANEL, PANEL};
-use crate::settings::DeviceSetting;
+use crate::settings::{DeviceSetting, PenSetting};
 use abyss_hadal_app::Choice;
 use command_registry::Value;
 use dock_layout::{Axis, Group, Layout, Node, Side};
@@ -20,6 +20,7 @@ pub(crate) struct Ui {
     pub(crate) settings_open: bool,
     pub(crate) quit_requested: bool,
     pub(crate) device: DeviceSetting,
+    pub(crate) pen: PenSetting,
     /// The asset browser: folder, listing and filter.
     pub(crate) remora: Browser,
     /// Canvas size in logical pixels. The GUI keeps it current through `Shell::set_viewport`;
@@ -31,7 +32,7 @@ pub(crate) struct Ui {
 impl Ui {
     pub(crate) const DEFAULT_VIEWPORT: [f64; 2] = [1280.0, 800.0];
 
-    pub(crate) fn new(layout: Layout, layout_path: Option<PathBuf>, device: DeviceSetting) -> Ui {
+    pub(crate) fn new(layout: Layout, layout_path: Option<PathBuf>, device: DeviceSetting, pen: PenSetting) -> Ui {
         Ui {
             layout,
             layout_path,
@@ -39,6 +40,7 @@ impl Ui {
             settings_open: false,
             quit_requested: false,
             device,
+            pen,
             remora: Browser::default(),
             viewport: Ui::DEFAULT_VIEWPORT,
         }

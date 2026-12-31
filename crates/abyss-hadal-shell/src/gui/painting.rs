@@ -3,7 +3,7 @@
 
 //! The tool rail, and strokes of the pointer on the canvas. The shell holds both the tool and the
 //! stroke; what is here turns the pointer into points. It is a mouse to the toolkit, so every point has
-//! full pressure (`docs/commands/brush.md`).
+//! full pressure. A pen comes another way ([`super::pen`], `docs/commands/brush.md`).
 //!
 //! The rail is not on the design canvas yet: words on the ghost button, with the tab's underline under
 //! the tool in hand.
@@ -29,18 +29,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let point = |[x, y]: [f64; 2], ms: f32| Point::new(x as f32, y as f32, ms);
     match msg {
         Msg::Begin(at, when) => {
-            // One whose end was never heard.
-            let before = end(app);
             app.stroke_start = when;
-            // Each stroke scatters its own way, and `brush.stroke` names the seed, so a replay is the same.
-            let seed = std::hash::RandomState::new().build_hasher().finish();
-            match app.shell.begin_stroke(point(at, 0.0), seed) {
-                Ok(jobs) => Task::batch([before, app.spawn_jobs(jobs)]),
-                Err(why) => {
-                    app.set_status(why, true);
-                    before
-                }
-            }
+            app.pen.let_go();
+            begin(app, point(at, 0.0), false)
         }
         Msg::Move(at, when) => {
             let ms = when.saturating_duration_since(app.stroke_start).as_secs_f32() * 1000.0;
@@ -50,8 +41,28 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     }
 }
 
+pub fn begin(app: &mut App, at: Point, erase: bool) -> Task<Message> {
+    // One whose end was never heard.
+    let before = finish(app);
+    // Each stroke scatters its own way, and `brush.stroke` names the seed, so a replay is the same.
+    let seed = std::hash::RandomState::new().build_hasher().finish();
+    let begun = if erase { app.shell.begin_erasing(at, seed) } else { app.shell.begin_stroke(at, seed) };
+    match begun {
+        Ok(jobs) => Task::batch([before, app.spawn_jobs(jobs)]),
+        Err(why) => {
+            app.set_status(why, true);
+            before
+        }
+    }
+}
+
 /// Finishes the stroke under the pointer, if there is one: it becomes one `brush.stroke`.
 pub fn end(app: &mut App) -> Task<Message> {
+    app.pen.let_go();
+    finish(app)
+}
+
+fn finish(app: &mut App) -> Task<Message> {
     match app.shell.end_stroke() {
         Some(done) => ended(app, done),
         None => Task::none(),
@@ -67,6 +78,7 @@ fn ended(app: &mut App, (result, jobs): (Result<String, CommandError>, Vec<Job>)
 }
 
 pub fn cancel(app: &mut App) -> Task<Message> {
+    app.pen.let_go();
     let jobs = app.shell.cancel_stroke();
     app.set_status("Stroke cancelled".into(), false);
     app.spawn_jobs(jobs)
@@ -114,7 +126,7 @@ pub fn rail(app: &App) -> Element<'_, Message> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{app_with, click};
     use super::*;
     use abyss_hadal_core::{Config, Value};
@@ -148,7 +160,7 @@ mod tests {
         }
     }
 
-    fn edits(app: &App) -> Vec<&str> {
+    pub fn edits(app: &App) -> Vec<&str> {
         app.shell.history().0.iter().map(|e| e.invocation.id.as_str()).collect()
     }
 

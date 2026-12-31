@@ -29,6 +29,7 @@ design-tokens.workspace = true
 design-components.workspace = true
 colour-widgets = { workspace = true, features = ["wgpu"] }
 dock-layout.workspace = true
+pen-input.workspace = true
 iced.workspace = true
 # Headless local IPC (`hadal serve`, `hadal send`); blocking API, no tokio.
 interprocess.workspace = true
@@ -47,3 +48,7 @@ port-harness.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 iced_test.workspace = true
+
+[target."cfg(windows)".dev-dependencies]
+# Plays a pen over the window.
+pen-input = { workspace = true, features = ["inject"] }
