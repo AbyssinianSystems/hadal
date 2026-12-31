@@ -10,7 +10,7 @@ Last reviewed 2026-12-31, at `main` 0dd451d (Tyrian a13f7df). What it answers: w
 - "Works" needs evidence: a test, a measured run or a command in `hadal commands`.
 - **Estimates:** which jobs are on a list, that they all weigh the same, and every "Real work today?" are judgement. No outside user has checked them. The score says how much is there, not how good it is, and one missing job can stop somebody at 75%.
 - Read "Real work today?" before the score.
-- A pen is not scored. The window ignores pressure and tilt (iced 0.14 drops them), so a pen paints like a mouse. For somebody who paints with a pen, the painter's score does not hold.
+- A pen is not scored. On Windows pressure, tilt and rotation reach the brush as a beta (#385), but only a simulated pen has been tried, never a real one. Linux and macOS have no pen input. For somebody who paints with a pen, the painter's score does not hold.
 
 | Kind of user | Real work today? | Score | What stops them first |
 | --- | --- | --- | --- |
@@ -171,7 +171,7 @@ By how many kinds of user a gap stops, then by how early in their work. The orde
 | T13 | Gradients, shadows and glows | Compositor | #195, #193 |
 | T14 | PSD files | Compositor | #34 |
 
-Set aside by the owner, so not ranked: pen pressure and tilt. No issue.
+Not ranked: pen pressure and tilt, a beta on Windows since #385. It leaves beta when somebody has painted with a real pen.
 
 ### Hadal
 

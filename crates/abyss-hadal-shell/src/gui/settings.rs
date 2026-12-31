@@ -74,9 +74,9 @@ fn pen_section(app: &App) -> Element<'_, Message> {
     let on = app.shell.pen_input();
     let state = match &app.pen.reader {
         _ if !on => "Off".into(),
-        Some(Ok(())) => "On".into(),
         Some(Err(why)) => format!("On, but {why}"),
-        None => "On, not listening yet".into(),
+        // It answers in the window's first frames.
+        Some(Ok(())) | None => "On".into(),
     };
     let switch = Message::Run(Invocation::new("pen.use").arg("on", Value::Bool(!on)));
     let label = if on { "Turn pen off" } else { "Turn pen on" };
@@ -89,7 +89,7 @@ fn pen_section(app: &App) -> Element<'_, Message> {
         ]
         .align_y(Alignment::Center),
         app.label(super::pen::WARNING, &ty.ui).color(l.warn),
-        app.label("To make a brush react, open the button after one of its settings and add pressure or tilt.", &ty.ui)
+        app.label("To make a brush react, press the button after a setting in the Brush panel and add pressure or tilt.", &ty.ui)
             .color(l.text_secondary),
     ]
     .spacing(s.s2)
