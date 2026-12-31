@@ -322,6 +322,7 @@ Tyrian as a program of its own (#312) adds about half a millisecond, and 1.3 ms 
 | --- | --- | --- |
 | To the new pixels, without the window | 5.4 / 7.5 / 7.8 | 5.9 / 8.0 / 9.1 |
 | To the frame that shows them, in the window | 61.6 / 85.0 / 91.4 | 64.0 / 85.6 / 93.9 |
+| To the new pixels, without the window, on GitHub's Windows machine | 1.5 / 2.5 / 3.2 | 1.7 / 2.6 / 3.6 |
 
 ### Left to do
 

@@ -101,11 +101,11 @@ fn app_folder() -> Result<PathBuf, String> {
     hadal.parent().map(PathBuf::from).ok_or_else(|| "the hadal binary is in no folder; set HADAL_APP_DIR".into())
 }
 
-/// The tests of this crate are a program elsewhere.
 #[cfg(test)]
 #[path = "../tests/common/apps.rs"]
 mod apps;
 
+/// The tests of this crate are a program elsewhere.
 #[cfg(test)]
 fn app_folder() -> Result<PathBuf, String> {
     Ok(apps::folder())

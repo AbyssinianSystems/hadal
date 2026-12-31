@@ -83,7 +83,13 @@ jobs:
       # The apps in the packages have lockfiles of their own.
       - run: |
           python3 scripts/build-apps --fetch
-          for app in target/apps/*/; do cargo deny --manifest-path "$app/Cargo.toml" --locked --config deny.toml check; done
+          for app in target/apps/*/; do
+            cargo deny --manifest-path "$app/Cargo.toml" --locked --config deny.toml check
+            # An app does without Hadal's own core (ADR-062).
+            uses=$(cargo tree --manifest-path "$app/Cargo.toml" --locked --workspace --edges normal,build --prefix none)
+            grep -q '^abyss-hadal-app ' <<<"$uses"
+            if grep '^abyss-hadal-core ' <<<"$uses"; then echo "$app depends on the shell core"; exit 1; fi
+          done
 
   lint:
     name: fmt and clippy

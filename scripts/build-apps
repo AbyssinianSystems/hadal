@@ -5,9 +5,9 @@
 # Builds the apps in apps.toml, each from its own repository and with its own Cargo.lock, into this
 # repository's target folder, next to `hadal`, where Hadal and the tests look for them.
 # Usage: scripts/build-apps [--release] [--from APP=DIR]   build all; --from takes an app from a checkout of yours
-#        scripts/build-apps --fetch                        only check them out, into target/apps/APP
+#        scripts/build-apps --fetch                        only check them out, into target/apps/APP, if their `rev` is on main
 #        scripts/build-apps --list                         print the programs they build, one a line
-import argparse, os, pathlib, subprocess, sys, tomllib
+import argparse, os, pathlib, subprocess, sys, tempfile, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
@@ -28,11 +28,23 @@ def check_out(name, app):
     if not (to / ".git").exists():
         to.mkdir(parents=True, exist_ok=True)
         run("git", "init", "-q", to)
-    head = subprocess.run([*map(str, git), "rev-parse", "-q", "--verify", "HEAD"], capture_output=True, text=True)
-    if head.stdout.strip() != app["rev"]:
+    says = lambda *args: subprocess.run([*map(str, git), *args], capture_output=True, text=True).stdout.strip()
+    if says("rev-parse", "-q", "--verify", "HEAD") != app["rev"]:
         run(*git, "fetch", "-q", "--depth", "1", app["repository"], app["rev"])
         run(*git, "-c", "advice.detachedHead=false", "checkout", "-q", "--force", app["rev"])
+    if says("status", "--porcelain"):
+        sys.exit(f"build-apps: {to} was edited. Delete it, or build a checkout of your own with --from {name}=DIR")
     return to
+
+
+def check_pin(name, app):
+    """GitHub serves the commits of forks and of pull requests too. Only what was merged may ship."""
+    with tempfile.TemporaryDirectory() as bare:
+        run("git", "init", "-q", "--bare", bare)
+        run("git", "-C", bare, "fetch", "-q", "--filter=tree:0", app["repository"], "refs/heads/main:refs/heads/main")
+        merged = subprocess.run(["git", "-C", bare, "rev-list", "main"], check=True, capture_output=True, text=True).stdout.split()
+    if app["rev"] not in merged:
+        sys.exit(f"build-apps: rev {app['rev']} of {name} is not a commit on its main")
 
 
 def main():
@@ -53,6 +65,7 @@ def main():
         own = sources.get(name)
         source = pathlib.Path(own).resolve() if own else check_out(name, app)
         if args.fetch:
+            check_pin(name, app)
             continue
         # The programs say which commit they are from. The tests compare it with apps.toml.
         env = {**os.environ, f"{name.upper()}_COMMIT": "" if own else app["rev"]}

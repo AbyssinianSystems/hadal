@@ -90,7 +90,6 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 
 | Crate | Version | Licence | Used by |
 | --- | --- | --- | --- |
-| abyss-hadal-tyrian | git, pinned | GPL-3.0-or-later | abyss-hadal-shell. Hadal's own raster app, from `AbyssinianSystems/tyrian` (ADR-003), not third-party. |
 | serde | 1 | MIT OR Apache-2.0 | all |
 | bindgen | 0.73 | BSD-3-Clause | abyss-hadal-adapter-video (build only: declares FFmpeg's functions). Brings in clang-sys (Apache-2.0) and libloading (ISC), and loads the libclang of the machine |
 | serde_json | 1 | MIT OR Apache-2.0 | abyss-hadal-core (IPC replies, `hadal commands --json`) |
