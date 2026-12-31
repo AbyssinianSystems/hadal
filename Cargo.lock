@@ -210,6 +210,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "abyss-hadal-port-video"
+version = "0.2.0"
+dependencies = [
+ "atomic-file",
+ "port-harness",
+ "postcard-schema",
+ "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "abyss-hadal-port-video-conformance"
+version = "0.2.0"
+dependencies = [
+ "abyss-hadal-port-video",
+ "atomic-file",
+ "port-harness",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "abyss-hadal-remora"
 version = "0.2.0"
 dependencies = [
