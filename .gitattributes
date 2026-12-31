@@ -9,3 +9,6 @@
 *.ttf binary
 *.png binary
 *.zip binary
+*.mkv binary
+*.avi binary
+*.ts binary

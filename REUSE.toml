@@ -17,7 +17,7 @@ SPDX-FileCopyrightText = "2026 Abyssinian Systems"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
 [[annotations]]
-path = ["examples/**/*.hstb", "crates/raster-engine/src/testdata/*.bin"]
+path = ["examples/**/*.hstb", "crates/raster-engine/src/testdata/*.bin", "crates/abyss-hadal-adapter-video/tests/files/*.*"]
 SPDX-FileCopyrightText = "2026 Abyssinian Systems"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 

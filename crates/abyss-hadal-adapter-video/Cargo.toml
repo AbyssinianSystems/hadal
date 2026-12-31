@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-adapter-video"
+description = "Video adapter: FFmpeg's libraries with a timeline of our own behind the video port, out of process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "hadal-adapter-video"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+port-harness.workspace = true
+abyss-hadal-port-video.workspace = true
+# Build identity only (`--version`, the panic line); the adapter never starts file logging.
+abyss-hadal-log.workspace = true
+
+[build-dependencies]
+# Rust declarations of FFmpeg's functions, from the headers it is built with (ADR-067).
+bindgen.workspace = true
+
+[dev-dependencies]
+abyss-hadal-port-video-conformance.workspace = true
+atomic-file.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[[bench]]
+name = "speed"
+harness = false
+test = false
