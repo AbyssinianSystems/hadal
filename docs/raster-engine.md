@@ -102,7 +102,7 @@ Decision: `adr/ADR-058-transforms-belong-to-the-layer.md`. A transform is part o
 | `tile` | `repeat` |
 | `border-align`, `pack`, `reset-origin` | `offset`. The app works it out from the sizes of the layers |
 
-As with batch 1, these are port features. Their commands come with the editor (`tyrian` issue #4).
+Tyrian's commands for `translate`, `scale-ratio`, `scale-size-keepaspect`, `rotate`, `rotate-on-center` and `reflect` are `tyrian.move_layer_by`, `tyrian.scale_layer`, `tyrian.rotate_layer` and `tyrian.flip_layer` (#340). They take factors and a point to turn around, not a size in pixels or the layer's middle. The others have no command yet (#344).
 
 - Canvas pixels are worked out from the pixels of the layer around them, in blocks that take one job each. Finished tiles are cached, so a slider elsewhere does not transform the layer again.
 - Up to half size it reads the layer itself, with a filter as wide as the picture shrinks. Below that it reads smaller copies.
