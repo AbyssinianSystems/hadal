@@ -101,6 +101,15 @@ impl ImageHost {
         self.load(path, |tile, _| tile.into())
     }
 
+    /// The size of an image file as [`ImageHost::read`] gives it, from the file's header. Blocks, as
+    /// [`ImageHost::open`] does, but only for a moment.
+    pub fn size(&self, path: &Path) -> Result<(u32, u32), String> {
+        self.with(|Running { rt, client }| {
+            let info = rt.block_on(client.probe(path)).map_err(|e| e.to_string())?;
+            Ok((info.width, info.height))
+        })
+    }
+
     /// Writes an image file and returns its size in bytes. `fill(tx, ty, tile)` supplies the tiles row
     /// by row: RGBA at the spec's depth, with straight alpha, zeroed before the call. Nothing is
     /// converted, so a format that cannot hold the spec is refused. A failure leaves the file that was
@@ -150,6 +159,10 @@ impl Images for ImageHost {
 
     fn read(&self, path: &Path) -> Result<ImageData, String> {
         ImageHost::read(self, path)
+    }
+
+    fn size(&self, path: &Path) -> Result<(u32, u32), String> {
+        ImageHost::size(self, path)
     }
 
     fn write(&self, path: &Path, spec: EncodeSpec, fill: &mut Fill<'_>) -> Result<u64, String> {

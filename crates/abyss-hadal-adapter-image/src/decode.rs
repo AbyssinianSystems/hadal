@@ -37,7 +37,25 @@ fn from_image(e: ImageError) -> PortError {
     }
 }
 
-pub fn decode(mut src: impl BufRead + Seek, budget: &Budget) -> Result<Decoded, PortError> {
+/// A file's header, and its pixels if they were asked for.
+struct Contents {
+    info: ImageInfo,
+    stored: (u32, u32),
+    pixels: Option<Pixels>,
+}
+
+pub fn decode(src: impl BufRead + Seek, budget: &Budget) -> Result<Decoded, PortError> {
+    let Contents { info, stored, pixels } = read(src, Some(budget))?;
+    Ok(Decoded { info, stored, pixels: pixels.expect("asked for") })
+}
+
+/// What the file is, from its header alone.
+pub fn probe(src: impl BufRead + Seek) -> Result<ImageInfo, PortError> {
+    read(src, None).map(|c| c.info)
+}
+
+/// Reads the pixels too if there is a `budget` for them.
+fn read(mut src: impl BufRead + Seek, budget: Option<&Budget>) -> Result<Contents, PortError> {
     let len = src.seek(SeekFrom::End(0)).map_err(bad)?;
     if len > MAX_FILE_BYTES {
         return Err(PortError::ResourceLimit(format!("the file is {} MiB; the limit is {}", len >> 20, MAX_FILE_BYTES >> 20)));
@@ -138,7 +156,7 @@ fn info(
     ImageInfo { format, width, height, depth, channels, colour, orientation }
 }
 
-fn through_image(mut d: impl ImageDecoder, format: Format, budget: &Budget) -> Result<Decoded, PortError> {
+fn through_image(mut d: impl ImageDecoder, format: Format, budget: Option<&Budget>) -> Result<Contents, PortError> {
     let stored = d.dimensions();
     let (channels, depth) = match d.color_type() {
         ColorType::L8 => (Channels::Gray, Depth::U8),
@@ -153,18 +171,20 @@ fn through_image(mut d: impl ImageDecoder, format: Format, budget: &Budget) -> R
         ColorType::Rgba32F => (Channels::Rgba, Depth::F32),
         other => return Err(PortError::Unsupported(format!("pixel type {other:?}"))),
     };
-    let mut pixels = budget.alloc(stored.0, stored.1, depth, channels)?;
+    let mut pixels = budget.map(|b| b.alloc(stored.0, stored.1, depth, channels)).transpose()?;
     let mut limits = Limits::no_limits();
     limits.max_alloc = Some(2 * MAX_PIXEL_BYTES);
     d.set_limits(limits).map_err(from_image)?;
     let colour = Colour { icc: checked_icc(d.icc_profile().map_err(from_image)?)?, ..Colour::default() };
     // Broken EXIF must not stop the pixels from opening.
     let orientation = d.orientation().ok();
-    d.read_image(&mut pixels.bytes).map_err(from_image)?;
-    Ok(Decoded { info: info(format, stored, depth, channels, colour, orientation), stored, pixels })
+    if let Some(pixels) = &mut pixels {
+        d.read_image(&mut pixels.bytes).map_err(from_image)?;
+    }
+    Ok(Contents { info: info(format, stored, depth, channels, colour, orientation), stored, pixels })
 }
 
-fn tiff(mut src: impl BufRead + Seek, budget: &Budget) -> Result<Decoded, PortError> {
+fn tiff(mut src: impl BufRead + Seek, budget: Option<&Budget>) -> Result<Contents, PortError> {
     use tiff::{ColorType, decoder::Decoder, tags::Tag};
     let mut peek = Decoder::new(&mut src).map_err(bad)?;
     if matches!(peek.colortype(), Ok(ColorType::CMYK(_) | ColorType::CMYKA(_))) {
@@ -183,8 +203,8 @@ fn tiff(mut src: impl BufRead + Seek, budget: &Budget) -> Result<Decoded, PortEr
     src.rewind().map_err(bad)?;
     let mut d = through_image(TiffDecoder::new(src).map_err(from_image)?, Format::Tiff, budget)?;
     d.info.colour.icc = icc;
-    if premultiplied {
-        unpremultiply(&mut d.pixels.bytes, d.info.depth, d.info.channels);
+    if let Some(pixels) = d.pixels.as_mut().filter(|_| premultiplied) {
+        unpremultiply(&mut pixels.bytes, d.info.depth, d.info.channels);
     }
     Ok(d)
 }
@@ -224,7 +244,7 @@ fn unpremultiply(bytes: &mut [u8], depth: Depth, channels: Channels) {
     }
 }
 
-fn png(src: impl BufRead + Seek, budget: &Budget) -> Result<Decoded, PortError> {
+fn png(src: impl BufRead + Seek, budget: Option<&Budget>) -> Result<Contents, PortError> {
     let from_png = |e: png::DecodingError| match e {
         png::DecodingError::LimitsExceeded => PortError::ResourceLimit("the PNG needs too much memory".into()),
         e => bad(e),
@@ -258,6 +278,8 @@ fn png(src: impl BufRead + Seek, budget: &Budget) -> Result<Decoded, PortError> 
             .map(|c| [c.color_primaries, c.transfer_function, c.matrix_coefficients, u8::from(c.is_video_full_range_image)]),
     };
     let orientation = i.exif_metadata.as_ref().and_then(|e| Orientation::from_exif_chunk(e));
+    let info = info(Format::Png, stored, depth, channels, colour, orientation);
+    let Some(budget) = budget else { return Ok(Contents { info, stored, pixels: None }) };
     let mut pixels = budget.alloc(stored.0, stored.1, depth, channels)?;
     if reader.output_buffer_size() != Some(pixels.bytes.len()) {
         return Err(bad("the PNG's rows do not match its header"));
@@ -268,5 +290,5 @@ fn png(src: impl BufRead + Seek, budget: &Budget) -> Result<Decoded, PortError> 
             *s = u16::from_be_bytes(*s).to_ne_bytes();
         }
     }
-    Ok(Decoded { info: info(Format::Png, stored, depth, channels, colour, orientation), stored, pixels })
+    Ok(Contents { info, stored, pixels: Some(pixels) })
 }

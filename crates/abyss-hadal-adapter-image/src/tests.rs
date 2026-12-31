@@ -5,7 +5,7 @@
 //! engine through real handles, leases and processes.
 
 use super::*;
-use crate::decode::decode;
+use crate::decode::{decode, probe};
 use abyss_hadal_port_image::{Channels, Colour, EncodeFormat, EncodeSpec, Format, MAX_ICC_BYTES, tiles as grid};
 use image::ImageEncoder;
 use std::io::Cursor;
@@ -72,7 +72,9 @@ fn encode(spec: EncodeSpec) -> Result<Vec<u8>, PortError> {
 }
 
 fn open(bytes: &[u8]) -> Result<Decoded, PortError> {
-    decode(Cursor::new(bytes), &Budget::default())
+    let d = decode(Cursor::new(bytes), &Budget::default())?;
+    assert_eq!(probe(Cursor::new(bytes)).unwrap(), d.info, "a probe says the same");
+    Ok(d)
 }
 
 fn tile(d: &Decoded, tx: u32, ty: u32) -> Vec<u8> {

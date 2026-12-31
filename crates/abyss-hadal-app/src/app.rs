@@ -68,6 +68,13 @@ pub trait App: Send + 'static {
         None
     }
 
+    /// The command that cuts a document to a rectangle: an edit with the whole numbers `x`, `y`, `width` and
+    /// `height`, in the document's pixels. Hadal's crop tool runs it. `None`: its documents cannot be
+    /// cropped. The answer never changes.
+    fn crop(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The valid values of the list named `source` for `doc`, so a form offers a picker
     /// ([`ParamSpec::choices`](crate::ParamSpec::choices)). The app names its lists `<id>.<list>`. An
     /// empty list leaves a text field.

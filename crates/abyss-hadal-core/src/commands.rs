@@ -418,6 +418,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             "E",
             "A drag on the canvas erases on the selected layer, with the size and the settings of the brush",
         ),
+        (Tool::Crop, "Crop tool", "C", "A drag on the canvas marks a rectangle. Enter crops to it, Escape drops it"),
     ] {
         r.register(CommandSpec::new(tool.command(), title, App).shortcut(shortcut).help(help), move |ctx, _| {
             ctx.painting.take(tool);

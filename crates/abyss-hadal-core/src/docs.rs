@@ -296,6 +296,8 @@ impl Documents {
     pub(crate) fn set_image(&mut self, id: DocId, pyramid: Arc<Pyramid>) {
         let image = Image::from_arc(self.next_image_id(), pyramid);
         if let Some(d) = self.get_mut(id) {
+            // Of another size, as after a crop, the old centre is somewhere else or nowhere: the zoom stays.
+            d.center.take_if(|_| d.image.as_ref().is_none_or(|i| i.size() != image.size()));
             d.image = Some(image);
         }
     }
@@ -326,6 +328,21 @@ mod tests {
 
     fn tile(v: u8) -> Arc<[u8]> {
         vec![v; TILE_BYTES].into()
+    }
+
+    #[test]
+    fn an_image_of_another_size_is_centred_at_the_same_zoom() {
+        let mut docs = Documents::default();
+        let state = DocState { revision: abyss_hadal_app::Revision(1), shown: Default::default() };
+        let id = docs.add("a".into(), "a".into(), "app", |_, _| state);
+        let image = |w| Arc::new(Pyramid::from_shared_tiles(w, 10, [tile(1)]));
+        docs.set_image(id, image(100));
+        let away = View { center: [90.0, 5.0], zoom: 2.0, size: [50.0, 50.0] };
+        docs.get_mut(id).unwrap().set_view(away);
+        docs.set_image(id, image(100));
+        assert_eq!(docs.get(id).unwrap().view(away.size), Some(away));
+        docs.set_image(id, image(40));
+        assert_eq!(docs.get(id).unwrap().view(away.size), Some(View { center: [20.0, 5.0], ..away }));
     }
 
     #[test]

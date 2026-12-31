@@ -54,6 +54,15 @@ impl ImageClient {
         }
     }
 
+    /// What the image at `path` is, without decoding it.
+    pub async fn probe(&self, path: &Path) -> Result<ImageInfo, PortError> {
+        let file = std::fs::File::open(path).map_err(|e| PortError::EngineError(format!("cannot read the file: {e}")))?;
+        match self.client.call(Request::Probe { file: FileRef(0) }, grant(file)).await? {
+            Reply::Probed { info } => Ok(info),
+            other => Err(unexpected("Probe", &other)),
+        }
+    }
+
     /// Reads one tile into a committed host-owned tile. The caller releases the lease, or takes
     /// the bytes with [`ImageClient::take`].
     pub async fn read_tile(&self, image: &OpenImage, tx: u32, ty: u32) -> Result<Lease, PortError> {
