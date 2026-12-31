@@ -190,7 +190,7 @@ fn commands_json_describes_the_build() {
     assert_eq!((schema.ipc, schema.build), (abyss_hadal_core::ipc::PROTOCOL_VERSION, abyss_hadal_log::build_id()));
     assert_eq!(schema.commands.len(), s.run(&["commands"]).stdout.lines().take_while(|l| !l.is_empty()).count());
     let sets: Vec<(&str, u32, u32)> = schema.sets.iter().map(|s| (s.name.as_str(), s.version, s.oldest)).collect();
-    assert_eq!(sets, [("hadal", SHELL_SET_VERSION, 1), ("tyrian", 6, 1), ("stub", 1, 1), ("brush", 2, 1)]);
+    assert_eq!(sets, [("hadal", SHELL_SET_VERSION, 1), ("stub", 1, 1), ("tyrian", 6, 1), ("brush", 2, 1)]);
     let tint = schema.commands.iter().find(|c| c.id == "stub.set_tint").unwrap();
     assert!(tint.set == "stub" && tint.needs_document && tint.params[0].kind == "color" && tint.params[0].default.is_none(), "{tint:?}");
     let invert = schema.commands.iter().find(|c| c.id == "stub.invert").unwrap();

@@ -40,7 +40,6 @@ mod stage;
 
 use abyss_hadal_app::Images;
 use abyss_hadal_app::program::{self, adapter_manifest};
-use abyss_hadal_apps::Adapters;
 use abyss_hadal_core::{Config, DeviceChoice, Shell, steps};
 use abyss_hadal_log::Paths;
 use abyss_hadal_port_image_host::ImageHost;
@@ -51,12 +50,10 @@ use std::sync::Arc;
 
 const BUILTIN_TOKENS: &str = include_str!("../../../assets/tokens/dark.toml");
 
-/// The adapters' manifests, copied byte for byte next to the adapter binaries: an adapter reports
-/// this file's hash in its handshake and the supervisor checks it.
+/// The adapter's manifest, copied byte for byte next to its binary: an adapter reports this file's hash in
+/// its handshake and the supervisor checks it.
 const IMAGE_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-image/image.toml");
 const IMAGE_MANIFEST_NAME: &str = "hadal-adapter-image.toml";
-const RASTER_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-raster/raster.toml");
-const RASTER_MANIFEST_NAME: &str = "hadal-adapter-raster.toml";
 
 fn config(paths: &Paths) -> Config {
     Config {
@@ -73,17 +70,15 @@ fn config(paths: &Paths) -> Config {
     }
 }
 
-/// The shell with every app of the suite: those that are linked in, then those that are programs. The first
-/// share one image adapter with it. No program starts before something needs it.
+/// The shell with every app that is here, each a program of its own (ADR-062). Hadal reads and writes image
+/// files for them. No program starts before something needs it.
 fn shell(config: Config) -> (Shell, Option<String>) {
     let images = Arc::new(images());
     let for_apps: Arc<dyn Images> = images.clone();
-    let adapters = Adapters { raster: adapter_manifest(RASTER_MANIFEST_NAME, RASTER_MANIFEST) };
-    let linked = abyss_hadal_apps::apps(adapters, images.clone());
     let found = app_folder().map(|folder| program::find(&folder, env!("CARGO_PKG_VERSION"), Some(&for_apps)));
     let (programs, mut problems) = found.unwrap_or_else(|why| (vec![], vec![why]));
     problems.iter().for_each(|why| tracing::warn!("{why}"));
-    let (shell, warning) = Shell::with_programs(Config { images: Some(images), ..config }, linked, programs);
+    let (shell, warning) = Shell::with_programs(Config { images: Some(images), ..config }, vec![], programs);
     problems.extend(warning);
     (shell, (!problems.is_empty()).then(|| problems.join("; ")))
 }
@@ -108,10 +103,12 @@ fn app_folder() -> Result<PathBuf, String> {
 
 /// The tests of this crate are a program elsewhere.
 #[cfg(test)]
+#[path = "../tests/common/apps.rs"]
+mod apps;
+
+#[cfg(test)]
 fn app_folder() -> Result<PathBuf, String> {
-    use port_harness::conformance::AdapterBinary;
-    static STUB: AdapterBinary = AdapterBinary::new("abyss-hadal-stub", "hadal-app-stub", "HADAL_APP_STUB_BIN", env!("CARGO_MANIFEST_DIR"));
-    STUB.path().map(|p| p.parent().expect("it is in a folder").into())
+    Ok(apps::folder())
 }
 
 fn tokens() -> Result<Tokens, String> {

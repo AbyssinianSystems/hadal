@@ -58,6 +58,8 @@ if [ ${#args[@]} -eq 0 ]; then
 else
   echo "preflight: clippy and tests: ${args[*]}"
   cargo clippy "${args[@]}" --all-targets -- -D warnings
+  # The shell's tests run the apps of apps.toml.
+  case " ${args[*]} " in *" --workspace "* | *" abyss-hadal-shell "*) scripts/build-apps ;; esac
   cargo test "${args[@]}"
 fi
 if command -v reuse >/dev/null; then

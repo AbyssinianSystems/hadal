@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds the apps in apps.toml, each from its own repository and with its own Cargo.lock, into this
+# repository's target folder, next to `hadal`, where Hadal and the tests look for them.
+# Usage: scripts/build-apps [--release] [--from APP=DIR]   build all; --from takes an app from a checkout of yours
+#        scripts/build-apps --fetch                        only check them out, into target/apps/APP
+#        scripts/build-apps --list                         print the programs they build, one a line
+import argparse, os, pathlib, subprocess, sys, tomllib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+EXE = ".exe" if os.name == "nt" else ""
+
+
+def run(*command, **more):
+    try:
+        return subprocess.run([str(c) for c in command], check=True, **more)
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"build-apps: `{' '.join(map(str, command))}` failed ({e.returncode})")
+
+
+def check_out(name, app):
+    """The app's repository at its `rev`, which nothing else writes to."""
+    to = ROOT / "target" / "apps" / name
+    git = ("git", "-C", to)
+    if not (to / ".git").exists():
+        to.mkdir(parents=True, exist_ok=True)
+        run("git", "init", "-q", to)
+    head = subprocess.run([*map(str, git), "rev-parse", "-q", "--verify", "HEAD"], capture_output=True, text=True)
+    if head.stdout.strip() != app["rev"]:
+        run(*git, "fetch", "-q", "--depth", "1", app["repository"], app["rev"])
+        run(*git, "-c", "advice.detachedHead=false", "checkout", "-q", "--force", app["rev"])
+    return to
+
+
+def main():
+    args = argparse.ArgumentParser()
+    args.add_argument("--release", action="store_true")
+    args.add_argument("--from", action="append", default=[], dest="sources", metavar="APP=DIR")
+    args.add_argument("--fetch", action="store_true")
+    args.add_argument("--list", action="store_true")
+    args = args.parse_args()
+    apps = tomllib.loads((ROOT / "apps.toml").read_text(encoding="utf-8"))
+    sources = dict(s.partition("=")[::2] for s in args.sources)
+    if unknown := sources.keys() - apps.keys():
+        sys.exit(f"build-apps: apps.toml has no {', '.join(sorted(unknown))}")
+    if args.list:
+        print("\n".join(p for app in apps.values() for p in app["programs"]))
+        return
+    for name, app in apps.items():
+        own = sources.get(name)
+        source = pathlib.Path(own).resolve() if own else check_out(name, app)
+        if args.fetch:
+            continue
+        # The programs say which commit they are from. The tests compare it with apps.toml.
+        env = {**os.environ, f"{name.upper()}_COMMIT": "" if own else app["rev"]}
+        profile = "release" if args.release else "debug"
+        bins = [a for p in app["programs"] for a in ("--bin", p)]
+        run("cargo", "build", "--locked", *(["--release"] if args.release else []), "--target-dir", TARGET, *bins, cwd=source, env=env)
+        # It writes down what the app is, for Hadal to read without starting it.
+        program = TARGET / profile / app["programs"][0]
+        run(f"{program}{EXE}", "--manifest", f"{program}.hadal-app")
+        print(f"built {name} into {program.parent}")
+
+
+main()

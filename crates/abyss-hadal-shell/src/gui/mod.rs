@@ -1739,27 +1739,27 @@ mod tests {
         App::boot(config, look, Options::default()).0
     }
 
-    /// Where the adapter `name` is, with the manifest that hadal gives it.
-    fn adapter(name: &'static str, bin: &'static str, variable: &'static str, (file, manifest): (&str, &[u8])) -> std::path::PathBuf {
-        let built = port_harness::conformance::AdapterBinary::new(name, bin, variable, env!("CARGO_MANIFEST_DIR")).path().unwrap();
-        let path = built.parent().unwrap().join(file);
-        if std::fs::read(&path).ok().as_deref() != Some(manifest) {
-            std::fs::write(&path, manifest).unwrap();
+    /// The manifest of the image adapter, next to it as hadal puts it there.
+    fn image_adapter() -> std::path::PathBuf {
+        use port_harness::conformance::AdapterBinary;
+        static IMAGE: AdapterBinary =
+            AdapterBinary::new("abyss-hadal-adapter-image", "hadal-adapter-image", "HADAL_ADAPTER_IMAGE_BIN", env!("CARGO_MANIFEST_DIR"));
+        let path = IMAGE.path().unwrap().with_file_name(crate::IMAGE_MANIFEST_NAME);
+        if std::fs::read(&path).ok().as_deref() != Some(crate::IMAGE_MANIFEST) {
+            std::fs::write(&path, crate::IMAGE_MANIFEST).unwrap();
         }
         path
     }
 
-    /// With the real apps and their engines, each in its own process, and documents in `dir`.
+    /// With the image engine too, and documents in `dir`.
     pub(super) fn with_engines(dir: &std::path::Path) -> App {
-        let raster = (crate::RASTER_MANIFEST_NAME, crate::RASTER_MANIFEST);
-        let raster = adapter("abyss-hadal-adapter-raster", "hadal-adapter-raster", "HADAL_ADAPTER_RASTER_BIN", raster);
-        let images = (crate::IMAGE_MANIFEST_NAME, crate::IMAGE_MANIFEST);
-        let images = adapter("abyss-hadal-adapter-image", "hadal-adapter-image", "HADAL_ADAPTER_IMAGE_BIN", images);
-        let adapters = abyss_hadal_apps::Adapters { raster: Ok(raster) };
-        let images = std::sync::Arc::new(abyss_hadal_port_image_host::ImageHost::from_manifest(images));
+        let images: std::sync::Arc<dyn abyss_hadal_app::Images> =
+            std::sync::Arc::new(abyss_hadal_port_image_host::ImageHost::from_manifest(image_adapter()));
+        let (apps, problems) = abyss_hadal_app::program::find(&crate::app_folder().unwrap(), env!("CARGO_PKG_VERSION"), Some(&images));
+        assert_eq!(problems, [""; 0]);
         let mut app = app_with(Config::default());
         let config = Config { documents_dir: Some(dir.into()), ..Config::default() };
-        app.shell = Shell::new(config, abyss_hadal_apps::apps(adapters, images)).0;
+        app.shell = Shell::with_programs(config, vec![], apps).0;
         app
     }
 
@@ -1814,12 +1814,7 @@ mod tests {
         let task = app.update(Message::Palette(palette::Msg::Submit));
         finish(&mut app, task);
         assert!(!app.shell.palette_open() && app.status.ends_with("Transparent parts show the background colour."), "{}", app.status);
-        let images = std::sync::Arc::new(abyss_hadal_port_image_host::ImageHost::from_manifest(adapter(
-            "abyss-hadal-adapter-image",
-            "hadal-adapter-image",
-            "HADAL_ADAPTER_IMAGE_BIN",
-            (crate::IMAGE_MANIFEST_NAME, crate::IMAGE_MANIFEST),
-        )));
+        let images = std::sync::Arc::new(abyss_hadal_port_image_host::ImageHost::from_manifest(image_adapter()));
         let px = images.open(&jpeg).unwrap().1.pyramid.pixel(0, 20, 20);
         assert!(px.iter().zip([0x30, 0x80, 0xC0, 0xFF]).all(|(a, b)| a.abs_diff(b) <= 2), "{px:?}");
     }
@@ -2021,7 +2016,7 @@ mod tests {
             ui.point_at(iced::Point::new(first.center_x(), 200.0));
             let delta = iced::mouse::ScrollDelta::Pixels { x: 0.0, y: scroll };
             ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta })]);
-            ui.find("Invert").unwrap().visible_bounds().is_some_and(|b| b.height > 1.0)
+            ui.find("Flip image...").unwrap().visible_bounds().is_some_and(|b| b.height > 1.0)
         };
         assert!(!place(0.0), "below the window's edge");
         assert!(place(-10_000.0));

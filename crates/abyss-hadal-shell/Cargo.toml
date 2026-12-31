@@ -19,9 +19,7 @@ path = "src/main.rs"
 abyss-hadal-app.workspace = true
 abyss-hadal-core.workspace = true
 font-library.workspace = true
-# The apps, until they are programs of their own (ADR-062). Nothing here may name one of their types.
-abyss-hadal-apps.workspace = true
-# The image codec port, for the apps, and for image files none of them claims (ADR-009).
+# The image codec port, for the apps (their programs ask over the app interface), and for image files none of them claims (ADR-009).
 abyss-hadal-port-image-host.workspace = true
 abyss-hadal-log.workspace = true
 tracing.workspace = true

@@ -148,7 +148,7 @@ The phases above group the apps. The work goes in this order:
 2. The app split: apps run as programs of their own (ADR-062, issues #308 to #312). It starts now, and it is a gate.
 3. After the gate: Moray and Dragonfish side by side, ahead of the PDF tool. Dragonfish and Tyrian work towards the Phase 1 gate (issue #20): a workflow develops a folder of RAWs, retouches them and exports.
 
-Gate: Tyrian runs as its own program (#312). Until then no new app is built, so that none is built twice. Not blocked: engine spikes, engine ports, shared widgets such as the timeline (#24), and work on Tyrian. Work on Tyrian that touches the same code as an open split issue waits for that issue.
+Gate: Tyrian runs as its own program (#312). Passed 2026-12-31. Until then no new app was built, so that none is built twice. Engine spikes, engine ports, shared widgets such as the timeline (#24) and work on Tyrian were not blocked.
 
 Every app's 0.1 gate:
 - Uses only shell regions and shared components; passes the feel checklist.

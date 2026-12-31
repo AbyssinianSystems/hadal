@@ -20,7 +20,7 @@ Last reviewed 2026-12-31, at `main` 0dd451d (Tyrian a13f7df). What it answers: w
 | Tyrian: automation | No | 69% (5½ of 8) | Tide refuses Tyrian |
 | Hadal: somebody who installs it | No | 50% (6 of 12) | No build with an app in it |
 | Hadal: pipeline author | No: stub files only | 75% (7½ of 10) | Workflows reach no real app |
-| Hadal: builder of the next app | Not yet: gated on #312 | 50% (5 of 10) | Apps cannot run as their own program |
+| Hadal: builder of the next app | Partly: an app without a timeline or node graph | 70% (7 of 10) | No timeline |
 
 ## Tyrian
 
@@ -144,7 +144,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Get palette, forms, recipes and headless runs from typed commands | Yes | Tyrian does |
 | Get saving, undo and crash recovery from the shell | Yes | Tyrian does |
 | Use a shared canvas and colour controls | Yes | Tyrian does |
-| Run the app as its own program | No | ADR-062, #308 to #312 |
+| Run the app as its own program | Yes | Tyrian and the stub do (ADR-062, #312) |
 | Describe panels without changing the shell | Yes | Tyrian's Layers and the stub's Properties do (#309). Three places: Properties, Layers, Canvas |
 | Use a timeline | No | #24. Moray needs it |
 | Use a node graph | No | #25 |
@@ -177,7 +177,6 @@ Set aside by the owner, so not ranked: pen pressure and tilt. No issue.
 
 | # | Gap | Stops | Issue |
 | --- | --- | --- | --- |
-| H1 | Apps as their own programs | App builder, and every app after Tyrian | #308 to #312 |
 | H2 | Workflows with a real app and real files | Pipeline author | #337 |
 | H3 | A release with an app in it, then a way to install and update it | Anybody outside the project | #316, #317 |
 | H4 | Accessibility | Everybody who needs it, completely | #35 |

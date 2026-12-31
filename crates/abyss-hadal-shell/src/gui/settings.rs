@@ -198,9 +198,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let config = || Config { settings_path: Some(dir.join("settings.toml")), ..Config::default() };
         let mut app = app_with(config());
+        // The page asks the engines for their devices, which starts them.
+        let mut with_devices = app.shell.engines().into_iter().filter(|e| e.has_devices);
+        assert!(with_devices.all(|e| engine_line(&e).0 == "not running; follows the setting when it starts"));
         let _ = app.update(Message::Command("settings.open"));
         assert!(shows(&app, "ignores this setting: it has no choice of device") || app.shell.engines().iter().all(|e| e.has_devices));
-        assert!(shows(&app, "not running; follows the setting when it starts"));
         assert!(shows(&app, "CPU threads, at most"), "the CPU is what an unset setting means here");
 
         let _ = app.update(Message::ThreadsDraft("x".into()));
