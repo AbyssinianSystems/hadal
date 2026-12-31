@@ -57,6 +57,7 @@ Port name `video`, version 1.0.0.
 - H.264 needs an even width and height. Pictures are tagged BT.709.
 - The adapter declares what it can write: `video.export.h264`, `video.export.aac`.
 - The client writes into a temp file and replaces the target only on success.
+- Windows does not replace a file that is open. Exporting over a file that is a source fails there, after the export has run. On Linux it works, and the source stays the old file until it is closed.
 
 ### Limits
 

@@ -701,6 +701,7 @@ async fn check_export(rig: &Rig, path: &std::path::Path, bytes: u64, t: &Timelin
             Timeline { sound: vec![], video: vec![Track { clips: vec![clip_at(&source, 0, spec.frames, Time::ZERO)] }], ..t.clone() };
         let doc = rig.create(&shown).await?;
         rig.pictures_at("the export", &doc, t, 0..spec.frames, 0, COLOUR_EXPORTED).await?;
+        rig.vc.close(doc).await.map_err(err("close the timeline"))?;
     }
     if source.info.sound.is_some() {
         let heard =
@@ -710,8 +711,10 @@ async fn check_export(rig: &Rig, path: &std::path::Path, bytes: u64, t: &Timelin
         let got = rig.vc.sound(&doc, 0, count).await.map_err(err("the sound of the export"))?;
         let films = rig.films();
         Reference::new(t, &films).check_sound_roughly(&got, 0).map_err(in_step("the export"))?;
+        rig.vc.close(doc).await.map_err(err("close the timeline"))?;
     }
-    Ok(())
+    // Windows does not replace a file that is open, so this lets the next export have the name.
+    rig.vc.close_source(source.id).await.map_err(err("close the export"))
 }
 
 const PICTURES: Option<(VideoCodec, u32)> = Some((VideoCodec::H264, 8_000_000));
