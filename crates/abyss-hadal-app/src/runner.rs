@@ -16,6 +16,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+/// Whether a command takes the rectangle of [`App::crop`].
+pub(crate) fn can_crop(spec: &crate::CommandSpec) -> bool {
+    ["x", "y", "width", "height"].iter().all(|n| spec.params.iter().any(|p| p.name == *n))
+}
+
 /// Puts the messages around an app, in this process. Its engines start their threads now.
 ///
 /// Panics on a bug in the app's code: a command outside its prefix, two engines for one port, or a [`App::crop`]
@@ -58,9 +63,8 @@ fn start<A: App>(mut app: A) -> Arc<Runner<A>> {
         Handler::Change { .. } => None,
     };
     if let Some(id) = app.crop() {
-        let spec = commands.list.iter().map(|c| &c.spec).find(|s| s.id == id);
-        let fits = |s: &crate::CommandSpec| ["x", "y", "width", "height"].iter().all(|n| s.params.iter().any(|p| p.name == *n));
-        assert!(spec.is_some_and(fits), "app `{}` crops with `{id}`, which it has not registered with x, y, width and height", app.id());
+        let fits = commands.list.iter().any(|c| c.spec.id == id && can_crop(&c.spec));
+        assert!(fits, "app `{}` crops with `{id}`, which it has not registered with x, y, width and height", app.id());
     }
     let manifest = Manifest {
         id: app.id(),

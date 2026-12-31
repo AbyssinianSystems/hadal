@@ -180,6 +180,9 @@ message Manifest {
   // Brushes work on its documents.
   bool paints = 10;
   repeated Engine engines = 11;
+  // The command that cuts a document to a rectangle, with the whole numbers `x`, `y`, `width` and `height`.
+  // Hadal's crop tool runs it. Missing: the app's documents cannot be cropped.
+  optional string crop = 12;
 }
 
 message UpgradeStep {

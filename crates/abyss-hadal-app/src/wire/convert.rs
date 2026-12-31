@@ -90,6 +90,7 @@ impl From<link::Manifest> for m::Manifest {
             document_type,
             export_type,
             paints,
+            crop,
             engines,
         } = a;
         let engine = |e: link::EngineInfo| m::Engine { port: e.port.into(), has_devices: e.has_devices };
@@ -104,6 +105,7 @@ impl From<link::Manifest> for m::Manifest {
             document_type: document_type.map(Into::into),
             export_type: export_type.map(Into::into),
             paints,
+            crop: crop.map(Into::into),
             engines: engines.into_iter().map(engine).collect(),
         }
     }
@@ -180,6 +182,13 @@ pub(super) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
             None => tracing::warn!("`{name}` is left out: this version of Hadal does not know its kind or a type of its parameters"),
         }
     }
+    let crop = a.crop.map(keep).filter(|crop| {
+        let fits = commands.iter().any(|c| c.spec.id == *crop && crate::runner::can_crop(&c.spec));
+        if !fits {
+            tracing::warn!("app `{id}` cannot crop: it names `{crop}`, which is no command of its own with x, y, width and height");
+        }
+        fits
+    });
     let file_types: Vec<_> = a.file_types.into_iter().map(keep).collect();
     Ok(link::Manifest {
         id,
@@ -193,6 +202,7 @@ pub(super) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
         document_type: a.document_type.map(keep),
         export_type: a.export_type.map(keep),
         paints: a.paints,
+        crop,
         engines: a.engines.into_iter().map(|e| link::EngineInfo { port: keep(e.port), has_devices: e.has_devices }).collect(),
     })
 }
@@ -674,6 +684,10 @@ mod tests {
         a.commands[0].shortcut = Some("Hyper+X".into());
         let read = manifest(a.clone()).unwrap();
         assert_eq!(read.commands.iter().map(|c| (c.spec.id, c.spec.shortcut.is_some())).collect::<Vec<_>>(), [("a.x", false)]);
+        a.crop = Some("a.x".into());
+        assert_eq!(manifest(a.clone()).unwrap().crop, None, "it takes no rectangle");
+        a.commands[0].params = ["x", "y", "width", "height"].map(|n| m::Param { name: n.into(), ..text() }).into();
+        assert_eq!(manifest(a.clone()).unwrap().crop, Some("a.x"));
         a.commands.push(c("a.x", 1, text()));
         assert!(manifest(a.clone()).unwrap_err().contains("two commands `a.x`"));
         a.commands[0].id = "file.open".into();

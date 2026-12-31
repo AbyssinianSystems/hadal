@@ -274,6 +274,10 @@ pub struct Manifest {
     pub paints: bool,
     #[prost(message, repeated, tag = "11")]
     pub engines: Vec<Engine>,
+    /// The command that cuts a document to a rectangle, with the whole numbers `x`, `y`, `width` and `height`.
+    /// Hadal's crop tool runs it. Missing: the app's documents cannot be cropped.
+    #[prost(string, optional, tag = "12")]
+    pub crop: Option<String>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]

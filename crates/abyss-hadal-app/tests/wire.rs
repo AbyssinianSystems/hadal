@@ -61,6 +61,9 @@ impl App for Sketch {
             let name = a.text("name").to_string();
             Ok(NewFile { name, make: Box::new(|to| std::fs::write(to, "").map_err(|e| e.to_string())) })
         });
+        let side = |name| ParamSpec::required(name, ParamKind::Int { min: None, max: None }, name);
+        let crop = ["x", "y", "width", "height"].into_iter().fold(edit("sketch.crop", "Crop"), |c, n| c.param(side(n)));
+        r.register(crop, |_, _| Ok(()));
         r.upgrade(1, "sketch.level", |i| Ok(Invocation { args: [("to".into(), Value::Float(0.5))].into(), ..i }));
     }
     fn file_types(&self) -> &'static [&'static str] {
@@ -71,6 +74,9 @@ impl App for Sketch {
     }
     fn export_type(&self) -> Option<&'static str> {
         Some("txt")
+    }
+    fn crop(&self) -> Option<&'static str> {
+        Some("sketch.crop")
     }
     fn new_doc(&self, _: &Path) -> Dots {
         Dots::default()
@@ -206,7 +212,7 @@ enum Between {
 
 /// What a later version could have added: fields, message kinds, and a kind of control. What one side does not
 /// know never reaches the other, whichever of the two it is.
-const MISSING: [&str; 18] = [
+const MISSING: [&str; 19] = [
     "ToApp.list_choices",
     "ToApp.warm_up",
     "ToApp.release",
@@ -215,6 +221,7 @@ const MISSING: [&str; 18] = [
     "Welcome.version",
     "Manifest.title",
     "Manifest.upgrades",
+    "Manifest.crop",
     "Command.menu",
     "Param.choices",
     "State.blocked",
@@ -528,7 +535,7 @@ fn hadal_works_with_an_app_that_is_older_or_newer() {
 fn what_an_older_side_lacks_is_as_if_it_was_never_there() {
     let (l, app) = far(Between::Older);
     let m = l.manifest();
-    assert!(m.title.is_none() && m.upgrades.is_empty() && m.commands.len() == 3);
+    assert!(m.title.is_none() && m.upgrades.is_empty() && m.crop.is_none() && m.commands.len() == 4);
     let first = l.open(DOC, Path::new("a.dots"));
     // It cannot be asked, so there is no list and the field takes any text.
     assert_eq!(l.choices(DOC, "sketch.levels"), Choices::default());
