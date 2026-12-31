@@ -51,7 +51,9 @@ def main():
     crates = {(p["name"], p["version"]): p for p in linked(".", lambda p: p["name"] in roots, len(roots))}
     if not sys.argv[2:]:
         # The apps from other repositories, as `scripts/build-apps` built them.
-        for app in tomllib.loads(pathlib.Path("apps.toml").read_text(encoding="utf-8")):
+        for app, about in tomllib.loads(pathlib.Path("apps.toml").read_text(encoding="utf-8")).items():
+            if not about.get("released", True):
+                continue
             crates |= {(p["name"], p["version"]): p for p in linked(f"target/apps/{app}", lambda p: True)}
     crates = [p for _, p in sorted(crates.items())]
 

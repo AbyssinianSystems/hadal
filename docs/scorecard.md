@@ -144,9 +144,9 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Get palette, forms, recipes and headless runs from typed commands | Yes | Tyrian does |
 | Get saving, undo and crash recovery from the shell | Yes | Tyrian does |
 | Use a shared canvas and colour controls | Yes | Tyrian does |
-| Run the app as its own program | Yes | Tyrian and the stub do (ADR-062, #312) |
+| Run the app as its own program | Yes | Tyrian, Moray and the stub do (ADR-062, #312) |
 | Describe panels without changing the shell | Yes | Tyrian's Layers and the stub's Properties do (#309). Three places: Properties, Layers, Canvas |
-| Use a timeline | No | #24. Moray needs it |
+| Use a timeline | No | #24. Moray lists its clips in the Layers panel until then, and has no playback |
 | Use a node graph | No | #25 |
 | Offer the app in workflows | No | Tide's list of apps is fixed in its code (#337) |
 

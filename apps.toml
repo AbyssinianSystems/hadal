@@ -10,3 +10,11 @@ repository = "https://github.com/AbyssinianSystems/tyrian"
 rev = "ff573e68d884650df025f8dea6bcda6757044ac0"
 # What the build makes. The first is the app, which Hadal finds by its name.
 programs = ["hadal-app-tyrian", "tyrian-adapter-raster"]
+
+[moray]
+repository = "https://github.com/AbyssinianSystems/moray"
+rev = "acd7056198d7457fd650fe61c63225bd8231a6f5"
+programs = ["hadal-app-moray", "moray-adapter-video"]
+# Tested here but not yet in releases: those need FFmpeg on every platform, and its licence texts and source
+# in the archives (PROVENANCE.md, "Shipped engines").
+released = false

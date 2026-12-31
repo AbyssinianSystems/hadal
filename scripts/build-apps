@@ -4,9 +4,10 @@
 #
 # Builds the apps in apps.toml, each from its own repository and with its own Cargo.lock, into this
 # repository's target folder, next to `hadal`, where Hadal and the tests look for them.
-# Usage: scripts/build-apps [--release] [--from APP=DIR]   build all; --from takes an app from a checkout of yours
+# Usage: scripts/build-apps [--release] [--from APP=DIR]   build all; --from takes an app from a checkout of yours;
+#                                                          --release leaves out those with `released = false`
 #        scripts/build-apps --fetch                        only check them out, into target/apps/APP, if their `rev` is on main
-#        scripts/build-apps --list                         print the programs they build, one a line
+#        scripts/build-apps --list                         print the programs that --release builds, one a line
 import argparse, os, pathlib, subprocess, sys, tempfile, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -60,6 +61,8 @@ def main():
     sources = dict(s.partition("=")[::2] for s in args.sources)
     if unknown := sources.keys() - apps.keys():
         sys.exit(f"build-apps: apps.toml has no {', '.join(sorted(unknown))}")
+    if args.list or args.release:
+        apps = {name: app for name, app in apps.items() if app.get("released", True)}
     if args.list:
         print("\n".join(p for app in apps.values() for p in app["programs"]))
         return
@@ -71,6 +74,8 @@ def main():
             continue
         # The programs say which commit they are from. The tests compare it with apps.toml.
         env = {**os.environ, f"{name.upper()}_COMMIT": "" if own else app["rev"]}
+        # Moray's engine needs FFmpeg, from scripts/build-ffmpeg. Without it, it is a program that says so.
+        env.setdefault("HADAL_FFMPEG", str(ROOT / "target" / "engines" / "ffmpeg"))
         profile = "release" if args.release else "debug"
         bins = [a for p in app["programs"] for a in ("--bin", p)]
         run("cargo", "build", "--locked", *(["--release"] if args.release else []), "--target-dir", TARGET, *bins, cwd=source, env=env)
