@@ -16,7 +16,7 @@ use port_harness::pool::{Access, AdapterPool, Lease};
 use port_harness::wire::Hello;
 use port_harness::{PortDescriptor, PortError, Version, fnv1a64};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -80,7 +80,7 @@ impl VideoEngine {
         timeline.validate()?;
         timeline.check_sources(|id| state.files.get(&id).map(|m| (m.video.is_some(), m.sound.is_some())))?;
         let media = timeline.clips().filter_map(|c| Some((c.source, state.files.get(&c.source)?.clone()))).collect();
-        Ok(Arc::new(Scene { id, timeline, media }))
+        Ok(Arc::new(Scene { id, timeline, media, gone: AtomicBool::new(false) }))
     }
 
     fn scene_of(&self, doc: u64) -> Result<Arc<Scene>, PortError> {
@@ -104,7 +104,9 @@ impl VideoEngine {
     fn set_timeline(&self, doc: u64, timeline: Timeline) -> Result<Reply, PortError> {
         let mut state = self.state();
         let scene = self.scene(&state, doc, timeline)?;
-        state.timelines.insert(doc, scene.clone());
+        if let Some(old) = state.timelines.insert(doc, scene.clone()) {
+            old.gone.store(true, Ordering::Release);
+        }
         drop(state);
         let clips: HashSet<_> = scene.timeline.clips().map(|c| c.id).collect();
         self.tools.pictures.keep(doc, &clips);
@@ -173,8 +175,8 @@ fn get_ready(rx: &Receiver<Seen>, tools: &Tools) {
         for seen in pictures.into_iter().chain(sound) {
             // A file that brings a decoder to panic must not end this for all others.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &seen {
-                Seen::Pictures(scene, frame, showing) => scene.prepare_pictures(tools, *frame, showing, &|| false),
-                Seen::Sound(scene, sample) => scene.prepare_sound(tools, *sample, &|| false),
+                Seen::Pictures(scene, frame, showing) => scene.prepare_pictures(tools, *frame, showing),
+                Seen::Sound(scene, sample) => scene.prepare_sound(tools, *sample),
             }));
         }
     }
@@ -294,7 +296,9 @@ impl Handler<VideoPort> for VideoEngine {
             }
             Request::Export { timeline, spec, file } => self.export((timeline, spec), ctx.file(file)?, ctx),
             Request::Close { doc } => {
-                self.state().timelines.remove(&doc);
+                if let Some(old) = self.state().timelines.remove(&doc) {
+                    old.gone.store(true, Ordering::Release);
+                }
                 self.tools.pictures.close_timeline(doc);
                 self.tools.sounds.close_timeline(doc);
                 Ok(Reply::Done)

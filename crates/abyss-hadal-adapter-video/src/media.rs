@@ -66,7 +66,7 @@ struct Cursor {
     file: Arc<File>,
     at: u64,
     len: u64,
-    /// Why the last write failed.
+    /// Why the file could not be read or written, once that happened.
     error: Option<std::io::Error>,
 }
 
@@ -77,6 +77,10 @@ unsafe extern "C" fn on_read(cursor: *mut c_void, buf: *mut u8, size: c_int) -> 
     let (c, buf) = unsafe { (&mut *cursor.cast::<Cursor>(), std::slice::from_raw_parts_mut(buf, size.max(0) as usize)) };
     loop {
         return match at::read(&c.file, buf, c.at) {
+            Ok(0) if c.at < c.len => {
+                c.error = Some(std::io::ErrorKind::UnexpectedEof.into());
+                IO_FAILED
+            }
             Ok(0) => END_OF_FILE,
             Ok(n) => {
                 c.at += n as u64;
@@ -85,7 +89,10 @@ unsafe extern "C" fn on_read(cursor: *mut c_void, buf: *mut u8, size: c_int) -> 
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             // Windows reports the end this way for some kinds of handle.
             Err(_) if c.at >= c.len => END_OF_FILE,
-            Err(_) => IO_FAILED,
+            Err(e) => {
+                c.error = Some(e);
+                IO_FAILED
+            }
         };
     }
 }
@@ -160,11 +167,47 @@ impl Io {
         unsafe { (*self.cursor).len }
     }
 
-    /// Why writing failed, if it did.
+    /// Whether this is a Matroska file that is shorter than it says, such as a copy that was not finished.
+    /// Everything in one is in its "segment" (RFC 9559, 5.1). One that is still being recorded does not say.
+    fn ends_in_segment(&self) -> bool {
+        // SAFETY: as in `len`.
+        let c = unsafe { &*self.cursor };
+        let mut at = 0u64;
+        // The header, the segment, and perhaps a filler or two between them.
+        for _ in 0..8 {
+            let mut head = [0; 12];
+            let Ok(got) = at::read(&c.file, &mut head, at) else { return false };
+            let Some((id, size, len)) = element(&head[..got]) else { return false };
+            let end = size.and_then(|s| at.checked_add(len + s));
+            match end {
+                _ if id == SEGMENT => return end.is_some_and(|e| e > c.len),
+                Some(end) => at = end,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Why reading or writing failed, if it did.
     pub fn error(&self) -> Option<String> {
         // SAFETY: as above.
         unsafe { (*self.cursor).error.as_ref().map(|e| e.to_string()) }
     }
+}
+
+const SEGMENT: u32 = 0x1853_8067;
+
+/// The head of an element of a Matroska file (EBML, RFC 8794, 4 to 6): what it is, how many bytes come
+/// after the head if it says so, and how many the head has.
+fn element(b: &[u8]) -> Option<(u32, Option<u64>, u64)> {
+    let id_len = b.first()?.leading_zeros() as usize + 1;
+    let id = b.get(..id_len).filter(|_| id_len <= 4)?.iter().fold(0, |n, b| n << 8 | u32::from(*b));
+    let size_len = b.get(id_len)?.leading_zeros() as usize + 1;
+    let bytes = b.get(id_len..id_len + size_len).filter(|_| size_len <= 8)?;
+    let mask = (1u64 << (7 * size_len)) - 1;
+    let size = bytes.iter().fold(0, |n, b| n << 8 | u64::from(*b)) & mask;
+    // All ones: it is not known.
+    Some((id, (size != mask).then_some(size), (id_len + size_len) as u64))
 }
 
 impl Drop for Io {
@@ -270,6 +313,8 @@ pub struct VideoTrack {
     pub size: (u32, u32),
     /// Quarter turns clockwise.
     pub turns: u8,
+    /// Bytes of one decoded picture.
+    pub bytes: u64,
     /// Ticks from one picture to the next, about.
     pub period: i64,
     /// The file rounds its time stamps: a period is not a whole number of ticks.
@@ -287,6 +332,8 @@ pub struct SoundTrack {
 /// An open file. Each [`Input`] of it reads by itself.
 pub struct Media {
     file: Arc<File>,
+    /// Bytes in it when it was opened.
+    len: u64,
     pub info: SourceInfo,
     pub video: Option<VideoTrack>,
     pub sound: Option<SoundTrack>,
@@ -303,12 +350,15 @@ impl Media {
         let video = video.map(|i| input.video(i)).transpose()?;
         let sound = sound.map(|i| input.sound(i)).transpose()?;
         let info = SourceInfo { video: video.as_ref().map(|v| v.1.clone()), sound: sound.as_ref().map(|s| s.1.clone()) };
-        Ok(Media { file, info, video: video.map(|v| v.0), sound: sound.map(|s| s.0) })
+        Ok(Media { file, len: input.io.len(), info, video: video.map(|v| v.0), sound: sound.map(|s| s.0) })
     }
 
     /// Reads the packets of one track.
     pub fn input(&self, track: &Track) -> Result<Input, PortError> {
         let input = Input::open(&self.file)?;
+        if input.io.len() < self.len {
+            return Err(engine("the file is shorter than it was"));
+        }
         for i in 0..input.streams() {
             if i != track.index {
                 // SAFETY: `i` is below the number of streams.
@@ -327,7 +377,14 @@ pub enum Read {
 pub struct Input {
     fmt: *mut AVFormatContext,
     io: Io,
+    /// It ended because nothing more could be made of what is in the file.
+    gave_up: bool,
 }
+
+fn readable(io: &Io) -> Result<(), PortError> {
+    io.error().map_or(Ok(()), |e| Err(engine(format!("the file cannot be read: {e}"))))
+}
+
 // SAFETY: FFmpeg does not tie it to a thread, and it is used by one at a time.
 unsafe impl Send for Input {}
 
@@ -344,13 +401,25 @@ impl Input {
             (*fmt).pb = io.ctx;
             (*fmt).flags |= AVFMT_FLAG_CUSTOM_IO as c_int;
             (*fmt).io_open = Some(refuse_open);
-            check(avformat_open_input(&mut fmt, null(), null(), null_mut()), "it is not a media file")?;
+            let code = avformat_open_input(&mut fmt, null(), null(), null_mut());
+            if code < 0 {
+                readable(&io)?;
+            }
+            check(code, "it is not a media file")?;
             fmt
         };
-        let input = Input { fmt, io };
+        let input = Input { fmt, io, gave_up: false };
         // SAFETY: the context is open.
-        check(unsafe { avformat_find_stream_info(fmt, null_mut()) }, "cannot tell what is in it")?;
+        let code = unsafe { avformat_find_stream_info(fmt, null_mut()) };
+        input.readable()?;
+        check(code, "cannot tell what is in it")?;
         Ok(input)
+    }
+
+    /// An error if the file itself could not be read. FFmpeg often takes that for the end of the file, and
+    /// what it knows of its place is then wrong for good: such an input must not be used again.
+    pub fn readable(&self) -> Result<(), PortError> {
+        readable(&self.io)
     }
 
     fn streams(&self) -> usize {
@@ -409,8 +478,18 @@ impl Input {
         // Otherwise FFmpeg takes it from the last time stamps it finds, and leaves out what comes with them.
         // SAFETY: the context is open.
         let told = unsafe { (*self.fmt).duration_estimation_method } == AVFMT_DURATION_FROM_STREAM;
-        let end = (told && s.duration != NO_TIME && s.duration > 0).then(|| begin.saturating_add(s.duration).saturating_sub(origin));
-        Ok(Track { index, num, den, origin, end })
+        let own = (told && s.duration != NO_TIME && s.duration > 0).then(|| begin.saturating_add(s.duration).saturating_sub(origin));
+        let track = Track { index, num, den, origin, end: own };
+        // Matroska gives one length for all tracks, and a track may well be shorter. But if a part of the
+        // file is missing, the tracks do not end where they stop.
+        let cut = own.is_none() && told && name.contains("matroska") && self.io.ends_in_segment();
+        let end = own.or_else(|| cut.then(|| self.length(&track)).filter(|l| *l > 0));
+        Ok(Track { end, ..track })
+    }
+
+    /// Where a track has to go on to. Past its last picture or sound something is missing.
+    pub fn end(&self, track: &Track) -> Option<i64> {
+        track.end.or_else(|| self.gave_up.then(|| self.length(track)))
     }
 
     /// Where a track ends, in ticks: what the file says of it, or else of all of it.
@@ -454,6 +533,11 @@ impl Input {
         let rounded =
             rate.is_some_and(|r| !(u128::from(r.den) * u128::from(track.den)).is_multiple_of(u128::from(r.num) * u128::from(track.num)));
         let full = par.color_range == AVCOL_RANGE_JPEG;
+        // SAFETY: plain arithmetic. It is negative for a format that is not known yet.
+        let bytes = match unsafe { av_image_get_buffer_size(par.format, par.width, par.height, 1) } {
+            n @ 1.. => n as u64,
+            _ => u64::from(w) * u64::from(h) * 3 / 2,
+        };
         let info = VideoInfo {
             width: size.0,
             height: size.1,
@@ -461,7 +545,7 @@ impl Input {
             duration: track.time(self.length(&track)),
             colour: [par.color_primaries as u8, par.color_trc as u8, par.color_space as u8, full.into()],
         };
-        Ok((VideoTrack { track, size, turns, period: period.max(1), rounded }, info))
+        Ok((VideoTrack { track, size, turns, bytes, period: period.max(1), rounded }, info))
     }
 
     /// The rate of the pictures if they are evenly spaced.
@@ -536,9 +620,9 @@ impl Input {
         }
     }
 
-    /// The next packet of a track. What cannot be read counts as the end.
+    /// The next packet of a track.
     pub fn read(&mut self, packet: &mut Packet, track: &Track) -> Result<Read, PortError> {
-        // Damage in a file can make single reads fail. This many in a row is the end of it.
+        // Damage in a file can make single reads fail. After this many in a row nothing more will come.
         let mut failed = 0;
         loop {
             // SAFETY: both are valid, and `av_read_frame` wants the packet empty.
@@ -546,6 +630,8 @@ impl Input {
                 av_packet_unref(packet.0);
                 av_read_frame(self.fmt, packet.0)
             };
+            // Whatever the code says: a packet can be cut off by it, and the end can be no end.
+            self.readable()?;
             if code >= 0 {
                 // SAFETY: it holds a packet now.
                 if unsafe { (*packet.0).stream_index } == track.index as c_int {
@@ -555,6 +641,7 @@ impl Input {
             }
             failed += 1;
             if code == END_OF_FILE || failed > 100 {
+                self.gave_up = code != END_OF_FILE;
                 return Ok(Read::End);
             }
         }
@@ -562,6 +649,7 @@ impl Input {
 
     /// Goes to the key picture at or before a time stamp, by the file's own reckoning.
     pub fn seek(&mut self, track: &Track, ticks: i64) -> bool {
+        self.gave_up = false;
         let to = ticks.saturating_add(track.origin);
         // SAFETY: the context is open.
         unsafe {
@@ -591,6 +679,16 @@ impl Input {
 
     /// Whether this is a key picture of H.264 after which pictures may still name ones from before it.
     pub fn leans_back(&self, track: &Track, packet: &Packet) -> bool {
+        self.idr(track, packet) == Some(false)
+    }
+
+    /// Whether nothing stored after this key picture needs anything from before it, for sure.
+    pub fn starts_fresh(&self, track: &Track, packet: &Packet) -> bool {
+        self.idr(track, packet) == Some(true)
+    }
+
+    /// Whether a key picture of H.264 is a full fresh start. `None` for other codecs.
+    fn idr(&self, track: &Track, packet: &Packet) -> Option<bool> {
         // SAFETY: the stream is open and the packet full, and both hold as many bytes as they say.
         let (codec, extra, data) = unsafe {
             let (par, p) = (&*(*self.stream(track.index)).codecpar, &*packet.0);
@@ -598,7 +696,7 @@ impl Input {
                 |at: *const u8, len: c_int| if at.is_null() { &[][..] } else { std::slice::from_raw_parts(at, len.max(0) as usize) };
             (par.codec_id, bytes(par.extradata, par.extradata_size), bytes(p.data, p.size))
         };
-        codec == AV_CODEC_ID_H264 && !has_idr(extra, data)
+        (codec == AV_CODEC_ID_H264).then(|| has_idr(extra, data))
     }
 
     /// The file ends before something its index names.
@@ -659,6 +757,30 @@ pub fn version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heads_of_matroska_elements() {
+        assert_eq!(element(&[0x1a, 0x45, 0xdf, 0xa3, 0xa3, 0x42]), Some((0x1a45_dfa3, Some(0x23), 5)));
+        let long = [0x18, 0x53, 0x80, 0x67, 0x01, 0, 0, 0, 0, 0, 0xb9, 0x3d];
+        assert_eq!(element(&long), Some((SEGMENT, Some(0xb93d), 12)));
+        let open = [0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+        assert_eq!(element(&open), Some((SEGMENT, None, 12)));
+        assert_eq!(element(&[0xec, 0x82, 0]), Some((0xec, Some(2), 2)));
+        for bad in [&[][..], &[0x1a, 0x45], &[0, 1, 2], &[0xec], &[0xec, 0x40], &[0xec, 0, 1]] {
+            assert_eq!(element(bad), None);
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("closed");
+        std::fs::write(&path, [1; 100]).unwrap();
+        // Open for writing only.
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let error = Media::open(file).err().unwrap().to_string();
+        assert!(error.contains("the file cannot be read"), "{error}");
+    }
 
     #[test]
     fn full_fresh_starts_are_found() {

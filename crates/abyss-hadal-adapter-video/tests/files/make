@@ -13,5 +13,6 @@ make() {
         -pix_fmt yuv420p -fflags +bitexact -flags +bitexact "$@" "$to"
 }
 make open-groups.ts -c:v libx264 -crf 32 -x264-params open-gop=1:keyint=20 -c:a aac -b:a 64k
-make coarse.mkv -c:v libx264 -crf 32 -g 30 -c:a aac -b:a 64k
+make coarse.mkv -c:v libx264 -crf 20 -g 30 -c:a aac -b:a 64k
 make no-times.avi -c:v mpeg4 -q:v 10 -bf 2 -g 30 -c:a libmp3lame -b:a 64k
+make no-times-h264.avi -c:v libx264 -crf 32 -g 30 -bf 2 -c:a libmp3lame -b:a 64k

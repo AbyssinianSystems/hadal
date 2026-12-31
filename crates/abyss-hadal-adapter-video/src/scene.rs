@@ -12,6 +12,7 @@ use abyss_hadal_port_video::{Clip, ClipId, Playing, Rate, Seconds, SourceId, Tim
 use port_harness::PortError;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What is about to play is made ready this long before, in seconds.
 const AHEAD: u64 = 2;
@@ -31,6 +32,8 @@ pub struct Scene {
     pub id: u64,
     pub timeline: Timeline,
     pub media: HashMap<SourceId, Arc<Media>>,
+    /// The timeline was closed or has changed since.
+    pub gone: AtomicBool,
 }
 
 impl Scene {
@@ -47,7 +50,7 @@ impl Scene {
         stop: Stop,
     ) -> Result<Option<Arc<crate::media::Frame>>, PortError> {
         let t = self.timeline.file_time(clip, frame);
-        tools.pictures.with(self.media(clip)?, (self.id, clip.id), t.as_f64(), share, |r| r.at(t, stop))
+        tools.pictures.with(self.media(clip)?, (self.id, clip.id), t.as_f64(), share, &self.gone, |r| r.at(t, stop))
     }
 
     /// Draws a frame at 1/2^level of the size, and says which clips it took.
@@ -123,7 +126,9 @@ impl Scene {
                 let at = t.file_time_of_sample(clip, a);
                 let part = &mut out[(a - first) as usize..(b - first) as usize];
                 let media = self.media(clip)?;
-                tools.sounds.with(media, (self.id, clip.id), at.as_f64(), true, |r| r.add(at, t.sample_rate, part, weight, stop))?;
+                tools
+                    .sounds
+                    .with(media, (self.id, clip.id), at.as_f64(), true, &self.gone, |r| r.add(at, t.sample_rate, part, weight, stop))?;
             }
         }
         Ok(out)
@@ -140,7 +145,8 @@ impl Scene {
 
     /// Gets the pictures ready that come with the next cuts, also of a clip that is covered until then.
     /// `showing` are the clips that `frame` took: those just go on.
-    pub fn prepare_pictures(&self, tools: &Tools, frame: u64, showing: &[ClipId], stop: Stop) {
+    pub fn prepare_pictures(&self, tools: &Tools, frame: u64, showing: &[ClipId]) {
+        let stop = &|| self.gone.load(Ordering::Acquire);
         for cut in self.cuts(&self.timeline.video, frame) {
             for Playing { clip, .. } in self.timeline.video.iter().flat_map(|t| t.at(cut)) {
                 if !showing.contains(&clip.id) && !stop() {
@@ -152,7 +158,8 @@ impl Scene {
     }
 
     /// The same for the sound after `sample`.
-    pub fn prepare_sound(&self, tools: &Tools, sample: u64, stop: Stop) {
+    pub fn prepare_sound(&self, tools: &Tools, sample: u64) {
+        let stop = &|| self.gone.load(Ordering::Acquire);
         let t = &self.timeline;
         let frame = Seconds::of(sample as i64, Rate::new(t.sample_rate, 1)).steps(t.rate.num).0 as u64 / u64::from(t.rate.den);
         for cut in self.cuts(&t.sound, frame) {
@@ -163,9 +170,9 @@ impl Scene {
                 }
                 let at = t.file_time(clip, cut);
                 let mut some = [[0.0; 2]; 64];
-                let _ = tools
-                    .sounds
-                    .with(media, (self.id, clip.id), at.as_f64(), false, |r| r.add(at, t.sample_rate, &mut some, |_| 1.0, stop));
+                let _ = tools.sounds.with(media, (self.id, clip.id), at.as_f64(), false, &self.gone, |r| {
+                    r.add(at, t.sample_rate, &mut some, |_| 1.0, stop)
+                });
             }
         }
     }

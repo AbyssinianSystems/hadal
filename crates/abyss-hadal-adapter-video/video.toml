@@ -12,7 +12,7 @@ program = "hadal-adapter-video"
 args = []
 
 [limits]
-# About 2 GiB for open files (BUDGET in readers.rs) and as much for an export. Linux counts reserved
+# About 3 GiB for open files (BUDGET in readers.rs) and as much for an export. Linux counts reserved
 # addresses too, and every decoder thread reserves far more than it uses.
 memory_mb = 16384
 processes = 1

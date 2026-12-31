@@ -64,6 +64,9 @@ pub struct Pictures {
     cut_short: bool,
     /// One picture at a time.
     careful: bool,
+    /// The next full fresh start ends that. Set where a request begins after the damage, so that one
+    /// request cannot go back and forth.
+    calm: bool,
     /// The decoder started at a key picture of H.264 that is not a full fresh start. The pictures after it
     /// name ones from before that they do not use, which is no damage.
     loose: bool,
@@ -112,6 +115,7 @@ impl Pictures {
             ended: false,
             cut_short,
             careful: false,
+            calm: false,
             loose: false,
             tainted: None,
             whole_from: i64::MIN,
@@ -120,6 +124,11 @@ impl Pictures {
             sent: BTreeSet::new(),
             one_to_one,
         })
+    }
+
+    /// The file could not be read, so this is of no use any more.
+    pub fn broken(&self) -> bool {
+        self.input.readable().is_err()
     }
 
     /// The part of the file, in seconds, that is there without a jump.
@@ -142,6 +151,7 @@ impl Pictures {
             }
             self.jump(want, want / 2, stop)?;
         }
+        self.calm = self.careful && self.tainted.is_none() && self.whole_from < want / 2;
         let mut further = false;
         loop {
             match self.find(want) {
@@ -163,10 +173,11 @@ impl Pictures {
                 return Err(PortError::Cancelled);
             }
             if let Err(Damage(why)) = self.step(want) {
+                self.input.readable()?;
                 if self.careful {
                     return Err(engine(why));
                 }
-                self.careful = true;
+                (self.careful, self.calm) = (true, false);
                 self.dec = self.input.decoder(&self.track.track, 1)?;
                 self.jump(want, if further { self.base } else { want / 2 }, stop)?;
             }
@@ -199,7 +210,7 @@ impl Pictures {
     fn missing(&self, want: i64, end: i64) -> bool {
         // The two lengths a file gives can differ by a little.
         let slack = if self.cut_short { 0 } else { self.track.period };
-        self.track.track.end.is_some_and(|e| want < e.saturating_mul(2) && e.saturating_sub(end) > slack)
+        self.input.end(&self.track.track).is_some_and(|e| want < e.saturating_mul(2) && e.saturating_sub(end) > slack)
     }
 
     fn should_jump(&self, want: i64) -> bool {
@@ -326,6 +337,11 @@ impl Pictures {
             self.tainted = None;
             self.whole_from = shown;
         }
+        if key && self.calm && !self.loose && self.input.starts_fresh(&self.track.track, &self.packet) {
+            self.drain()?;
+            self.dec = self.input.decoder(&self.track.track, threads()).map_err(|e| Damage(e.to_string()))?;
+            (self.careful, self.calm) = (false, false);
+        }
         // Not for showing: an edit of the file cuts it off.
         let hidden = self.flag(AV_PKT_FLAG_DISCARD);
         if self.flag(AV_PKT_FLAG_CORRUPT) {
@@ -356,7 +372,10 @@ impl Pictures {
             (*self.dec.0).skip_frame = if skip { AVDISCARD_NONREF } else { AVDISCARD_DEFAULT };
             avcodec_send_packet(self.dec.0, self.packet.0)
         };
-        if !hidden && !skip && self.one_to_one {
+        // Without a time to show, nobody knows when the picture will come back.
+        // SAFETY: the packet is still full.
+        let timed = unsafe { (*self.packet.0).pts } != NO_TIME;
+        if timed && !hidden && !skip && self.one_to_one {
             self.sent.insert(shown);
         }
         let sent = if code < 0 { Err(Damage(format!("a picture in the file is damaged: {}", reason(code)))) } else { Ok(()) };
@@ -468,5 +487,37 @@ impl Pictures {
         {
             self.from = self.from.max(first.start);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use abyss_hadal_port_video::Rate;
+    use abyss_hadal_port_video_conformance::{films, mov};
+
+    #[test]
+    fn after_damage_all_cores_work_again() {
+        crate::media::quiet();
+        let times = (0..=80).map(|n| n * 3000).collect();
+        let film = films::Film { times, group: 20, ..films::film_called("one").clone() };
+        let mut bytes = film.file(false).bytes;
+        let index = mov::read(&bytes).unwrap().into_iter().find(|t| t.kind == *b"vide").unwrap();
+        let lost = index.samples[25];
+        bytes[lost.at as usize..][..lost.len as usize].fill(0);
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &bytes).unwrap();
+        let mut pictures = Pictures::open(&Media::open(file).unwrap()).unwrap();
+        let mut careful = vec![];
+        for n in 0..80 {
+            let got = pictures.at(Seconds::of(n, Rate::new(30, 1)), &|| false);
+            assert_eq!(got.is_err(), (25..40).contains(&n), "picture {n}");
+            if let Ok(p) = got {
+                // SAFETY: a finished frame.
+                assert_eq!(unsafe { (*p.unwrap().0).best_effort_timestamp }, n * 3000, "picture {n}");
+            }
+            careful.push(pictures.careful);
+        }
+        assert!(careful[30] && !careful[79], "{careful:?}");
     }
 }

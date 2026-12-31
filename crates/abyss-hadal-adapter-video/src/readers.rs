@@ -12,15 +12,15 @@ use crate::sound::Sound;
 use abyss_hadal_port_video::ClipId;
 use port_harness::PortError;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Who a decoder works for: a timeline and a clip on it.
 pub type Claim = (u64, ClipId);
 
-/// Pixels of the pictures of all open decoders together: 24 of 1920 x 1080, 6 of 3840 x 2160. Each holds
-/// up to some 30 pictures, which makes about 2 GiB.
-const BUDGET: u64 = 24 * 1920 * 1088;
+/// Bytes of one picture of each open decoder together: 32 of 1920 x 1080 or 8 of 3840 x 2160 in 8-bit 4:2:0,
+/// 3 of 3840 x 2160 in 10-bit 4:2:2. Each holds up to some 30 pictures, which makes about 3 GiB.
+const BUDGET: u64 = 32 * 1920 * 1088 * 3 / 2;
 /// The same for sound, where one is as large as another.
 const SOUNDS: u64 = 64;
 /// Going on is taken to be better than a jump up to this far, in seconds.
@@ -35,6 +35,8 @@ pub trait Reader: Sized + Send {
     fn open(media: &Media) -> Result<Self, PortError>;
     /// From where to where it can answer at once, in seconds.
     fn window(&self) -> (f64, f64);
+    /// It must not be used again.
+    fn broken(&self) -> bool;
     /// What one of this file takes of the budget.
     fn cost(media: &Media) -> u64;
 }
@@ -47,9 +49,12 @@ impl Reader for Pictures {
     fn window(&self) -> (f64, f64) {
         self.window()
     }
+    fn broken(&self) -> bool {
+        self.broken()
+    }
     fn cost(media: &Media) -> u64 {
         // Never nothing, so small files have a limit too.
-        media.info.video.as_ref().map_or(0, |v| u64::from(v.width) * u64::from(v.height)).max(BUDGET / 64)
+        media.video.as_ref().map_or(0, |v| v.bytes).max(BUDGET / 64)
     }
 }
 
@@ -60,6 +65,9 @@ impl Reader for Sound {
     }
     fn window(&self) -> (f64, f64) {
         self.window()
+    }
+    fn broken(&self) -> bool {
+        self.broken()
     }
     fn cost(_: &Media) -> u64 {
         1
@@ -98,16 +106,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl<R: Reader> Readers<R> {
     /// Runs `f` on the best decoder for the moment `at` of a file, in seconds. Waits for it if it is busy.
-    /// Without `share` it is one that no other clip plays from, for what is needed only later.
+    /// Without `share` it is one that no other clip plays from, for what is needed only later. Once the
+    /// timeline is `gone`, nothing is opened or claimed for it that outlives this call.
     pub fn with<T>(
         &self,
         media: &Arc<Media>,
         claim: Claim,
         at: f64,
         share: bool,
+        gone: &AtomicBool,
         f: impl FnOnce(&mut R) -> Result<T, PortError>,
     ) -> Result<T, PortError> {
-        let entry = self.choose(media, claim, at, share);
+        let entry = self.choose(media, claim, at, share, gone);
         // Taken out while it works: if `f` panics, FFmpeg's state is unknown and it must not come back.
         let mut slot = lock(&entry.reader);
         let mut reader = match slot.take() {
@@ -123,12 +133,15 @@ impl<R: Reader> Readers<R> {
         };
         let done = f(&mut reader);
         lock(&entry.state).window = reader.window();
-        *slot = Some(reader);
+        // One whose file could not be read is not kept: the next request tries anew.
+        *slot = Some(reader).filter(|r| !r.broken());
         done
     }
 
-    fn choose(&self, media: &Arc<Media>, claim: Claim, at: f64, share: bool) -> Arc<Entry<R>> {
+    fn choose(&self, media: &Arc<Media>, claim: Claim, at: f64, share: bool, gone: &AtomicBool) -> Arc<Entry<R>> {
         let mut open = lock(&self.open);
+        // Whoever sets it comes for this lock afterwards, to close or free what is there by then.
+        let gone = gone.load(Ordering::Acquire);
         let used = self.clock.fetch_add(1, Ordering::Relaxed);
         let state = |e: &Arc<Entry<R>>| *lock(&e.state);
         let same = || open.iter().filter(|e| Arc::ptr_eq(&e.media, media));
@@ -150,8 +163,16 @@ impl<R: Reader> Readers<R> {
             let (from, to) = s.window;
             // Where it will stand, for whoever comes while it works.
             s.window = if at >= from - BACK && at <= to + NEAR { (from.min(at), to.max(at)) } else { (at, at) };
-            (s.claim, s.used) = (Some(claim), used);
+            s.used = used;
+            if !gone {
+                s.claim = Some(claim);
+            }
             drop(s);
+            return e;
+        }
+        let new = State { claim: Some(claim), window: (at, at), used };
+        let e = Arc::new(Entry { media: media.clone(), reader: Mutex::new(None), state: Mutex::new(new) });
+        if gone {
             return e;
         }
         let mut cost: u64 = open.iter().map(|e| R::cost(&e.media)).sum::<u64>() + R::cost(media);
@@ -161,8 +182,6 @@ impl<R: Reader> Readers<R> {
             let Some(oldest) = idle.min_by_key(|(_, e)| state(e).used).map(|(i, _)| i) else { break };
             cost -= R::cost(&open.remove(oldest).media);
         }
-        let state = State { claim: Some(claim), window: (at, at), used };
-        let e = Arc::new(Entry { media: media.clone(), reader: Mutex::new(None), state: Mutex::new(state) });
         open.push(e.clone());
         e
     }
@@ -212,8 +231,9 @@ mod tests {
         crate::media::quiet();
         let sounds = Readers::<Sound>::default();
         let files = medias(80);
+        let here = AtomicBool::new(false);
         for (i, m) in files.iter().enumerate() {
-            sounds.with(m, (1, ClipId(i as u64)), 0.0, true, |_| Ok(())).unwrap();
+            sounds.with(m, (1, ClipId(i as u64)), 0.0, true, &here, |_| Ok(())).unwrap();
         }
         assert_eq!(sounds.count(), SOUNDS as usize);
         // The oldest had to go.
@@ -221,12 +241,29 @@ mod tests {
         assert!(!open(&files[0]) && open(&files[79]));
         // Two clips at different places of one file each have their own.
         sounds
-            .with(&files[79], (1, ClipId(100)), 1.9, true, |s| {
+            .with(&files[79], (1, ClipId(100)), 1.9, true, &here, |s| {
                 s.add(Seconds::of(19, Rate::new(10, 1)), 48_000, &mut [[0.0; 2]; 9], |_| 1.0, &|| false)
             })
             .unwrap();
         assert_eq!(lock(&sounds.open).iter().filter(|e| Arc::ptr_eq(&e.media, &files[79])).count(), 2);
         sounds.close_timeline(1);
         assert_eq!(sounds.count(), 0);
+    }
+
+    #[test]
+    fn nothing_stays_open_for_a_timeline_that_is_gone() {
+        crate::media::quiet();
+        let sounds = Readers::<Sound>::default();
+        let files = medias(2);
+        let gone = AtomicBool::new(false);
+        let ask = |file: usize, clip: u64| sounds.with(&files[file], (1, ClipId(clip)), 0.0, true, &gone, |_| Ok(())).unwrap();
+        ask(0, 1);
+        sounds.keep(1, &HashSet::new());
+        gone.store(true, Ordering::Release);
+        // What is open may be used, and stays free. What is not is closed again.
+        ask(0, 2);
+        ask(1, 3);
+        assert_eq!(sounds.count(), 1);
+        assert!(lock(&lock(&sounds.open)[0].state).claim.is_none());
     }
 }

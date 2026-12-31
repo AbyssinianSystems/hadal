@@ -198,8 +198,12 @@ pub fn export(scene: &Scene, tools: &Tools, spec: &ExportSpec, file: File, progr
 
     let packet = Packet::new()?;
     // The same timeline with the samples the encoder takes.
-    let heard =
-        Scene { id: scene.id, timeline: abyss_hadal_port_video::Timeline { sample_rate: rate, ..t.clone() }, media: scene.media.clone() };
+    let heard = Scene {
+        id: scene.id,
+        timeline: abyss_hadal_port_video::Timeline { sample_rate: rate, ..t.clone() },
+        media: scene.media.clone(),
+        gone: Default::default(),
+    };
     let mut mixed: Vec<Stereo> = vec![];
     let mut written = 0;
     let begin = heard.timeline.first_sample(spec.first);

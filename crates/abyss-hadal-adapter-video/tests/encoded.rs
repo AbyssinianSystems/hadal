@@ -227,7 +227,7 @@ async fn sound_that_is_not_there_is_an_error() {
 #[tokio::test(flavor = "multi_thread")]
 async fn jumps_are_exact_in_other_kinds_of_file() {
     let set = Set::new().await;
-    for name in ["open-groups.ts", "coarse.mkv", "no-times.avi"] {
+    for name in ["open-groups.ts", "coarse.mkv", "no-times.avi", "no-times-h264.avi"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files").join(name);
         let frames = 85;
         let (_, doc) = set.open(&path).await.unwrap();
@@ -251,6 +251,58 @@ async fn jumps_are_exact_in_other_kinds_of_file() {
             let off = got.iter().zip(&sound[first as usize * 2..]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
             assert!(off < 1e-4, "{name}: the sound at {first} is off by {off}");
         }
+    }
+}
+
+/// Exports the first frames of a timeline.
+async fn export(set: &Set, doc: &VideoDoc, frames: u64) -> Result<(), PortError> {
+    let spec = ExportSpec { first: 0, frames, video: Some((VideoCodec::H264, 600_000)), sound: Some((SoundCodec::Aac, 192_000)) };
+    set.video.export(doc, &set.path("out.mp4"), spec, None).await.map(|_| ())
+}
+
+/// Matroska and MPEG-TS do not say where each track ends. That a file ends too early must show anyway.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_stops_in_the_middle_is_an_error() {
+    let set = Set::new().await;
+    let frames = 85;
+    let last = (frames - 1) * SAMPLES;
+    for name in ["open-groups.ts", "coarse.mkv", "no-times.avi"] {
+        let whole = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files").join(name)).unwrap();
+        let half = &whole[..whole.len() / 2];
+        let path = set.path(name);
+        std::fs::write(&path, &whole).unwrap();
+        let (_, doc) = set.open(&path).await.unwrap();
+        let clean: Vec<_> = set.in_order(&doc, frames).await.into_iter().map(Result::unwrap).collect();
+        let sound = set.video.sound(&doc, last, 500).await.unwrap();
+        export(&set, &doc, frames).await.unwrap();
+
+        // It stops while it is open, as on a drive that is pulled out. Some of it is read by then.
+        let (_, doc) = set.open(&path).await.unwrap();
+        set.video.picture(&doc, 0, 0).await.unwrap();
+        set.video.sound(&doc, 0, 500).await.unwrap();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(half.len() as u64).unwrap();
+        let (failed, wrong) = judge(&set.in_order(&doc, frames).await, &clean);
+        assert!(wrong.is_empty(), "{name}: {wrong:?} are wrong without an error");
+        assert!(failed.contains(&84) && !failed.contains(&10), "{name}: {failed:?}");
+        assert!(set.video.sound(&doc, last, 500).await.is_err(), "{name}: silence");
+        assert!(export(&set, &doc, frames).await.is_err(), "{name}: an export of half a file");
+        // When it is back, so are the pictures.
+        std::fs::write(&path, &whole).unwrap();
+        assert!(set.video.picture(&doc, 84, 0).await.unwrap() == clean[84], "{name}");
+        assert!(set.video.sound(&doc, last, 500).await.unwrap() == sound, "{name}");
+
+        // Half a copy. The other two do not know their length, so there it is a file of half the length.
+        if name != "coarse.mkv" {
+            continue;
+        }
+        let path = set.path(&format!("half-{name}"));
+        std::fs::write(&path, half).unwrap();
+        let (_, doc) = set.open(&path).await.unwrap();
+        let (failed, wrong) = judge(&set.in_order(&doc, frames).await, &clean);
+        assert!(wrong.is_empty(), "half of {name}: {wrong:?} are wrong without an error");
+        assert!(failed.contains(&84) && !failed.contains(&10), "half of {name}: {failed:?}");
+        assert!(set.video.sound(&doc, last, 500).await.is_err(), "half of {name}: silence");
+        assert!(export(&set, &doc, frames).await.is_err(), "an export of half of {name}");
     }
 }
 
@@ -278,6 +330,41 @@ async fn a_timeline_of_hundreds_of_clips_and_files() {
         let got = set.video.sound(&doc, n * SAMPLES, SAMPLES as u32).await.unwrap();
         assert!(got == set.video.sound(&alone, want * SAMPLES, SAMPLES as u32).await.unwrap(), "the sound of frame {n}");
     }
+}
+
+/// Closing everything while clips are made ready must not leave their files open.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn closed_files_do_not_stay_open() {
+    let set = Set::new().await;
+    // One key picture, so each clip takes long to get ready.
+    let times = (0..=300).map(|n| n * 3000).collect();
+    let film = Film { size: (640, 352), group: 1000, times, sound: None, ..film_called("one").clone() };
+    let bytes = film.file(false).bytes;
+    let mut sources = vec![];
+    for i in 0..5 {
+        let path = set.path(&format!("slow{i}.mov"));
+        std::fs::write(&path, &bytes).unwrap();
+        sources.push(set.video.open(&path).await.unwrap());
+    }
+    let mut t = timeline((0..5).map(|i| clip(i, &sources[i as usize], i * 10, 10, i64::from(i > 0) * 290)).collect());
+    t.sound.clear();
+    let doc = set.video.create(t).await.unwrap();
+    set.video.picture(&doc, 0, 0).await.unwrap();
+    set.video.close(doc).await.unwrap();
+    for s in sources {
+        set.video.close_source(s.id).await.unwrap();
+    }
+    let open = || {
+        let files = std::fs::read_dir("/proc/self/fd").unwrap().filter_map(|f| std::fs::read_link(f.ok()?.path()).ok());
+        files.filter(|f| f.starts_with(set.dir.path())).count()
+    };
+    let start = Instant::now();
+    while open() > 0 {
+        assert!(start.elapsed() < Duration::from_secs(5), "{} files are still open", open());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    println!("all closed after {:?}", start.elapsed());
 }
 
 #[tokio::test(flavor = "multi_thread")]

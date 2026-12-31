@@ -50,6 +50,8 @@ pub struct Sound {
     /// Stretches that could not be decoded.
     damaged: Vec<(i64, i64, String)>,
     ended: bool,
+    /// It no longer stands at the start of the file, though nothing is `placed` yet.
+    moved: bool,
     /// The place of the last packet in the order of storage.
     stored: i64,
     /// Where time stamps are coarser than samples: how many samples each piece has, and the number of the
@@ -120,6 +122,7 @@ impl Sound {
             right_from: i64::MIN,
             damaged: vec![],
             ended: false,
+            moved: false,
             stored: i64::MIN,
             grid: None,
             weights,
@@ -156,6 +159,11 @@ impl Sound {
         if (exact - at).abs() <= self.sample(1) { exact } else { at }
     }
 
+    /// The file could not be read, so this is of no use any more.
+    pub fn broken(&self) -> bool {
+        self.input.readable().is_err()
+    }
+
     pub fn window(&self) -> (f64, f64) {
         let rate = f64::from(self.track.rate);
         (self.first as f64 / rate, self.end() as f64 / rate)
@@ -168,7 +176,7 @@ impl Sound {
 
     /// Where the file says its sound ends, in samples.
     fn declared(&self) -> Option<i64> {
-        self.track.track.end.map(|e| self.sample(e))
+        self.input.end(&self.track.track).map(|e| self.sample(e))
     }
 
     /// The sample at a time stamp. Files that round their time stamps are off by a part of one.
@@ -257,7 +265,7 @@ impl Sound {
         }
         let there = self.placed && from >= self.first.max(self.right_from);
         let near = from <= self.end() + keep * 2 || self.ended;
-        let at_front = !self.placed && from <= keep;
+        let at_front = !self.placed && !self.moved && from <= keep;
         if !(there && near || at_front) {
             self.jump(from, stop)?;
         }
@@ -282,6 +290,7 @@ impl Sound {
         let want = self.ticks(from).saturating_sub(self.track.lead);
         let (mut to, mut back) = (want, self.track.lead.max(1));
         let mut last = None;
+        self.moved = true;
         loop {
             // SAFETY: the decoder is open.
             unsafe { avcodec_flush_buffers(self.dec.0) };
@@ -501,6 +510,28 @@ mod tests {
                 let off = off(file, timeline, tone);
                 assert!(off < 2e-3, "{tone} Hz from {file} to {timeline} is off by {off}");
             }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_jump_leaves_no_silence() {
+        use std::cell::Cell;
+        crate::media::quiet();
+        let film = abyss_hadal_port_video_conformance::films::film_called("one").file(false).bytes;
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &film).unwrap();
+        let media = Media::open(file).unwrap();
+        let at = |s: &mut Sound, tenth: i64, stop: Stop| {
+            let mut out = [[0.0; 2]; 480];
+            s.add(Seconds::of(tenth, Rate::new(10, 1)), 48_000, &mut out, |_| 1.0, stop).map(|()| out)
+        };
+        let want = at(&mut Sound::open(&media).unwrap(), 5, &|| false).unwrap();
+        for after in 0..3 {
+            let mut sound = Sound::open(&media).unwrap();
+            let asked = Cell::new(0);
+            let stop = || asked.replace(asked.get() + 1) >= after;
+            assert!(at(&mut sound, 19, &stop).is_err(), "cancelled at question {after}");
+            assert!(at(&mut sound, 5, &|| false).unwrap() == want, "after a cancel at question {after}");
         }
     }
 
