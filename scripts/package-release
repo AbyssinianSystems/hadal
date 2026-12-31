@@ -13,15 +13,25 @@ out=$(cd "$4" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# The programs of the apps in apps.toml, one a line.
+apps=$(python3 "$(dirname "$0")/build-apps" --list)
+
+has() { [ -s "$work/$1" ] || { echo "package-release: $1 is missing or empty" >&2; exit 1; }; }
+
 package() { # runner OS, platform name, archive type, how to start an unsigned build
   local src="$builds/hadal-0.1-$1-$commit" name="hadal-$version-$2" ext="" b
   [ "$1" != Windows ] || ext=.exe
   cp -R "$src" "$work/$name"
-  for b in hadal tide remora hadal-adapter-stub hadal-adapter-image hadal-adapter-raster; do
-    test -s "$work/$name/$b$ext"
+  for b in hadal tide remora hadal-app-stub hadal-adapter-stub hadal-adapter-image $apps; do
+    has "$name/$b$ext"
+    # Without its manifest, Hadal does not find an app or an engine.
+    case "$b" in
+      hadal-app-*) has "$name/$b.hadal-app" ;;
+      *-adapter-*) has "$name/$b.toml" ;;
+    esac
   done
   for b in GPL-3.0-or-later.txt OFL-1.1.txt THIRD-PARTY-NOTICES.txt; do
-    test -s "$work/$name/$b"
+    has "$name/$b"
   done
   # Artifact upload drops the executable bit.
   find "$work/$name" -maxdepth 1 -type f ! -name '*.*' -exec chmod +x {} +

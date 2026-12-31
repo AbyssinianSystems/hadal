@@ -353,7 +353,7 @@ jobs:
       # about 10x larger. Windows writes a .pdb and macOS a .dSYM (`packed`); Linux embeds the
       # DWARF (`off`) and the next step splits it out.
       # HADAL_COMMIT is compiled in: `--version`, the log's start line and crash reports show it.
-      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-stub -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-adapter-raster -p abyss-hadal-tide -p abyss-hadal-remora-cli
+      - run: cargo build --release --locked -p abyss-hadal-shell -p abyss-hadal-stub -p abyss-hadal-adapter-stub -p abyss-hadal-adapter-image -p abyss-hadal-tide -p abyss-hadal-remora-cli
         env:
           HADAL_COMMIT: ${{ env.SHA }}
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
@@ -368,9 +368,8 @@ jobs:
         run: |
           mkdir -p dist symbols
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
-          # Tyrian brings its own raster engine. `hadal-adapter-raster` is still here because release.yml
-          # and scripts/package-release look for it.
-          own="hadal hadal-app-stub hadal-adapter-stub hadal-adapter-image hadal-adapter-raster tide remora"
+          # No `hadal-adapter-raster`: Tyrian brings its own raster engine, among $apps.
+          own="hadal hadal-app-stub hadal-adapter-stub hadal-adapter-image tide remora"
           apps=$(python3 scripts/build-apps --list | tr -d '\r')
           for b in $own $apps; do
             case "$RUNNER_OS" in
@@ -413,7 +412,6 @@ jobs:
           for b in dist/hadal-app-*; do "$b" --manifest "${b%.exe}.hadal-app"; done
           cp crates/abyss-hadal-adapter-stub/stub.toml dist/hadal-adapter-stub.toml
           cp crates/abyss-hadal-adapter-image/image.toml dist/hadal-adapter-image.toml
-          cp crates/abyss-hadal-adapter-raster/raster.toml dist/hadal-adapter-raster.toml
           cp -r examples dist/
           # Licence texts and notices travel with the binaries: Hadal's own licence, the OFL-1.1 text
           # for the fonts compiled in (gui/style.rs), and every linked crate's licence (issue #55).
