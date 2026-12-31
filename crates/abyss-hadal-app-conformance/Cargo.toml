@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-app-conformance"
+description = "Checks an app's program from outside (ADR-062), so that an app's own repository can run it; and a test app that can be told to fail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "app-probe"
+path = "src/probe.rs"
+
+[dependencies]
+abyss-hadal-app.workspace = true
+port-harness.workspace = true
+gpu-canvas.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+abyss-hadal-core.workspace = true

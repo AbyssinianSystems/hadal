@@ -23,8 +23,9 @@ pub trait Link: Send + Sync {
     /// Takes a command from version `from` of the app's set to the next one ([`Manifest::upgrades`]).
     fn upgrade(&self, from: u32, command: Invocation) -> Result<Invocation, String>;
 
-    /// Opens a document of the app from `source`.
-    fn open(&self, doc: DocId, source: &Path) -> DocState;
+    /// Opens a document of the app from `source`. An error means that the app stopped working, and there is no
+    /// document: whether the file is any good, its engine finds out later.
+    fn open(&self, doc: DocId, source: &Path) -> Result<DocState, String>;
 
     /// Forgets a document and all its states.
     fn close(&self, doc: DocId);

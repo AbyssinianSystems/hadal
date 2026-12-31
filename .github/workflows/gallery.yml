@@ -96,7 +96,7 @@ jobs:
           for f in "$1"/src/images/*/*.png; do cp "$f" "$2/$(basename "$(dirname "$f")")-$(basename "$f")"; done
           EOF
           chmod +x "$RUNNER_TEMP/capture" "$RUNNER_TEMP/capture-guides"
-          cargo build --locked -p abyss-hadal-shell -p abyss-hadal-adapter-stub -p abyss-hadal-guide --bins
+          cargo build --locked -p abyss-hadal-shell -p abyss-hadal-stub -p abyss-hadal-adapter-stub -p abyss-hadal-guide --bins
           "$RUNNER_TEMP/capture-guides" "$RUNNER_TEMP/guides-after" out/gallery/guides
           cp target/debug/hadal "$RUNNER_TEMP/hadal-after"
           "$RUNNER_TEMP/capture" "$RUNNER_TEMP/hadal-after" out/gallery/sections
@@ -126,7 +126,7 @@ jobs:
           cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
           printf '\n## Guide screenshots\n\n' >> "$GITHUB_STEP_SUMMARY"
           if [ -d "$RUNNER_TEMP/base/docs/guide" ]; then
-            (cd "$RUNNER_TEMP/base" && cargo build --locked -p abyss-hadal-adapter-stub -p abyss-hadal-guide --bins)
+            (cd "$RUNNER_TEMP/base" && cargo build --locked -p abyss-hadal-stub -p abyss-hadal-adapter-stub -p abyss-hadal-guide --bins)
             (cd "$RUNNER_TEMP/base" && "$RUNNER_TEMP/capture-guides" "$RUNNER_TEMP/guides-base" "$RUNNER_TEMP/guides-before")
             scripts/gallery-diff "$RUNNER_TEMP/guides-before" out/gallery/guides out/gallery/guides-changed > "$RUNNER_TEMP/guides.md"
             cat "$RUNNER_TEMP/guides.md" >> "$GITHUB_STEP_SUMMARY"

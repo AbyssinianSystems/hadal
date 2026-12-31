@@ -329,7 +329,7 @@ fn shell(adapters: &Path, documents: &Path) -> Shell {
 fn shell_with(adapters: &Path, config: Config) -> Shell {
     let manifest = |name: &str| adapters.join(name).with_extension("toml");
     let images = Arc::new(ImageHost::from_manifest(manifest("hadal-adapter-image")));
-    let adapters = Adapters { stub: Err("not here".into()), raster: Ok(manifest("hadal-adapter-raster")) };
+    let adapters = Adapters { raster: Ok(manifest("hadal-adapter-raster")) };
     let (s, warning) = Shell::new(config, apps(adapters, images));
     assert_eq!(warning, None);
     s

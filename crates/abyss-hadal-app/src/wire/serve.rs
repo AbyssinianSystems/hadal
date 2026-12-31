@@ -218,6 +218,7 @@ impl App {
             // Only said once, before.
             Ask::Welcome(_) | Ask::Refused(_) => {}
             Ask::Slots(s) => self.pool.add(s.free),
+            Ask::Ping(_) => self.say(id, Say::Done(m::Done {})),
             Ask::Stop(_) => {
                 let (app, engines) = (self.clone(), std::mem::take(engines));
                 // Not here: what an engine still has to say may wait for shared memory.
@@ -268,7 +269,7 @@ impl App {
     /// What changes a document's state.
     fn change(&self, ask: Ask) -> Result<Say, String> {
         let (doc, state) = match ask {
-            Ask::Open(o) => (o.doc, self.link.open(DocId(o.doc), Path::new(&o.source))),
+            Ask::Open(o) => (o.doc, self.link.open(DocId(o.doc), Path::new(&o.source))?),
             Ask::Run(r) => {
                 let run = convert::invocation(r.run)?;
                 // Hadal checked them too, but it may know the command from another version of the app.

@@ -98,7 +98,7 @@ pub fn socket_name(prefix: &str, port: &str) -> String {
     format!("{prefix}-{}-{}-{}-{:016x}", std::process::id(), port, NEXT.fetch_add(1, Ordering::Relaxed), u64::from_le_bytes(r))
 }
 
-fn to_name(name: &str) -> Result<Name<'_>, LinkError> {
+pub(crate) fn to_name(name: &str) -> Result<Name<'_>, LinkError> {
     name.to_ns_name::<GenericNamespaced>().map_err(|e| LinkError::Io(format!("socket name {name:?}: {e}")))
 }
 
@@ -124,8 +124,8 @@ fn check<P: PortDescriptor>(got: &[u8; PREAMBLE_LEN]) -> Result<(), LinkError> {
     wire::check_preamble::<P>(got).map_err(LinkError::Preamble)
 }
 
-type TokioListener = interprocess::local_socket::tokio::Listener;
-type TokioStream = interprocess::local_socket::tokio::Stream;
+pub(crate) type TokioListener = interprocess::local_socket::tokio::Listener;
+pub(crate) type TokioStream = interprocess::local_socket::tokio::Stream;
 
 /// Host side: listens on `name`. Created before the adapter is spawned. Slice 1.
 pub struct Listener<P: PortDescriptor> {
@@ -215,7 +215,7 @@ impl<P: PortDescriptor> Listener<P> {
 
 /// The connected peer's process id, from the kernel.
 #[cfg(any(target_os = "linux", windows))]
-fn peer_pid(stream: &TokioStream) -> io::Result<u32> {
+pub(crate) fn peer_pid(stream: &TokioStream) -> io::Result<u32> {
     use interprocess::local_socket::traits::StreamCommon as _;
     let creds = stream.peer_creds()?;
     let pid = creds.pid().ok_or_else(|| io::Error::other("no peer pid"))?;
@@ -226,7 +226,7 @@ fn peer_pid(stream: &TokioStream) -> io::Result<u32> {
 /// macOS: `interprocess` reads `LOCAL_PEERCRED`, which has no pid there, so ask for
 /// `LOCAL_PEERPID` directly.
 #[cfg(target_os = "macos")]
-fn peer_pid(stream: &TokioStream) -> io::Result<u32> {
+pub(crate) fn peer_pid(stream: &TokioStream) -> io::Result<u32> {
     use std::os::fd::AsRawFd as _;
     let TokioStream::UdSocket(s) = stream;
     let fd = s.inner().as_raw_fd();
@@ -242,7 +242,7 @@ fn peer_pid(stream: &TokioStream) -> io::Result<u32> {
 
 /// Other Unix: no portable peer pid. Refuse, so an untested platform fails closed.
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-fn peer_pid(_stream: &TokioStream) -> io::Result<u32> {
+pub(crate) fn peer_pid(_stream: &TokioStream) -> io::Result<u32> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "peer pid check not implemented on this platform"))
 }
 

@@ -194,12 +194,12 @@ impl<A: App> Link for Runner<A> {
         step.map_or(Ok(command.clone()), |step| step(command))
     }
 
-    fn open(&self, doc: DocId, source: &Path) -> DocState {
+    fn open(&self, doc: DocId, source: &Path) -> Result<DocState, String> {
         let mut inner = self.lock();
         let state = Arc::new(inner.app.new_doc(source));
         let revision = Revision(inner.states.number());
         inner.states.docs.insert(doc, vec![(revision, state.clone())]);
-        DocState { revision, shown: Arc::new(inner.app.show(&state)) }
+        Ok(DocState { revision, shown: Arc::new(inner.app.show(&state)) })
     }
 
     fn close(&self, doc: DocId) {

@@ -24,8 +24,8 @@
 //! (`abyss_hadal_log::Paths`; `hadal paths` prints them); `HADAL_LOG` (else `RUST_LOG`) sets the
 //! log filter; `HADAL_TOKENS` loads a token file from disk instead of the built-in dark set;
 //! `HADAL_TRACE` names a file for a timeline of a GUI run (Chrome trace JSON, ADR-030);
-//! `HADAL_ADAPTER_DIR` is where the adapter binaries (`hadal-adapter-stub`,
-//! `hadal-adapter-image`, `hadal-adapter-raster`) live, by default next to `hadal`.
+//! `HADAL_APP_DIR` is where the apps that are programs (`hadal-app-*`) live, and `HADAL_ADAPTER_DIR` is
+//! where the adapter binaries (`hadal-adapter-*`) live, by default both next to `hadal`.
 //!
 //! Diagnostics go through `tracing` to stderr (warnings and up by default, plus `hadal serve`'s
 //! stop line, ADR-013) and to a daily log
@@ -38,6 +38,7 @@ mod headless;
 mod ipc;
 mod stage;
 
+use abyss_hadal_app::program::{self, adapter_manifest};
 use abyss_hadal_apps::Adapters;
 use abyss_hadal_core::{Config, DeviceChoice, Shell, steps};
 use abyss_hadal_log::Paths;
@@ -51,8 +52,6 @@ const BUILTIN_TOKENS: &str = include_str!("../../../assets/tokens/dark.toml");
 
 /// The adapters' manifests, copied byte for byte next to the adapter binaries: an adapter reports
 /// this file's hash in its handshake and the supervisor checks it.
-const STUB_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-stub/stub.toml");
-const STUB_MANIFEST_NAME: &str = "hadal-adapter-stub.toml";
 const IMAGE_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-image/image.toml");
 const IMAGE_MANIFEST_NAME: &str = "hadal-adapter-image.toml";
 const RASTER_MANIFEST: &[u8] = include_bytes!("../../abyss-hadal-adapter-raster/raster.toml");
@@ -73,14 +72,18 @@ fn config(paths: &Paths) -> Config {
     }
 }
 
-/// The shell with every app of the suite. They share one image adapter with it.
+/// The shell with every app of the suite: those that are linked in, then those that are programs. The first
+/// share one image adapter with it. No program starts before something needs it.
 fn shell(config: Config) -> (Shell, Option<String>) {
     let images = Arc::new(images());
-    let adapters = Adapters {
-        stub: adapter_manifest(STUB_MANIFEST_NAME, STUB_MANIFEST),
-        raster: adapter_manifest(RASTER_MANIFEST_NAME, RASTER_MANIFEST),
-    };
-    Shell::new(Config { images: Some(images.clone()), ..config }, abyss_hadal_apps::apps(adapters, images))
+    let adapters = Adapters { raster: adapter_manifest(RASTER_MANIFEST_NAME, RASTER_MANIFEST) };
+    let linked = abyss_hadal_apps::apps(adapters, images.clone());
+    let found = app_folder().map(|folder| program::find(&folder, env!("CARGO_PKG_VERSION")));
+    let (programs, mut problems) = found.unwrap_or_else(|why| (vec![], vec![why]));
+    problems.iter().for_each(|why| tracing::warn!("{why}"));
+    let (shell, warning) = Shell::with_programs(Config { images: Some(images), ..config }, linked, programs);
+    problems.extend(warning);
+    (shell, (!problems.is_empty()).then(|| problems.join("; ")))
 }
 
 /// The image codec port, for the apps and for `file.open` on image files none of them claims.
@@ -91,26 +94,22 @@ fn images() -> ImageHost {
     }
 }
 
-/// Puts an adapter's manifest in the adapter folder and returns its path. Problems are reported
-/// when a file needs the engine, not at start, so the shell runs without an adapter for
-/// everything else.
-fn adapter_manifest(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    let dir = match std::env::var_os("HADAL_ADAPTER_DIR") {
-        Some(d) => PathBuf::from(d),
-        None => std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(PathBuf::from))
-            .ok_or("cannot find the hadal binary's folder; set HADAL_ADAPTER_DIR")?,
-    };
-    let manifest = dir.join(name);
-    if std::fs::read(&manifest).ok().as_deref() != Some(bytes)
-        && let Err(e) = std::fs::write(&manifest, bytes)
-    {
-        let why = format!("cannot write the adapter manifest {}: {e}", manifest.display());
-        tracing::warn!("{why}; files that need this adapter will not open");
-        return Err(why);
+/// Where the programs of the apps are.
+#[cfg(not(test))]
+fn app_folder() -> Result<PathBuf, String> {
+    if let Some(d) = std::env::var_os("HADAL_APP_DIR") {
+        return Ok(d.into());
     }
-    Ok(manifest)
+    let hadal = std::env::current_exe().map_err(|e| format!("cannot find the hadal binary's folder; set HADAL_APP_DIR: {e}"))?;
+    hadal.parent().map(PathBuf::from).ok_or_else(|| "the hadal binary is in no folder; set HADAL_APP_DIR".into())
+}
+
+/// The tests of this crate are a program elsewhere.
+#[cfg(test)]
+fn app_folder() -> Result<PathBuf, String> {
+    use port_harness::conformance::AdapterBinary;
+    static STUB: AdapterBinary = AdapterBinary::new("abyss-hadal-stub", "hadal-app-stub", "HADAL_APP_STUB_BIN", env!("CARGO_MANIFEST_DIR"));
+    STUB.path().map(|p| p.parent().expect("it is in a folder").into())
 }
 
 fn tokens() -> Result<Tokens, String> {

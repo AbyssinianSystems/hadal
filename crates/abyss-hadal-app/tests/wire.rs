@@ -416,7 +416,7 @@ fn tour(l: &dyn Link) -> Vec<String> {
         let spec = m.commands.iter().find(|c| c.spec.id == id).unwrap().spec.clone();
         spec.validate(&args.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()).unwrap()
     };
-    let first = l.open(DOC, Path::new("a.dots"));
+    let first = l.open(DOC, Path::new("a.dots")).unwrap();
     let state = |s: &Result<abyss_hadal_app::DocState, String>| {
         let s = s.as_ref().map(|s| (s.revision, s.shown.clone()));
         format!("{s:?} {:?} {:?} {:?}", l.check(DOC, "sketch.clear"), l.check(DOC, "sketch.level"), l.target(DOC))
@@ -574,7 +574,7 @@ fn what_an_older_side_lacks_is_as_if_it_was_never_there() {
     let m = l.manifest();
     assert!(m.title.is_none() && m.upgrades.is_empty() && m.crop.is_none() && m.commands.len() == 4);
     assert_eq!(m.exports, [ExportType::new("TXT", &["txt"])], "one kind, and no options that the app would not hear of");
-    let first = l.open(DOC, Path::new("a.dots"));
+    let first = l.open(DOC, Path::new("a.dots")).unwrap();
     // It cannot be asked, so there is no list and the field takes any text.
     assert_eq!(l.choices(DOC, "sketch.levels"), Choices::default());
     assert_eq!(l.check(DOC, "sketch.clear"), Ok(()));
@@ -650,7 +650,7 @@ fn an_app_that_goes_away_ends_what_waits_for_it() {
 #[test]
 fn an_app_ends_when_hadal_does() {
     let (l, app) = far(Between::Nothing);
-    l.open(DOC, Path::new("a.dots"));
+    l.open(DOC, Path::new("a.dots")).unwrap();
     drop(l);
     app.join().unwrap().unwrap();
 }
@@ -658,7 +658,7 @@ fn an_app_ends_when_hadal_does() {
 #[test]
 fn a_thumbnail_that_is_too_large_is_left_out_and_nothing_else() {
     let (l, app) = far(Between::Nothing);
-    let first = l.open(DOC, Path::new("a.dots"));
+    let first = l.open(DOC, Path::new("a.dots")).unwrap();
     let export = |to: &str| {
         let (reply, answer) = channel();
         l.engine(

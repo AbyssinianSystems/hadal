@@ -20,22 +20,63 @@ use brush_model::Stroke;
 use brush_model::commands::Target;
 use command_registry::{Args, Invocation};
 use gpu_canvas::{Pyramid, TILE, TILE_BYTES};
-use port_harness::pool::{Access, HostPool, Lease};
+use port_harness::pool::{Access, HostPool, Lease, PoolSpec};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Two pictures of a 4K canvas. Memory that is never filled costs nothing.
 const SLOTS: u32 = 300;
+
+/// How long an app may take to answer what needs no engine and no file. It should be a few milliseconds.
+const ANSWER_WITHIN: Duration = Duration::from_secs(5);
+
+/// How often an app is asked whether it still works, while Hadal waits for one of its engines.
+const PING_EVERY: Duration = Duration::from_secs(2);
+
+/// How long an app may take to stop, with engines that finish an export.
+const STOP_WITHIN: Duration = Duration::from_secs(30);
+
+/// How Hadal connects to an app.
+pub(crate) struct Settings {
+    /// Hadal's own version, for the user.
+    pub version: String,
+    /// The shared memory, and as the app has to open it.
+    pub pool: (HostPool, PoolSpec),
+    pub answer_within: Duration,
+    /// What the app has to say it is.
+    pub manifest: Option<m::Manifest>,
+}
+
+/// New shared memory for one app.
+pub(crate) fn pool() -> Result<HostPool, String> {
+    HostPool::create("hadal", SLOTS, TILE_BYTES as u64).map_err(|e| e.to_string())
+}
 
 /// Hadal's end of a connection to an app that [`super::serve`]s. Waits for the app's hello and its manifest.
 /// `version` is Hadal's own, for the user.
 ///
 /// An error says why the app cannot be used: it speaks another version, it is gone, or it breaks a rule for
 /// apps.
-pub fn connect(mut from: impl Read + Send + 'static, mut to: impl Write + Send + 'static, version: &str) -> Result<Arc<dyn Link>, String> {
+pub fn connect(from: impl Read + Send + 'static, to: impl Write + Send + 'static, version: &str) -> Result<Arc<dyn Link>, String> {
+    let pool = pool()?;
+    let spec = pool.spec();
+    let settings = Settings { version: version.into(), pool: (pool, spec), answer_within: ANSWER_WITHIN, manifest: None };
+    connect_as(from, to, settings).map(|remote| remote as Arc<dyn Link>)
+}
+
+/// As [`connect`]. It waits for as long as the app takes to say what it is.
+pub(crate) fn connect_as(
+    from: impl Read + Send + 'static,
+    mut to: impl Write + Send + 'static,
+    settings: Settings,
+) -> Result<Arc<Remote>, String> {
+    let Settings { version, pool: (pool, spec), answer_within, manifest: expected } = settings;
+    // A message is read in two parts.
+    let mut from = std::io::BufReader::new(from);
     let broke = |e: std::io::Error| format!("the connection to the app broke: {e}");
     let mut next = || receive::<m::ToHadal>(&mut from).map_err(broke)?.ok_or("the app stopped before it was ready".to_string());
     let Some(Say::Hello(hello)) = next()?.say else {
@@ -47,13 +88,11 @@ pub fn connect(mut from: impl Read + Send + 'static, mut to: impl Write + Send +
         let _ = send(&mut to, &m::ToApp { id: 0, ask: Some(Ask::Refused(m::Refused { why: why.clone() })) });
         return Err(why);
     }
-    let pool = HostPool::create("hadal", SLOTS, TILE_BYTES as u64).map_err(|e| e.to_string())?;
     let free = (0..SLOTS).map(|_| fresh(&pool)).collect::<Result<_, _>>()?;
-    let spec = pool.spec();
     let welcome = m::Welcome {
         major: VERSION.major,
         minor: VERSION.minor,
-        version: version.into(),
+        version,
         pool: Some(m::Pool { name: spec.id, slot_bytes: spec.slot_bytes, slots: spec.slots }),
         free: Some(m::Slots { free }),
     };
@@ -61,6 +100,9 @@ pub fn connect(mut from: impl Read + Send + 'static, mut to: impl Write + Send +
     let Some(Say::Manifest(manifest)) = next()?.say else {
         return Err(format!("{} did not say what it can do", hello.app));
     };
+    if expected.is_some_and(|e| e != manifest) {
+        return Err(format!("{} was changed since Hadal started. Start Hadal again to use it", hello.app));
+    }
     let manifest = convert::manifest(manifest)?;
 
     let (out, queue) = mpsc::channel::<m::ToApp>();
@@ -71,8 +113,10 @@ pub fn connect(mut from: impl Read + Send + 'static, mut to: impl Write + Send +
         docs: BTreeMap::new(),
         health: BTreeMap::new(),
         strokes: BTreeMap::new(),
+        gone: None,
+        hung: false,
     };
-    let shared = Arc::new(Shared { name: hello.app, inner: Mutex::new(inner) });
+    let shared = Arc::new(Shared { name: hello.app, answer_within, inner: Mutex::new(inner) });
     let thread = |what: &str| std::thread::Builder::new().name(format!("hadal-{what}-{}", manifest.id));
     let failed = |e| format!("cannot start a thread: {e}");
     // Ends when `out` is dropped, and closes the connection with it.
@@ -100,6 +144,7 @@ fn fresh(pool: &HostPool) -> Result<m::Slot, String> {
 struct Shared {
     /// The app's, for the user.
     name: String,
+    answer_within: Duration,
     inner: Mutex<Inner>,
 }
 
@@ -111,6 +156,10 @@ struct Inner {
     waiting: BTreeMap<u64, Waiting>,
     docs: BTreeMap<DocId, Known>,
     health: BTreeMap<String, EngineHealth>,
+    /// Why the app is gone. Not set if Hadal ended the connection.
+    gone: Option<String>,
+    /// It is gone because it took too long.
+    hung: bool,
     /// By port: the stroke its engine was last told of, and how many of its points.
     strokes: BTreeMap<String, (u64, usize)>,
 }
@@ -173,6 +222,7 @@ impl Shared {
         // Without it, Hadal has ended the connection itself.
         if inner.out.take().is_some() {
             tracing::error!("{}: {why}", self.name);
+            inner.gone = Some(why.into());
             for health in inner.health.values_mut() {
                 health.state = EngineState::Down;
                 health.pid = None;
@@ -190,7 +240,35 @@ impl Shared {
     fn ask(&self, ask: Ask) -> Result<Say, String> {
         let (reply, answer) = mpsc::channel();
         self.lock().ask(ask, Some(Waiting::Answer(reply)));
-        answer.recv().unwrap_or_else(|_| Err(self.stopped()))
+        self.answer(&answer).unwrap_or_else(|| Err(self.stopped()))
+    }
+
+    /// The answer to a request that takes no time. `None`: the app is gone, or has stopped working and counts
+    /// as gone from now on.
+    fn answer<T>(&self, answer: &Receiver<T>) -> Option<T> {
+        match answer.recv_timeout(self.answer_within) {
+            Ok(answer) => Some(answer),
+            Err(RecvTimeoutError::Disconnected) => None,
+            Err(RecvTimeoutError::Timeout) => {
+                self.lock().hung = true;
+                self.over(&format!("it did not answer for {} s", self.answer_within.as_secs_f32()));
+                None
+            }
+        }
+    }
+
+    /// The answer to a request that may take as long as it likes, provided that the app itself still answers.
+    /// `None`: it does not, or it is gone, or the work died, or it is later than `until`.
+    fn slow_answer<T>(&self, answer: &Receiver<T>, until: Option<Instant>) -> Option<T> {
+        while until.is_none_or(|t| Instant::now() < t) {
+            match answer.recv_timeout(PING_EVERY.min(self.answer_within)) {
+                Ok(answer) => return Some(answer),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                // Any answer will do. Without one the app is gone, and so is what is waited for.
+                Err(RecvTimeoutError::Timeout) => drop(self.ask(Ask::Ping(m::Ping {}))),
+            }
+        }
+        None
     }
 
     fn state(&self, ask: Ask) -> Result<DocState, String> {
@@ -247,9 +325,38 @@ impl Inner {
     }
 }
 
-struct Remote {
+/// An app at the other end of a connection.
+pub(crate) struct Remote {
     manifest: Manifest,
     shared: Arc<Shared>,
+}
+
+impl Remote {
+    /// Why the app is gone, if it is.
+    pub fn gone(&self) -> Option<String> {
+        self.shared.lock().gone.clone()
+    }
+
+    /// Whether it is gone because it took too long.
+    pub fn hung(&self) -> bool {
+        self.shared.lock().hung
+    }
+
+    /// See [`Shared::slow_answer`].
+    pub fn wait<T>(&self, answer: &Receiver<T>) -> Option<T> {
+        self.shared.slow_answer(answer, None)
+    }
+
+    /// [`Link::check`], as the app last said it, also if it is gone.
+    pub fn last_check(&self, doc: DocId, command: &str) -> Result<(), String> {
+        let inner = self.shared.lock();
+        inner.docs.get(&doc).and_then(|d| d.blocked.get(command)).map_or(Ok(()), |why| Err(why.clone()))
+    }
+
+    /// [`Link::target`], as the app last said it, also if it is gone.
+    pub fn last_target(&self, doc: DocId) -> Result<Target, String> {
+        self.shared.lock().docs.get(&doc).ok_or("the app does not have this document")?.target.clone()
+    }
 }
 
 impl Link for Remote {
@@ -264,11 +371,8 @@ impl Link for Remote {
         }
     }
 
-    fn open(&self, doc: DocId, source: &Path) -> DocState {
-        self.shared.state(Ask::Open(m::Open { doc: doc.0, source: convert::path(source) })).unwrap_or_else(|why| {
-            tracing::error!(doc = doc.0, "the app did not open a document: {why}");
-            DocState::default()
-        })
+    fn open(&self, doc: DocId, source: &Path) -> Result<DocState, String> {
+        self.shared.state(Ask::Open(m::Open { doc: doc.0, source: convert::path(source) }))
     }
 
     fn close(&self, doc: DocId) {
@@ -278,11 +382,10 @@ impl Link for Remote {
     }
 
     fn check(&self, doc: DocId, command: &str) -> Result<(), String> {
-        let inner = self.shared.lock();
-        if inner.out.is_none() {
+        if self.shared.lock().out.is_none() {
             return Err(self.shared.stopped());
         }
-        inner.docs.get(&doc).and_then(|d| d.blocked.get(command)).map_or(Ok(()), |why| Err(why.clone()))
+        self.last_check(doc, command)
     }
 
     fn run(&self, doc: DocId, command: &str, args: &Args) -> Result<DocState, String> {
@@ -295,7 +398,7 @@ impl Link for Remote {
         let run = Some(Invocation { id: command.into(), args: args.clone().into_map() }.into());
         let ask = Ask::Create(m::Create { run, to: convert::path(&to) });
         self.shared.lock().ask(ask, Some(Waiting::Create { name: Some(reply), done }));
-        match answer.recv().unwrap_or_else(|_| Err(self.shared.stopped()))? {
+        match self.shared.answer(&answer).unwrap_or_else(|| Err(self.shared.stopped()))? {
             Say::Created(c) => Ok(c.name),
             _ => Err(self.shared.odd()),
         }
@@ -316,11 +419,10 @@ impl Link for Remote {
         if !self.manifest.paints {
             return Err("this app does not paint".into());
         }
-        let inner = self.shared.lock();
-        if inner.out.is_none() {
+        if self.shared.lock().out.is_none() {
             return Err(self.shared.stopped());
         }
-        inner.docs.get(&doc).ok_or("the app does not have this document")?.target.clone()
+        self.last_target(doc)
     }
 
     fn paint(&self, doc: DocId, target: Target, stroke: Stroke) -> Result<DocState, String> {
@@ -371,7 +473,12 @@ impl Link for Remote {
     }
 
     fn stop(&self) {
-        let _ = self.shared.ask(Ask::Stop(m::Stop {}));
+        let (reply, answer) = mpsc::channel();
+        self.shared.lock().ask(Ask::Stop(m::Stop {}), Some(Waiting::Answer(reply)));
+        // Its engines finish what they were asked first.
+        if self.shared.slow_answer(&answer, Some(Instant::now() + STOP_WITHIN)).is_none() {
+            tracing::warn!("{} did not say that its engines have stopped", self.shared.name);
+        }
         // Ends the writer, which closes the connection.
         self.shared.lock().out = None;
     }

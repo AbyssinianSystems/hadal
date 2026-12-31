@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The interface between Hadal and an app (hadal ADR-062), version 1.1.
+// The interface between Hadal and an app (hadal ADR-062), version 1.2.
 //
 // Written from crates/abyss-hadal-app/src/wire/messages.rs in AbyssinianSystems/hadal, by
 // `HADAL_UPDATE_INTERFACE=1 cargo test -p abyss-hadal-app --test interface`. It records every field
@@ -24,6 +24,9 @@ message ToApp {
     Slots slots = 4;
     // End: finish what was asked, stop the engines, answer done, and exit.
     Stop stop = 5;
+    // Answer at once, whatever the engines do: it shows that the app has not stopped working. Answer: done.
+    // Any other answer does too, so an app that does not know this can say so.
+    Ping ping = 6;
     // Open a document. Answer: its state.
     Open open = 10;
     // Forget a document and all its states. No answer.
@@ -150,12 +153,24 @@ message Slots {
 message Stop {
 }
 
+message Ping {
+}
+
 message Done {
 }
 
 message Failed {
   // For the user.
   string why = 1;
+}
+
+// The file beside an app's program that says what the app is, so that Hadal knows without starting it. The
+// program writes it (`--manifest FILE`). It is this one message, without a length.
+message AppFile {
+  // What the program will say first.
+  Hello hello = 1;
+  // What it will say after a welcome.
+  Manifest manifest = 2;
 }
 
 // What an app is and has. It never changes while it runs.
