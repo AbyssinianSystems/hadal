@@ -123,7 +123,8 @@ def main():
 
     took = {}
     note = lambda name, value: took.setdefault(name, []).append(value)
-    print(subprocess.run([HADAL, "--version"], capture_output=True, text=True).stdout.strip())
+    commit = subprocess.run(["git", "-C", ROOT, "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
+    print(f"checkout {commit or 'unknown'}: build it before measuring, or the numbers are of an older one")
     print(f"device {args.device}, threads {args.threads or 'all'}, {os.cpu_count()} processors, load before {os.getloadavg()[0]:.2f}")
     with tempfile.TemporaryDirectory(prefix="measure-limits-") as folder:
         folder = pathlib.Path(folder)
