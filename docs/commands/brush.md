@@ -14,7 +14,7 @@ How the window uses them:
 - To pan with a painting tool in hand, drag with the middle button, or with Space held. The wheel zooms, also during a stroke.
 - With a mouse every point has full pressure and no tilt, so drives on `pressure`, `tilt`, `tilt_direction` and `rotation` do not vary. A command file can give points any of them.
 - Pen input is a **beta**, on Windows only: expect bugs, or that it does not work. No real pen has been tried. The crate `pen-input` reads pressure, tilt and rotation beside iced, which has none to give, and hands on every place of the pen, also those between two frames. The eraser end erases with the brush in hand and leaves its mode alone. A pen's points are stored in `brush.stroke` like any others.
-- `pen.use` switches pen input off and on, as does the settings page. Off, or where a pen does not paint (another tool, a menu over the canvas, outside the canvas), iced gets the pen as touch.
+- `pen.use` switches pen input off and on, as does the settings page. Off, or where a pen does not paint (another tool, Space held, a menu over the canvas, outside the canvas), iced gets the pen as touch.
 - A stroke's images are copied into the document when it is painted, so the files can change or go (ADR-063). `history.export_recipe` writes them to a folder beside the recipe.
 - In a command file, a relative image name in `brush.stroke` is relative to the file.
 - Any command but a `view.*` one finishes the stroke first.

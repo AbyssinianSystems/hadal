@@ -18,8 +18,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::Performance::QueryPerformanceFrequency;
 use windows_sys::Win32::UI::Input::Pointer::{
-    GetPointerDeviceRects, GetPointerPenInfo, GetPointerPenInfoHistory, GetPointerType, POINTER_FLAG_CANCELED, POINTER_INFO,
-    POINTER_PEN_INFO,
+    GetPointerDeviceRects, GetPointerPenInfo, GetPointerPenInfoHistory, GetPointerType, POINTER_FLAG_CANCELED, POINTER_FLAG_INCONTACT,
+    POINTER_INFO, POINTER_PEN_INFO,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -110,6 +110,12 @@ impl Reader {
                 (self.sink)(vec![Event::Down(sample)]);
                 true
             }
+            // It hovers, so its end was missed.
+            WM_POINTERUPDATE if held && pen(id).is_some_and(|p| p.pointerInfo.pointerFlags & POINTER_FLAG_INCONTACT == 0) => {
+                self.held.set(None);
+                (self.sink)(vec![Event::Lost]);
+                false
+            }
             WM_POINTERUPDATE if held => {
                 let moves: Vec<Event> = history(id).iter().rev().map(|p| Event::Move(self.sample(hwnd, p))).collect();
                 if !moves.is_empty() {
@@ -188,14 +194,15 @@ fn on_screen(p: &POINTER_INFO) -> [f64; 2] {
         return whole;
     }
     let along = |at: i32, (from, to): (i32, i32), (start, end): (i32, i32)| {
-        f64::from(start) + f64::from(at) * (f64::from(end) - f64::from(start)) / (f64::from(to) - f64::from(from))
+        f64::from(start) + (f64::from(at) - f64::from(from)) * (f64::from(end) - f64::from(start)) / (f64::from(to) - f64::from(from))
     };
     let fine = [
         along(p.ptHimetricLocation.x, (pen.left, pen.right), (screen.left, screen.right)),
         along(p.ptHimetricLocation.y, (pen.top, pen.bottom), (screen.top, screen.bottom)),
     ];
-    // Only ever a refinement: a driver with odd rectangles must not move the pen. Not a number fails too.
-    if (0..2).all(|i| (fine[i] - whole[i]).abs() <= 2.0) { fine } else { whole }
+    // Only ever a refinement, by no more than rounding explains: a driver with odd rectangles must not move the
+    // pen, nor put a kink in a line where the two grow apart. Not a number fails too.
+    if (0..2).all(|i| (fine[i] - whole[i]).abs() <= 1.0) { fine } else { whole }
 }
 
 /// A pen for tests, which Windows takes for a real one.
@@ -207,7 +214,7 @@ pub mod inject {
         POINTER_TYPE_INFO_0,
     };
     use windows_sys::Win32::UI::Input::Pointer::{
-        InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
+        InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, SWP_NOSIZE, SetWindowPos,

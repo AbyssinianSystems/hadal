@@ -33,4 +33,4 @@ A new brush ignores pressure, so every stroke is equally thick. To change that:
 
 Now the line is as thick as you press. Other settings, such as opacity, work the same way, and so do tilt, tilt direction and rotation.
 
-The eraser end always erases, whichever tool is in hand. Outside the canvas, a pen does what a finger does.
+With the brush or the eraser in hand, the eraser end always erases. While you hold <kbd>Space</kbd>, or with another tool, the pen does nothing on the canvas. Outside the canvas, a pen does what a finger does.

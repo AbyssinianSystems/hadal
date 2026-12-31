@@ -10,6 +10,7 @@ use brush_model::Point;
 use iced::advanced::widget::Id;
 use iced::{Rectangle, Task, window};
 use pen_input::{End, Event, Region, Sample, Unavailable};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// What the interface says about it.
@@ -29,6 +30,8 @@ pub struct Place {
     region: Arc<Region>,
     /// The canvas's top left in physical pixels, and how many of those are in a logical one.
     drawn: Mutex<([f64; 2], f64)>,
+    /// The Space bar is down: a drag would pan, not paint.
+    space: AtomicBool,
 }
 
 impl Place {
@@ -36,7 +39,22 @@ impl Place {
     pub fn draw(&self, bounds: &Rectangle, scale: f64, takes: bool) {
         let [x, y, w, h] = [bounds.x, bounds.y, bounds.width, bounds.height].map(|v| f64::from(v) * scale);
         *self.drawn.lock().unwrap_or_else(PoisonError::into_inner) = ([x, y], scale);
+        let takes = takes && !self.space.load(Ordering::Relaxed);
         self.region.set(takes.then_some([x, y, x + w, y + h]));
+    }
+
+    /// The Space bar went down or up. After the latter the canvas has to be drawn again.
+    pub fn space(&self, down: bool) {
+        self.space.store(down, Ordering::Relaxed);
+        if down {
+            self.region.set(None);
+        }
+    }
+
+    /// Whether a pen that touches down there is ours.
+    #[cfg(test)]
+    pub fn reads(&self, at: [f64; 2]) -> bool {
+        self.region.contains(at)
     }
 
     /// From physical pixels of the window to logical ones of the canvas.
@@ -77,7 +95,7 @@ pub fn listen(app: &App) -> Task<Message> {
 
 /// Whether a pen that touches the canvas paints.
 pub fn takes(app: &App) -> bool {
-    app.shell.pen_input() && painting::paints(app) && !app.covered()
+    app.shell.pen_input() && painting::paints(app) && !app.covered() && !app.pen.place.space.load(Ordering::Relaxed)
 }
 
 /// After each update. A canvas that is no longer drawn cannot say so itself.
@@ -262,13 +280,22 @@ mod tests {
         did(&mut app, vec![Event::Move(sample(500.0, 4.0)), Event::Up(sample(500.0, 8.0))]);
         assert_eq!((app.shell.is_painting(), edits(&app).len()), (false, 0));
 
+        // The pen lands while the mouse paints: each stroke keeps its own points.
+        let _ = app.update(Message::Paint(painting::Msg::Begin([1.0, 2.0], Instant::now())));
+        did(&mut app, vec![Event::Down(sample(480.0, 0.0)), Event::Move(sample(500.0, 4.0))]);
+        assert_eq!((edits(&app).len(), points(&app, 0).len()), (1, 1));
+        did(&mut app, vec![Event::Up(sample(500.0, 8.0))]);
+        let _ = app.update(Message::Paint(painting::Msg::Move([9.0, 9.0], Instant::now())));
+        let _ = app.update(Message::LeftButton(false));
+        assert_eq!((edits(&app).len(), points(&app, 1).len()), (2, 2));
+
         // A mouse that is still pressed, and lets go.
         did(&mut app, vec![Event::Down(sample(480.0, 0.0))]);
         let _ = app.update(Message::Paint(painting::Msg::Move([9.0, 9.0], Instant::now())));
         let _ = app.update(Message::LeftButton(false));
         assert!(app.shell.is_painting());
         did(&mut app, vec![Event::Up(sample(480.0, 1.0))]);
-        assert_eq!(points(&app, 0).len(), 1);
+        assert_eq!(points(&app, 2).len(), 1);
 
         // The mouse takes over: the pen adds nothing to its stroke, and does not end it.
         did(&mut app, vec![Event::Down(sample(480.0, 0.0))]);
@@ -276,7 +303,7 @@ mod tests {
         did(&mut app, vec![Event::Move(sample(500.0, 4.0)), Event::Up(sample(500.0, 8.0))]);
         assert!(app.shell.is_painting());
         let _ = app.update(Message::LeftButton(false));
-        assert_eq!((points(&app, 1).len(), points(&app, 2).len()), (1, 1));
+        assert_eq!((points(&app, 3).len(), points(&app, 4).len()), (1, 1));
     }
 
     #[test]

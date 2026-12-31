@@ -118,16 +118,19 @@ impl shader::Program<Message> for Canvas {
             iced::Event::Mouse(ev) => ev,
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key: SPACE, .. }) => {
                 state.space = true;
+                self.pens.0.space(true);
                 return None;
             }
             iced::Event::Keyboard(keyboard::Event::KeyReleased { key: SPACE, .. }) => {
                 state.space = false;
-                return None;
+                self.pens.0.space(false);
+                return Some(shader::Action::request_redraw());
             }
             // The window that has the focus now hears of the releases.
             iced::Event::Window(window::Event::Unfocused) => {
                 (state.space, state.drag) = (false, None);
-                return None;
+                self.pens.0.space(false);
+                return Some(shader::Action::request_redraw());
             }
             _ => return None,
         };
@@ -382,14 +385,22 @@ mod tests {
         assert_eq!(does(&c, s, [10.0, 9.0], moved()).unwrap(), "view.pan");
         does(&c, s, [9.0, 9.0], release(Middle));
 
+        let takes_pen = || {
+            c.pens.0.draw(&BOUNDS, 1.0, true);
+            c.pens.0.reads([9.0, 9.0])
+        };
+        assert!(takes_pen());
         does(&c, s, [9.0, 9.0], key(true));
+        assert!(!c.pens.0.reads([9.0, 9.0]) && !takes_pen(), "a pen would paint where the mouse pans");
         does(&c, s, [9.0, 9.0], press(Left));
         does(&c, s, [9.0, 9.0], key(false));
         assert_eq!(does(&c, s, [10.0, 9.0], moved()).unwrap(), "view.pan", "until the button is up");
         does(&c, s, [9.0, 9.0], release(Left));
+        assert!(takes_pen());
 
         does(&c, s, [9.0, 9.0], key(true));
         does(&c, s, [9.0, 9.0], iced::Event::Window(window::Event::Unfocused));
+        assert!(takes_pen());
         assert!(does(&c, s, [9.0, 9.0], press(Left)).unwrap().starts_with("begin"), "Space was let go in another window");
         does(&c, s, [9.0, 9.0], release(Left));
 
