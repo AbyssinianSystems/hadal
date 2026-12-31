@@ -54,7 +54,10 @@ impl App for Sketch {
             d.level = a.float("to");
             Ok(())
         });
-        let clear = |d: &mut Dots| if d.dots.is_empty() { Err("nothing to clear".into()) } else { Ok(d.dots.clear()) };
+        let clear = |d: &mut Dots| match std::mem::take(&mut d.dots).is_empty() {
+            true => Err("nothing to clear".to_string()),
+            false => Ok(()),
+        };
         r.register_when(edit("sketch.clear", "Clear"), move |d| clear(&mut d.clone()), move |d, _| clear(d));
         let name = ParamSpec::optional("name", ParamKind::Text, Value::Text("New".into()), "Name");
         r.create(CommandSpec::new("sketch.new", "New", Kind::App).param(name), "dots", |a| {
