@@ -110,6 +110,8 @@ tracing-chrome = "0.7"
 # Never called: its feature turns wgpu's own profiling scopes into `tracing` spans, the only way
 # to time `get_current_texture` and `present` inside iced (ADR-030). Must stay the major wgpu uses.
 profiling = { version = "1", default-features = false, features = ["profile-with-tracing"] }
+# What a toolkit calls its window, for `pen-input`. The version iced uses.
+raw-window-handle = "0.6"
 # Windows wide strings for named pipe security descriptors (interprocess takes `U16CStr`).
 widestring = "1"
 

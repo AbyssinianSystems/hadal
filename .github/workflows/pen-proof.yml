@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Temporary, for the proof of #385. Goes before review.
+name: pen-proof
+on:
+  push:
+    branches: [claude/project-thread-7n2xb3]
+permissions:
+  contents: read
+concurrency:
+  group: pen-proof
+  cancel-in-progress: true
+jobs:
+  proof:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.1"
+      - run: cargo test -p pen-input --locked -- --nocapture
