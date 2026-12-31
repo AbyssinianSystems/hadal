@@ -17,6 +17,7 @@
 //! so that an app can leave it.
 
 mod app;
+pub mod colour;
 mod doc;
 mod engine;
 mod export;
@@ -34,7 +35,7 @@ pub use doc::{Choice, Choices, DocId, DocState, LiveStroke, Revision, Thumbnail,
 pub use engine::{EngineDoc, EngineDocs, EngineHealth, EngineState, Kept, NewPixels, PortEngine};
 pub use export::{ExportOptions, ExportTo, ExportType};
 pub use gpu_canvas::Pyramid;
-pub use images::{Fill, ImageData, Images};
+pub use images::{FILE_TYPES as IMAGE_FILE_TYPES, Fill, ImageData, Images};
 pub use link::{DocAt, EngineInfo, EngineRequest, HoldId, Link, Manifest, ManifestCommand, Synced};
 pub use panel::{Panel, Shown};
 pub use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceStatus};

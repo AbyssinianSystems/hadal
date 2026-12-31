@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The interface between Hadal and an app (hadal ADR-062), version 1.3.
+// The interface between Hadal and an app (hadal ADR-062), version 1.4.
 //
 // Written from crates/abyss-hadal-app/src/wire/messages.rs in AbyssinianSystems/hadal, by
 // `HADAL_UPDATE_INTERFACE=1 cargo test -p abyss-hadal-app --test interface`. It records every field
@@ -63,6 +63,15 @@ message ToApp {
     Keep keep = 34;
     // Get an engine ready before it is needed. Answer: done, also if it did not work.
     WarmUp warm_up = 35;
+    // What an image file is. The first part of the answer to read image and image size. This and the next
+    // three carry the app's own number for what it asked, and want no answer.
+    Image image = 40;
+    // The next pixels of an image that is read. There can be several.
+    ImagePart image_part = 41;
+    // The app may send this many more tiles of the image it writes.
+    MoreTiles more_tiles = 42;
+    // Ends the answer to everything an app asks about image files.
+    ImageDone image_done = 43;
   }
 }
 
@@ -98,6 +107,20 @@ message ToHadal {
     // Ends the answer to keep.
     Kept kept = 24;
     EngineVersion engine_version = 25;
+    // Read an image file. Answer: image, its parts, then image done.
+    ReadImage read_image = 30;
+    // How large the image in a file is. Quick, and does not wait for other images. Answer: image, then image done.
+    ImageSize image_size = 31;
+    // Write an image file. Hadal says with more tiles how many it takes. Answer: image done.
+    WriteImage write_image = 32;
+    // The next pixels of the image that is written.
+    ImageTiles image_tiles = 33;
+    // The app cannot supply the rest. The file stays as it was. Hadal still answers image done.
+    StopImage stop_image = 34;
+    // What reads and writes image files. Answer: image done, with the version.
+    ImagesVersion images_version = 35;
+    // Gives back the shared memory of image parts, once the app has read it.
+    Slots took = 36;
   }
 }
 
@@ -869,4 +892,120 @@ enum EngineState {
   ENGINE_STATE_UP = 1;
   // It stopped and did not come back. Its next request starts it again.
   ENGINE_STATE_DOWN = 2;
+}
+
+message ReadImage {
+  uint64 ask = 1;
+  string path = 2;
+}
+
+message ImageSize {
+  uint64 ask = 1;
+  string path = 2;
+}
+
+message ImagesVersion {
+  uint64 ask = 1;
+}
+
+// An image file, as it is. Its pixels come upright, whatever the file says, and nothing is converted.
+message Image {
+  uint64 ask = 1;
+  // Of the upright image. The answer to image size holds only these two.
+  uint32 width = 2;
+  uint32 height = 3;
+  ImageFormat format = 4;
+  ImageDepth depth = 5;
+  // What the file has. The pixels always have four.
+  ImageChannels channels = 6;
+  ColourData colour = 7;
+  // As EXIF numbers it, 1 to 8. It is already applied.
+  uint32 orientation = 8;
+}
+
+// The pixels are a row of bytes: tile after tile, row by row, each 256 x 256 pixels, red first, with straight
+// alpha, at the image's depth, the lowest byte first. It is cut into parts of 262144 bytes, one in each of
+// these slots.
+message ImagePart {
+  uint64 ask = 1;
+  repeated Slot filled = 2;
+}
+
+message MoreTiles {
+  uint64 ask = 1;
+  uint32 tiles = 2;
+}
+
+message ImageDone {
+  uint64 ask = 1;
+  // For the user.
+  optional string failed = 2;
+  // How large the file is that was written.
+  uint64 bytes = 3;
+  // Only the answer to images version has it.
+  string version = 4;
+}
+
+// The file to write. Nothing is converted: what the format cannot hold is refused.
+message WriteImage {
+  uint64 ask = 1;
+  string path = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  ImageFormat format = 5;
+  // 0 to 100, for a JPEG and a lossy WebP. A WebP without it keeps every pixel as it is.
+  optional uint32 quality = 6;
+  ImageDepth depth = 7;
+  // What to keep of the pixels, which always have four.
+  ImageChannels channels = 8;
+  ColourData colour = 9;
+}
+
+// The message's slots hold the next parts, cut as those of an image that is read.
+message ImageTiles {
+  uint64 ask = 1;
+}
+
+message StopImage {
+  uint64 ask = 1;
+  // For the user.
+  string why = 2;
+}
+
+// What a file says about its colours. The first of these that is there describes the pixels: `cicp`, `icc`,
+// `srgb_intent`, `gama` with `chrm`. Without any they are sRGB, or linear light with its primaries if they are
+// float.
+message ColourData {
+  optional bytes icc = 1;
+  optional uint32 srgb_intent = 2;
+  // The file's gamma times 100,000.
+  optional uint32 gama = 3;
+  // x and y of white, red, green and blue, times 100,000. Empty, or eight numbers.
+  repeated uint32 chrm = 4;
+  // Primaries, transfer function, matrix, full range flag. Empty, or four numbers.
+  repeated uint32 cicp = 5;
+}
+
+enum ImageFormat {
+  IMAGE_FORMAT_UNSPECIFIED = 0;
+  IMAGE_FORMAT_PNG = 1;
+  IMAGE_FORMAT_JPEG = 2;
+  IMAGE_FORMAT_TIFF = 3;
+  IMAGE_FORMAT_WEBP = 4;
+}
+
+// Of one sample. Integers have no sign.
+enum ImageDepth {
+  IMAGE_DEPTH_UNSPECIFIED = 0;
+  IMAGE_DEPTH_INT8 = 1;
+  IMAGE_DEPTH_INT16 = 2;
+  IMAGE_DEPTH_FLOAT32 = 3;
+}
+
+enum ImageChannels {
+  IMAGE_CHANNELS_UNSPECIFIED = 0;
+  IMAGE_CHANNELS_GREY = 1;
+  IMAGE_CHANNELS_GREY_ALPHA = 2;
+  IMAGE_CHANNELS_RGB = 3;
+  IMAGE_CHANNELS_RGBA = 4;
 }

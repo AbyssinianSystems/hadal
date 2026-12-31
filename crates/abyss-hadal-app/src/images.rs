@@ -4,6 +4,7 @@
 //! Image files. Hadal reads and writes them for every app, so no app carries the codecs or their host
 //! side.
 
+use crate::colour::{Picked, pick};
 use abyss_hadal_port_image::{Colour, EncodeSpec, ImageInfo};
 use colour_convert::ToSrgb;
 use std::path::Path;
@@ -24,6 +25,17 @@ pub struct ImageData {
     /// What the user should know about the colours: a full sentence.
     pub notice: Option<String>,
 }
+
+impl ImageData {
+    /// The image that a file with this `info` holds.
+    pub fn new(info: ImageInfo, tiles: Vec<Arc<[u8]>>) -> ImageData {
+        let Picked { to_srgb, used, notice } = pick(&info);
+        ImageData { info, tiles, colour: used, to_srgb, notice }
+    }
+}
+
+/// The extensions of the files that Hadal reads.
+pub const FILE_TYPES: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "webp"];
 
 /// Supplies the tiles of an image that is written ([`Images::write`]).
 pub type Fill<'a> = dyn FnMut(u32, u32, &mut [u8]) -> Result<(), String> + 'a;

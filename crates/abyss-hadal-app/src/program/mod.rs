@@ -19,6 +19,7 @@ pub use app::main;
 pub use host::AppProgram;
 pub use manifest::{MANIFEST_EXT, manifest_path, read_manifest};
 
+use crate::images::Images;
 use crate::link::Link;
 use std::path::Path;
 use std::sync::Arc;
@@ -56,17 +57,18 @@ impl Default for Limits {
 }
 
 /// The app at `program`, by its manifest. The program is not started, unless the manifest is missing or older
-/// than it: then the program writes it. `hadal` is Hadal's version. An error is for the user.
-pub fn app(program: &Path, hadal: &str, limits: Limits) -> Result<Arc<AppProgram>, String> {
+/// than it: then the program writes it. `hadal` is Hadal's version, and `images` reads and writes image files for
+/// the app. An error is for the user.
+pub fn app(program: &Path, hadal: &str, limits: Limits, images: Option<Arc<dyn Images>>) -> Result<Arc<AppProgram>, String> {
     let file = manifest::fresh(program, limits.start)?;
     let bad = |why: String| format!("{} cannot be used: {why}", program.display());
     let (hello, manifest) = manifest::read(&file, hadal).map_err(bad)?;
-    let app = AppProgram::new(program.into(), hello.app, manifest, hadal, limits).map_err(bad)?;
+    let app = AppProgram::new(program.into(), hello.app, manifest, hadal, limits, images).map_err(bad)?;
     Ok(Arc::new(app))
 }
 
 /// The apps of the programs in `folder`, by name, and what is wrong with those that cannot be used.
-pub fn find(folder: &Path, hadal: &str) -> (Vec<Arc<dyn Link>>, Vec<String>) {
+pub fn find(folder: &Path, hadal: &str, images: Option<&Arc<dyn Images>>) -> (Vec<Arc<dyn Link>>, Vec<String>) {
     let names = match std::fs::read_dir(folder) {
         Ok(entries) => entries.filter_map(|e| e.ok()?.file_name().into_string().ok()),
         Err(e) => return (vec![], vec![format!("cannot look for apps in {}: {e}", folder.display())]),
@@ -79,7 +81,7 @@ pub fn find(folder: &Path, hadal: &str) -> (Vec<Arc<dyn Link>>, Vec<String>) {
     names.sort();
     let (mut apps, mut problems) = (vec![], vec![]);
     for name in names {
-        match app(&folder.join(name), hadal, Limits::default()) {
+        match app(&folder.join(name), hadal, Limits::default(), images.cloned()) {
             Ok(app) => apps.push(app as Arc<dyn Link>),
             Err(why) => problems.push(why),
         }

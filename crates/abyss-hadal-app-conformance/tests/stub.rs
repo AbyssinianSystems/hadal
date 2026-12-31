@@ -19,7 +19,7 @@ fn the_stub_app() {
     assert_eq!(adapter.parent(), program.parent());
     let tint = |c: &str| Invocation::new("stub.set_tint").arg("color", Value::Text(c.into()));
     let edits = vec![tint("ff8800"), Invocation::new("stub.invert"), tint("102030")];
-    Subject { program, document: Path::new(HERE).join("../../examples/stub/photo.hstb"), edits }.check();
+    Subject { program, document: Path::new(HERE).join("../../examples/stub/photo.hstb"), edits, images: None }.check();
 }
 
 #[test]
@@ -28,5 +28,5 @@ fn the_probe() {
     let document = dir.path().join("a.probe");
     std::fs::write(&document, "").unwrap();
     let edits = vec![Invocation::new("probe.up"), Invocation::new("probe.up")];
-    Subject { program: env!("CARGO_BIN_EXE_app-probe").into(), document, edits }.check();
+    Subject { program: env!("CARGO_BIN_EXE_app-probe").into(), document, edits, images: None }.check();
 }

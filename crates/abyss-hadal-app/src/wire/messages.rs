@@ -20,7 +20,7 @@ pub struct ToApp {
     /// Answers carry it back. 0: it wants no answer.
     #[prost(uint64, tag = "1")]
     pub id: u64,
-    #[prost(oneof = "Ask", tags = "2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 30, 31, 32, 33, 34, 35")]
+    #[prost(oneof = "Ask", tags = "2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 30, 31, 32, 33, 34, 35, 40, 41, 42, 43")]
     pub ask: Option<Ask>,
 }
 
@@ -98,6 +98,20 @@ pub enum Ask {
     /// Get an engine ready before it is needed. Answer: done, also if it did not work.
     #[prost(message, tag = "35")]
     WarmUp(WarmUp),
+
+    /// What an image file is. The first part of the answer to read image and image size. This and the next
+    /// three carry the app's own number for what it asked, and want no answer.
+    #[prost(message, tag = "40")]
+    Image(Image),
+    /// The next pixels of an image that is read. There can be several.
+    #[prost(message, tag = "41")]
+    ImagePart(ImagePart),
+    /// The app may send this many more tiles of the image it writes.
+    #[prost(message, tag = "42")]
+    MoreTiles(MoreTiles),
+    /// Ends the answer to everything an app asks about image files.
+    #[prost(message, tag = "43")]
+    ImageDone(ImageDone),
 }
 
 /// From the app to Hadal. The first one is a hello. Where an answer has parts, they come before the one that
@@ -111,7 +125,7 @@ pub struct ToHadal {
     /// message. The message names a slot by its place in this list, from 0.
     #[prost(message, repeated, tag = "50")]
     pub slots: Vec<Slot>,
-    #[prost(oneof = "Say", tags = "2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25")]
+    #[prost(oneof = "Say", tags = "2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 35, 36")]
     pub say: Option<Say>,
 }
 
@@ -158,6 +172,30 @@ pub enum Say {
     Kept(Kept),
     #[prost(message, tag = "25")]
     EngineVersion(EngineVersion),
+
+    // Image files, which Hadal reads and writes for the app. Any time after the manifest. The app numbers what it
+    // asks in `ask`, from 1, and does not use a number again.
+    /// Read an image file. Answer: image, its parts, then image done.
+    #[prost(message, tag = "30")]
+    ReadImage(ReadImage),
+    /// How large the image in a file is. Quick, and does not wait for other images. Answer: image, then image done.
+    #[prost(message, tag = "31")]
+    ImageSize(ImageSize),
+    /// Write an image file. Hadal says with more tiles how many it takes. Answer: image done.
+    #[prost(message, tag = "32")]
+    WriteImage(WriteImage),
+    /// The next pixels of the image that is written.
+    #[prost(message, tag = "33")]
+    ImageTiles(ImageTiles),
+    /// The app cannot supply the rest. The file stays as it was. Hadal still answers image done.
+    #[prost(message, tag = "34")]
+    StopImage(StopImage),
+    /// What reads and writes image files. Answer: image done, with the version.
+    #[prost(message, tag = "35")]
+    ImagesVersion(ImagesVersion),
+    /// Gives back the shared memory of image parts, once the app has read it.
+    #[prost(message, tag = "36")]
+    Took(Slots),
 }
 
 /// What an app says first. Every major version keeps this message as it is, and the numbers of it, of
@@ -1320,4 +1358,175 @@ pub enum EngineState {
     Up = 1,
     /// It stopped and did not come back. Its next request starts it again.
     Down = 2,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ReadImage {
+    #[prost(uint64, tag = "1")]
+    pub ask: u64,
+    #[prost(string, tag = "2")]
+    pub path: String,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ImageSize {
+    #[prost(uint64, tag = "1")]
+    pub ask: u64,
+    #[prost(string, tag = "2")]
+    pub path: String,
+}
+
+#[derive(Clone, Copy, PartialEq, prost::Message)]
+pub struct ImagesVersion {
+    #[prost(uint64, tag = "1")]
+    pub ask: u64,
+}
+
+/// An image file, as it is. Its pixels come upright, whatever the file says, and nothing is converted.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Image {
+    #[prost(uint64, tag = "1")]
+    pub ask: u64,
+    /// Of the upright image. The answer to image size holds only these two.
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
+    #[prost(enumeration = "ImageFormat", tag = "4")]
+    pub format: i32,
+    #[prost(enumeration = "ImageDepth", tag = "5")]
+    pub depth: i32,
+    /// What the file has. The pixels always have four.
+    #[prost(enumeration = "ImageChannels", tag = "6")]
+    pub channels: i32,
+    #[prost(message, optional, tag = "7")]
+    pub colour: Option<ColourData>,
+    /// As EXIF numbers it, 1 to 8. It is already applied.
+    #[prost(uint32, tag = "8")]
+    pub orientation: u32,
+}
+
+/// The pixels are a row of bytes: tile after tile, row by row, each 256 x 256 pixels, red first, with straight
+/// alpha, at the image's depth, the lowest byte first. It is cut into parts of 262144 bytes, one in each of
+/// these slots.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ImagePart {
+    #[prost(uint64, tag = "1")]
+    pub ask: u64,
+    #[prost(message, repeated, tag = "2")]
+    pub filled: Vec<Slot>,
+}
+
+#[derive(Clone, Copy, PartialEq, prost::Message)]
+pub struct MoreTiles {
+    #[prost(uint64, tag = "1")]
+    pub ask: u64,
+    #[prost(uint32, tag = "2")]
+    pub tiles: u32,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ImageDone {
+    #[prost(uint64, tag = "1")]
+    pub ask: u64,
+    /// For the user.
+    #[prost(string, optional, tag = "2")]
+    pub failed: Option<String>,
+    /// How large the file is that was written.
+    #[prost(uint64, tag = "3")]
+    pub bytes: u64,
+    /// Only the answer to images version has it.
+    #[prost(string, tag = "4")]
+    pub version: String,
+}
+
+/// The file to write. Nothing is converted: what the format cannot hold is refused.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct WriteImage {
+    #[prost(uint64, tag = "1")]
+    pub ask: u64,
+    #[prost(string, tag = "2")]
+    pub path: String,
+    #[prost(uint32, tag = "3")]
+    pub width: u32,
+    #[prost(uint32, tag = "4")]
+    pub height: u32,
+    #[prost(enumeration = "ImageFormat", tag = "5")]
+    pub format: i32,
+    /// 0 to 100, for a JPEG and a lossy WebP. A WebP without it keeps every pixel as it is.
+    #[prost(uint32, optional, tag = "6")]
+    pub quality: Option<u32>,
+    #[prost(enumeration = "ImageDepth", tag = "7")]
+    pub depth: i32,
+    /// What to keep of the pixels, which always have four.
+    #[prost(enumeration = "ImageChannels", tag = "8")]
+    pub channels: i32,
+    #[prost(message, optional, tag = "9")]
+    pub colour: Option<ColourData>,
+}
+
+/// The message's slots hold the next parts, cut as those of an image that is read.
+#[derive(Clone, Copy, PartialEq, prost::Message)]
+pub struct ImageTiles {
+    #[prost(uint64, tag = "1")]
+    pub ask: u64,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct StopImage {
+    #[prost(uint64, tag = "1")]
+    pub ask: u64,
+    /// For the user.
+    #[prost(string, tag = "2")]
+    pub why: String,
+}
+
+/// What a file says about its colours. The first of these that is there describes the pixels: `cicp`, `icc`,
+/// `srgb_intent`, `gama` with `chrm`. Without any they are sRGB, or linear light with its primaries if they are
+/// float.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ColourData {
+    #[prost(bytes = "vec", optional, tag = "1")]
+    pub icc: Option<Vec<u8>>,
+    #[prost(uint32, optional, tag = "2")]
+    pub srgb_intent: Option<u32>,
+    /// The file's gamma times 100,000.
+    #[prost(uint32, optional, tag = "3")]
+    pub gama: Option<u32>,
+    /// x and y of white, red, green and blue, times 100,000. Empty, or eight numbers.
+    #[prost(uint32, repeated, tag = "4")]
+    pub chrm: Vec<u32>,
+    /// Primaries, transfer function, matrix, full range flag. Empty, or four numbers.
+    #[prost(uint32, repeated, tag = "5")]
+    pub cicp: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, prost::Enumeration)]
+#[repr(i32)]
+pub enum ImageFormat {
+    Unspecified = 0,
+    Png = 1,
+    Jpeg = 2,
+    Tiff = 3,
+    Webp = 4,
+}
+
+/// Of one sample. Integers have no sign.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, prost::Enumeration)]
+#[repr(i32)]
+pub enum ImageDepth {
+    Unspecified = 0,
+    Int8 = 1,
+    Int16 = 2,
+    Float32 = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, prost::Enumeration)]
+#[repr(i32)]
+pub enum ImageChannels {
+    Unspecified = 0,
+    Grey = 1,
+    GreyAlpha = 2,
+    Rgb = 3,
+    Rgba = 4,
 }

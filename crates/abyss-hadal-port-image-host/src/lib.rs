@@ -13,13 +13,11 @@
 //! An app that edits the pixels takes them as the file has them and writes them back, through [`Images`]
 //! (ADR-062).
 
-mod colour;
-
 pub use abyss_hadal_app::ImageData;
-use abyss_hadal_app::{EngineHealth, EngineState, Fill, Images};
+use abyss_hadal_app::colour::{Picked, pick};
+use abyss_hadal_app::{EngineHealth, EngineState, Fill, IMAGE_FILE_TYPES, Images};
 use abyss_hadal_core::{ImageOpener, OpenedImage};
 use abyss_hadal_port_image::{EncodeSpec, ImageClient, ImageInfo, ImagePort, OpenImage};
-use colour::Picked;
 use colour_convert::ToSrgb;
 use cpu_pool::{Pool, Priority};
 use gpu_canvas::{Pyramid, TILE_BYTES};
@@ -159,13 +157,10 @@ impl ImageHost {
     }
 }
 
-/// The extensions of the files the port reads.
-const FILE_TYPES: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "webp"];
-
 /// What an app gets of it.
 impl Images for ImageHost {
     fn file_types(&self) -> &'static [&'static str] {
-        FILE_TYPES
+        IMAGE_FILE_TYPES
     }
 
     fn read(&self, path: &Path) -> Result<ImageData, String> {
@@ -191,7 +186,7 @@ impl ImageOpener for ImageHost {
     }
 
     fn file_types(&self) -> &'static [&'static str] {
-        FILE_TYPES
+        IMAGE_FILE_TYPES
     }
 
     fn open(&self, path: &Path) -> Result<OpenedImage, String> {
@@ -262,7 +257,7 @@ impl Running {
         let Running { rt, client } = self;
         let image = rt.block_on(client.open(path)).map_err(|e| e.to_string())?;
         let info = image.info.clone();
-        let Picked { to_srgb, used, notice } = colour::pick(&info);
+        let Picked { to_srgb, used, notice } = pick(&info);
         let tiles = read_tiles(rt, client, &image, |tile| f(tile, &to_srgb));
         if let Err(e) = rt.block_on(client.close(image)) {
             // The adapter may keep the pixels; nothing else will retry.

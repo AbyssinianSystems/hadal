@@ -10,6 +10,7 @@ use super::Limits;
 use super::state::{State, Step};
 use crate::doc::{Choices, DocId, DocState, Revision};
 use crate::engine::{EngineHealth, EngineState, Kept};
+use crate::images::Images;
 use crate::link::{DocAt, EngineRequest, HoldId, Link, Manifest, Synced};
 use crate::wire::{self, NoApp, Remote, messages as m};
 use brush_model::Stroke;
@@ -44,6 +45,7 @@ struct Host {
     name: String,
     hadal: String,
     limits: Limits,
+    images: Option<Arc<dyn Images>>,
     /// What the program has to say that it is.
     expected: m::Manifest,
     manifest: Manifest,
@@ -152,10 +154,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl AppProgram {
     /// The app at `path`, which is `expected` according to its manifest. Does not start it.
-    pub(super) fn new(path: PathBuf, name: String, expected: m::Manifest, hadal: &str, limits: Limits) -> Result<AppProgram, String> {
+    pub(super) fn new(
+        path: PathBuf,
+        name: String,
+        expected: m::Manifest,
+        hadal: &str,
+        limits: Limits,
+        images: Option<Arc<dyn Images>>,
+    ) -> Result<AppProgram, String> {
         let manifest = wire::read_manifest(expected.clone())?;
         let (stopped, work, seen) = Default::default();
-        Ok(AppProgram(Arc::new(Host { path, name, hadal: hadal.into(), limits, expected, manifest, stopped, work, seen })))
+        Ok(AppProgram(Arc::new(Host { path, name, hadal: hadal.into(), limits, images, expected, manifest, stopped, work, seen })))
     }
 
     /// The process that runs now. It may be on its way out.
@@ -239,6 +248,7 @@ impl Host {
             pool: (pool, started.pool),
             answer_within: self.limits.answer,
             manifest: Some(self.expected.clone()),
+            images: self.images.clone(),
         };
         let (reply, answer) = mpsc::channel();
         let (from, to) = (started.from, started.to);
