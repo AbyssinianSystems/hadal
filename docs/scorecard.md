@@ -14,9 +14,9 @@ Last reviewed 2026-12-31, at `main` 0dd451d (Tyrian a13f7df). What it answers: w
 
 | Kind of user | Real work today? | Score | What stops them first |
 | --- | --- | --- | --- |
-| Tyrian: painter, with a mouse | Partly: a painting from a blank canvas to a PNG | 67% (8 of 12) | Cannot move or select what is painted |
+| Tyrian: painter, with a mouse | Partly: a painting from a blank canvas to a PNG | 71% (8½ of 12) | Cannot select what is painted, or move it by hand |
 | Tyrian: photo retoucher | No | 46% (5½ of 12) | No tone or colour adjustments |
-| Tyrian: compositor or designer | No | 42% (5 of 12) | A second picture cannot be placed in a document |
+| Tyrian: compositor or designer | No | 46% (5½ of 12) | A second picture cannot be placed in a document |
 | Tyrian: automation | No | 56% (4½ of 8) | Tide refuses Tyrian; no edit a batch job needs |
 | Hadal: somebody who installs it | No | 50% (6 of 12) | No build with an app in it |
 | Hadal: pipeline author | No: stub files only | 75% (7½ of 10) | Workflows reach no real app |
@@ -47,7 +47,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Have the paint keep up with the hand | Part | S1: 1 or 2 of 300 moves were late on the laptop. The desktop's window has not been measured |
 | Keep a set of brushes and switch between them | Part | `brush.use` takes a brush as text. The window has no control for it |
 | Pick up a colour from the canvas | No | No such command |
-| Select, move or transform what is painted | No | No such command |
+| Select, move or transform what is painted | Part | Commands move, scale, turn and flip a whole layer, by numbers. Tests. No handles for the mouse, no selection, and no paint on a layer that is scaled or turned (#344) |
 | Crop or resize the canvas | No | No such command |
 
 ### Photo retoucher
@@ -78,7 +78,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Fill with colours, gradients and shapes | Part | One flat colour per fill layer |
 | Export for the web | Part | PNG only, at the document's size |
 | Place a second picture in a document | No | It opens as another document |
-| Move, scale or turn a layer | No | Built in the engine (`raster-engine.md`, "Batch 2"). No command reaches it |
+| Move, scale or turn a layer | Part | Commands, by numbers. Tests. No handles for the mouse (#344) |
 | Cut out a subject | No | No selections. A mask painted by hand is the only way |
 | Set type | No | No such command |
 | Add shadows and glows | No | Not built |
@@ -154,7 +154,7 @@ By how many kinds of user a gap stops, then by how early in their work. The orde
 
 | # | Gap | Stops | Issue |
 | --- | --- | --- | --- |
-| T1 | Move, scale and turn layers. The engine does it; commands and handles are missing | Painter, compositor, automation | #189 |
+| T1 | Move, scale and turn layers with the mouse, and paint on them after. The commands are there | Painter, compositor | #344 |
 | T2 | Selections | Painter, retoucher, compositor | Only in [tyrian#4](https://github.com/AbyssinianSystems/tyrian/issues/4) |
 | T3 | Crop, and resize the canvas or the image | Painter, retoucher, automation | No issue |
 | T4 | Adjust tone and colour, as layers. The engine has the first few | Retoucher, automation | #190 |

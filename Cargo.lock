@@ -300,7 +300,7 @@ dependencies = [
 [[package]]
 name = "abyss-hadal-tyrian"
 version = "0.1.0"
-source = "git+https://github.com/AbyssinianSystems/tyrian?rev=e60f1853c7daecc64f1467b97fb73d9f6f08d5f6#e60f1853c7daecc64f1467b97fb73d9f6f08d5f6"
+source = "git+https://github.com/AbyssinianSystems/tyrian?rev=0255e089c381ab59f5483d4a6cd1d97f3940083b#0255e089c381ab59f5483d4a6cd1d97f3940083b"
 dependencies = [
  "abyss-hadal-app",
  "abyss-hadal-port-image",
