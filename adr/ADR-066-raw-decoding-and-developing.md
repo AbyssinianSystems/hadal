@@ -37,7 +37,7 @@ The spike (AbyssinianSystems/dragonfish#2, `docs/raw-spike.md` there) ran rawler
 - One RAW port returns sensor data and what is needed to develop it: black and white levels, filter pattern, white balance, colour matrix, crop and rotation. It also says which library read the file. rawler and LibRaw are two adapters behind it, each in its own process with a memory limit.
 - The host falls back per file, when the rawler adapter refuses or dies. A short list of cameras and formats goes straight to LibRaw. That list is how a file that rawler opens wrongly is handled.
 - When LibRaw opens a file from a camera that rawler knows, the user is told that the file may be damaged.
-- White level, black level, crop and colour matrix follow one rule of ours, whichever library read the file. Rotation comes from the file's metadata.
+- White level, black level, crop and colour matrix follow one rule of ours, whichever library read the file. The matrix is picked by its light source, because rawler lists them in random order. Rotation comes from the file's metadata.
 - The conformance suite runs both adapters on the same samples and fails on a difference that is not listed.
 - The develop step is a standalone crate, `raw-develop`. `raster-engine` works on layers of finished pixels, and sensor data is neither.
 - Lensfun and OpenColorIO are not part of Dragonfish 0.1.
@@ -56,7 +56,6 @@ The spike (AbyssinianSystems/dragonfish#2, `docs/raw-spike.md` there) ran rawler
 - Which white level is right. Neither library's always is: a Canon R50 file clips at 16383, where rawler says 12735.
 - Whether Nikon High Efficiency decoding ships. intoPIX describes the format as patented, and nobody has checked that for us. It stays off until Rihoj decides.
 - DNG correction steps (lens shading, lens warp). Phone files carry them and the spike does not apply them.
-- The spike has built for Windows but not run there.
 
 ## Related
 
