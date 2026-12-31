@@ -8,7 +8,7 @@
 
 use abyss_hadal_app::{
     App, CommandSpec, Commands, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, Kind, ParamKind, ParamSpec, PortEngine,
-    Pyramid, Thumbnail, link,
+    Pyramid, Shown, Thumbnail, link,
 };
 use abyss_hadal_core::{Config, Done, Invocation, Job, Shell, Value};
 use brush_model::commands::Target;
@@ -70,6 +70,9 @@ impl App for Counter {
     }
     fn file_types(&self) -> &'static [&'static str] {
         &["cnt"]
+    }
+    fn show(&self, doc: &u32) -> Shown {
+        Shown { summary: doc.to_string(), panels: vec![] }
     }
     fn new_doc(&self, source: &Path) -> u32 {
         std::fs::read_to_string(source).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0)
@@ -181,7 +184,7 @@ fn bump(by: i64) -> Invocation {
 }
 
 fn count(s: &Shell) -> u32 {
-    *s.active_doc().unwrap().state_as::<u32>().unwrap()
+    s.active_doc().unwrap().shown().summary.parse().unwrap()
 }
 
 fn pixel(s: &Shell) -> Option<u8> {

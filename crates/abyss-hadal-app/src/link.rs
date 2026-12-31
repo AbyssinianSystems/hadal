@@ -13,9 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 /// Everything Hadal asks of an app. Each method is one message and its answer, so what goes in and out is
-/// data, apart from [`DocState::view`], which an app in another process leaves out. None waits for an
-/// engine or a file: what takes long answers through a [`Sender`], and one that is dropped without an
-/// answer means that the work died.
+/// data. None waits for an engine or a file: what takes long answers through a [`Sender`], and one that is
+/// dropped without an answer means that the work died.
 pub trait Link: Send + Sync {
     /// What the app is and has. It never changes.
     fn manifest(&self) -> Manifest;
@@ -75,6 +74,8 @@ pub trait Link: Send + Sync {
 pub struct Manifest {
     /// See [`crate::App::id`].
     pub id: &'static str,
+    /// See [`crate::App::title`].
+    pub title: Option<&'static str>,
     pub commands_version: u32,
     /// The oldest version of the command set that files may be pinned at.
     pub oldest: u32,

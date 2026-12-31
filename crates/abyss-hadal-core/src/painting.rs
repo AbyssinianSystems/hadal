@@ -206,7 +206,7 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::{Config, Invocation, Value};
-    use abyss_hadal_app::{App, Commands, EngineDoc, EngineDocs, Painter, PortEngine, link};
+    use abyss_hadal_app::{App, Commands, EngineDoc, EngineDocs, Painter, Peek, PortEngine, link, link_and_peek};
     use brush_model::Setting;
     use std::path::Path;
     use std::sync::Mutex;
@@ -318,6 +318,7 @@ mod tests {
 
     struct Test {
         shell: Shell,
+        canvases: Peek<Canvas>,
         dir: tempfile::TempDir,
         seen: Seen,
         other: Seen,
@@ -326,8 +327,9 @@ mod tests {
     impl Test {
         fn new() -> Test {
             let (seen, other) = (Seen::default(), Seen::default());
-            let apps = vec![link(Paints(seen.clone())), link(Plain(other.clone()))];
-            Test { shell: Shell::new(Config::default(), apps).0, dir: tempfile::tempdir().unwrap(), seen, other }
+            let (paints, canvases) = link_and_peek(Paints(seen.clone()));
+            let shell = Shell::new(Config::default(), vec![paints, link(Plain(other.clone()))]).0;
+            Test { shell, canvases, dir: tempfile::tempdir().unwrap(), seen, other }
         }
 
         fn open(&mut self, name: &str) {
@@ -374,7 +376,7 @@ mod tests {
         }
 
         fn strokes(&self) -> Vec<Stroke> {
-            self.shell.active_doc().unwrap().state_as::<Canvas>().unwrap().strokes.clone()
+            self.canvases.state(self.shell.docs().active_id().unwrap()).unwrap().strokes.clone()
         }
     }
 

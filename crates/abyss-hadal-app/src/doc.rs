@@ -3,10 +3,11 @@
 
 //! What Hadal and an app call a document, its state and what is shown of it.
 
+use crate::panel::Shown;
 use brush_model::commands::Target;
 use brush_model::{Point, Setup};
 use command_registry::Value;
-use std::any::Any;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -18,16 +19,12 @@ pub struct DocId(pub u64);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Revision(pub u64);
 
-/// A document's state, as an app shares it with panels in the same process.
-pub type View = Arc<dyn Any + Send + Sync>;
-
 /// The state a document is in, as Hadal knows it.
 #[derive(Clone, Default)]
 pub struct DocState {
     pub revision: Revision,
-    /// The state itself, from an app in the same process. Only panels that are still written for one app
-    /// read it, until apps describe their panels (#309). Nothing else may need it.
-    pub view: Option<View>,
+    /// What to show of it.
+    pub shown: Arc<Shown>,
 }
 
 impl std::fmt::Debug for DocState {
@@ -100,7 +97,7 @@ impl std::fmt::Debug for Thumbnail {
 pub type Thumbnails = BTreeMap<Target, Thumbnail>;
 
 /// One valid value of a parameter, with the label a UI shows for it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
     pub value: Value,
     pub label: String,

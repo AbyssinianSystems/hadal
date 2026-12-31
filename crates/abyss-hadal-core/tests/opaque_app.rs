@@ -1,19 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! ADR-062: the shell gets by without the states of an app's documents. This app never shows them, as an
-//! app in another process cannot. What a document holds is read from what its engine exports.
+//! ADR-062: the shell gets by without the states of an app's documents, and without a word from the app on
+//! what to show of them. What a document holds is read from what its engine exports.
 
 use abyss_hadal_app::{
-    App, Args, Choices, CommandSpec, Commands, DocId, DocState, EngineDocs, EngineHealth, EngineRequest, HoldId, Kind, Link, Manifest,
-    Painter, ParamKind, ParamSpec, PortEngine, Pyramid, Revision, Target, link,
+    App, CommandSpec, Commands, DocId, EngineDocs, Kind, Painter, ParamKind, ParamSpec, PortEngine, Pyramid, Target, link,
 };
 use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use brush_model::Stroke;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::Sender;
 
 struct Notes;
 
@@ -85,64 +82,6 @@ impl PortEngine<String> for Engine {
     }
 }
 
-/// Leaves the states out of an app's answers.
-struct Opaque(Arc<dyn Link>);
-
-fn hide(state: DocState) -> DocState {
-    DocState { view: None, ..state }
-}
-
-impl Link for Opaque {
-    fn manifest(&self) -> Manifest {
-        self.0.manifest()
-    }
-    fn upgrade(&self, from: u32, command: Invocation) -> Result<Invocation, String> {
-        self.0.upgrade(from, command)
-    }
-    fn open(&self, doc: DocId, source: &Path) -> DocState {
-        hide(self.0.open(doc, source))
-    }
-    fn close(&self, doc: DocId) {
-        self.0.close(doc);
-    }
-    fn check(&self, doc: DocId, command: &str) -> Result<(), String> {
-        self.0.check(doc, command)
-    }
-    fn run(&self, doc: DocId, command: &str, args: &Args) -> Result<DocState, String> {
-        self.0.run(doc, command, args).map(hide)
-    }
-    fn create(&self, command: &str, args: &Args, to: PathBuf, done: Sender<Result<(), String>>) -> Result<String, String> {
-        self.0.create(command, args, to, done)
-    }
-    fn restore(&self, doc: DocId, to: Revision) -> Result<DocState, String> {
-        self.0.restore(doc, to).map(hide)
-    }
-    fn choices(&self, doc: DocId, source: &str) -> Choices {
-        self.0.choices(doc, source)
-    }
-    fn target(&self, doc: DocId) -> Result<Target, String> {
-        self.0.target(doc)
-    }
-    fn paint(&self, doc: DocId, target: Target, stroke: Stroke) -> Result<DocState, String> {
-        self.0.paint(doc, target, stroke).map(hide)
-    }
-    fn hold(&self, states: &[(DocId, Revision)]) -> HoldId {
-        self.0.hold(states)
-    }
-    fn release(&self, hold: HoldId) {
-        self.0.release(hold);
-    }
-    fn engine(&self, port: &str, request: EngineRequest) {
-        self.0.engine(port, request);
-    }
-    fn health(&self, port: &str) -> EngineHealth {
-        self.0.health(port)
-    }
-    fn stop(&self) {
-        self.0.stop();
-    }
-}
-
 struct Test {
     s: Shell,
     dir: PathBuf,
@@ -151,7 +90,7 @@ struct Test {
 impl Test {
     fn new(dir: &Path) -> Test {
         let config = Config { documents_dir: Some(dir.join("state")), journal: true, ..Config::default() };
-        Test { s: Shell::new(config, vec![Arc::new(Opaque(link(Notes)))]).0, dir: dir.into() }
+        Test { s: Shell::new(config, vec![link(Notes)]).0, dir: dir.into() }
     }
     fn run(&mut self, id: &str, args: &[(&str, &str)]) -> Result<String, String> {
         let inv = args.iter().fold(Invocation::new(id), |i, (k, v)| i.arg(k, Value::Text(v.to_string())));
@@ -171,7 +110,6 @@ impl Test {
         assert_eq!(std::fs::read_to_string(self.dir.join("out.txt")).unwrap(), want);
         let doc = self.s.active_doc().unwrap();
         assert_eq!(doc.image().unwrap().pyramid.pixel(0, 0, 0)[0], want.len() as u8);
-        assert!(doc.state_as::<String>().is_none(), "the shell cannot read it");
     }
 }
 

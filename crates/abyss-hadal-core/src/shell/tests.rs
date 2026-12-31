@@ -3,10 +3,10 @@
 
 use super::*;
 use crate::{Args, CommandSpec, Kind, OpenedImage, ParamKind, ParamSpec, Pyramid, Value};
-use abyss_hadal_app::{App, Commands, NewFile, link};
+use abyss_hadal_app::{App, Commands, NewFile, Shown, link};
 
 /// A minimal app for the shell's own tests: `.tdoc` files, a flag and an optional label.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct T {
     on: bool,
     label: Option<String>,
@@ -54,6 +54,9 @@ impl App for TestApp {
     fn document_type(&self) -> Option<&'static str> {
         Some("tsaved")
     }
+    fn show(&self, doc: &T) -> Shown {
+        Shown { summary: serde_json::to_string(doc).unwrap(), panels: vec![] }
+    }
     fn new_doc(&self, _: &Path) -> T {
         T::default()
     }
@@ -64,7 +67,7 @@ fn new_shell(config: Config) -> (Shell, Option<String>) {
 }
 
 fn state(s: &Shell) -> T {
-    s.active_doc().unwrap().state_as::<T>().unwrap().clone()
+    serde_json::from_str(&s.active_doc().unwrap().shown().summary).unwrap()
 }
 
 /// A fresh folder under the system temp dir, removed on drop.
@@ -746,6 +749,9 @@ impl App for Up {
     fn file_types(&self) -> &'static [&'static str] {
         &["up"]
     }
+    fn show(&self, doc: &String) -> Shown {
+        Shown { summary: doc.clone(), panels: vec![] }
+    }
     fn new_doc(&self, _: &Path) -> String {
         String::new()
     }
@@ -759,7 +765,7 @@ fn an_old_recipe_is_upgraded_and_exports_at_the_current_version() {
     std::fs::write(d.0.join("in.up"), b"x").unwrap();
     let (mut s, _) = Shell::new(Config::default(), vec![link(Up)]);
     s.run(&with("file.open", "path", d.0.join("in.up").to_str().unwrap())).unwrap();
-    let name = |s: &Shell| s.active_doc().unwrap().state_as::<String>().unwrap().clone();
+    let name = |s: &Shell| s.active_doc().unwrap().shown().summary.clone();
     let recipe = |version: u32, edits: &str| {
         let p = d.0.join("old.recipe.hcl");
         let text = format!("hadal {{\n  required_commands {{\n    up = {version}\n  }}\n}}\nrecipe {{\n  format = 2\n}}\n{edits}");

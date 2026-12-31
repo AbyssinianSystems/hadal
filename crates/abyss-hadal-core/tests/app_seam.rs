@@ -5,7 +5,9 @@
 //! repo would be, register commands, open their own file types, edit with undo, sync an engine and export,
 //! without editing core.
 
-use abyss_hadal_app::{App, CommandSpec, Commands, DocId, EngineDocs, Kind, NewFile, ParamKind, ParamSpec, PortEngine, Pyramid, link};
+use abyss_hadal_app::{
+    App, CommandSpec, Commands, DocId, EngineDocs, Kind, NewFile, ParamKind, ParamSpec, PortEngine, Pyramid, Shown, link,
+};
 use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +40,9 @@ impl App for Counter {
     }
     fn file_types(&self) -> &'static [&'static str] {
         &["cnt"]
+    }
+    fn show(&self, doc: &u32) -> Shown {
+        Shown { summary: doc.to_string(), panels: vec![] }
     }
     fn new_doc(&self, source: &Path) -> u32 {
         // Start from the file's number, so new_doc sees the source.
@@ -127,6 +132,9 @@ impl App for Notes {
     fn document_type(&self) -> Option<&'static str> {
         Some("notedoc")
     }
+    fn show(&self, doc: &String) -> Shown {
+        Shown { summary: doc.clone(), panels: vec![] }
+    }
     fn new_doc(&self, source: &Path) -> String {
         std::fs::read_to_string(source).unwrap_or_default()
     }
@@ -163,7 +171,7 @@ fn bump(by: i64) -> Invocation {
 }
 
 fn count(s: &Shell) -> u32 {
-    *s.active_doc().unwrap().state_as::<u32>().unwrap()
+    s.active_doc().unwrap().shown().summary.parse().unwrap()
 }
 
 #[test]
@@ -207,7 +215,7 @@ fn two_apps_link_without_editing_core() {
     let e = s.run(&bump(1)).unwrap_err().to_string();
     assert_eq!(e, "Bump works on .cnt files, not on `b.note`");
     s.run(&Invocation::new("notes.append").arg("text", Value::Text("hi".into()))).unwrap();
-    assert_eq!(s.active_doc().unwrap().state_as::<String>().unwrap(), "hi");
+    assert_eq!(s.active_doc().unwrap().shown().summary, "hi");
     let e = s.run(&Invocation::new("file.export").arg("path", Value::Text(d.0.join("x").display().to_string()))).unwrap_err();
     assert!(e.to_string().contains("has no engine to export it"), "{e}");
 
@@ -303,7 +311,7 @@ fn an_app_creates_a_document_without_a_file() {
     };
     let with = |id: &str, name: &str, v: &str| Invocation::new(id).arg(name, Value::Text(v.into()));
     let folders = || std::fs::read_dir(&state).unwrap().flatten().filter(|e| e.path().is_dir()).count();
-    let text = |s: &Shell| s.active_doc().unwrap().state_as::<String>().unwrap().clone();
+    let text = |s: &Shell| s.active_doc().unwrap().shown().summary.clone();
 
     let mut s = shell();
     let e = s.run(&with("notes.new", "text", "")).unwrap_err().to_string();

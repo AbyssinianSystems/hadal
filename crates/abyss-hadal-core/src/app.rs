@@ -68,6 +68,7 @@ pub trait ImageOpener: std::fmt::Debug + Send + Sync {
 pub(crate) struct AppEntry {
     pub(crate) link: Arc<dyn Link>,
     pub(crate) id: &'static str,
+    pub(crate) title: Option<&'static str>,
     pub(crate) file_types: &'static [&'static str],
     pub(crate) document_type: Option<&'static str>,
     pub(crate) export_type: Option<&'static str>,
@@ -81,6 +82,7 @@ impl AppEntry {
         AppEntry {
             link,
             id: m.id,
+            title: m.title,
             file_types: m.file_types,
             document_type: m.document_type,
             export_type: m.export_type,
