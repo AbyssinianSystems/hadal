@@ -46,7 +46,7 @@ Medians of 5 runs, 2026-12-31, 70a005e. They include about 5 ms for sending the 
 | S14 | Memory with a 24 MP photo and 5 layers, without the card's own | ≤ 2048 MB | 1407 MB. Met | 1593 MB. Met |
 | S17 | New 1920 x 1080 canvas, engine running | ≤ 100 ms | 76 ms. Met | 71 ms. Met |
 | S18 | New 1920 x 1080 canvas, engine not started | ≤ 500 ms | 480 ms. Met, barely | 102 ms. Met |
-| S19 | Place a 24 MP PNG as a layer of a 24 MP photo | ≤ 1 s | CARD | TWO |
+| S19 | Place a 24 MP PNG as a layer of a 24 MP photo | ≤ 1 s | 699 ms (9689a32). Met | 697 ms (9689a32). Met |
 
 ### Why these numbers
 
