@@ -5,6 +5,9 @@
 //! connection: [`connect`] is Hadal's end and gives a [`Link`](crate::Link), [`serve`] is the app's end and
 //! puts one behind it. `docs/design-app-interface.md` describes it.
 //!
+//! Either side ends the connection by dropping what it writes to, so that must close it: a pipe does, half
+//! of a cloned socket does not.
+//!
 //! A frame is the length of a message as 4 bytes, the lowest first, and the message as protobuf. Pixels
 //! go through shared memory only.
 

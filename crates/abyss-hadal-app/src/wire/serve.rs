@@ -51,7 +51,15 @@ fn run(from: &mut dyn Read, mut to: Box<dyn Write + Send>, link: &Arc<dyn Link>,
     };
     let manifest = link.manifest();
     let commands = manifest.commands.iter().map(|c| (c.spec.id, (c.spec.clone(), c.creates.is_some()))).collect();
-    let app = Arc::new(App { link: link.clone(), name: name.into(), paints: manifest.paints, commands, to: Mutex::new(to), pool });
+    let app = Arc::new(App {
+        link: link.clone(),
+        name: name.into(),
+        paints: manifest.paints,
+        commands,
+        to: Mutex::new(to),
+        pool,
+        stopping: Mutex::default(),
+    });
     app.say(0, Say::Manifest(manifest.clone().into()));
     let mut engines = BTreeMap::new();
     for e in &manifest.engines {
@@ -67,6 +75,8 @@ fn run(from: &mut dyn Read, mut to: Box<dyn Write + Send>, link: &Arc<dyn Link>,
     app.pool.close();
     link.stop();
     engines.into_values().for_each(Engine::finish);
+    let stopping = std::mem::take(&mut *lock(&app.stopping));
+    stopping.into_iter().for_each(|t| drop(t.join()));
     end
 }
 
@@ -123,7 +133,7 @@ impl Pool {
     }
 
     /// Puts the bytes of each item into a slot, and passes the items on, some at a time, each with the place of
-    /// its slot in the list after them. The last time there can be none.
+    /// its slot in the list after them. The last time there can be none. Nothing may be larger than a slot.
     fn share<'a, T>(
         &self,
         items: impl IntoIterator<Item = (T, Option<&'a [u8]>)>,
@@ -146,8 +156,13 @@ impl Pool {
                             self.take()?
                         }
                     };
-                    self.fill(slot, bytes)?;
+                    let filled = self.fill(slot, bytes);
                     slots.push(slot);
+                    if let Err(why) = filled {
+                        // Hadal never hears of these.
+                        self.add(slots);
+                        return Err(why);
+                    }
                     Some(slots.len() as u32 - 1)
                 }
             };
@@ -169,6 +184,8 @@ struct App {
     commands: BTreeMap<&'static str, (CommandSpec, bool)>,
     to: Mutex<Box<dyn Write + Send>>,
     pool: Pool,
+    /// Waits for the engines after Hadal said stop.
+    stopping: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl App {
@@ -204,11 +221,12 @@ impl App {
             Ask::Stop(_) => {
                 let (app, engines) = (self.clone(), std::mem::take(engines));
                 // Not here: what an engine still has to say may wait for shared memory.
-                std::thread::spawn(move || {
+                let stopping = std::thread::spawn(move || {
                     app.link.stop();
                     engines.into_values().for_each(Engine::finish);
                     app.say(id, Say::Done(m::Done {}));
                 });
+                lock(&self.stopping).push(stopping);
             }
             Ask::Close(c) => self.link.close(DocId(c.doc)),
             Ask::Release(r) => self.link.release(HoldId(r.hold)),
@@ -491,7 +509,15 @@ impl Answers {
             })?;
             self.pictures.insert(doc, p);
         }
-        for (doc, all) in done.thumbnails {
+        for (doc, mut all) in done.thumbnails {
+            // An engine should keep to `Thumbnail::EDGE`, which is far below this.
+            all.retain(|of, t| {
+                let fits = t.rgba().len() <= app.pool.slot_bytes;
+                if !fits {
+                    tracing::warn!("the thumbnail of {of:?} is left out: {:?} is too large", t.size());
+                }
+                fits
+            });
             let before = self.thumbnails.get(&doc);
             let items = all.iter().map(|(of, t)| {
                 let same = before.and_then(|b| b.get(of)).is_some_and(|b| b.size() == t.size() && Arc::ptr_eq(b.rgba(), t.rgba()));
@@ -548,7 +574,7 @@ impl Answers {
 
     fn part(&self, id: u64, bytes: &[u8]) -> Result<(), String> {
         let at = self.app.pool.take()?;
-        self.app.pool.fill(at, bytes)?;
+        self.app.pool.fill(at, bytes).inspect_err(|_| self.app.pool.add(vec![at]))?;
         self.app.fill(id, vec![at], Say::Part(m::Part { bytes: bytes.len() as u64 }));
         Ok(())
     }

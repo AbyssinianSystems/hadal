@@ -32,6 +32,9 @@ fn broken(before: &(Schema, String), now: &Schema, version: &str) -> Vec<String>
     }
     let count = |s: &Schema| s.types.iter().map(|t| 1 + t.fields.len()).sum::<usize>();
     let number = |v: &str| v.split('.').map(|n| n.parse::<u32>().unwrap()).collect::<Vec<_>>();
+    if number(version) < number(was) {
+        out.push(format!("the version went down from {was}"));
+    }
     if out.is_empty() && count(now) > count(before) && number(version) <= number(was) {
         out.push(format!("something was added, so the version has to be higher than {was}"));
     }
@@ -59,6 +62,18 @@ fn the_messages_keep_to_the_version_rules() {
         "{} is out of date. Run `HADAL_UPDATE_INTERFACE=1 cargo test -p abyss-hadal-app --test interface`",
         path.display()
     );
+}
+
+/// Two sides have to understand each other this far, or neither can say that the versions do not fit. Compared
+/// with version 1 for good, also when there is a version 2.
+#[test]
+fn the_hello_is_the_same_in_every_major_version() {
+    let (mut first, _) = Schema::from_proto(&include_str!("../interface/v1.proto").replace("\r\n", "\n"));
+    first.types.retain(|t| ["ToApp", "ToHadal", "Hello", "Welcome", "Refused", "Pool", "Slots", "Slot"].contains(&&*t.name));
+    let kept = ["id", "slots", "hello", "welcome", "refused"];
+    first.types.iter_mut().filter(|t| t.name.starts_with("To")).for_each(|t| t.fields.retain(|f| kept.contains(&&*f.name)));
+    assert_eq!(first.types.iter().map(|t| t.fields.len()).sum::<usize>(), 4 + 3 + 4 + 5 + 1 + 3 + 1 + 2);
+    assert_eq!(broken(&(first, "1.0".into()), &current(), &u32::MAX.to_string()), Vec::<String>::new());
 }
 
 #[test]
@@ -95,6 +110,7 @@ fn a_forbidden_change_is_found_and_an_addition_is_not() {
     for (what, fields) in changed {
         assert!(check(&fields, "1.4").contains("M number 2"), "{what}: {}", check(&fields, "1.4"));
     }
+    assert!(check(&format!("{a}{b}"), "1.2").contains("went down from 1.3"));
     let gone = broken(&before, &Schema::default(), "1.4");
     assert_eq!(gone, ["M was removed"]);
 

@@ -7,6 +7,7 @@
 mod schema;
 
 use abyss_hadal_app::panel::{Button, Control, Fill, Role, Shows};
+use abyss_hadal_app::wire::messages::{Ask, Say};
 use abyss_hadal_app::wire::{self, connect, serve};
 use abyss_hadal_app::{
     App, Choice, Choices, CommandSpec, Commands, Device, DeviceChoice, DeviceKind, DocAt, DocId, EngineDocs, EngineHealth, EngineRequest,
@@ -15,6 +16,8 @@ use abyss_hadal_app::{
 };
 use abyss_hadal_core::{Config, Shell};
 use brush_model::{Point, Setup, Stroke};
+use gpu_canvas::TILE_BYTES;
+use port_harness::pool::HostPool;
 use prost::Message;
 use schema::Schema;
 use std::collections::BTreeMap;
@@ -124,6 +127,8 @@ fn at(p: &Point) -> (u32, u32) {
 struct Engine {
     drawn: BTreeMap<DocId, (Vec<(u32, u32)>, Pyramid)>,
     blank: Option<Thumbnail>,
+    /// Gives a thumbnail that no slot of the shared memory holds.
+    large: bool,
     health: EngineHealth,
 }
 
@@ -163,15 +168,25 @@ impl PortEngine<Dots> for Engine {
             let n = dots.len() as u8;
             *old = dots;
             docs.edit_pixels(id, p.snapshot());
-            let layers = Thumbnails::from([
+            let mut layers = Thumbnails::from([
                 (Target { layer: 7, mask: None }, blank.clone()),
                 (Target { layer: 7, mask: Some(1) }, Thumbnail::new(1, 1, vec![n; 4])),
             ]);
+            if self.large {
+                layers.insert(Target { layer: 8, mask: None }, Thumbnail::new(300, 300, vec![n; 360_000]));
+            }
             docs.set_thumbnails(id, layers);
         }
         Ok(())
     }
     fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String> {
+        if path.ends_with("large") {
+            self.large = true;
+            return Ok(0);
+        }
+        if path.ends_with("slow") {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
         let text = format!("{:?}", self.drawn[&doc].0);
         std::fs::write(path, &text).map_err(|e| e.to_string())?;
         Ok(text.len() as u64)
@@ -311,6 +326,15 @@ impl Between {
                 let mut body = vec![0; u32::from_le_bytes(len) as usize];
                 from.read_exact(&mut body).unwrap();
                 let mut all = frame(&self.change(of, &body));
+                if self == Between::Newer && of == "ToHadal" {
+                    // The answer has a new part, which comes first: an unknown kind, number 900.
+                    let id = wire::messages::ToHadal::decode(&body[..]).unwrap().id;
+                    if id != 0 {
+                        let mut part = wire::messages::ToHadal { id, slots: vec![], say: None }.encode_to_vec();
+                        part.extend([0xA2, 0x38, 0]);
+                        all.splice(0..0, frame(&part));
+                    }
+                }
                 if self == Between::Newer && of != "ToHadal" {
                     // A request, and one nobody waits for: an unknown kind, number 900.
                     all.extend(frame(&[1 << 3, 0x80, 0x80, 0x40, 0xA2, 0x38, 0]));
@@ -562,7 +586,7 @@ fn what_an_older_side_lacks_is_as_if_it_was_never_there() {
 fn say_hello(major: u32) -> Vec<u8> {
     let hello = wire::messages::Hello { major, minor: 4, app: "Sketch".into(), version: "7.0.0".into() };
     let mut body = vec![];
-    wire::messages::ToHadal { id: 0, slots: vec![], say: Some(wire::messages::Say::Hello(hello)) }.encode(&mut body).unwrap();
+    wire::messages::ToHadal { id: 0, slots: vec![], say: Some(Say::Hello(hello)) }.encode(&mut body).unwrap();
     frame(&body)
 }
 
@@ -586,10 +610,11 @@ fn an_app_that_goes_away_ends_what_waits_for_it() {
     let app = std::thread::spawn(move || {
         let (mut from_hadal, mut to_hadal) = (from_hadal, to_hadal);
         to_hadal.write_all(&say_hello(wire::VERSION.major)).unwrap();
-        let manifest = wire::messages::Manifest { id: "sketch".into(), ..Default::default() };
-        let mut body = vec![];
-        wire::messages::ToHadal { id: 0, slots: vec![], say: Some(wire::messages::Say::Manifest(manifest)) }.encode(&mut body).unwrap();
-        to_hadal.write_all(&frame(&body)).unwrap();
+        let manifest = wire::messages::Manifest { id: "sketch".into(), commands_version: 1, oldest: 1, paints: true, ..Default::default() };
+        let up = wire::messages::Health { port: PORT.into(), state: wire::messages::EngineState::Up.into(), ..Default::default() };
+        for say in [Say::Manifest(manifest), Say::Health(up)] {
+            to_hadal.write_all(&frame(&wire::messages::ToHadal { id: 0, slots: vec![], say: Some(say) }.encode_to_vec())).unwrap();
+        }
         for _ in 0..3 {
             let mut len = [0; 4];
             from_hadal.read_exact(&mut len).unwrap();
@@ -604,6 +629,9 @@ fn an_app_that_goes_away_ends_what_waits_for_it() {
     app.join().unwrap();
     assert_eq!(l.restore(DOC, Revision(1)).unwrap_err(), why);
     assert_eq!(l.check(DOC, "sketch.clear").unwrap_err(), why);
+    assert_eq!(l.target(DOC).unwrap_err(), why);
+    let health = l.health(PORT);
+    assert_eq!((health.state, health.last_loss), (EngineState::Down, Some(why)));
     assert!(sync(&*l, Revision(1), None).recv().is_err());
     l.stop();
 }
@@ -614,4 +642,53 @@ fn an_app_ends_when_hadal_does() {
     l.open(DOC, Path::new("a.dots"));
     drop(l);
     app.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_thumbnail_that_is_too_large_is_left_out_and_nothing_else() {
+    let (l, app) = far(Between::Nothing);
+    let first = l.open(DOC, Path::new("a.dots"));
+    let export = |to: &str| {
+        let (reply, answer) = channel();
+        l.engine(PORT, EngineRequest::Export { docs: vec![doc_at(first.revision, None)], doc: DOC, path: to.into(), reply });
+        answer.recv().unwrap()
+    };
+    export("large");
+    // More often than there is shared memory for, if some got lost each time.
+    for x in 1..200 {
+        let done = sync(&*l, first.revision, live(x, &[point(x as u32, 1)])).recv().unwrap();
+        assert_eq!((done.synced, done.thumbnails[0].1.len()), (Ok(()), 2));
+    }
+    l.stop();
+    app.join().unwrap().unwrap();
+}
+
+/// Hadal says stop and goes away at once.
+#[test]
+fn an_app_finishes_its_work_before_it_ends() {
+    let (from_hadal, mut to_app) = pipe().unwrap();
+    let (mut from_app, to_hadal) = pipe().unwrap();
+    let pool = HostPool::create("hadal", 8, TILE_BYTES as u64).unwrap();
+    let free = (0..8).map(|_| pool.alloc_write().unwrap()).map(|s| wire::messages::Slot { slot: s.slot, generation: s.generation });
+    let spec = pool.spec();
+    let welcome = wire::messages::Welcome {
+        major: wire::VERSION.major,
+        pool: Some(wire::messages::Pool { name: spec.id, slot_bytes: spec.slot_bytes, slots: spec.slots }),
+        free: Some(wire::messages::Slots { free: free.collect() }),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slow");
+    let doc = wire::messages::DocAt { doc: 1, revision: 1, source: "a.dots".into(), ..Default::default() };
+    let export = wire::messages::Export { port: PORT.into(), docs: vec![doc], doc: 1, path: path.to_str().unwrap().into() };
+    let open = wire::messages::Open { doc: 1, source: "a.dots".into() };
+    let asks = [Ask::Welcome(welcome), Ask::Open(open), Ask::Export(export), Ask::Stop(wire::messages::Stop {})];
+    for (id, ask) in asks.into_iter().enumerate() {
+        to_app.write_all(&frame(&wire::messages::ToApp { id: id as u64, ask: Some(ask) }.encode_to_vec())).unwrap();
+    }
+    drop(to_app);
+    let all = std::thread::spawn(move || from_app.read_to_end(&mut vec![]).unwrap());
+    serve(from_hadal, to_hadal, link(Sketch), "Sketch", "1.2.3").unwrap();
+    assert!(path.is_file(), "the export was cut off");
+    all.join().unwrap();
 }

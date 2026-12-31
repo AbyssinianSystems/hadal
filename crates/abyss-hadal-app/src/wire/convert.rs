@@ -11,9 +11,9 @@ use crate::panel as p;
 use crate::{EngineHealth, EngineState};
 use brush_model::commands::Target;
 use brush_model::{self as brush, Setting, text};
-use command_registry::{CommandSpec, Invocation, Kind, ParamKind, ParamSpec, Value};
+use command_registry::{CommandSpec, Invocation, Kind, ParamKind, ParamSpec, Shortcut, Value};
 use port_harness::device::{Device, DeviceKind, DeviceStatus};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -168,6 +168,26 @@ fn keep(text: String) -> &'static str {
 /// Refuses what would be a bug in an app that is linked in ([`crate::link()`] panics on it).
 pub(super) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
     let id = keep(a.id);
+    let wrong = |what: String| Err(format!("app `{id}` {what}"));
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        return wrong("has an id that is not lowercase ASCII letters, digits and `_`".into());
+    }
+    if !(1..=a.commands_version).contains(&a.oldest) {
+        return wrong(format!("has commands of version {} and reads files from version {}", a.commands_version, a.oldest));
+    }
+    let mut steps = BTreeSet::new();
+    for u in &a.upgrades {
+        if !(a.oldest..a.commands_version).contains(&u.from) || !steps.insert((u.from, &u.command)) {
+            return wrong(format!("upgrades `{}` from version {} twice, or from one it does not read", u.command, u.from));
+        }
+    }
+    if a.document_type.as_ref().is_some_and(|t| a.file_types.contains(t)) {
+        return wrong("saves its documents as a file type that it opens as something else".into());
+    }
+    let mut ports = BTreeSet::new();
+    if let Some(e) = a.engines.iter().find(|e| !ports.insert(&e.port)) {
+        return wrong(format!("has two engines for port `{}`", e.port));
+    }
     let mut commands: Vec<link::ManifestCommand> = vec![];
     for c in a.commands {
         if c.id.strip_prefix(id).and_then(|rest| rest.strip_prefix('.')).is_none_or(str::is_empty) {
@@ -176,9 +196,21 @@ pub(super) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
         if commands.iter().any(|have| have.spec.id == c.id) {
             return Err(format!("app `{id}` has two commands `{}`", c.id));
         }
+        if c.params.iter().any(|p| p.name == "version") {
+            return wrong(format!("has a parameter `version` in `{}`: that name is reserved", c.id));
+        }
+        if let Some(ext) = c.creates.as_ref().filter(|ext| !a.file_types.contains(ext)) {
+            return wrong(format!("makes .{ext} files with `{}` and does not open them", c.id));
+        }
         let name = c.id.clone();
         match manifest_command(c) {
-            Some(c) => commands.push(c),
+            Some(c) => {
+                let used: Vec<_> = commands.iter().flat_map(|have| shortcuts(&have.spec)).collect();
+                if let Some(s) = shortcuts(&c.spec).find(|s| used.contains(s)) {
+                    return wrong(format!("has two commands with the shortcut {s}"));
+                }
+                commands.push(c);
+            }
             None => tracing::warn!("`{name}` is left out: this version of Hadal does not know its kind or a type of its parameters"),
         }
     }
@@ -205,6 +237,10 @@ pub(super) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
         crop,
         engines: a.engines.into_iter().map(|e| link::EngineInfo { port: keep(e.port), has_devices: e.has_devices }).collect(),
     })
+}
+
+fn shortcuts(c: &CommandSpec) -> impl Iterator<Item = Shortcut> {
+    c.shortcut.iter().chain(&c.also).map(Shortcut::canonical)
 }
 
 fn manifest_command(c: m::Command) -> Option<link::ManifestCommand> {
@@ -679,7 +715,13 @@ mod tests {
         let param = |r#type| m::Param { name: "to".into(), r#type, ..Default::default() };
         let c = |id: &str, kind, param| m::Command { id: id.into(), kind, params: vec![param], ..Default::default() };
         let text = || param(Some(m::ParamType::Text(m::AnyText {})));
-        let mut a = m::Manifest { id: "a".into(), commands: vec![c("a.x", 1, text()), c("a.y", 9, text())], ..Default::default() };
+        let mut a = m::Manifest {
+            id: "a".into(),
+            commands_version: 1,
+            oldest: 1,
+            commands: vec![c("a.x", 1, text()), c("a.y", 9, text())],
+            ..Default::default()
+        };
         a.commands.push(c("a.z", 1, param(None)));
         a.commands[0].shortcut = Some("Hyper+X".into());
         let read = manifest(a.clone()).unwrap();
@@ -692,5 +734,46 @@ mod tests {
         assert!(manifest(a.clone()).unwrap_err().contains("two commands `a.x`"));
         a.commands[0].id = "file.open".into();
         assert!(manifest(a).unwrap_err().contains("`file.open`"));
+    }
+
+    #[test]
+    fn a_manifest_that_hadal_could_not_start_with_is_refused() {
+        let command = |id: &str| m::Command { id: id.into(), kind: 1, ..Default::default() };
+        let good = m::Manifest {
+            id: "a".into(),
+            commands_version: 3,
+            oldest: 2,
+            commands: vec![command("a.x"), command("a.y")],
+            upgrades: vec![m::UpgradeStep { from: 2, command: "a.old".into() }],
+            file_types: vec!["dots".into()],
+            document_type: Some("dotsdoc".into()),
+            engines: vec![m::Engine { port: "p".into(), has_devices: false }],
+            ..Default::default()
+        };
+        manifest(good.clone()).unwrap();
+        type Spoil = fn(&mut m::Manifest);
+        let bad: [(&str, Spoil); 11] = [
+            ("lowercase", |a| a.id = "A b".into()),
+            ("version 0", |a| a.oldest = 0),
+            ("version 0", |a| a.commands_version = 0),
+            ("version 4", |a| a.oldest = 4),
+            ("from version 1", |a| a.upgrades[0].from = 1),
+            ("from version 3", |a| a.upgrades[0].from = 3),
+            ("twice", |a| a.upgrades.push(a.upgrades[0].clone())),
+            ("saves", |a| a.document_type = Some("dots".into())),
+            ("two engines", |a| a.engines.push(a.engines[0].clone())),
+            (".png files", |a| a.commands[0].creates = Some("png".into())),
+            ("`version`", |a| a.commands[0].params = vec![m::Param { name: "version".into(), ..Default::default() }]),
+        ];
+        for (what, spoil) in bad {
+            let mut a = good.clone();
+            spoil(&mut a);
+            let why = manifest(a).unwrap_err();
+            assert!(why.contains(what), "{what}: {why}");
+        }
+        let mut a = good.clone();
+        a.commands[0].shortcut = Some("Mod+Shift+L".into());
+        a.commands[1].also = vec!["Shift+Mod+L".into()];
+        assert!(manifest(a).unwrap_err().contains("two commands with the shortcut"));
     }
 }

@@ -14,7 +14,7 @@ use super::convert::{self, need};
 use super::messages::{self as m, Ask, Say};
 use super::{VERSION, Version, receive, send, settle};
 use crate::doc::{Choices, DocId, DocState, Revision, Thumbnail, Thumbnails};
-use crate::engine::{EngineHealth, Kept, NewPixels};
+use crate::engine::{EngineHealth, EngineState, Kept, NewPixels};
 use crate::link::{DocAt, EngineRequest, HoldId, Link, Manifest, Synced};
 use brush_model::Stroke;
 use brush_model::commands::Target;
@@ -173,6 +173,11 @@ impl Shared {
         // Without it, Hadal has ended the connection itself.
         if inner.out.take().is_some() {
             tracing::error!("{}: {why}", self.name);
+            for health in inner.health.values_mut() {
+                health.state = EngineState::Down;
+                health.pid = None;
+                health.last_loss = Some(self.stopped());
+            }
         }
         inner.waiting.clear();
     }
@@ -311,7 +316,11 @@ impl Link for Remote {
         if !self.manifest.paints {
             return Err("this app does not paint".into());
         }
-        self.shared.lock().docs.get(&doc).ok_or("the app does not have this document")?.target.clone()
+        let inner = self.shared.lock();
+        if inner.out.is_none() {
+            return Err(self.shared.stopped());
+        }
+        inner.docs.get(&doc).ok_or("the app does not have this document")?.target.clone()
     }
 
     fn paint(&self, doc: DocId, target: Target, stroke: Stroke) -> Result<DocState, String> {
@@ -422,6 +431,8 @@ impl Reader {
         let shared = self.shared.clone();
         let mut inner = shared.lock();
         match &say {
+            // What it said last can still come after it is over.
+            Some(Say::Health(_)) if inner.out.is_none() => return,
             Some(Say::Health(h)) => {
                 inner.health.insert(h.port.clone(), h.clone().into());
                 return;
@@ -435,14 +446,12 @@ impl Reader {
             _ => {}
         }
         // An app that is newer may say more than this side knows: something new, or a new part of an answer.
-        if say.is_none() && matches!(inner.waiting.get(&id), Some(Waiting::Synced { .. } | Waiting::Kept { .. })) {
-            return;
-        }
+        // What this side waits for still comes.
+        let Some(say) = say else { return };
         let Some(waiting) = inner.waiting.remove(&id) else { return };
         let say = match say {
-            Some(Say::Failed(f)) => Err(f.why),
-            Some(say) => Ok(say),
-            None => Err(shared.odd()),
+            Say::Failed(f) => Err(f.why),
+            say => Ok(say),
         };
         // Nobody listening any more is fine: each `send` here may fail.
         match (waiting, say) {
