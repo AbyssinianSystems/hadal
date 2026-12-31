@@ -15,6 +15,11 @@ workspace = true
 name = "hadal-video-fake"
 path = "src/bin/hadal-video-fake.rs"
 
+# Needs FFmpeg, which CI does not have, and CI runs ignored tests too: only runs when named.
+[[test]]
+name = "ffmpeg"
+test = false
+
 [dependencies]
 port-harness.workspace = true
 abyss-hadal-port-video.workspace = true

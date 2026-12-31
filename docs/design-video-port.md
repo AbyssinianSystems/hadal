@@ -90,7 +90,7 @@ What the engine spike asks of the adapter, and where the port stands:
 - Colours may be off by 4 of 255, or 14 after an export. Points near an edge are skipped, so any scaler passes.
 - The fake can be wrong in 32 ways. `tests/faults.rs` checks that the suite notices each one.
 - `tests/client.rs` checks what the client promises whatever the adapter does.
-- `tests/ffmpeg.rs` checks that FFmpeg sees in the films what their descriptions say. CI has no FFmpeg, so run it by hand after a change to the films: `cargo test -p abyss-hadal-port-video-conformance --test ffmpeg -- --ignored`. Last passed with FFmpeg 6.1.1.
+- `tests/ffmpeg.rs` checks that FFmpeg sees in the films what their descriptions say. CI has no FFmpeg, so run it by hand after a change to the films: `cargo test -p abyss-hadal-port-video-conformance --test ffmpeg`. Last passed with FFmpeg 6.1.1.
 
 Not covered:
 

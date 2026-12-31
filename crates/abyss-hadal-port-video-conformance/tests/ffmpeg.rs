@@ -3,7 +3,7 @@
 
 //! Checks the test films against a real decoder: FFmpeg has to see in them what their descriptions say.
 //! Needs `ffmpeg` and `ffprobe`, which CI does not have, so it runs by hand after a change to the films:
-//! `cargo test -p abyss-hadal-port-video-conformance --test ffmpeg -- --ignored`
+//! `cargo test -p abyss-hadal-port-video-conformance --test ffmpeg`
 
 use abyss_hadal_port_video::{Rate, Seconds};
 use abyss_hadal_port_video_conformance::films::{FILMS, Film, damaged};
@@ -71,7 +71,6 @@ fn sound(film: &Film, file: &Path) {
 }
 
 #[test]
-#[ignore = "needs ffmpeg"]
 fn ffmpeg_sees_the_films_as_described() {
     let dir = tempfile::tempdir().unwrap();
     for film in FILMS.iter() {
@@ -90,7 +89,6 @@ fn ffmpeg_sees_the_films_as_described() {
 
 /// The damaged films are damaged for a real decoder too.
 #[test]
-#[ignore = "needs ffmpeg"]
 fn ffmpeg_reports_the_damage() {
     let dir = tempfile::tempdir().unwrap();
     let decode = |bytes: Vec<u8>| {
