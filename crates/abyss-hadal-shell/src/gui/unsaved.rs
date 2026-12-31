@@ -65,6 +65,9 @@ pub fn leave(app: &mut App, goal: Goal) -> Task<Message> {
     // The one asked about is the one on screen, and the one `file.save` saves.
     let show = (app.shell.docs().active_id() != ask).then(|| tab_command(app, "doc.select", id)).flatten();
     app.asks.asking = Some((id, goal));
+    // A menu is drawn instead of the question, and the window's close button works under one.
+    app.menu_open = None;
+    app.tab_menu = None;
     show.map_or_else(Task::none, |inv| app.run_now(inv))
 }
 
@@ -240,6 +243,22 @@ mod tests {
         assert!(app.shell.quit_requested());
         drop(app);
         assert!(app_with(config(&d)).shell.recoveries().is_empty(), "let go on purpose");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The window's close button works under an open menu, which would be drawn instead of the question.
+    #[test]
+    fn a_question_closes_the_menu_it_would_be_hidden_behind() {
+        let d = dir("menu");
+        let mut app = app_with(config(&d));
+        edited(&mut app, &d, "one.hstb");
+        let tab = super::super::doctabs::Menu { doc: app.shell.docs().active_id().unwrap(), at: iced::Point::ORIGIN };
+        for open in [Message::MenuToggle(0), Message::TabMenu(tab)] {
+            let _ = app.update(open);
+            close_window(&mut app);
+            assert!(shows(&app, "Save one.hstb before quitting?"));
+            click(&mut app, "Cancel");
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 
