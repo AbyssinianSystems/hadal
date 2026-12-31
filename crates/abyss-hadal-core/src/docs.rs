@@ -245,12 +245,18 @@ impl Documents {
         self.active = id;
     }
 
-    /// Adds a document and makes it active. `open` gives it its state.
-    pub(crate) fn add(&mut self, source: PathBuf, name: String, app: &'static str, open: impl FnOnce(DocId, &Path) -> DocState) -> DocId {
+    /// Adds a document and makes it active. `open` gives it its state, or says why there is no document.
+    pub(crate) fn add(
+        &mut self,
+        source: PathBuf,
+        name: String,
+        app: &'static str,
+        open: impl FnOnce(DocId, &Path) -> Result<DocState, String>,
+    ) -> Result<DocId, String> {
         let id = DocId(self.next_id);
         self.next_id += 1;
         let stamp = Stamp::of(&source).ok();
-        let state = open(id, &source);
+        let state = open(id, &source)?;
         self.docs.push(Document {
             id,
             source,
@@ -267,7 +273,7 @@ impl Documents {
             folder: None,
         });
         self.active = Some(id);
-        id
+        Ok(id)
     }
 
     /// Removes a document; the next one (or the last) becomes active if it was.
@@ -334,7 +340,7 @@ mod tests {
     fn an_image_of_another_size_is_centred_at_the_same_zoom() {
         let mut docs = Documents::default();
         let state = DocState { revision: abyss_hadal_app::Revision(1), shown: Default::default() };
-        let id = docs.add("a".into(), "a".into(), "app", |_, _| state);
+        let id = docs.add("a".into(), "a".into(), "app", |_, _| Ok(state)).unwrap();
         let image = |w| Arc::new(Pyramid::from_shared_tiles(w, 10, [tile(1)]));
         docs.set_image(id, image(100));
         let away = View { center: [90.0, 5.0], zoom: 2.0, size: [50.0, 50.0] };
@@ -348,7 +354,7 @@ mod tests {
     #[test]
     fn an_edit_keeps_the_image_id_and_the_mips_it_did_not_touch() {
         let mut docs = Documents::default();
-        let id = docs.add("a".into(), "a".into(), "app", |_, _| DocState::default());
+        let id = docs.add("a".into(), "a".into(), "app", |_, _| Ok(DocState::default())).unwrap();
         // Four tiles in a row: two level-1 tiles.
         let mut engine = Pyramid::from_shared_tiles(4 * TILE, TILE, (0..4).map(|_| tile(100)));
         docs.edit_image(id, Arc::new(engine.snapshot()));

@@ -20,7 +20,7 @@ pub struct ToApp {
     /// Answers carry it back. 0: it wants no answer.
     #[prost(uint64, tag = "1")]
     pub id: u64,
-    #[prost(oneof = "Ask", tags = "2, 3, 4, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 30, 31, 32, 33, 34, 35")]
+    #[prost(oneof = "Ask", tags = "2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 30, 31, 32, 33, 34, 35")]
     pub ask: Option<Ask>,
 }
 
@@ -39,6 +39,10 @@ pub enum Ask {
     /// End: finish what was asked, stop the engines, answer done, and exit.
     #[prost(message, tag = "5")]
     Stop(Stop),
+    /// Answer at once, whatever the engines do: it shows that the app has not stopped working. Answer: done.
+    /// Any other answer does too, so an app that does not know this can say so.
+    #[prost(message, tag = "6")]
+    Ping(Ping),
 
     /// Open a document. Answer: its state.
     #[prost(message, tag = "10")]
@@ -231,6 +235,9 @@ pub struct Slots {
 pub struct Stop {}
 
 #[derive(Clone, Copy, PartialEq, prost::Message)]
+pub struct Ping {}
+
+#[derive(Clone, Copy, PartialEq, prost::Message)]
 pub struct Done {}
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -238,6 +245,18 @@ pub struct Failed {
     /// For the user.
     #[prost(string, tag = "1")]
     pub why: String,
+}
+
+/// The file beside an app's program that says what the app is, so that Hadal knows without starting it. The
+/// program writes it (`--manifest FILE`). It is this one message, without a length.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct AppFile {
+    /// What the program will say first.
+    #[prost(message, optional, tag = "1")]
+    pub hello: Option<Hello>,
+    /// What it will say after a welcome.
+    #[prost(message, optional, tag = "2")]
+    pub manifest: Option<Manifest>,
 }
 
 /// What an app is and has. It never changes while it runs.

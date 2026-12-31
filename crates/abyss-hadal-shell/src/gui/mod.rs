@@ -1736,7 +1736,7 @@ mod tests {
         let raster = adapter("abyss-hadal-adapter-raster", "hadal-adapter-raster", "HADAL_ADAPTER_RASTER_BIN", raster);
         let images = (crate::IMAGE_MANIFEST_NAME, crate::IMAGE_MANIFEST);
         let images = adapter("abyss-hadal-adapter-image", "hadal-adapter-image", "HADAL_ADAPTER_IMAGE_BIN", images);
-        let adapters = abyss_hadal_apps::Adapters { stub: Err("not here".into()), raster: Ok(raster) };
+        let adapters = abyss_hadal_apps::Adapters { raster: Ok(raster) };
         let images = std::sync::Arc::new(abyss_hadal_port_image_host::ImageHost::from_manifest(images));
         let mut app = app_with(Config::default());
         let config = Config { documents_dir: Some(dir.into()), ..Config::default() };
@@ -1907,6 +1907,47 @@ mod tests {
         assert!(doc.name() == "picture.png" && doc.image().is_none(), "{}", app.status);
         assert_eq!((shows(&app, "Loading"), shows(&app, STUB)), (true, false));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #311: an app that crashes takes neither the window nor its document with it.
+    #[test]
+    fn an_app_that_stops_working_leaves_its_document_as_it_was() {
+        use abyss_hadal_app::program;
+        use port_harness::conformance::AdapterBinary;
+        static PROBE: AdapterBinary =
+            AdapterBinary::new("abyss-hadal-app-conformance", "app-probe", "HADAL_APP_PROBE_BIN", env!("CARGO_MANIFEST_DIR"));
+        let probe = program::app(&PROBE.path().unwrap(), "0.0.0", program::Limits::default()).unwrap();
+        let mut app = app();
+        app.shell = Shell::with_programs(Config::default(), vec![], vec![probe.clone()]).0;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.probe");
+        std::fs::write(&file, "").unwrap();
+        let run = |app: &mut App, i: Invocation| {
+            let task = app.update(Message::Run(i));
+            finish(app, task);
+        };
+        let grey = |app: &App| app.shell.active_doc().and_then(|d| Some(d.image()?.pyramid.pixel(0, 0, 0)[0]));
+        run(&mut app, Invocation::new("doc.new_test"));
+        run(&mut app, Invocation::new("file.open").arg("path", Value::Text(file.display().to_string())));
+        run(&mut app, Invocation::new("probe.up"));
+        assert_eq!(grey(&app), Some(1), "{}", app.status);
+
+        run(&mut app, Invocation::new("probe.crash"));
+        assert!(app.status_error && app.status.contains("Probe stopped working"), "{}", app.status);
+        assert_eq!((grey(&app), app.shell.docs().len()), (Some(1), 2), "the picture and the tabs stay");
+        run(&mut app, Invocation::new("doc.next"));
+        run(&mut app, Invocation::new("view.zoom_in"));
+        assert!(!app.status_error, "the other document works: {}", app.status);
+
+        // Killed while nothing happens: the next edit finds everything as it was.
+        run(&mut app, Invocation::new("doc.next"));
+        run(&mut app, Invocation::new("probe.up"));
+        assert_eq!(grey(&app), Some(2), "{}", app.status);
+        abyss_hadal_app_conformance::process::kill(probe.pid().unwrap());
+        run(&mut app, Invocation::new("probe.up"));
+        assert_eq!(grey(&app), Some(3), "{}", app.status);
+        assert!(app.status.contains("Your edits are back"), "{}", app.status);
+        assert_eq!(history(&app).0, ["probe.up"; 3]);
     }
 
     pub(super) fn history(app: &App) -> (Vec<String>, Vec<String>) {

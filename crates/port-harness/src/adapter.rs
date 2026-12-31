@@ -593,7 +593,7 @@ fn attach_grants(args: &AdapterArgs) -> std::io::Result<GrantRx> {
 
 /// Exits the process when `parent` dies. Windows: waits on a process handle (no polling, no
 /// pid reuse race). Unix: polls `getppid` every 500 ms; reparenting means the parent died.
-fn watch_parent(parent: u32) -> Result<(), String> {
+pub(crate) fn watch_parent(parent: u32) -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};

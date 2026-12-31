@@ -32,6 +32,19 @@ impl SharedRuntime {
         *current = Arc::downgrade(&rt);
         Ok(SharedRuntime(rt))
     }
+
+    /// Runs `f` to its end. Also from inside another runtime, where [`Runtime::block_on`] panics: then on a
+    /// thread of its own.
+    pub fn wait<F: Future + Send>(&self, f: F) -> F::Output
+    where
+        F::Output: Send,
+    {
+        if Handle::try_current().is_ok() {
+            std::thread::scope(|s| s.spawn(|| self.block_on(f)).join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+        } else {
+            self.block_on(f)
+        }
+    }
 }
 
 impl Deref for SharedRuntime {

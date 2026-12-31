@@ -8,7 +8,7 @@ use crate::context::{Context, no_doc};
 use crate::jobs::Job;
 use crate::journal::Folder;
 use abyss_hadal_app::{DocId, EngineHealth, ExportType, Link, Manifest, ManifestCommand, Revision};
-use command_registry::{Args, CommandError, CommandSet, Effect, Kind, Undo};
+use command_registry::{Args, CommandError, CommandSet, Effect, Kind, Registry, Undo};
 use gpu_canvas::Pyramid;
 use std::path::Path;
 use std::sync::Arc;
@@ -99,6 +99,42 @@ impl Drop for AppEntry {
         // Something else may still have the link, such as a job that runs.
         self.link.stop();
     }
+}
+
+/// Whether an app can join those in `apps`, whose commands and Hadal's are in `registry`, or what is in its way.
+/// What only concerns the app itself is checked where its manifest comes from.
+pub(crate) fn fits(app: &Manifest, apps: &[AppEntry], registry: &Registry<Context>) -> Result<(), String> {
+    let id = app.id;
+    check_app_id(id)?;
+    if apps.iter().any(|a| a.id == id) {
+        return Err(format!("app `{id}` linked twice"));
+    }
+    for t in app.file_types {
+        if let Some(other) = apps.iter().find(|a| a.file_types.contains(t)) {
+            return Err(format!("apps `{}` and `{id}` both open .{t} files", other.id));
+        }
+    }
+    if let Some(t) = app.document_type
+        && (app.file_types.contains(&t) || apps.iter().any(|a| a.file_types.contains(&t) || a.document_type == Some(t)))
+    {
+        return Err(format!("app `{id}` saves .{t} documents, which something else already opens"));
+    }
+    if let Some(t) = apps.iter().filter_map(|a| a.document_type).find(|t| app.file_types.contains(t)) {
+        return Err(format!("app `{id}` opens another app's documents (.{t})"));
+    }
+    for (i, e) in app.engines.iter().enumerate() {
+        if apps.iter().any(|a| a.ports.contains(&e.port)) || app.engines[..i].iter().any(|o| o.port == e.port) {
+            return Err(format!("app `{id}` and another both have an engine for port `{}`", e.port));
+        }
+    }
+    for c in &app.commands {
+        for s in c.spec.shortcut.iter().chain(&c.spec.also) {
+            if let Some(other) = registry.by_shortcut(s) {
+                return Err(format!("shortcut {s} of `{}` is already used by `{}`", c.spec.id, other.id));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Registers an app's commands, which run by message. Panics on a duplicate id or shortcut.

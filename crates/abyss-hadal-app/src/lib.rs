@@ -12,8 +12,8 @@
 //! and comes through here too: image files through [`Images`], and the brush in hand with each stroke
 //! ([`LiveStroke`], [`Painter`]).
 //!
-//! For now every app runs inside the `hadal` process. [`wire`] has the messages for one that does not, and
-//! both ends of the connection. This crate must not depend on `abyss-hadal-core`,
+//! An app is a program of its own ([`program`]) or, for now, linked into `hadal`. [`wire`] has the messages to
+//! one that is a program, and both ends of the connection. This crate must not depend on `abyss-hadal-core`,
 //! so that an app can leave it.
 
 mod app;
@@ -23,6 +23,7 @@ mod export;
 mod images;
 mod link;
 pub mod panel;
+pub mod program;
 mod runner;
 pub mod wire;
 

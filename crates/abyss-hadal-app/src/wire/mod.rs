@@ -5,8 +5,8 @@
 //! connection: [`connect`] is Hadal's end and gives a [`Link`](crate::Link), [`serve`] is the app's end and
 //! puts one behind it. `docs/design-app-interface.md` describes it.
 //!
-//! Either side ends the connection by dropping what it writes to, so that must close it: a pipe does, half
-//! of a cloned socket does not.
+//! Hadal ends the connection by dropping what it writes to, so that must close it: a pipe does, and so does
+//! `port_harness::program`. Half of a cloned socket does not.
 //!
 //! A frame is the length of a message as 4 bytes, the lowest first, and the message as protobuf. Pixels
 //! go through shared memory only.
@@ -16,7 +16,9 @@ mod host;
 pub mod messages;
 mod serve;
 
+pub(crate) use convert::manifest as read_manifest;
 pub use host::connect;
+pub(crate) use host::{NoApp, Remote, Settings, connect_as, pool};
 pub use serve::serve;
 
 use std::fmt;
@@ -32,7 +34,7 @@ pub struct Version {
 }
 
 /// The version of [`messages`].
-pub const VERSION: Version = Version { major: 1, minor: 1 };
+pub const VERSION: Version = Version { major: 1, minor: 2 };
 
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -54,7 +56,8 @@ pub fn settle(hadal: Version, hadal_is: &str, app: Version, app_is: &str) -> Res
 /// The longest message. Nothing sensible comes near it.
 const MAX_MESSAGE: usize = 64 << 20;
 
-fn send(to: &mut dyn Write, message: &impl prost::Message) -> io::Result<()> {
+/// Sends one message.
+pub fn send(to: &mut dyn Write, message: &impl prost::Message) -> io::Result<()> {
     let len = message.encoded_len();
     if len > MAX_MESSAGE {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a message of {len} bytes is too long")));
@@ -66,8 +69,8 @@ fn send(to: &mut dyn Write, message: &impl prost::Message) -> io::Result<()> {
     to.flush()
 }
 
-/// The next message. `None`: the other side closed the connection between two of them.
-fn receive<M: prost::Message + Default>(from: &mut dyn Read) -> io::Result<Option<M>> {
+/// The next message. An error also if it is too long or cannot be read. `None`: the other side closed the connection between two of them.
+pub fn receive<M: prost::Message + Default>(from: &mut dyn Read) -> io::Result<Option<M>> {
     let mut len = [0; 4];
     match from.read(&mut len)? {
         0 => return Ok(None),

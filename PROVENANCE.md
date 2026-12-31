@@ -112,7 +112,7 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | libc | 0.2 | MIT OR Apache-2.0 | port-harness (Unix: shared memory, rlimits, parent-death signal, parent watch, `SCM_RIGHTS` file grants, Landlock and seccomp syscalls, macOS `sandbox_init`); abyss-hadal-adapter-stub (Unix: `SIGSTOP` debug op) |
 | windows-sys | 0.101 | MIT OR Apache-2.0 | port-harness (Windows: file mappings, job objects, ToolHelp, parent watch, handle duplication, AppContainer, ACLs). The stub adapter declares `NtSuspendProcess` (ntdll) itself for its hang debug op. |
 | tracing | 0.1 | MIT | port-harness, abyss-hadal-shell, abyss-hadal-tide, abyss-hadal-log (diagnostic events, ADR-004). Already in the tree through iced and wgpu. |
-| tracing-subscriber | 0.3 | MIT | abyss-hadal-log (stderr and file output, `HADAL_LOG` filter); port-harness tests. Features `std`, `fmt`, `ansi`, `env-filter`, `registry`. |
+| tracing-subscriber | 0.3 | MIT | abyss-hadal-log (stderr and file output, `HADAL_LOG` filter); abyss-hadal-app (what an app's program logs); port-harness tests. Features `std`, `fmt`, `ansi`, `env-filter`, `registry`. |
 | tracing-appender | 0.2 | MIT | abyss-hadal-log (daily rolling log file, background writer) |
 | tracing-chrome | 0.7 | MIT | abyss-hadal-log (`HADAL_TRACE` timeline files, ADR-030). Brings serde_json (MIT OR Apache-2.0). |
 | profiling | 1 | MIT OR Apache-2.0 | abyss-hadal-shell, for its `profile-with-tracing` feature only (wgpu's scopes as spans, ADR-030). Already in the tree through wgpu. |

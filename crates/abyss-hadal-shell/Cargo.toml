@@ -42,6 +42,8 @@ wgpu.workspace = true
 profiling.workspace = true
 
 [dev-dependencies]
+# Whether a process still runs, for the end-to-end tests.
+abyss-hadal-app-conformance.workspace = true
 # Finds or builds the adapters for the end-to-end test.
 port-harness.workspace = true
 serde_json.workspace = true

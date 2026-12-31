@@ -27,6 +27,10 @@ serde.workspace = true
 tracing.workspace = true
 # The messages to a Hadal that is another program (`wire`).
 prost.workspace = true
+# The manifest file of an app's program (`program`), and an adapter's.
+atomic-file.workspace = true
+# What an app's program logs, on its way to Hadal.
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

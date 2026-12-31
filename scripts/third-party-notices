@@ -13,7 +13,7 @@ PREFIXES = ("LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE")
 # The apps' own repositories, which are not third-party: the ones in deny.toml's allow-git. A fork of
 # somebody else's code does not belong here.
 OWN_REPOS = ("git+https://github.com/AbyssinianSystems/tyrian?",)
-DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-adapter-stub", "abyss-hadal-adapter-image", "abyss-hadal-adapter-raster", "abyss-hadal-tide", "abyss-hadal-remora-cli"]
+DEFAULT_PKGS = ["abyss-hadal-shell", "abyss-hadal-stub", "abyss-hadal-adapter-stub", "abyss-hadal-adapter-image", "abyss-hadal-adapter-raster", "abyss-hadal-tide", "abyss-hadal-remora-cli"]
 
 
 def host_triple():
