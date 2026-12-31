@@ -190,24 +190,26 @@ Set aside by the owner, so not ranked: pen pressure and tilt. No issue.
 
 ## Speed
 
-Status: **met**, **over**, **unclear** (measured, but not enough to say), or **not measured**. A target in *italics* is Claude's proposal, not yet confirmed. The others are from `design-engine-ports.md` (3.6), #199 or the pass line of 2026-12-20.
+Status: **met**, **over**, **unclear** (measured, but not enough to say), or **not measured**. A target in *italics* is Claude's proposal, not yet confirmed. "Limit" means that the target is in `speed-limits.md` (approved, untested), with the numbers on the weak machine. The numbers and statuses here are from the machines named in each row.
+
+The other targets are from `design-engine-ports.md` (3.6).
 
 | Id | What | Target | Last number | Where and when | Status |
 | --- | --- | --- | --- | --- | --- |
-| S1 | Mouse move to the frame that shows the paint: soft 250 px brush, 5 layers, 3840 x 2160 | ≤ 16.7 ms | p50 6.8 and 6.9, p95 7.0 and 7.1, max 17.6 and 17.3 ms. 1 and 2 of 300 moves over | Laptop, 2026-12-26, 5307011, 2 runs of `hadal --bench-paint` | Unclear: met at p95, single moves over |
-| S2 | The same without the window | ≤ 16.7 ms | p50 2.0, p95 3.1, max 7.4 ms | Laptop, engine on the card, 2026-12-29, fa3c0a3 | Met |
-| S3 | Pan and zoom, 100 MP | 60 fps, window p99 < 25 ms | p99 17.7 to 21.3 ms, six runs. Two hitches, of 62 and 417 ms | Desktop, 2026-12-19, archive PR #12, `hadal --bench` | Met, but see #145 |
-| S4 | Slider preview, engine only: 5 layers, 33 MP, shown at 3840 x 2160 | ≤ 50 ms | Desktop 10 (CPU), 21 (GPU). Laptop 23 (CPU), 31 (GPU). Medians | 2026-12-23 and 2026-12-24, `layers_bench` | Met |
-| S5 | The same bench, hard cases at 3840 x 2160 | ≤ 50 ms | 20 px blur over 5 layers: desktop 120 (CPU), 28 (GPU); laptop 84 (CPU), 46 (GPU). Turned layer: laptop 97 (CPU), 39 (GPU). Medians | As S4 | Over on the CPU |
-| S6 | Open a 24 MP JPEG or PNG | *≤ 1 s* | 310 and 331 ms (12 MP JPEG: 159) | Cloud, 2026-12-31, 0dd451d, 5 runs | Met |
-| S7 | Change a layer's opacity in a photo, whole command | ≤ 50 ms | 24 MP: 85 to 92 ms. 12 MP: 47 | Cloud, as S6 | Over at 24 MP |
-| S8 | Export a 24 MP photo as PNG | *≤ 2 s* | 4.3 s (12 MP: 2.3) | Cloud, 2026-12-31, 0dd451d, 3 runs | Over |
-| S9 | Save as `.tyr`, then open it, 24 MP | *≤ 1 s each* | Save 15 ms (65 from a PNG), open 304 to 340 ms | Cloud, as S6 | Met |
-| S10 | Open a document with 3,000 strokes, 4096 x 4096 | *≤ 1 s* | 0.7 s. Painting them again would take 9.9 s | Cloud, before 2026-12-30, ADR-063 | Met |
+| S1 | Mouse move to the frame that shows the paint: soft 250 px brush, 5 layers, 3840 x 2160 | [Limit](speed-limits.md) | p50 6.8 and 6.9, p95 7.0 and 7.1, max 17.6 and 17.3 ms. 1 and 2 of 300 moves over | Laptop, 2026-12-26, 5307011, 2 runs of `hadal --bench-paint` | Unclear: met at p95, single moves over |
+| S2 | The same without the window | [Limit](speed-limits.md) | p50 2.0, p95 3.1, max 7.4 ms | Laptop, engine on the card, 2026-12-29, fa3c0a3 | Met |
+| S3 | Pan and zoom, 100 MP | [Limit](speed-limits.md) | p99 17.7 to 21.3 ms, six runs. Two hitches, of 62 and 417 ms | Desktop, 2026-12-19, archive PR #12, `hadal --bench` | Met, but see #145 |
+| S4 | Slider preview, engine only: 5 layers, 33 MP, shown at 3840 x 2160 | [Limit](speed-limits.md) | Desktop 10 (CPU), 21 (GPU). Laptop 23 (CPU), 31 (GPU). Medians | 2026-12-23 and 2026-12-24, `layers_bench` | Met |
+| S5 | The same bench, hard cases at 3840 x 2160 | [Limit](speed-limits.md) | 20 px blur over 5 layers: desktop 120 (CPU), 28 (GPU); laptop 84 (CPU), 46 (GPU). Turned layer: laptop 97 (CPU), 39 (GPU). Medians | As S4 | Over on the CPU |
+| S6 | Open a 24 MP JPEG or PNG | [Limit](speed-limits.md) | 310 and 331 ms (12 MP JPEG: 159) | Cloud, 2026-12-31, 0dd451d, 5 runs | Met |
+| S7 | Change a layer's opacity in a photo, whole command | [Limit](speed-limits.md) | 24 MP: 85 to 92 ms. 12 MP: 47 | Cloud, as S6 | Over at 24 MP |
+| S8 | Export a 24 MP photo as PNG | [Limit](speed-limits.md) | 4.3 s (12 MP: 2.3) | Cloud, 2026-12-31, 0dd451d, 3 runs | Over |
+| S9 | Save as `.tyr`, then open it, 24 MP | [Limit](speed-limits.md) | Save 15 ms (65 from a PNG), open 304 to 340 ms | Cloud, as S6 | Met |
+| S10 | Open a document with 3,000 strokes, 4096 x 4096 | [Limit](speed-limits.md) | 0.7 s. Painting them again would take 9.9 s | Cloud, before 2026-12-30, ADR-063 | Met |
 | S11 | First canvas after start | *≤ 50 ms* | 5 ms once the engine is warm. Warming up took 3.1 s, and a canvas opened earlier waits for the rest | Desktop, 2026-12-30, one run (#297) | Unclear |
 | S12 | Small message to an engine and back | p99 < 1 ms | 0.31 and 0.32 ms | Desktop, 2026-12-22, e0b9372, debug build | Met |
-| S13 | Start Hadal to a window that can be used | *≤ 2 s* | | | Not measured |
-| S14 | Memory with a 24 MP photo and 5 layers | *≤ 2 GB* | | | Not measured |
+| S13 | Start Hadal to a window that can be used | [Limit](speed-limits.md) | | | Not measured |
+| S14 | Memory with a 24 MP photo and 5 layers | [Limit](speed-limits.md) | 1407 to 1612 MB | Laptop, 2026-12-31, 70a005e, 5 runs each on the card and the CPU | Met |
 | S15 | Batch export | Within 10% of in-process | | Needs a real batch (#337) | Not measured |
 | S16 | Engine restart, document back | < 2 s | | Tests check the pixels, not the time | Not measured |
 

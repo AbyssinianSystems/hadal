@@ -17,7 +17,8 @@ Status: Phase 0a (toolkit spikes) is closed: iced chosen, results in `docs/phase
 Docs, by question:
 - What are we building, in what order, and what are the gates? `docs/plan.md`
 - What is built and its status? `docs/phase-0b-progress.md` (short status file). Dated notes and measurements: `docs/phase-0b-notes.md` (long: open one section, add new work as a new dated section). Departures from design: `docs/phase-0b-deviations.md`. Phase 0c (shell services, export queue): `docs/phase-0c-progress.md`.
-- How ready is it, for whom, and what is missing? `docs/scorecard.md` (jobs per kind of user, ranked gaps, speed budgets). Update its row when a change closes a gap.
+- How ready is it, for whom, and what is missing? `docs/scorecard.md` (jobs per kind of user, ranked gaps, speed). Update its row when a change closes a gap.
+- How fast must it be? `docs/speed-limits.md` (fixed limits on a weak machine, approved but untested. A feature adds its own, and none is loosened without Rihoj's yes).
 - Why was it decided? `adr/` (one file per decision, rules and when to write one in `adr/README.md`). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
 - Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`. Raster port: `docs/design-raster-port.md`. Video port: `docs/design-video-port.md`. Messages between Hadal and an app, and their version rules: `docs/design-app-interface.md`. Raster engine scope and build order: `docs/raster-engine.md`.
 - Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
