@@ -295,13 +295,8 @@ impl Canvas {
         let sent = self.send(Some((&result, &back)));
         let gpu = &self.gpu.gpu;
         gpu.state()?;
-        let lost = |e: &dyn std::fmt::Display| gpu.state().err().unwrap_or_else(|| Lost(e.to_string()));
         let part = back.slice(..);
-        let (done, wait) = std::sync::mpsc::channel();
-        part.map_async(wgpu::MapMode::Read, move |result| drop(done.send(result)));
-        gpu.device().poll(wgpu::PollType::Wait { submission_index: sent, timeout: None }).map_err(|e| lost(&e))?;
-        // Another thread's poll may be the one that calls back.
-        wait.recv().map_err(|e| lost(&e))?.map_err(|e| lost(&e))?;
+        gpu.map(&part, sent)?;
         out.extend(part.get_mapped_range()[..bytes as usize].chunks_exact(words * 4).map(<[u8]>::to_vec));
         gpu.state()
     }

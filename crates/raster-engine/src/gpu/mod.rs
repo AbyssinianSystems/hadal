@@ -14,7 +14,8 @@ pub use kernels::Recorder;
 use crate::{BlendMode, Content, Depth, Document, Layer, Lost, Op, PlaneId, TILE, blend, formulas};
 use kernels::Kernel;
 use memory::Pool;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -207,6 +208,27 @@ impl Gpu {
     /// Whether it still works.
     pub fn state(&self) -> Result<(), Lost> {
         self.failed.get().map_or(Ok(()), |why| Err(Lost(why.clone())))
+    }
+
+    /// Waits for the work `sent`, and then for `part`, which that work wrote, to be readable by the CPU.
+    ///
+    /// In short steps: while one thread waits, wgpu lets no other thread send work (`Device::fence`), and
+    /// tiles that are worked out side by side would go to the GPU one after the other.
+    pub fn map(&self, part: &wgpu::BufferSlice<'_>, sent: Option<wgpu::SubmissionIndex>) -> Result<(), Lost> {
+        // DirectX counts whole milliseconds: anything less would keep a thread busy.
+        const STEP: Duration = Duration::from_micros(if cfg!(windows) { 1000 } else { 100 });
+        let lost = |e: &dyn std::fmt::Display| self.state().err().unwrap_or_else(|| Lost(e.to_string()));
+        let (done, wait) = mpsc::channel();
+        part.map_async(wgpu::MapMode::Read, move |result| drop(done.send(result)));
+        loop {
+            match self.device.poll(wgpu::PollType::Wait { submission_index: sent.clone(), timeout: Some(STEP) }) {
+                Ok(_) => break,
+                Err(wgpu::PollError::Timeout) => self.state()?,
+                Err(e) => return Err(lost(&e)),
+            }
+        }
+        // Another thread's poll may be the one that calls back.
+        wait.recv().map_err(|e| lost(&e))?.map_err(|e| lost(&e))
     }
 
     /// Acts as if the GPU went away, for tests.
