@@ -350,10 +350,11 @@ It never goes by a timing, so a stroke that is painted again on the same compute
 | The engine's part of that | 2.6 / 6.2 / 6.8 | 2.8 / 6.4 / 6.9 | 3.2 / 4.1 / 5.7 |
 | Late moves, of 3600 | 156 (4.3%) | 148 (4.1%) | 33 (0.9%) |
 
+- 16 more runs with the limit on dense dabs gave the same: 42 of 4800 moves late (0.9%).
 - Alone, the card is faster. It is slow only at 60 moves a second with pauses between, as a hand paints: `brush_bench --moves` takes 5.7 / 11.7 ms on the card and 2.7 / 3.4 on the CPU. It may lower its clock in the pauses; nobody has checked.
 - Moves over 16.7 ms stay as rare as they were, 0 to 2 of 300 with any build.
 - With a dab every 5 px at 6000 px/s, a 250 px brush takes 20 ms on the CPU with paper grain and 18 with pigment in the wet, and under 5 on the card at p50. The limit of 5,000 keeps such strokes on the card.
-- A 500 px brush at 1500 px/s takes 4 to 6 ms on this CPU, 7 to 10 at p95. No other processor has been measured.
+- A 500 px brush at 1500 px/s takes 4 to 6 ms on this CPU, 7 to 10 at p95. At 6000 px/s it is 5 to 8, 8 to 11 at p95. No other processor has been measured.
 
 ### Left to do
 
