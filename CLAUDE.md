@@ -19,7 +19,7 @@ Docs, by question:
 - What is built and its status? `docs/phase-0b-progress.md` (short status file). Dated notes and measurements: `docs/phase-0b-notes.md` (long: open one section, add new work as a new dated section). Departures from design: `docs/phase-0b-deviations.md`. Phase 0c (shell services, export queue): `docs/phase-0c-progress.md`.
 - How ready is it, for whom, and what is missing? `docs/scorecard.md` (jobs per kind of user, ranked gaps, speed budgets). Update its row when a change closes a gap.
 - Why was it decided? `adr/` (one file per decision, rules and when to write one in `adr/README.md`). Pre-2026-12-19 decisions: `docs/decisions.md` (frozen table, plus the open questions).
-- Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`. Raster port: `docs/design-raster-port.md`. Raster engine scope and build order: `docs/raster-engine.md`.
+- Automation and workflow files: `docs/workflow-language.md`. Command set versions, one line per bump: `docs/commands/`. Engine ports and IPC (proposed): `docs/design-engine-ports.md`. Image codec port: `docs/design-image-port.md`. Raster port: `docs/design-raster-port.md`. Video port: `docs/design-video-port.md`. Raster engine scope and build order: `docs/raster-engine.md`.
 - Tokens, window regions, component states: `docs/design-system.md`, `docs/component-states.md`.
 - User guides: `docs/guide/` (Markdown whose steps run in Hadal, ADR-038). `scripts/build-guides` builds the site. `docs-site.yml` publishes the latest release's guides to `AbyssinianSystems/hadal-docs`, which is generated: never edit it there (ADR-039).
 - Writing a decoder for a format without a public spec: `docs/clean-room.md` first, before opening any source (ADR-065).
@@ -31,6 +31,7 @@ Crates (`crates/`, root workspace; suite crates are `abyss-hadal-*`, reusable on
 - Stub app and port: `abyss-hadal-stub` (app 0), `abyss-hadal-port-stub`, `abyss-hadal-port-stub-conformance`, `abyss-hadal-adapter-stub` (out-of-process fake engine).
 - Image codec port (PNG, JPEG, TIFF, WebP): `abyss-hadal-port-image`, `abyss-hadal-adapter-image` (binary `hadal-adapter-image`), `abyss-hadal-port-image-conformance`, `abyss-hadal-port-image-host` (what the shell and apps use).
 - Raster port (layers, masks, blend modes, strokes): `abyss-hadal-port-raster`, `abyss-hadal-port-raster-conformance` (suite, reference compositor, fake adapter), `abyss-hadal-adapter-raster` (our engines, `raster-engine` and `brush-engine`, on CPU and GPU; binary `hadal-adapter-raster`).
+- Video port (timeline, pictures, sound, export; no engine yet): `abyss-hadal-port-video`, `abyss-hadal-port-video-conformance` (suite, test films, fake adapter).
 - Reusable: `brush-engine` (paints strokes on tiles), `brush-model` (brushes and strokes as data, text and commands), `colour-convert`, `colour-widgets`, `command-registry`, `cpu-pool`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`, `font-library`, `media-policy`, `raster-engine`.
 
 Source artifacts (claude.ai, owner only):
