@@ -4,6 +4,7 @@
 //! The host side of an engine, as an app writes it ([`PortEngine`]), and the thread it runs on.
 
 use crate::doc::{DocId, LiveStroke, Thumbnails};
+use crate::export::ExportTo;
 use crate::link::Synced;
 use gpu_canvas::Pyramid;
 use port_harness::device::{Device, DeviceChoice, DeviceStatus};
@@ -70,10 +71,11 @@ pub trait PortEngine<D>: Send {
     /// state, close removed ones, and hand back pixels. May block: it runs on the engine's thread.
     fn sync(&mut self, docs: &mut EngineDocs<D>) -> Result<(), String>;
 
-    /// Writes document `doc` to `path`. The shell syncs first, to the documents as they were when
-    /// the export ran. Returns the bytes written, or an error naming why this engine cannot
-    /// export it.
-    fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String>;
+    /// Writes document `doc` to the file `to` names. The shell syncs first, to the documents as they were
+    /// when the export ran. Returns the bytes written, or an error naming why this engine cannot
+    /// export it. What the file cannot hold is either refused or converted, and then `to` hears of it
+    /// ([`ExportTo::say`]).
+    fn export(&mut self, doc: DocId, to: &mut ExportTo) -> Result<u64, String>;
 
     /// What a saved document should hold so that this engine need not work it out again when the document
     /// is opened, such as painted tiles. It is a cache: the edits stay the truth, and a document without
@@ -238,10 +240,10 @@ impl<D> EngineDocs<D> {
 pub(crate) enum Work<D> {
     Device(DeviceChoice),
     Sync { docs: Vec<EngineDoc<D>>, list: bool, reply: Sender<Synced> },
-    Export { docs: Vec<EngineDoc<D>>, doc: DocId, path: PathBuf, reply: Sender<Synced> },
+    Export { docs: Vec<EngineDoc<D>>, doc: DocId, to: ExportTo, reply: Sender<Synced> },
     Version(Sender<Result<String, String>>),
     Keep(DocId, Sender<Option<Kept>>),
-    WarmUp,
+    WarmUp(Sender<()>),
 }
 
 /// An engine on its worker thread. Dropping it waits until the engine has done what it was asked and has
@@ -298,9 +300,10 @@ fn work<D>(mut engine: Box<dyn PortEngine<D>>, rx: mpsc::Receiver<Work<D>>, heal
                 done.devices = list.then(|| engine.devices());
                 ("sync", done, reply)
             }
-            Work::Export { docs, doc, path, reply } => {
+            Work::Export { docs, doc, mut to, reply } => {
                 let mut done = sync(&mut *engine, docs);
-                done.export = Some(done.synced.clone().and_then(|()| engine.export(doc, &path)));
+                done.export = Some(done.synced.clone().and_then(|()| engine.export(doc, &mut to)));
+                done.notices.append(&mut to.notices);
                 ("export", done, reply)
             }
             Work::Device(choice) => {
@@ -317,7 +320,7 @@ fn work<D>(mut engine: Box<dyn PortEngine<D>>, rx: mpsc::Receiver<Work<D>>, heal
                 let _ = reply.send(engine.keep(doc));
                 continue;
             }
-            Work::WarmUp => {
+            Work::WarmUp(reply) => {
                 match engine.warm_up() {
                     Ok(()) => {
                         tracing::debug!(port, ms = ms(), "engine warmed up");
@@ -326,6 +329,7 @@ fn work<D>(mut engine: Box<dyn PortEngine<D>>, rx: mpsc::Receiver<Work<D>>, heal
                     // Its health stays as it was: nobody has asked for this engine yet.
                     Err(why) => tracing::warn!(port, "the engine did not warm up: {why}"),
                 }
+                let _ = reply.send(());
                 continue;
             }
         };

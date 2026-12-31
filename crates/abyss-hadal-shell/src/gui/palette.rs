@@ -57,6 +57,24 @@ impl Form {
         }
     }
 
+    /// Fills in a field.
+    pub fn set(&mut self, name: &str, draft: String) {
+        if let Some(i) = self.params.iter().position(|p| p.name == name) {
+            self.drafts[i] = draft;
+        }
+    }
+
+    /// Does not ask for the parameters `out` names, which keep their defaults.
+    pub fn leave_out(&mut self, out: impl Fn(&str) -> bool) {
+        let keep: Vec<bool> = self.params.iter().map(|p| p.default.is_none() || !out(p.name)).collect();
+        let mut kept = keep.iter();
+        self.params.retain(|_| *kept.next().expect("one each"));
+        let mut kept = keep.iter();
+        self.drafts.retain(|_| *kept.next().expect("one each"));
+        let mut kept = keep.iter();
+        self.choices.retain(|_| *kept.next().expect("one each"));
+    }
+
     /// The picked choice of parameter `i`, if it has a picker and its draft matches one.
     fn picked(&self, i: usize) -> Option<&Choice> {
         self.choices[i].as_ref()?.iter().find(|c| draft(&c.value) == self.drafts[i])
@@ -153,9 +171,10 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
         }
         Msg::Browse(i) => {
-            return Task::perform(rfd::AsyncFileDialog::new().pick_file(), move |h| {
-                Message::Palette(Msg::Browsed(i, h.map(|h| h.path().to_path_buf())))
-            });
+            let chosen = move |h: Option<rfd::FileHandle>| Message::Palette(Msg::Browsed(i, h.map(|h| h.path().to_path_buf())));
+            let writes = app.palette.form.as_ref().is_some_and(|f| super::SAVE_DIALOG.contains(&f.id));
+            let d = rfd::AsyncFileDialog::new();
+            return if writes { Task::perform(d.save_file(), chosen) } else { Task::perform(d.pick_file(), chosen) };
         }
         Msg::Browsed(i, Some(p)) => {
             if let Some(f) = &mut app.palette.form {

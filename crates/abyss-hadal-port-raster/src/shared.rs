@@ -68,6 +68,9 @@ pub fn check_stroke(graph: &Graph, layer: LayerId, plane: Plane, setup: &Setup, 
     if plane != Plane::Pixels && setup.brush.mode == Mode::Behind {
         return invalid("a mask has nothing behind it".into());
     }
+    if plane != Plane::Pixels && setup.brush.mode == Mode::Inside {
+        return invalid("a mask has no transparency to keep".into());
+    }
     for (name, size) in setup.brush.images().into_iter().zip(images) {
         let fits = |v: u32| (1..=brush_model::MAX_IMAGE_EDGE).contains(&v);
         match (name, size) {

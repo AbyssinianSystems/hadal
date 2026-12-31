@@ -1,0 +1,664 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Installs a Linux release archive in clean virtual machines and starts it (issue #359).
+
+CI's runners have the graphics and keyboard libraries Hadal needs, because CI installs them. Only a
+clean machine shows what a user's computer lacks. Run by hand; docs/releasing.md says when.
+
+  scripts/vm-test ARCHIVE [MACHINE...]     test in every machine, or in those named
+  scripts/vm-test --prepare [MACHINE...]   only download and prepare the images
+  scripts/vm-test --list                   the machines, stages and checks
+  scripts/vm-test --self-test              test what needs no virtual machine
+
+Needs Linux with KVM, QEMU, ssh and genisoimage. No root and no libvirt.
+"""
+import argparse
+import contextlib
+import hashlib
+import http.client
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+TOOLS = ["qemu-system-x86_64", "qemu-img", "ssh", "scp", "ssh-keygen", "genisoimage"]
+ARCHIVE = re.compile(r"hadal-(\d+\.\d+\.\d+)-linux-x86_64\.tar\.gz")
+
+# Each machine goes through these in order. The disk of a stage is made on top of the one before.
+STAGES = {
+    "bare": "as installed, no desktop",
+    "x11": "a small X11 desktop with software graphics",
+    "x11-libs": "the same with the libraries that Hadal needs and small desktops lack",
+    "wayland": "the same with a Wayland compositor",
+}
+CHECKS = {
+    "bare": ["libraries", "version", "run", "tide", "image"],
+    "x11": ["window", "window-run"],
+    "x11-libs": ["window", "window-run"],
+    "wayland": ["window-run"],
+}
+
+APT = "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends "
+# `x11` has the desktop's own packages only. A library that Hadal needs and these do not bring has to
+# show up as a failure, so do not add one there to make a check pass: give it a stage of its own, so
+# that what comes after it is still tested. The test's own tools count: xdotool brings libxkbcommon and libXi.
+MACHINES = {
+    "ubuntu-24.04": {
+        "about": "Ubuntu 24.04, the oldest glibc Hadal supports (ADR-041)",
+        "url": "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img",
+        "sums": "SHA256SUMS",
+        "hash": "sha256",
+        "x11": APT + "linux-image-generic xserver-xorg-core xserver-xorg-input-libinput openbox dbus x11-utils"
+        " x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers fonts-dejavu-core",
+        "x11-libs": APT + "libxkbcommon-x11-0",
+        "wayland": APT + "weston",
+    },
+    "debian-13": {
+        "about": "Debian 13 (trixie)",
+        "url": "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2",
+        "sums": "SHA512SUMS",
+        "hash": "sha512",
+        # The cloud kernel has no graphics drivers.
+        "x11": APT + "linux-image-amd64 xserver-xorg-core xserver-xorg-input-libinput openbox dbus x11-utils"
+        " x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers fonts-dejavu-core"
+        " && apt-get purge -y 'linux-image*cloud-amd64'",
+        "x11-libs": APT + "libxkbcommon-x11-0",
+        "wayland": APT + "weston",
+    },
+    "fedora-45": {
+        "about": "Fedora 45, a new glibc",
+        "url": "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/"
+        "Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
+        "sums": "Fedora-Cloud-45-1.4-x86_64-CHECKSUM",
+        "hash": "sha256",
+        "x11": "dnf install -y --setopt=install_weak_deps=False xorg-x11-server-Xorg xorg-x11-drv-libinput"
+        " openbox dbus-tools xwininfo xset mesa-dri-drivers mesa-vulkan-drivers dejavu-sans-fonts",
+        "x11-libs": "dnf install -y --setopt=install_weak_deps=False libxkbcommon-x11 libXi",
+        "wayland": "dnf install -y --setopt=install_weak_deps=False weston",
+    },
+}
+
+CLOUD_CONFIG = """#cloud-config
+disable_root: false
+hostname: hadal-vm
+users:
+  - name: root
+    ssh_authorized_keys: ["KEY"]
+  - name: tester
+    shell: /bin/bash
+    ssh_authorized_keys: ["KEY"]
+"""
+
+# A 1x1 PNG, and commands that edit it in Tyrian. The same files as ci.yml's headless smoke step.
+DOT_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+OPEN_HCL = 'hadal {\n  required_commands {\n    hadal = 1\n  }\n}\ncommand "file.open" {\n  path = "dot.png"\n}\n'
+EDIT_HCL = (OPEN_HCL.replace("hadal = 1", "hadal = 1\n    tyrian = 1")
+            + 'command "tyrian.add_fill_layer" {\n  color = "#3080C080"\n}\n'
+            + 'command "file.export" {\n  path = "edited.png"\n}\n')
+
+
+class Failed(Exception):
+    """A check or a step that did not work, with a reason to show."""
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def run(*command):
+    done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if done.returncode:
+        raise Failed(f"{command[0]} failed ({done.returncode}):\n{done.stdout[-3000:]}")
+    return done.stdout
+
+
+@contextlib.contextmanager
+def failing(what):
+    """Turns network, file and socket errors into Failed, so that the other machines are still tested."""
+    try:
+        yield
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        raise Failed(f"{what}: {type(e).__name__}: {e}") from None
+
+
+def wait_for(what, seconds, check):
+    """Calls check until it returns something true. It may raise Failed to stop early."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if found := check():
+            return found
+        time.sleep(0.5)
+    raise Failed(f"{what} did not happen in {seconds} s")
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Vm:
+    """One running virtual machine. Leaving the `with` block stops it, and nothing else."""
+
+    def __init__(self, home, disk, log, extra=()):
+        self.home = home
+        self.port = free_port()
+        # A socket path has a length limit, so it cannot live in a deep folder.
+        self.tmp = Path(tempfile.mkdtemp(prefix="hadal-vm-"))
+        self.command = [
+            "qemu-system-x86_64", "-accel", "kvm", "-cpu", "host", "-smp", "4", "-m", "4096",
+            "-display", "none", "-device", "virtio-vga,xres=1920,yres=1080", "-device", "virtio-rng-pci",
+            "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{self.port}-:22",
+            "-drive", f"file={disk},if=virtio,format=qcow2",
+            "-serial", f"file:{log}", "-qmp", f"unix:{self.tmp}/qmp,server=on,wait=off", *extra,
+        ]
+
+    def __enter__(self):
+        with open(self.tmp / "qemu.log", "w") as errors:
+            self.process = subprocess.Popen(
+                self.command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
+        try:
+            wait_for("signing in over SSH", 240, self._answers)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _answers(self):
+        if self.process.poll() is not None:
+            why = (self.tmp / "qemu.log").read_text(errors="replace")[-1000:]
+            raise Failed(f"the virtual machine stopped: {why}")
+        return self.ssh("true", check=False, timeout=15).returncode == 0
+
+    def _options(self, port_flag):
+        return [
+            "-F", "none", "-i", str(self.home / "ssh-key"), port_flag, str(self.port),
+            "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+            "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+        ]
+
+    def ssh_command(self, command, user="root"):
+        return ["ssh", *self._options("-p"), f"{user}@127.0.0.1", command]
+
+    def ssh(self, command, user="root", check=True, timeout=120):
+        try:
+            done = subprocess.run(
+                self.ssh_command(command, user), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            said = (e.stdout or b"").decode(errors="replace")
+            if not check:
+                return subprocess.CompletedProcess(command, 124, said)
+            raise Failed(f"no end after {timeout} s: {command[-120:]}\n{said.strip()[-1000:]}") from None
+        if check and done.returncode:
+            raise Failed(f"exit code {done.returncode}: {done.stdout.strip()[-3000:]}")
+        return done
+
+    def copy_in(self, path, user):
+        run("scp", "-q", *self._options("-P"), str(path), f"{user}@127.0.0.1:")
+
+    def copy_out(self, path, target, user):
+        run("scp", "-q", *self._options("-P"), f"{user}@127.0.0.1:{path}", str(target))
+
+    def shut_down(self):
+        self.ssh("sync; poweroff", check=False, timeout=30)
+        try:
+            self.process.wait(120)
+        except subprocess.TimeoutExpired:
+            raise Failed("the virtual machine did not shut down") from None
+
+    def screenshot(self, path, kind="png"):
+        with failing("screenshot"), socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(30)
+            s.connect(f"{self.tmp}/qmp")
+            lines = s.makefile("rw")
+            lines.readline()
+            shot = {"execute": "screendump", "arguments": {"filename": str(path), "format": kind}}
+            for command in ({"execute": "qmp_capabilities"}, shot):
+                lines.write(json.dumps(command) + "\n")
+                lines.flush()
+                answer = {}
+                while "return" not in answer:
+                    answer = json.loads(lines.readline())
+                    if "error" in answer:
+                        raise Failed(f"screenshot: {answer['error']['desc']}")
+
+    def colors(self):
+        """How many different colors are on the screen. An empty desktop has a few."""
+        path = self.tmp / "screen.ppm"
+        self.screenshot(path, "ppm")
+        data = path.read_bytes()
+        pixels = data[data.index(b"\n255\n") + 5:]
+        return len({pixels[i:i + 3] for i in range(0, len(pixels) - 2, 3)})
+
+
+# --- Preparing images -------------------------------------------------------
+
+
+def published_hash(sums, name):
+    """The hash of `name` in a checksum file: "HASH  name", "HASH *name" or "SHA256 (name) = HASH"."""
+    for line in sums.splitlines():
+        if m := re.fullmatch(r"([0-9a-f]{64,128}) [ *](\S+)", line.strip()):
+            found, of = m.groups()
+        elif m := re.fullmatch(r"SHA\d+ \((\S+)\) = ([0-9a-f]{64,128})", line.strip()):
+            of, found = m.groups()
+        else:
+            continue
+        if of == name:
+            return found
+    raise Failed(f"the checksum file does not name {name}")
+
+
+def download(machine, folder):
+    base, name = machine["url"].rsplit("/", 1)
+    target = folder / name
+    # Only a file that matched its checksum gets this name.
+    if target.exists():
+        return target
+    say(f"  downloading {machine['url']}")
+    with urllib.request.urlopen(f"{base}/{machine['sums']}", timeout=60) as answer:
+        want = published_hash(answer.read().decode(), name)
+    part = folder / f"{name}.part"
+    got = hashlib.new(machine["hash"])
+    with urllib.request.urlopen(machine["url"], timeout=60) as answer, open(part, "wb") as out:
+        while block := answer.read(1 << 20):
+            got.update(block)
+            out.write(block)
+    if got.hexdigest() != want:
+        part.unlink()
+        raise Failed(f"{name} does not match the published checksum")
+    part.rename(target)
+    return target
+
+
+def recipe_id(machine, stage):
+    """Changes when anything the stage is made from changes, so an old image is not used again."""
+    names = list(STAGES)[: list(STAGES).index(stage) + 1]
+    parts = [machine["url"], CLOUD_CONFIG, *(machine.get(n, "") for n in names)]
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:10]
+
+
+def new_disk(path, backing):
+    run("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(backing), str(path), "12G")
+
+
+def make_bare(home, disk, log):
+    key = (home / "ssh-key.pub").read_text().strip()
+    with tempfile.TemporaryDirectory(dir=home) as tmp:
+        tmp = Path(tmp)
+        (tmp / "user-data").write_text(CLOUD_CONFIG.replace("KEY", key))
+        (tmp / "meta-data").write_text("instance-id: hadal-vm\n")
+        run("genisoimage", "-quiet", "-o", str(tmp / "seed.iso"), "-V", "cidata", "-r", "-J",
+            str(tmp / "user-data"), str(tmp / "meta-data"))
+        with Vm(home, disk, log, ["-drive", f"file={tmp / 'seed.iso'},if=virtio,format=raw,readonly=on"]) as vm:
+            done = vm.ssh("cloud-init status --wait", check=False, timeout=600)
+            # 2 means that it finished with warnings.
+            if done.returncode not in (0, 2):
+                raise Failed(f"the first start did not finish ({done.returncode}): {done.stdout.strip()[-1000:]}")
+            # Later starts have no seed, and must keep this user and network.
+            vm.ssh("touch /etc/cloud/cloud-init.disabled")
+            vm.shut_down()
+
+
+def prepare(home, name):
+    """Makes the disks of all stages that are missing. Returns {stage: disk}."""
+    machine = MACHINES[name]
+    prepared, logs = home / "prepared", home / "logs"
+    for folder in (home / "images", prepared, logs):
+        folder.mkdir(parents=True, exist_ok=True)
+    if not (home / "ssh-key").exists():
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "hadal-vm-test", "-f", str(home / "ssh-key"))
+    disks = {}
+    below = None
+    for stage in STAGES:
+        disk = disks[stage] = prepared / f"{name}-{stage}-{recipe_id(machine, stage)}.qcow2"
+        if not disk.exists():
+            say(f"{name}: preparing '{stage}' ({STAGES[stage]})")
+            log = logs / f"prepare-{name}-{stage}.log"
+            part = disk.with_suffix(".part.qcow2")
+            part.unlink(missing_ok=True)
+            new_disk(part, below or download(machine, home / "images"))
+            if stage == "bare":
+                make_bare(home, part, log)
+            else:
+                with Vm(home, part, log) as vm:
+                    said = vm.ssh(machine[stage], timeout=1800).stdout
+                    (logs / f"packages-{name}-{stage}.log").write_text(said)
+                    vm.shut_down()
+            part.rename(disk)
+            disk.chmod(0o444)
+        below = disk
+    return disks
+
+
+# --- Checks -----------------------------------------------------------------
+# Each gets the machine, a folder for what it saves, and the version in the archive's name. The
+# archive is unpacked in ~/hadal of the user `tester`.
+
+
+def in_app(vm, out, check, command, timeout=120):
+    """Runs a command in the unpacked folder, saves what it prints, and fails with it."""
+    done = vm.ssh(f"cd hadal && {command}", "tester", check=False, timeout=timeout)
+    with open(out / f"{check}.log", "a") as log:
+        log.write(f"$ {command}\n{done.stdout}[exit code {done.returncode}]\n")
+    if done.returncode == 124:
+        raise Failed(f"no end after {timeout} s: {done.stdout.strip()[-1500:]}")
+    if done.returncode:
+        raise Failed(f"exit code {done.returncode}: {done.stdout.strip()[-1500:]}")
+    return done.stdout
+
+
+def expect(text, *parts):
+    for part in parts:
+        if part not in text:
+            raise Failed(f"it did not print {part!r}: {text.strip()[-1500:]}")
+
+
+PROGRAMS = "$(find . -maxdepth 1 -type f -perm -100 | sort)"
+
+
+def check_libraries(vm, out, version):
+    says = in_app(vm, out, "libraries", f"for p in {PROGRAMS}; do echo \"$p\"; ldd \"$p\" 2>&1; done")
+    if lost := sorted({line.strip() for line in says.splitlines() if "not found" in line}):
+        raise Failed("; ".join(lost))
+
+
+def check_version(vm, out, version):
+    says = in_app(vm, out, "version", f"for p in {PROGRAMS}; do \"$p\" --version </dev/null 2>&1 || echo \"$p: exit code $?\"; done")
+    wrong = [line for line in says.splitlines() if version not in line.split()]
+    if wrong or not says.strip():
+        raise Failed("; ".join(wrong) or "there are no programs in the archive")
+
+
+def check_run(vm, out, version):
+    says = in_app(vm, out, "run", "rm -rf out/stub && ./hadal run examples/stub/edit.hcl"
+                  " && test -s out/stub/photo.out.hstb && test -s out/stub/photo.recipe.hcl")
+    expect(says, "ok   file.export: Exported ", "doc 1 photo.hstb (stub): invert=true tint=#FF8800 ")
+
+
+def check_tide(vm, out, version):
+    build = "./tide build examples/workflows/stub.tide.hcl -state ~/tide.state.json"
+    says = in_app(vm, out, "tide", f"rm -rf out/workflows ~/tide.state.json && {build} && test -s out/workflows/photo.hstb")
+    expect(says, "export -> ")
+    expect(in_app(vm, out, "tide", build), "cached")
+
+
+def check_image(vm, out, version):
+    # 0.1 and 0.2 were released without the raster adapter, so there an image only opens.
+    edits = vm.ssh("test -e hadal/hadal-adapter-raster", "tester", check=False).returncode == 0
+    if not edits and tuple(map(int, version.split("."))) >= (0, 3, 0):
+        raise Failed("hadal-adapter-raster is not in the archive")
+    in_app(vm, out, "image", f"rm -rf ~/image && mkdir ~/image && echo {DOT_PNG} | base64 -d > ~/image/dot.png"
+           f" && printf %s {shlex.quote(EDIT_HCL if edits else OPEN_HCL)} > ~/image/image.hcl")
+    expect(in_app(vm, out, "image", "./hadal run ~/image/image.hcl"), "doc 1 dot.png (", "pixels=1x1")
+    if edits:
+        in_app(vm, out, "image", "test -s ~/image/edited.png")
+
+
+def start_x11(vm):
+    vm.ssh("mkdir -p /run/dbus; dbus-uuidgen --ensure; usermod -aG video,render tester;"
+           " install -d -m 700 -o tester -g tester /run/user/$(id -u tester);"
+           " nohup Xorg :0 -ac -noreset vt7 >/root/xorg.log 2>&1 </dev/null &")
+    try:
+        wait_for("the X server", 30, lambda: vm.ssh("test -S /tmp/.X11-unix/X0", check=False).returncode == 0)
+    except Failed as e:
+        raise Failed(f"{e}: {vm.ssh('tail -n 20 /root/xorg.log', check=False).stdout}") from None
+    vm.ssh("DISPLAY=:0 nohup openbox >~/openbox.log 2>&1 </dev/null &", "tester")
+    # A screen that blanks itself would look like an empty window.
+    vm.ssh("DISPLAY=:0 xset s off -dpms", "tester")
+
+
+def start_wayland(vm):
+    vm.ssh("usermod -aG video,render tester; install -d -m 700 -o tester -g tester /run/user/$(id -u tester)")
+    # No screen: the pictures are the ones Hadal takes of its own window.
+    vm.ssh("XDG_RUNTIME_DIR=/run/user/$(id -u) nohup weston --backend=headless --width=1920 --height=1080"
+           " --socket=wayland-1 --idle-time=0 >~/weston.log 2>&1 </dev/null &", "tester")
+    try:
+        wait_for("the Wayland compositor", 30, lambda: vm.ssh(
+            "test -S /run/user/$(id -u)/wayland-1", "tester", check=False).returncode == 0)
+    except Failed as e:
+        raise Failed(f"{e}: {vm.ssh('tail -n 20 weston.log', 'tester', check=False).stdout}") from None
+
+
+START = {"x11": start_x11, "x11-libs": start_x11, "wayland": start_wayland}
+X11 = "env -u WAYLAND_DISPLAY DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/$(id -u)"
+WAYLAND = "env -u DISPLAY WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/$(id -u)"
+
+
+@contextlib.contextmanager
+def window_open(vm, log):
+    """Runs `hadal --open` in the machine. Yields a function that fails once it has stopped."""
+    # The shell's own process ID is Hadal's after exec, so it can be stopped by it.
+    command = f"cd hadal && echo $$ > ~/window.pid && exec {X11} ./hadal --open examples/stub/photo.hstb"
+    with open(log, "w") as sink:
+        ssh = subprocess.Popen(vm.ssh_command(command, "tester"), stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
+
+        def alive():
+            if ssh.poll() is not None:
+                raise Failed(f"hadal stopped, exit code {ssh.returncode}: {log.read_text(errors='replace').strip()[-1500:]}")
+            return True
+
+        try:
+            yield alive
+        finally:
+            vm.ssh("kill $(cat ~/window.pid)", "tester", check=False)
+            try:
+                ssh.wait(20)
+            except subprocess.TimeoutExpired:
+                ssh.kill()
+                ssh.wait()
+
+
+def check_window(vm, out, version):
+    before = vm.colors()
+    with window_open(vm, out / "window.log") as alive:
+        try:
+            wait_for("a visible window", 60, lambda: alive() and vm.ssh(
+                "DISPLAY=:0 xwininfo -name Hadal | grep -q IsViewable", "tester", check=False).returncode == 0)
+            # Text has smooth edges, so a drawn window has many colors.
+            wait_for("a drawn window", 60, lambda: alive() and vm.colors() > before + 60)
+            time.sleep(5)
+            alive()
+        except Failed:
+            # The reason above matters more than a picture that cannot be taken.
+            with contextlib.suppress(Failed):
+                vm.screenshot(out / "window.png")
+            raise
+        vm.screenshot(out / "window.png")
+
+
+def check_window_run(display):
+    def check(vm, out, version):
+        in_app(vm, out, "window-run", f"rm -rf out/stub ~/shot.png && {display} ./hadal --run examples/stub/edit.hcl"
+               " --shot ~/shot.png 2>&1 && test -s ~/shot.png && test -s out/stub/photo.out.hstb")
+        vm.copy_out("shot.png", out / "window-run.png", "tester")
+    return check
+
+
+RUN = {
+    "libraries": check_libraries,
+    "version": check_version,
+    "run": check_run,
+    "tide": check_tide,
+    "image": check_image,
+    "window": check_window,
+}
+
+
+def test(home, name, disks, archive, out):
+    """Runs every check. Returns [(stage, check, reason or None)]."""
+    version = ARCHIVE.fullmatch(archive.name)[1]
+    results = []
+    for stage, checks in CHECKS.items():
+        folder = out / name / stage
+        folder.mkdir(parents=True)
+        disk = folder / "disk.qcow2"
+        done = []
+        try:
+            new_disk(disk, disks[stage])
+            with Vm(home, disk, folder / "console.log") as vm:
+                vm.copy_in(archive, "tester")
+                vm.ssh(f"mkdir hadal && tar xzf {archive.name} -C hadal --strip-components=1", "tester")
+                if stage in START:
+                    START[stage](vm)
+                for check in checks:
+                    try:
+                        (RUN.get(check) or check_window_run(WAYLAND if stage == "wayland" else X11))(vm, folder, version)
+                        reason = None
+                    except Failed as e:
+                        reason = str(e)
+                    done.append((stage, check, reason))
+                    say(f"  {'ok  ' if reason is None else 'FAIL'} {name} {stage} {check}")
+        except Failed as e:
+            tested = {check for _, check, _ in done}
+            done += [(stage, check, f"the machine: {e}") for check in checks if check not in tested]
+            say(f"  FAIL {name} {stage}: the machine")
+        finally:
+            disk.unlink(missing_ok=True)
+        results += done
+    return results
+
+
+def summary(reason):
+    """One line. For a crash, its message, which is the line after the place it happened."""
+    crash = re.search(r"panicked at \S+\s+(.+)", reason)
+    return f"crash: {crash[1]}" if crash else " ".join(reason.split())
+
+
+def table(rows):
+    lines = [f"{'machine':14} {'stage':8} {'check':11} result"]
+    for name, stage, check, reason in rows:
+        short = "ok" if reason is None else "FAIL " + summary(reason)[:200]
+        lines.append(f"{name:14} {stage:8} {check:11} {short}")
+    return "\n".join(lines)
+
+
+def self_test():
+    a, b = "a" * 64, "b" * 128
+    sums = f"# comment\n{a} *one.img\n{b}  two.qcow2\nSHA256 (three.qcow2) = {a}\n"
+    assert published_hash(sums, "one.img") == a
+    assert published_hash(sums, "two.qcow2") == b
+    assert published_hash(sums, "three.qcow2") == a
+    for name in ("two", "comment", "four.img"):
+        try:
+            published_hash(sums, name)
+        except Failed:
+            continue
+        raise AssertionError(f"found a checksum for {name}")
+    assert ARCHIVE.fullmatch("hadal-0.2.0-linux-x86_64.tar.gz")[1] == "0.2.0"
+    for name in ("hadal-0.2.0-macos-arm64.tar.gz", "hadal-0.2.0-linux-x86_64.tar.gz.part", "x;hadal-0.2.0-linux-x86_64.tar.gz"):
+        assert not ARCHIVE.fullmatch(name), name
+    with tempfile.TemporaryDirectory() as tmp:
+        source, target = Path(tmp) / "source", Path(tmp) / "target"
+        source.mkdir()
+        target.mkdir()
+        (source / "one.img").write_text("image")
+        machine = {"url": f"{source.as_uri()}/one.img", "sums": "SUMS", "hash": "sha256"}
+        (source / "SUMS").write_text(f"{a}  one.img\n")
+        try:
+            download(machine, target)
+            raise AssertionError("kept a file with a wrong checksum")
+        except Failed:
+            assert not list(target.iterdir())
+        try:
+            with failing("preparing"):
+                download({**machine, "sums": "missing"}, target)
+            raise AssertionError("downloaded without checksums")
+        except Failed as e:
+            assert "URLError" in str(e), e
+        (source / "SUMS").write_text(f"{hashlib.sha256(b'image').hexdigest()}  one.img\n")
+        assert download(machine, target).read_text() == "image"
+    ids = {recipe_id(m, s) for m in MACHINES.values() for s in STAGES}
+    assert len(ids) == len(MACHINES) * len(STAGES)
+    changed = {**MACHINES["debian-13"], "x11": "other"}
+    assert recipe_id(changed, "bare") == recipe_id(MACHINES["debian-13"], "bare")
+    assert recipe_id(changed, "wayland") != recipe_id(MACHINES["debian-13"], "wayland")
+    for checks in CHECKS.values():
+        assert all(c in RUN or c == "window-run" for c in checks)
+    rows = [("fedora-45", "bare", "run", None), ("fedora-45", "bare", "tide", "two\nlines")]
+    assert table(rows).splitlines()[1].endswith(" ok") and table(rows).endswith("FAIL two lines")
+    crash = "WARN x\nthread 'main' (1) panicked at /a/b.rs:59:28:\nLibrary x could not be loaded.\nnote: run with"
+    assert summary(crash) == "crash: Library x could not be loaded."
+    say("self-test: ok")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--prepare", action="store_true", help="only download and prepare the images")
+    parser.add_argument("--list", action="store_true", help="show the machines, stages and checks")
+    parser.add_argument("--self-test", action="store_true", help="test what needs no virtual machine")
+    parser.add_argument("--dir", type=Path, default=Path(os.environ.get("HADAL_VM_DIR", "~/hadal-vms")),
+                        help="folder for images and results (default: $HADAL_VM_DIR or ~/hadal-vms)")
+    parser.add_argument("names", nargs="*", metavar="ARCHIVE MACHINE")
+    options = parser.parse_args()
+    if options.self_test:
+        self_test()
+        return 0
+    if options.list:
+        for name, machine in MACHINES.items():
+            print(f"{name:14} {machine['about']}")
+        print()
+        for stage, about in STAGES.items():
+            print(f"{stage:14} {about}: {', '.join(CHECKS[stage])}")
+        return 0
+
+    names, archive = options.names, None
+    if not options.prepare:
+        if not names:
+            parser.error("name a release archive (hadal-X.Y.Z-linux-x86_64.tar.gz)")
+        archive, names = Path(names[0]).resolve(), names[1:]
+        if not archive.is_file() or not ARCHIVE.fullmatch(archive.name):
+            parser.error(f"not a Linux x86_64 release archive: {archive}")
+    if unknown := [n for n in names if n not in MACHINES]:
+        parser.error(f"no machine called {', '.join(unknown)}. There are: {', '.join(MACHINES)}")
+    problems = [f"{tool} is not installed" for tool in TOOLS if not shutil.which(tool)]
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        problems.append("/dev/kvm is missing or closed to this user (turn on virtualization, or join the kvm group)")
+    if problems:
+        print("Cannot run virtual machines here: " + "; ".join(problems) + ".", file=sys.stderr)
+        return 2
+
+    # So that a plain kill goes through the cleanup, as Ctrl+C does.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    home = options.dir.expanduser().resolve()
+    out = home / "results" / time.strftime("%Y%m%d-%H%M%S")
+    rows = []
+    for name in names or MACHINES:
+        try:
+            with failing("preparing"):
+                disks = prepare(home, name)
+        except Failed as e:
+            say(f"{name}: could not prepare the images: {e}")
+            rows += [(name, s, c, "the images could not be prepared") for s in STAGES for c in CHECKS[s]]
+            continue
+        if archive:
+            say(f"{name}: testing {archive.name}")
+            rows += [(name, *row) for row in test(home, name, disks, archive, out)]
+        else:
+            say(f"{name}: ready")
+    if archive:
+        out.mkdir(parents=True, exist_ok=True)
+        full = "\n".join(f"\n## {n} {s} {c}\n{reason}" for n, s, c, reason in rows if reason)
+        (out / "result.txt").write_text(f"{archive.name}\n\n{table(rows)}\n{full}\n")
+        say(f"\n{table(rows)}\n\nLogs and screenshots: {out}")
+    return 1 if any(reason for *_, reason in rows) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

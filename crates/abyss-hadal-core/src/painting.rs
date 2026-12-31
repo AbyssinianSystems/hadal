@@ -27,11 +27,13 @@ pub enum Tool {
     Brush,
     /// The brush, in the mode that erases.
     Eraser,
+    /// Marks a rectangle to crop to.
+    Crop,
 }
 
 impl Tool {
     /// In the order of the tool rail.
-    pub const ALL: [Tool; 3] = [Tool::Hand, Tool::Brush, Tool::Eraser];
+    pub const ALL: [Tool; 4] = [Tool::Hand, Tool::Brush, Tool::Eraser, Tool::Crop];
 
     /// The command that takes the tool in hand.
     pub fn command(self) -> &'static str {
@@ -39,14 +41,24 @@ impl Tool {
             Tool::Hand => "tool.hand",
             Tool::Brush => "tool.brush",
             Tool::Eraser => "tool.eraser",
+            Tool::Crop => "tool.crop",
         }
     }
 }
 
+/// What is in hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Held {
+    #[default]
+    Nothing,
+    /// Whether it erases is up to its mode.
+    Brush,
+    Crop,
+}
+
 #[derive(Default)]
 pub(crate) struct Painting {
-    /// The brush is in hand, not the hand tool. Whether it erases is up to its mode.
-    painting: bool,
+    held: Held,
     brush: Brush,
     symmetry: Symmetry,
     live: Option<(DocId, LiveStroke)>,
@@ -55,9 +67,13 @@ pub(crate) struct Painting {
 
 impl Painting {
     pub(crate) fn take(&mut self, tool: Tool) {
-        self.painting = tool != Tool::Hand;
+        self.held = match tool {
+            Tool::Hand => Held::Nothing,
+            Tool::Brush | Tool::Eraser => Held::Brush,
+            Tool::Crop => Held::Crop,
+        };
         match tool {
-            Tool::Hand => {}
+            Tool::Hand | Tool::Crop => {}
             Tool::Eraser => self.brush.mode = Mode::Erase,
             // One that paints behind stays as it is.
             Tool::Brush if self.brush.mode == Mode::Erase => self.brush.mode = Mode::Paint,
@@ -125,7 +141,8 @@ impl Shell {
     /// The tool in hand.
     pub fn tool(&self) -> Tool {
         match &self.ctx.painting {
-            Painting { painting: false, .. } => Tool::Hand,
+            Painting { held: Held::Nothing, .. } => Tool::Hand,
+            Painting { held: Held::Crop, .. } => Tool::Crop,
             Painting { brush, .. } if brush.mode == Mode::Erase => Tool::Eraser,
             _ => Tool::Brush,
         }
@@ -144,6 +161,16 @@ impl Shell {
     /// Whether the active document's app paints.
     pub fn can_paint(&self) -> bool {
         self.active_doc().is_some_and(|d| self.ctx.painter(d.app).is_some())
+    }
+
+    /// The command that crops the active document, if its app has one ([`abyss_hadal_app::App::crop`]).
+    pub fn crop_command(&self) -> Option<&'static str> {
+        self.ctx.app(self.active_doc()?.app)?.crop
+    }
+
+    /// Whether any linked app crops. Without one the crop tool has nothing to work on.
+    pub fn has_crop(&self) -> bool {
+        self.ctx.apps.iter().any(|a| a.crop.is_some())
     }
 
     /// Whether a stroke is under way.
@@ -206,7 +233,7 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::{Config, Invocation, Value};
-    use abyss_hadal_app::{App, Commands, EngineDoc, EngineDocs, Painter, PortEngine, link};
+    use abyss_hadal_app::{App, Commands, EngineDoc, EngineDocs, ExportTo, Painter, Peek, PortEngine, link, link_and_peek};
     use brush_model::Setting;
     use std::path::Path;
     use std::sync::Mutex;
@@ -259,7 +286,7 @@ mod tests {
                 None => Ok(()),
             }
         }
-        fn export(&mut self, _: DocId, _: &Path) -> Result<u64, String> {
+        fn export(&mut self, _: DocId, _: &mut ExportTo) -> Result<u64, String> {
             Err("no".into())
         }
     }
@@ -318,6 +345,7 @@ mod tests {
 
     struct Test {
         shell: Shell,
+        canvases: Peek<Canvas>,
         dir: tempfile::TempDir,
         seen: Seen,
         other: Seen,
@@ -326,8 +354,9 @@ mod tests {
     impl Test {
         fn new() -> Test {
             let (seen, other) = (Seen::default(), Seen::default());
-            let apps = vec![link(Paints(seen.clone())), link(Plain(other.clone()))];
-            Test { shell: Shell::new(Config::default(), apps).0, dir: tempfile::tempdir().unwrap(), seen, other }
+            let (paints, canvases) = link_and_peek(Paints(seen.clone()));
+            let shell = Shell::new(Config::default(), vec![paints, link(Plain(other.clone()))]).0;
+            Test { shell, canvases, dir: tempfile::tempdir().unwrap(), seen, other }
         }
 
         fn open(&mut self, name: &str) {
@@ -374,7 +403,7 @@ mod tests {
         }
 
         fn strokes(&self) -> Vec<Stroke> {
-            self.shell.active_doc().unwrap().state_as::<Canvas>().unwrap().strokes.clone()
+            self.canvases.state(self.shell.docs().active_id().unwrap()).unwrap().strokes.clone()
         }
     }
 
@@ -477,7 +506,7 @@ mod tests {
         let mut t = Test::new();
         assert_eq!(t.shell.tool(), Tool::Hand);
         t.shell.run(&Invocation::new("brush.size").arg("value", Value::Float(40.0))).unwrap();
-        for tool in [Tool::Eraser, Tool::Brush, Tool::Hand] {
+        for tool in [Tool::Eraser, Tool::Brush, Tool::Crop, Tool::Hand] {
             t.run(tool.command(), &[]).unwrap();
             assert_eq!((t.shell.tool(), t.shell.brush().get(Setting::Size)), (tool, 40.0));
         }

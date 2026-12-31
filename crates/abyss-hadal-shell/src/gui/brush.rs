@@ -650,8 +650,8 @@ fn body(app: &App, section: Section) -> Element<'_, Message> {
         Section::Tip => all = all.push(picture(app, Picture::Tip, b.tip.as_deref(), "Round tip")),
         Section::SecondTip => {
             let on = b.second_tip.is_some();
-            all = all.push(switch(app, "Second tip", "brush.second_tip", on, move |on| {
-                Invocation::new("brush.second_tip").arg("on", Value::Bool(on))
+            all = all.push(switch(app, "Second tip", "brush.second_tip", on, |on| {
+                if on { second_tip(&SecondTip::default()) } else { Invocation::new("brush.second_tip").arg("on", Value::Bool(false)) }
             }));
             if let Some(tip) = &b.second_tip {
                 all = all.push(picture(app, Picture::Second, tip.image.as_deref(), "Round tip")).push(join(app, &Join::ALL, tip.join, {
@@ -695,6 +695,10 @@ fn body(app: &App, section: Section) -> Element<'_, Message> {
     }
     for n in section.numbers() {
         let Some(v) = n.get(b, sym) else { continue };
+        // How much a part counts says nothing without the part.
+        if (n == Num::Setting(Setting::Second) && b.second_tip.is_none()) || (n == Num::Setting(Setting::Grain) && b.grain.is_none()) {
+            continue;
+        }
         all = all.push(number(app, n, v));
         if let Num::Setting(setting) = n
             && app.brush.driven.is_some_and(|(open, _)| open == setting)
@@ -785,6 +789,8 @@ fn picture<'a>(app: &App, which: Picture, path: Option<&str>, none: &'static str
     .into()
 }
 
+const COVERS: &str = "Opaque paint covers what is under it. To see colours mix, lower Opacity or raise Smudge.";
+
 fn paint(app: &App) -> Element<'_, Message> {
     let l = &app.look;
     let s = &l.t.space;
@@ -813,15 +819,18 @@ fn paint(app: &App) -> Element<'_, Message> {
         .padding(s.s2)
         .width(s.s8 * 2.0)
         .style(l.field(Rgba::parse(&app.brush.hex).is_none()));
-    column![
+    let mut all = column![
         row![choice("Colour", "brush.color", b.color, false), choice("Second colour", "brush.second_color", b.second_color, true)]
             .spacing(s.s2),
-        colour::picker(l, &app.brush.picker, &colour::picker_layout(l), Some(|i| Message::Brush(Msg::Pick(i)))),
+        colour::picker(l, &app.brush.picker, &colour::picker_layout(l), Some(Box::new(|i| Message::Brush(Msg::Pick(i))))),
         app.tip(field, set),
         switch(app, "Mix like paint", "brush.pigment", b.pigment, |on| Invocation::new("brush.pigment").arg("on", Value::Bool(on))),
     ]
-    .spacing(s.s3)
-    .into()
+    .spacing(s.s3);
+    if b.pigment && b.covers() {
+        all = all.push(app.label(COVERS, &ty.ui).color(l.text_secondary));
+    }
+    all.into()
 }
 
 fn number(app: &App, n: Num, now: f32) -> Element<'_, Message> {
@@ -902,7 +911,7 @@ fn drives(app: &App, setting: Setting) -> Element<'_, Message> {
         if d.input.has_span() {
             all = all.push(number(app, Num::Span(setting, d.input), d.span));
         }
-        all = all.push(colour::surface(shapes, size, cw::Space::srgb(), Some(|i| Message::Brush(Msg::Curve(i))))).push(
+        all = all.push(colour::surface(shapes, size, cw::Space::srgb(), Some(Box::new(|i| Message::Brush(Msg::Curve(i)))))).push(
             row![
                 press(app, "Remove point", "brush.drive", inner.then_some(Message::Brush(Msg::RemovePoint))),
                 press(app, "Remove input", "brush.undrive", Some(Message::Run(stop))),
@@ -1144,6 +1153,9 @@ mod tests {
 
         toggle(&mut app, "Mix like paint");
         assert!(brush(&app).pigment);
+        assert!(shows(&app, COVERS), "it says why nothing mixes");
+        run(&mut app, Invocation::new("brush.opacity").arg("value", float(0.5)));
+        assert!(!shows(&app, COVERS));
         assert_eq!(click(&mut app, "Reset"), 1);
         assert_eq!((brush(&app), app.brush.hex.as_str()), (&Brush::default(), "#000000"));
     }
@@ -1162,9 +1174,11 @@ mod tests {
     fn tips_and_grain_take_images_and_keep_the_rest() {
         let mut app = app(&[Section::SecondTip]);
         toggle(&mut app, "Second tip");
-        assert_eq!(brush(&app).second_tip.as_ref().unwrap().size, 1.0);
+        assert_eq!(brush(&app).second_tip, Some(SecondTip::default()));
+        assert!(shows(&app, "Second Tip Depth"));
         toggle(&mut app, "Second tip");
         assert_eq!(brush(&app).second_tip, None);
+        assert!(!shows(&app, "Second Tip Depth"));
         app.brush.open = vec![Section::Tip];
         send(&mut app, Msg::Chosen(Picture::Tip, Some("a/star tip.png".into())));
         assert_eq!(brush(&app).tip.as_deref(), Some("a/star tip.png"));
@@ -1184,7 +1198,9 @@ mod tests {
         assert_eq!(brush(&app).second_tip, Some(SecondTip { image: None, ..want }));
 
         app.brush.open = vec![Section::Grain];
+        assert!(!shows(&app, "Grain Depth"));
         send(&mut app, Msg::Chosen(Picture::Grain, Some("paper.png".into())));
+        assert!(shows(&app, "Grain Depth"));
         toggle(&mut app, "Moves with the brush");
         run(&mut app, Invocation::new("brush.size").arg("value", float(50.0)));
         send(&mut app, Msg::Chosen(Picture::Grain, Some("wool.png".into())));

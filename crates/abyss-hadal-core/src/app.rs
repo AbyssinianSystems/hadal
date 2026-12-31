@@ -7,8 +7,8 @@
 use crate::context::{Context, no_doc};
 use crate::jobs::Job;
 use crate::journal::Folder;
-use abyss_hadal_app::{DocId, EngineHealth, Link, Manifest, ManifestCommand, Revision};
-use command_registry::{Args, CommandError, CommandSet, Effect, Kind, Undo};
+use abyss_hadal_app::{DocId, EngineHealth, ExportType, Link, Manifest, ManifestCommand, Revision};
+use command_registry::{Args, CommandError, CommandSet, Effect, Kind, Registry, Undo};
 use gpu_canvas::Pyramid;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ pub const SHELL_SET: &str = "hadal";
 
 /// The version of [`SHELL_SET`]. A bump is a planned change: ADR-007, "Bumping a version", says what
 /// is one and what its pull request must hold. `docs/commands/hadal.md` lists them.
-pub const SHELL_SET_VERSION: u32 = 6;
+pub const SHELL_SET_VERSION: u32 = 8;
 
 /// The owner of documents the shell opens itself (image files, test images). Not an app id.
 pub const SHELL_DOCS: &str = "shell";
@@ -68,10 +68,12 @@ pub trait ImageOpener: std::fmt::Debug + Send + Sync {
 pub(crate) struct AppEntry {
     pub(crate) link: Arc<dyn Link>,
     pub(crate) id: &'static str,
+    pub(crate) title: Option<&'static str>,
     pub(crate) file_types: &'static [&'static str],
     pub(crate) document_type: Option<&'static str>,
-    pub(crate) export_type: Option<&'static str>,
+    pub(crate) exports: &'static [ExportType],
     pub(crate) paints: bool,
+    pub(crate) crop: Option<&'static str>,
     /// The ports the app has engines for, in its order.
     pub(crate) ports: Vec<&'static str>,
 }
@@ -81,10 +83,12 @@ impl AppEntry {
         AppEntry {
             link,
             id: m.id,
+            title: m.title,
             file_types: m.file_types,
             document_type: m.document_type,
-            export_type: m.export_type,
+            exports: m.exports,
             paints: m.paints,
+            crop: m.crop,
             ports: m.engines.iter().map(|e| e.port).collect(),
         }
     }
@@ -95,6 +99,42 @@ impl Drop for AppEntry {
         // Something else may still have the link, such as a job that runs.
         self.link.stop();
     }
+}
+
+/// Whether an app can join those in `apps`, whose commands and Hadal's are in `registry`, or what is in its way.
+/// What only concerns the app itself is checked where its manifest comes from.
+pub(crate) fn fits(app: &Manifest, apps: &[AppEntry], registry: &Registry<Context>) -> Result<(), String> {
+    let id = app.id;
+    check_app_id(id)?;
+    if apps.iter().any(|a| a.id == id) {
+        return Err(format!("app `{id}` linked twice"));
+    }
+    for t in app.file_types {
+        if let Some(other) = apps.iter().find(|a| a.file_types.contains(t)) {
+            return Err(format!("apps `{}` and `{id}` both open .{t} files", other.id));
+        }
+    }
+    if let Some(t) = app.document_type
+        && (app.file_types.contains(&t) || apps.iter().any(|a| a.file_types.contains(&t) || a.document_type == Some(t)))
+    {
+        return Err(format!("app `{id}` saves .{t} documents, which something else already opens"));
+    }
+    if let Some(t) = apps.iter().filter_map(|a| a.document_type).find(|t| app.file_types.contains(t)) {
+        return Err(format!("app `{id}` opens another app's documents (.{t})"));
+    }
+    for (i, e) in app.engines.iter().enumerate() {
+        if apps.iter().any(|a| a.ports.contains(&e.port)) || app.engines[..i].iter().any(|o| o.port == e.port) {
+            return Err(format!("app `{id}` and another both have an engine for port `{}`", e.port));
+        }
+    }
+    for c in &app.commands {
+        for s in c.spec.shortcut.iter().chain(&c.spec.also) {
+            if let Some(other) = registry.by_shortcut(s) {
+                return Err(format!("shortcut {s} of `{}` is already used by `{}`", c.spec.id, other.id));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Registers an app's commands, which run by message. Panics on a duplicate id or shortcut.

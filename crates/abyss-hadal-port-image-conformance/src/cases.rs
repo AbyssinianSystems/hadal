@@ -46,7 +46,7 @@ impl Case<ImagePort> for Functional {
 }
 
 pub(crate) fn functional(fx: Arc<ImageFixtures>) -> Vec<Box<dyn Case<ImagePort>>> {
-    let table: [(&'static str, &'static [&'static str], Body); 11] = [
+    let table: [(&'static str, &'static [&'static str], Body); 12] = [
         ("a PNG from another encoder opens exactly", &["image.decode.png"], |fx, ic| Box::pin(open_reference(fx, ic))),
         ("PNG round trip", &["image.decode.png", "image.encode.png"], |fx, ic| Box::pin(round_trip_png(fx, ic))),
         ("PNG 16 bit round trip", &["image.decode.png", "image.encode.png", "image.depth.u16"], |fx, ic| {
@@ -67,6 +67,7 @@ pub(crate) fn functional(fx: Arc<ImageFixtures>) -> Vec<Box<dyn Case<ImagePort>>
         ("WebP lossy stays close", &["image.decode.webp", "image.encode.webp"], |fx, ic| {
             Box::pin(lossy(fx, ic, "lossy.webp", EncodeFormat::WebpLossy { quality: 95 }))
         }),
+        ("a probe says what an open says", &["image.decode.png"], |fx, ic| Box::pin(probe(fx, ic))),
         ("malformed files are EngineError", &["image.decode.png"], |fx, ic| Box::pin(malformed(fx, ic))),
         ("a huge header is ResourceLimit", &["image.decode.png"], |fx, ic| Box::pin(huge(fx, ic))),
         ("a failed encode leaves the old file", &["image.encode.png"], |fx, ic| Box::pin(failed_encode(fx, ic))),
@@ -238,6 +239,19 @@ async fn lossy(fx: &ImageFixtures, ic: &ImageClient, name: &str, format: EncodeF
     if mean > 3.0 { Err(format!("mean error {mean:.1} of 255")) } else { Ok(()) }
 }
 
+async fn probe(fx: &ImageFixtures, ic: &ImageClient) -> Result<(), String> {
+    let path = fx.path("image.png");
+    let said = ic.probe(&path).await.map_err(err("probe"))?;
+    let (info, _) = read_all(ic, "image.png", &path).await?;
+    if said != info {
+        return Err(format!("a probe says {said:?}, and an open {info:?}"));
+    }
+    match ic.probe(&fx.path("text.png")).await {
+        Err(PortError::EngineError(_)) => Ok(()),
+        other => Err(format!("text.png: probe returned {other:?}, expected EngineError")),
+    }
+}
+
 async fn malformed(fx: &ImageFixtures, ic: &ImageClient) -> Result<(), String> {
     for (name, _) in malformed_files() {
         match ic.open(&fx.path(name)).await {
@@ -259,8 +273,12 @@ async fn huge(fx: &ImageFixtures, ic: &ImageClient) -> Result<(), String> {
     let path = fx.path("huge.png");
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     match ic.open(&path).await {
+        Err(PortError::ResourceLimit(_)) => {}
+        other => return Err(format!("open returned {other:?}, expected ResourceLimit")),
+    }
+    match ic.probe(&path).await {
         Err(PortError::ResourceLimit(_)) => Ok(()),
-        other => Err(format!("open returned {other:?}, expected ResourceLimit")),
+        other => Err(format!("probe returned {other:?}, expected ResourceLimit")),
     }
 }
 

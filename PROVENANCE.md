@@ -7,6 +7,7 @@ Code copied or adapted from other projects. One entry per import: upstream repo,
 | Files | Upstream | Commit | Licence there | Changes |
 | --- | --- | --- | --- | --- |
 | `tools/release/merge-up.mjs`, `review.mjs`, `git.mjs` and their tests, `workflows.test.mjs`; `.github/workflows/merge-up.yml` and parts of `release.yml` | https://github.com/RustyTavern/RustyTavern, `scripts/release/` and `.github/workflows/` | `3e98c34360586701737fff71a5e4ae2f416b121b55f4039e068f84dab8d564c2` | AGPL-3.0-or-later, Copyright (c) 2026 Rihoj | Paths and job names for Hadal, no database migrations, `review.mjs` reads every commit. Here under GPL-3.0-or-later, by the same owner |
+| `scripts/vm-test` | https://github.com/RustyTavern/RustyTavern, `scripts/vm-test` | `12f5d5056263473b2b559b69f310b4ed89e5f9a076f1d1d9bfdc87a5b8e96de9` | AGPL-3.0-or-later, Copyright (c) 2026 Rihoj | The virtual machine and image parts, with Hadal's own machines, stages and checks. No kept machines or upgrades. Here under GPL-3.0-or-later, by the same owner |
 
 ## Bundled assets
 
@@ -51,17 +52,28 @@ Spike code is the owner's own GPL-3.0-or-later code; listed so the origin is tra
 | `crates/abyss-hadal-tide/src/{model,parse}.rs` | `spikes/hcl-workflow/src/{model,parse}.rs` | Steps hold `command` blocks (id, version, arguments) or a `recipe`; `policy` blocks refused for v0 |
 | `crates/abyss-hadal-tide/src/plan.rs` | `spikes/hcl-workflow/src/plan.rs` | Expanded per input file, with content-hash keys, typed command arguments and path normalisation |
 
+## Shipped engines
+
+C and C++ libraries that an adapter links. `scripts/build-ffmpeg` builds them from unmodified source, with everything optional off unless it is named there. They are in no release yet: the release workflow does not build the video adapter.
+
+| Engine | Source, SHA-256 | Licence of this build | Used by | Build options |
+| --- | --- | --- | --- | --- |
+| FFmpeg 9.1 (libavformat, libavcodec, libswscale, libswresample, libavutil) | https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz, `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433` | GPL-2.0-or-later (LGPL-2.1-or-later with parts under the GPL) | `abyss-hadal-adapter-video` | `--enable-gpl --disable-version3 --disable-nonfree --disable-autodetect --disable-network --disable-everything`, then the decoders, demuxers and parsers listed in the script, the encoders `aac` and `libx264`, the muxer `mp4`, the bitstream filters `aac_adtstoasc` and `extract_extradata` |
+| x264, commit `b35605ace3ddf7c1a5d67a2eb553f034aef41d55` (stable branch, 2026-12-31) | https://code.videolan.org/videolan/x264, archive `cd71a7515b0e9a012e1ac9b1f8415bebcaf6fc97d4db32286642ac4c0fbe24f9` | GPL-2.0-or-later | the same, through FFmpeg | `--disable-cli --disable-opencl --disable-avs --disable-swscale --disable-lavf --disable-ffms --disable-gpac --disable-lsmash --bit-depth=8 --chroma-format=420` |
+
+`--disable-version3` keeps out FFmpeg's parts and libraries that need version 3 of a licence. None of the above is GPL-3.0-only. `scripts/build-ffmpeg` puts the licence texts beside the libraries, in `share/licences`; a release that holds the adapter has to carry them and offer the source.
+
 ## Candidate engines
 
-Licences of the C and C++ engines in `docs/plan.md`, reviewed 2026-12-22 from upstream sources (ADR-042). None ships yet. When an adapter adds one, move it to a table of shipped engines with its version, licence and enabled build options.
+Licences of the C and C++ engines in `docs/plan.md`, reviewed 2026-12-22 from upstream sources (ADR-042). Those that an adapter is built with are in "Shipped engines" too, with version, licence and build options.
 
 | Engine | Licence | Fits GPL-3.0-or-later | Note |
 | --- | --- | --- | --- |
 | GEGL | LGPL-3.0-or-later; some filters GPL-3.0-or-later | Yes | Not shipped, no code taken (ADR-047): its output is a test reference. Build with Poppler off: it is GPL-2.0-only or GPL-3.0-only |
 | babl | LGPL-3.0-or-later; five extension files GPL-3.0-or-later | Yes | |
 | libmypaint | ISC | Yes | Not shipped, no code taken (ADR-047): its output is a test reference |
-| FFmpeg | LGPL-2.1-or-later; GPL-2.0-or-later with `--enable-gpl` | Yes | Never `--enable-nonfree`. Check each external codec. |
-| MLT | LGPL-2.1-or-later, with GPL modules | Mostly | Leave out the `xine` module: `yadif.c` and `yadif.h` state no GPL version |
+| FFmpeg | LGPL-2.1-or-later; GPL-2.0-or-later with `--enable-gpl` | Yes | Moray's engine (ADR-067). Never `--enable-nonfree`. Check each external codec. |
+| MLT | LGPL-2.1-or-later, with GPL modules | Mostly | Not shipped (ADR-067). Leave out the `xine` module: `yadif.c` and `yadif.h` state no GPL version |
 | Lensfun | LGPL; database CC-BY-SA-3.0 | Yes | README says version 3, the public header version 2 or later. The database needs attribution. |
 | LibRaw | LGPL-2.1 or CDDL-1.0 | Yes | Use it under the LGPL |
 | lib2geom | LGPL-2.1-only or MPL-1.1 | Yes | Use it under the LGPL, whose section 3 allows a newer GPL |
@@ -78,8 +90,8 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 
 | Crate | Version | Licence | Used by |
 | --- | --- | --- | --- |
-| abyss-hadal-tyrian | git, pinned | GPL-3.0-or-later | abyss-hadal-shell. Hadal's own raster app, from `AbyssinianSystems/tyrian` (ADR-003), not third-party. |
 | serde | 1 | MIT OR Apache-2.0 | all |
+| bindgen | 0.73 | BSD-3-Clause | abyss-hadal-adapter-video (build only: declares FFmpeg's functions). Brings in clang-sys (Apache-2.0) and libloading (ISC), and loads the libclang of the machine |
 | serde_json | 1 | MIT OR Apache-2.0 | abyss-hadal-core (IPC replies, `hadal commands --json`) |
 | toml | 1.2 | MIT OR Apache-2.0 | design-tokens, dock-layout, port-harness (manifests), stub conformance, abyss-hadal-tide (state) |
 | thiserror | 2 | MIT OR Apache-2.0 | all |
@@ -105,11 +117,13 @@ Direct dependencies of the root workspace, with licence. Transitive licences are
 | tokio | 1 | MIT | port-harness (host supervisor), stub and raster port clients, conformance |
 | interprocess | 2 | 0BSD OR Apache-2.0 | port-harness (local sockets: named pipes on Windows, Unix domain sockets elsewhere) |
 | postcard | 1 | MIT OR Apache-2.0 | port-harness (wire format) |
+| prost | 0.14 | Apache-2.0 | abyss-hadal-app (messages between Hadal and an app, ADR-062). Brings `prost-derive` (Apache-2.0), `anyhow`, `itertools` and `either` (MIT OR Apache-2.0). |
+| syn | 2 | MIT OR Apache-2.0 | abyss-hadal-app, dev-dependency only (reads the message types for the version check). Already in the tree. |
 | postcard-schema | 0.2 | MIT OR Apache-2.0 | port-harness, abyss-hadal-port-stub, abyss-hadal-port-image, abyss-hadal-port-raster, brush-model (compile-time hash of the message types, #65). Brings `postcard-derive` (MIT OR Apache-2.0). |
 | libc | 0.2 | MIT OR Apache-2.0 | port-harness (Unix: shared memory, rlimits, parent-death signal, parent watch, `SCM_RIGHTS` file grants, Landlock and seccomp syscalls, macOS `sandbox_init`); abyss-hadal-adapter-stub (Unix: `SIGSTOP` debug op) |
 | windows-sys | 0.101 | MIT OR Apache-2.0 | port-harness (Windows: file mappings, job objects, ToolHelp, parent watch, handle duplication, AppContainer, ACLs). The stub adapter declares `NtSuspendProcess` (ntdll) itself for its hang debug op. |
 | tracing | 0.1 | MIT | port-harness, abyss-hadal-shell, abyss-hadal-tide, abyss-hadal-log (diagnostic events, ADR-004). Already in the tree through iced and wgpu. |
-| tracing-subscriber | 0.3 | MIT | abyss-hadal-log (stderr and file output, `HADAL_LOG` filter); port-harness tests. Features `std`, `fmt`, `ansi`, `env-filter`, `registry`. |
+| tracing-subscriber | 0.3 | MIT | abyss-hadal-log (stderr and file output, `HADAL_LOG` filter); abyss-hadal-app (what an app's program logs); port-harness tests. Features `std`, `fmt`, `ansi`, `env-filter`, `registry`. |
 | tracing-appender | 0.2 | MIT | abyss-hadal-log (daily rolling log file, background writer) |
 | tracing-chrome | 0.7 | MIT | abyss-hadal-log (`HADAL_TRACE` timeline files, ADR-030). Brings serde_json (MIT OR Apache-2.0). |
 | profiling | 1 | MIT OR Apache-2.0 | abyss-hadal-shell, for its `profile-with-tracing` feature only (wgpu's scopes as spans, ADR-030). Already in the tree through wgpu. |

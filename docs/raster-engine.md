@@ -102,7 +102,7 @@ Decision: `adr/ADR-058-transforms-belong-to-the-layer.md`. A transform is part o
 | `tile` | `repeat` |
 | `border-align`, `pack`, `reset-origin` | `offset`. The app works it out from the sizes of the layers |
 
-As with batch 1, these are port features. Their commands come with the editor (`tyrian` issue #4).
+Tyrian's commands for `translate`, `scale-ratio`, `scale-size-keepaspect`, `rotate`, `rotate-on-center` and `reflect` are `tyrian.move_layer_by`, `tyrian.scale_layer`, `tyrian.rotate_layer` and `tyrian.flip_layer` (#340). They take factors and a point to turn around, not a size in pixels or the layer's middle. The others have no command yet (#344).
 
 - Canvas pixels are worked out from the pixels of the layer around them, in blocks that take one job each. Finished tiles are cached, so a slider elsewhere does not transform the layer again.
 - Up to half size it reads the layer itself, with a filter as wide as the picture shrinks. Below that it reads smaller copies.
@@ -242,7 +242,8 @@ Every item under "Brushes" is a setting or a choice of `Brush`, has a command in
 - **Jitter** is the input `random`, which can drive any setting. `stroke_random` is one number for the whole stroke.
 - **Opacity and flow:** a stroke builds up by flow and never covers more than its opacity.
 - **Smudge** above 0 paints in the wet: each dab picks up the average colour under it, mixes it with the brush's own paint and works it into the layer. Drag says how long colour stays on the brush, load how soon its own paint runs out, thinning how weak that paint is.
-- **Pigment** is two-constant Kubelka-Munk mixing over six bands. The spectra of red, green and blue are our own, fitted to published approximations of the CIE curves (Wyman, Sloan and Shirley, 2013).
+- **Pigment** changes how colours mix, not whether they do. Paint that covers (opacity and flow 1, no smudge) leaves nothing to mix with, so it looks the same with pigment on or off, and the Brush panel says so. It is two-constant Kubelka-Munk mixing over six bands. The spectra of red, green and blue are our own, fitted to published approximations of the CIE curves (Wyman, Sloan and Shirley, 2013).
+- **A second tip** that is round, as large as the first and in the same place takes next to nothing away. The Brush panel starts with one that is half as large and strays by half a size.
 - **Image tips and grain** are 8-bit grey, up to 1024 pixels each way, with smaller copies for small dabs.
 - **Masks** take the paint's brightness. Erasing paints 0, painting behind is refused, and pigment is off.
 - **Tapers at the end** show when the stroke ends: it is then painted again.
@@ -252,6 +253,7 @@ How it works:
 - `path.rs` turns points into dabs on the CPU, in `f64`, for both devices. The result depends on the points in order, not on how many came at once.
 - `stroke.rs` says which dabs touch which tiles. `Kernels` has the few functions that touch pixels, with a CPU (`cpu.rs`) and a GPU (`gpu.rs`, `kernels.wgsl`) behind it. Formulas for one pixel are in `formulas.rs`, written once (ADR-054).
 - The same stroke gives the same bits on the same device, with any number of threads. The GPU keeps to the CPU's result within one step of 255, two with pigment, and 0.0002 on average (`compare.rs`). Alpha is compared by itself, colours by how much they cover.
+- `choices.rs` tests each setting alone against numbers worked out by hand, every input with every setting, and 35 strokes in which every two choices meet at least once where both have an effect. Those strokes must replay bit for bit, stay in range, look as recorded, and match on the GPU. A fault that takes three choices at once can still slip through.
 - On Mesa's software GPU, 22 strokes with every feature differed by one step of 255 at most in `U8`, 0.00012 in `U16` and 0.000005 in `F32`.
 
 ### Limits
@@ -313,6 +315,18 @@ Splitting the core so that an app keeps its own documents (ADR-062, #308) did no
 | --- | --- | --- |
 | To the new pixels, without the window | 2.8 / 3.9 / 4.8 | 2.7 / 3.7 / 4.2 |
 | To the frame that shows them, in the window | 45.0 / 53.4 / 57.4 | 44.6 / 54.6 / 56.6 |
+
+Tyrian as a program of its own (#312) adds about half a millisecond, and 1.3 ms at p99. 2026-12-31, on a cloud machine with 4 virtual CPUs, the middle of three runs of each build in turn, p50 / p95 / p99:
+
+| From the pointer's move | Linked in | Own program |
+| --- | --- | --- |
+| To the new pixels, without the window | 5.4 / 7.5 / 7.8 | 5.9 / 8.0 / 9.1 |
+| To the frame that shows them, in the window | 61.6 / 85.0 / 91.4 | 64.0 / 85.6 / 93.9 |
+| To the new pixels, without the window, on GitHub's Windows machine | 1.5 / 2.5 / 3.2 | 1.7 / 2.6 / 3.6 |
+| The same, on a GTX 1660 Ti (Linux, 12 threads), middle of six runs | 2.0 / 3.0 / 3.7 | 2.7 / 3.9 / 4.4 |
+| The same, on that computer's CPU | 2.5 / 3.3 / 3.6 | 3.1 / 3.8 / 4.4 |
+
+The part in the window has not been run on the graphics card: that computer's screen was locked, and frames then waited 6 to 17 s.
 
 ### Left to do
 

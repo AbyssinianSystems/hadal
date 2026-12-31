@@ -14,7 +14,8 @@ mod engine;
 
 pub use engine::{EngineLaunch, StubEngine};
 
-use abyss_hadal_app::{App, CommandSpec, Commands, Kind, ParamKind, ParamSpec, PortEngine};
+use abyss_hadal_app::panel::{Button, Control, Fill, Role, Shows};
+use abyss_hadal_app::{App, CommandSpec, Commands, ExportType, Invocation, Kind, Panel, ParamKind, ParamSpec, PortEngine, Shown};
 use design_tokens::Rgba;
 use std::path::Path;
 
@@ -74,12 +75,40 @@ impl App for StubApp {
         Some(STUB_DOC_EXT)
     }
 
-    fn export_type(&self) -> Option<&'static str> {
-        Some(STUB_EXT)
+    fn exports(&self) -> &'static [ExportType] {
+        const STUB: ExportType = ExportType::new("Stub", &[STUB_EXT]);
+        &[STUB]
     }
 
     fn new_doc(&self, _source: &Path) -> StubState {
         StubState::default()
+    }
+
+    fn show(&self, s: &StubState) -> Shown {
+        let on_off = if s.invert { "on" } else { "off" };
+        let tint = s.tint.map(|c| c.hex());
+        let named = tint.as_deref().unwrap_or("none");
+        let summary = format!("invert={} tint={named}", s.invert);
+        let clear = Button::new("Clear", Invocation::new("stub.clear_tint")).on(tint.is_some());
+        let canvas = vec![
+            Control::text("State", Role::Values, format!("invert {on_off}   tint {named}")),
+            Control::text("Why", Role::Note, "No pixels: stub file. Open a PNG, or run doc.new_test."),
+        ];
+        let properties = vec![
+            Control::text("Invert title", Role::Heading, "Invert"),
+            Control::buttons("Invert", vec![Button::new(format!("Invert: {on_off}"), Invocation::new("stub.invert"))]),
+            Control::text("Tint title", Role::Heading, "Tint"),
+            Control::new(
+                "Tint",
+                Shows::Colour {
+                    value: tint,
+                    start: "#FF8800".into(),
+                    fill: Fill::new(Invocation::new("stub.set_tint"), "color"),
+                    clear: Some(clear),
+                },
+            ),
+        ];
+        Shown { summary, panels: vec![Panel::new(Panel::CANVAS, canvas), Panel::new(Panel::PROPERTIES, properties)] }
     }
 
     fn engines(&mut self) -> Vec<Box<dyn PortEngine<StubState>>> {

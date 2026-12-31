@@ -33,9 +33,7 @@ colour-widgets = { path = "crates/colour-widgets", default-features = false }
 gpu-canvas = { path = "crates/gpu-canvas", default-features = false }
 abyss-hadal-core = { path = "crates/abyss-hadal-core" }
 abyss-hadal-app = { path = "crates/abyss-hadal-app" }
-abyss-hadal-stub = { path = "crates/abyss-hadal-stub" }
-# Tyrian, from its own repository (ADR-003). Moving it to a new revision ships what changed there.
-abyss-hadal-tyrian = { git = "https://github.com/AbyssinianSystems/tyrian", rev = "e60f1853c7daecc64f1467b97fb73d9f6f08d5f6" }
+abyss-hadal-app-conformance = { path = "crates/abyss-hadal-app-conformance" }
 port-harness = { path = "crates/port-harness" }
 abyss-hadal-port-stub = { path = "crates/abyss-hadal-port-stub" }
 abyss-hadal-adapter-stub = { path = "crates/abyss-hadal-adapter-stub" }
@@ -46,6 +44,8 @@ abyss-hadal-port-image-conformance = { path = "crates/abyss-hadal-port-image-con
 abyss-hadal-adapter-image = { path = "crates/abyss-hadal-adapter-image" }
 abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
 abyss-hadal-port-raster-conformance = { path = "crates/abyss-hadal-port-raster-conformance" }
+abyss-hadal-port-video = { path = "crates/abyss-hadal-port-video" }
+abyss-hadal-port-video-conformance = { path = "crates/abyss-hadal-port-video-conformance" }
 raster-engine = { path = "crates/raster-engine" }
 brush-model = { path = "crates/brush-model" }
 brush-engine = { path = "crates/brush-engine" }
@@ -77,6 +77,8 @@ png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff", "webp"] }
 image-webp = "0.2.5"
 tiff = "0.11.3"
+# Build only: declares FFmpeg's functions for `abyss-hadal-adapter-video` (ADR-067).
+bindgen = { version = "0.73.2", default-features = false, features = ["runtime"] }
 # ICC profiles and colour conversion (ADR-043). Only `colour-convert` uses it directly.
 moxcms = "0.9.3"
 # Must match the wgpu that iced uses (iced 0.14: wgpu 27).
@@ -87,6 +89,8 @@ pollster = "1.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "macros", "io-util"] }
 interprocess = { version = "2", features = ["tokio"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
+# Messages between Hadal and an app (ADR-062): protobuf, from Rust types.
+prost = "0.14"
 # Hash of the message types for the port preamble (port-harness, #65).
 postcard-schema = { version = "0.2.6", default-features = false, features = ["use-std", "derive"] }
 libc = "0.2"
@@ -109,23 +113,12 @@ profiling = { version = "1", default-features = false, features = ["profile-with
 # Windows wide strings for named pipe security descriptors (interprocess takes `U16CStr`).
 widestring = "1"
 
-# Apps from other repositories get this repository's crates as they are here, not at the revision the
-# app pins, so the suite holds one copy of each (ADR-003). Every hadal crate an app names is listed.
-[patch."https://github.com/AbyssinianSystems/hadal"]
-abyss-hadal-app = { path = "crates/abyss-hadal-app" }
-abyss-hadal-core = { path = "crates/abyss-hadal-core" }
-abyss-hadal-port-image = { path = "crates/abyss-hadal-port-image" }
-abyss-hadal-port-image-host = { path = "crates/abyss-hadal-port-image-host" }
-abyss-hadal-port-raster = { path = "crates/abyss-hadal-port-raster" }
-brush-model = { path = "crates/brush-model" }
-colour-convert = { path = "crates/colour-convert" }
-cpu-pool = { path = "crates/cpu-pool" }
-design-tokens = { path = "crates/design-tokens" }
-gpu-canvas = { path = "crates/gpu-canvas" }
-port-harness = { path = "crates/port-harness" }
-
 # Compares whole pictures pixel by pixel: unoptimised, its tests take ten times as long.
 [profile.dev.package.abyss-hadal-port-raster-conformance]
+opt-level = 2
+
+# Draws and compares pictures pixel by pixel.
+[profile.dev.package.abyss-hadal-port-video-conformance]
 opt-level = 2
 
 # They fill and copy every tile byte by byte: unoptimised, that took a third of the raster suites.

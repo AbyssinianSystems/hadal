@@ -72,6 +72,7 @@ const U16: u32 = 1u;
 // `Mode`
 const PAINT: u32 = 0u;
 const BEHIND: u32 = 1u;
+const INSIDE: u32 = 3u;
 
 const WET: u32 = 1u;
 const PIGMENT: u32 = 2u;
@@ -226,6 +227,10 @@ fn settled(i: u32) -> vec4f {
     let layer = premultiplied(b);
     if is(WET) {
         if all(s == layer) { return b; }
+        if P.style.y == INSIDE {
+            if b.w == 0.0 || s.w == 0.0 { return b; }
+            return inside_wet(b, s);
+        }
         return straight(s);
     }
     if s.w == 0.0 { return b; }
@@ -237,6 +242,11 @@ fn settled(i: u32) -> vec4f {
         case BEHIND: {
             if is(PIGMENT) { return straight(over_pigment(s, layer)); }
             return straight(over(s, layer));
+        }
+        case INSIDE: {
+            if b.w == 0.0 { return b; }
+            if is(PIGMENT) { return inside_pigment(b, s); }
+            return inside(b, s);
         }
         default: { return straight(erased(layer, s)); }
     }

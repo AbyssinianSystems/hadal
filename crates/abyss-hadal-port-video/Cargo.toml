@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Abyssinian Systems
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "abyss-hadal-port-video"
+description = "Video port (docs/design-video-port.md): timeline, messages, descriptor and host client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+port-harness.workspace = true
+serde.workspace = true
+postcard-schema.workspace = true
+atomic-file.workspace = true
+tokio.workspace = true
+tracing.workspace = true

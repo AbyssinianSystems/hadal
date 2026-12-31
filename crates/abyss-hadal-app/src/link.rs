@@ -5,6 +5,7 @@
 
 use crate::doc::{Choices, DocId, DocState, LiveStroke, Revision, Thumbnails};
 use crate::engine::{EngineHealth, Kept, NewPixels};
+use crate::export::{ExportOptions, ExportType};
 use brush_model::Stroke;
 use brush_model::commands::Target;
 use command_registry::{Args, CommandSpec, Invocation};
@@ -13,9 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 /// Everything Hadal asks of an app. Each method is one message and its answer, so what goes in and out is
-/// data, apart from [`DocState::view`], which an app in another process leaves out. None waits for an
-/// engine or a file: what takes long answers through a [`Sender`], and one that is dropped without an
-/// answer means that the work died.
+/// data. None waits for an engine or a file: what takes long answers through a [`Sender`], and one that is
+/// dropped without an answer means that the work died.
 pub trait Link: Send + Sync {
     /// What the app is and has. It never changes.
     fn manifest(&self) -> Manifest;
@@ -23,8 +23,9 @@ pub trait Link: Send + Sync {
     /// Takes a command from version `from` of the app's set to the next one ([`Manifest::upgrades`]).
     fn upgrade(&self, from: u32, command: Invocation) -> Result<Invocation, String>;
 
-    /// Opens a document of the app from `source`.
-    fn open(&self, doc: DocId, source: &Path) -> DocState;
+    /// Opens a document of the app from `source`. An error means that the app stopped working, and there is no
+    /// document: whether the file is any good, its engine finds out later.
+    fn open(&self, doc: DocId, source: &Path) -> Result<DocState, String>;
 
     /// Forgets a document and all its states.
     fn close(&self, doc: DocId);
@@ -75,6 +76,8 @@ pub trait Link: Send + Sync {
 pub struct Manifest {
     /// See [`crate::App::id`].
     pub id: &'static str,
+    /// See [`crate::App::title`].
+    pub title: Option<&'static str>,
     pub commands_version: u32,
     /// The oldest version of the command set that files may be pinned at.
     pub oldest: u32,
@@ -83,9 +86,11 @@ pub struct Manifest {
     pub upgrades: Vec<(u32, &'static str)>,
     pub file_types: &'static [&'static str],
     pub document_type: Option<&'static str>,
-    pub export_type: Option<&'static str>,
+    pub exports: &'static [ExportType],
     /// Brushes work on its documents.
     pub paints: bool,
+    /// See [`crate::App::crop`].
+    pub crop: Option<&'static str>,
     pub engines: Vec<EngineInfo>,
 }
 
@@ -133,13 +138,13 @@ pub enum EngineRequest {
         reply: Sender<Synced>,
     },
     /// Brings the engine to `docs` and writes document `doc` to `path`. Their states are current or held.
-    Export { docs: Vec<DocAt>, doc: DocId, path: PathBuf, reply: Sender<Synced> },
+    Export { docs: Vec<DocAt>, doc: DocId, path: PathBuf, options: ExportOptions, reply: Sender<Synced> },
     /// Asks what serves the port ([`crate::PortEngine::version`]).
     Version(Sender<Result<String, String>>),
     /// [`crate::PortEngine::keep`].
     Keep(DocId, Sender<Option<Kept>>),
-    /// [`crate::PortEngine::warm_up`]. Nobody waits for it.
-    WarmUp,
+    /// [`crate::PortEngine::warm_up`]. The answer comes when it is over, also if it failed.
+    WarmUp(Sender<()>),
 }
 
 /// An engine's answer to a sync or an export.
@@ -149,7 +154,7 @@ pub struct Synced {
     pub thumbnails: Vec<(DocId, Thumbnails)>,
     pub refused: Vec<DocId>,
     pub refused_stroke: Option<u64>,
-    /// What to tell the user.
+    /// What to tell the user, also about an export.
     pub notices: Vec<String>,
     /// An export only runs if its sync succeeded.
     pub synced: Result<(), String>,

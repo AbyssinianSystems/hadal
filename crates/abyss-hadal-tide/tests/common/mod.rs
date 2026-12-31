@@ -40,16 +40,18 @@ pub fn stub_file(p: &Path, w: u32, h: u32, seed: u8) {
     std::fs::write(p, b).unwrap();
 }
 
-/// `hadal`, built with the stub adapter beside it. Built once per test process. `HADAL_BIN`
-/// names a prebuilt one instead (the adapter must sit next to it) and skips the nested build,
+/// `hadal`, built with the stub app and its adapter beside it. Built once per test process. `HADAL_BIN`
+/// names a prebuilt one instead (both must sit next to it) and skips the nested build,
 /// like `HADAL_ADAPTER_STUB_BIN` does for the conformance tests.
 pub fn hadal() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
         if let Some(p) = std::env::var_os("HADAL_BIN").map(PathBuf::from) {
             assert!(p.is_file(), "HADAL_BIN={} is not a file", p.display());
-            let adapter = p.with_file_name(format!("hadal-adapter-stub{}", std::env::consts::EXE_SUFFIX));
-            assert!(adapter.is_file(), "HADAL_BIN is set but {} is missing", adapter.display());
+            for name in ["hadal-app-stub", "hadal-adapter-stub"] {
+                let beside = p.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+                assert!(beside.is_file(), "HADAL_BIN is set but {} is missing", beside.display());
+            }
             return p;
         }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -63,6 +65,10 @@ pub fn hadal() -> PathBuf {
                 "--bin",
                 "hadal",
                 "-p",
+                "abyss-hadal-stub",
+                "--bin",
+                "hadal-app-stub",
+                "-p",
                 "abyss-hadal-adapter-stub",
                 "--bin",
                 "hadal-adapter-stub",
@@ -73,8 +79,10 @@ pub fn hadal() -> PathBuf {
         assert!(out.status.success(), "cargo build failed:\n{}", String::from_utf8_lossy(&out.stderr));
         let stdout = String::from_utf8_lossy(&out.stdout);
         let exe = |name: &str| executable(&stdout, name).unwrap_or_else(|| panic!("cargo reported no executable for {name}"));
-        let (hadal, adapter) = (exe("hadal"), exe("hadal-adapter-stub"));
-        assert_eq!(hadal.parent(), adapter.parent(), "hadal finds the adapter next to itself");
+        let hadal = exe("hadal");
+        for beside in [exe("hadal-app-stub"), exe("hadal-adapter-stub")] {
+            assert_eq!(hadal.parent(), beside.parent(), "hadal finds the app next to itself, and the app its adapter");
+        }
         hadal
     })
     .clone()

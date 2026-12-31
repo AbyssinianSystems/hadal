@@ -277,7 +277,7 @@ mod tests {
             ("sise=4", "no brush setting `sise`"),
             ("size=big", "size: `big`"),
             ("size=0", "outside"),
-            ("mode=wipe", "paint, behind, erase"),
+            ("mode=wipe", "paint, behind, erase, inside"),
             ("tip=a%2", "hex"),
             ("drive=size/pressure", "4 parts"),
             ("color=1,1", "3 numbers"),

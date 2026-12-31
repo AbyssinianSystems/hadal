@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tyrian in the suite, end to end: `hadal run` with the real adapters, each in its own process. What
+//! Tyrian in the suite, end to end: `hadal run` with Tyrian and the real adapters, each in its own process. What
 //! each command does to the pixels is tested in Tyrian's own repository.
 
-use abyss_hadal_app::link;
+mod common;
+
+use abyss_hadal_app::{Images, program};
 use abyss_hadal_core::schema::Schema;
 use abyss_hadal_core::{Config, Invocation, Job, Shell, Value};
 use abyss_hadal_port_image_host::ImageHost;
-use abyss_hadal_tyrian::{EngineLaunch, Tyrian};
 use brush_model::Point;
+use common::apps;
 use port_harness::conformance::AdapterBinary;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,16 +23,15 @@ const GAMMA: u32 = 80_000;
 
 static IMAGE: AdapterBinary =
     AdapterBinary::new("abyss-hadal-adapter-image", "hadal-adapter-image", "HADAL_ADAPTER_IMAGE_BIN", env!("CARGO_MANIFEST_DIR"));
-static RASTER: AdapterBinary =
-    AdapterBinary::new("abyss-hadal-adapter-raster", "hadal-adapter-raster", "HADAL_ADAPTER_RASTER_BIN", env!("CARGO_MANIFEST_DIR"));
 
 /// Runs `hadal` in `dir`, which also holds its state, and returns what it printed.
 fn hadal(dir: &Path, args: &[&str]) -> String {
-    let (image, raster) = (IMAGE.path().unwrap(), RASTER.path().unwrap());
-    assert_eq!(image.parent(), raster.parent(), "hadal looks for its adapters in one folder");
+    let image = IMAGE.path().unwrap();
+    let adapters = image.parent().unwrap();
+    assert_eq!(adapters, apps::folder(), "hadal and Tyrian look for their adapters in one folder");
     let state = dir.join("state");
-    let mut c = Command::new(env!("CARGO_BIN_EXE_hadal"));
-    c.current_dir(dir).args(args).env("HADAL_ADAPTER_DIR", image.parent().unwrap());
+    let mut c = common::hadal();
+    c.current_dir(dir).args(args).env("HADAL_ADAPTER_DIR", adapters);
     c.env("HADAL_CONFIG_DIR", &state).env("HADAL_STATE_DIR", &state).env("HADAL_CACHE_DIR", &state);
     let out = c.env_remove("HADAL_LOG").env_remove("RUST_LOG").output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -201,6 +202,73 @@ fn a_painted_mask_hides_in_the_export() {
     assert_eq!(at("off.png"), [fill; 2]);
 }
 
+#[test]
+fn a_layer_is_moved_scaled_and_turned_in_the_export() {
+    let d = tempfile::tempdir().unwrap();
+    let on_layer = |id: &str, args: &str| format!("command \"tyrian.{id}\" {{\n  layer = 1\n{args}}}\n");
+    let export = |file: &str| format!("command \"file.export\" {{\n  path = \"{file}\"\n}}\n");
+    let file = [
+        "command \"tyrian.new\" {\n  width  = 40\n  height = 30\n}\n".into(),
+        // One hard dab, 6 wide, with its middle at 10, 10.
+        "command \"brush.stroke\" {\n  layer  = \"1\"\n  brush  = \"size=6 hardness=1 color=1,0,0\"\n  points = \"10,10,1\"\n}\n".into(),
+        on_layer("move_layer_by", "  x = 10\n  y = 5\n"),
+        export("moved.png"),
+        on_layer("scale_layer", "  width = 2\n  x = 20\n  y = 15\n"),
+        export("scaled.png"),
+        on_layer("rotate_layer", "  degrees = 90\n  x = 10\n  y = 15\n"),
+        export("turned.png"),
+    ];
+    run_with(d.path(), 4, &file.concat());
+    // Whether there is paint at each place.
+    let paint = |file: &str, at: [(usize, usize); 3]| {
+        let png = read(d.path().join(file));
+        at.map(|(x, y)| png.bytes.as_chunks::<4>().0[y * 40 + x][3] > 128)
+    };
+    assert_eq!(paint("moved.png", [(10, 10), (20, 15), (24, 15)]), [false, true, false]);
+    assert_eq!(paint("scaled.png", [(20, 15), (24, 15), (28, 15)]), [true, true, false]);
+    assert_eq!(paint("turned.png", [(20, 15), (10, 24), (10, 18)]), [false, true, false]);
+}
+
+#[test]
+fn the_image_is_cropped_resized_and_turned_in_the_export() {
+    let d = tempfile::tempdir().unwrap();
+    picture(&d.path().join("in.png"));
+    let export = |file: &str| format!("command \"file.export\" {{\n  path = \"{file}\"\n}}\n");
+    let file = [
+        "command \"file.open\" {\n  path = \"in.png\"\n}\n".into(),
+        "command \"tyrian.crop\" {\n  x      = 100\n  y      = 50\n  width  = 120\n  height = 80\n}\n".into(),
+        export("cropped.png"),
+        "command \"tyrian.rotate_image\" {\n  degrees = 90\n}\n".into(),
+        export("turned.png"),
+        "command \"file.save_as\" {\n  path = \"doc\"\n}\ncommand \"file.close\" {}\ncommand \"file.open\" {\n  path = \"doc.tyr\"\n}\n"
+            .into(),
+        export("reopened.png"),
+        "command \"tyrian.resize_image\" {\n  width = 40\n}\n".into(),
+        export("small.png"),
+        "command \"tyrian.resize_canvas\" {\n  width  = 50\n  height = 60\n  anchor = \"top-left\"\n}\n".into(),
+        "command \"tyrian.flip_image\" {\n  direction = \"horizontal\"\n}\n".into(),
+        export("wide.png"),
+    ];
+    run_with(d.path(), 5, &file.concat());
+    let png = |name: &str| read(d.path().join(name));
+    let pixel = |p: &Png, x: u32, y: u32| {
+        let px = &p.bytes.as_chunks::<8>().0[(y * p.size.0 + x) as usize];
+        [0, 2, 4, 6].map(|c| u16::from_be_bytes([px[c], px[c + 1]]))
+    };
+    let (cropped, turned) = (png("cropped.png"), png("turned.png"));
+    assert_eq!((cropped.size, turned.size), ((120, 80), (80, 120)));
+    for (x, y) in [(0, 0), (119, 0), (60, 41), (119, 79)] {
+        let [r, g, b] = sample(100 + x, 50 + y);
+        assert_eq!(pixel(&cropped, x, y), [r, g, b, 65535], "{x},{y}");
+        let there = pixel(&turned, 79 - y, x);
+        assert!(there.iter().zip([r, g, b, 65535]).all(|(a, b)| a.abs_diff(b) <= 2), "{x},{y}: {there:?}");
+    }
+    assert!(png("reopened.png").bytes == turned.bytes);
+    let (small, wide) = (png("small.png"), png("wide.png"));
+    assert_eq!((small.size, wide.size), ((40, 60), (50, 60)));
+    assert_eq!((pixel(&wide, 0, 30)[3], pixel(&wide, 30, 30)[3]), (65535, 65535), "what the crop cut off is there again");
+}
+
 /// The brush in hand as the Brush panel makes it, with a tip and a grain from files.
 #[test]
 fn the_pointer_paints_with_a_tip_and_a_grain_from_image_files() {
@@ -214,7 +282,7 @@ fn the_pointer_paints_with_a_tip_and_a_grain_from_image_files() {
         Value::Text(path.display().to_string())
     };
     hadal(d.path(), &["commands"]);
-    let mut s = shell(RASTER.path().unwrap().parent().unwrap(), d.path());
+    let mut s = shell(d.path());
     s.run(&Invocation::new("tyrian.new").arg("width", Value::Int(100)).arg("height", Value::Int(100))).unwrap();
     s.run(&Invocation::new("brush.size").arg("value", Value::Float(64.0))).unwrap();
     let dab = |s: &mut Shell, x: f32| {
@@ -255,23 +323,24 @@ fn kill(pid: u32) {
     assert!(out.status.success(), "{out:?}");
 }
 
-/// Tyrian in a shell of its own, with the adapters that have their manifests in `adapters`.
-fn shell(adapters: &Path, documents: &Path) -> Shell {
-    shell_with(adapters, Config { documents_dir: Some(documents.into()), ..Config::default() })
+/// A shell with the apps. `hadal` has run, so the image adapter has its manifest.
+fn shell(documents: &Path) -> Shell {
+    shell_with(Config { documents_dir: Some(documents.into()), ..Config::default() })
 }
 
-fn shell_with(adapters: &Path, config: Config) -> Shell {
-    let manifest = |name: &str| adapters.join(name).with_extension("toml");
-    let images = Arc::new(ImageHost::from_manifest(manifest("hadal-adapter-image")));
-    let tyrian = Tyrian::new(EngineLaunch::Manifest(manifest("hadal-adapter-raster")), images);
-    let (s, warning) = Shell::new(config, vec![link(tyrian)]);
+fn shell_with(config: Config) -> Shell {
+    let manifest = IMAGE.path().unwrap().with_file_name("hadal-adapter-image.toml");
+    let images: Arc<dyn Images> = Arc::new(ImageHost::from_manifest(manifest));
+    let (programs, problems) = program::find(&apps::folder(), env!("CARGO_PKG_VERSION"), Some(&images));
+    assert_eq!(problems, [""; 0]);
+    let (s, warning) = Shell::with_programs(config, vec![], programs);
     assert_eq!(warning, None);
     s
 }
 
 /// What the canvas shows after a stroke of the pointer, in whose middle the engine may die.
-fn painted(adapters: &Path, documents: &Path, killed: bool) -> Vec<[u8; 4]> {
-    let mut s = shell(adapters, documents);
+fn painted(documents: &Path, killed: bool) -> Vec<[u8; 4]> {
+    let mut s = shell(documents);
     s.run(&Invocation::new("tyrian.new").arg("width", Value::Int(600)).arg("height", Value::Int(300))).unwrap();
     s.run(&Invocation::new("brush.use").arg("brush", Value::Text("size=60 smudge=0.3 color=1,0,0".into()))).unwrap();
     let point = |i: u8| Point::new(f32::from(i) * 25.0, 150.0, f32::from(i) * 8.0);
@@ -298,11 +367,9 @@ fn an_engine_that_dies_during_a_stroke_loses_none_of_it() {
     let d = tempfile::tempdir().unwrap();
     // Writes the manifests next to the adapters.
     hadal(d.path(), &["commands"]);
-    let adapter = RASTER.path().unwrap();
-    let dir = adapter.parent().unwrap();
-    let whole = painted(dir, d.path(), false);
+    let whole = painted(d.path(), false);
     assert!(whole[150 * 600 + 550][0] > 200, "the stroke is there");
-    assert!(painted(dir, d.path(), true) == whole);
+    assert!(painted(d.path(), true) == whole);
 }
 
 /// Tide's cache key has to change with either engine (ADR-028).
@@ -312,7 +379,7 @@ fn the_raster_engine_names_the_image_engine_too() {
     let schema = Schema::parse(&hadal(d.path(), &["commands", "--json", "--engines"])).unwrap();
     let raster = schema.engines.iter().find(|e| e.port == "raster").unwrap();
     let version = raster.version.as_deref().unwrap_or_else(|| panic!("{raster:?}"));
-    assert!(version.contains("hadal-adapter-raster") && version.contains("hadal-adapter-image"), "{version}");
+    assert!(version.contains("tyrian-adapter-raster") && version.contains("hadal-adapter-image"), "{version}");
 }
 
 /// Strokes with a tip from a file, painted in a window that journals, in a document that is saved or not.
@@ -341,10 +408,7 @@ fn paint_document(s: &mut Shell, dir: &Path, name: &str, saved: bool) {
 }
 
 fn journalling(dir: &Path) -> Shell {
-    shell_with(
-        RASTER.path().unwrap().parent().unwrap(),
-        Config { documents_dir: Some(dir.join("documents")), journal: true, ..Config::default() },
-    )
+    shell_with(Config { documents_dir: Some(dir.join("documents")), journal: true, ..Config::default() })
 }
 
 fn canvas(s: &Shell) -> Vec<[u8; 4]> {
@@ -403,4 +467,74 @@ fn strokes_survive_a_killed_hadal() {
     let mut s = journalling(d.path());
     s.run(&open).unwrap();
     assert!(canvas(&s) == six && s.history().0.len() == 7);
+}
+
+#[test]
+fn a_command_file_exports_every_format() {
+    let d = tempfile::tempdir().unwrap();
+    let export = |file: &str, options: &str| format!("command \"file.export\" {{\n  path = \"{file}\"\n{options}}}\n");
+    let commands = [
+        "command \"tyrian.new\" {\n  width  = 300\n  height = 40\n  depth  = 16\n}\n".into(),
+        "command \"tyrian.add_fill_layer\" {\n  color = \"#FF000080\"\n}\n".into(),
+        export("a.png", ""),
+        export("a.tif", ""),
+        export("a.webp", ""),
+        export("lossy.webp", "  quality = 90\n"),
+        export("a.jpg", "  quality    = 100\n  background = \"#0000FF\"\n"),
+    ];
+    let file = format!("hadal {{\n  required_commands {{\n    hadal  = 8\n    tyrian = 5\n  }}\n}}\n{}", commands.concat());
+    std::fs::write(d.path().join("run.hcl"), file).unwrap();
+    let out = hadal(d.path(), &["run", "run.hcl"]);
+    assert!(out.contains("16 bits per channel became 8. Transparent parts show the background colour."), "{out}");
+    // Hadal has written the manifest next to the adapter.
+    let images = ImageHost::from_manifest(IMAGE.path().unwrap().with_file_name("hadal-adapter-image.toml"));
+    let red = [255, 0, 0, 128];
+    for (name, want, off) in
+        [("a.png", red, 0), ("a.tif", red, 0), ("a.webp", red, 0), ("lossy.webp", red, 3), ("a.jpg", [128, 0, 127, 255], 3)]
+    {
+        let (info, image) = images.open(&d.path().join(name)).unwrap();
+        assert_eq!((info.width, info.height), (300, 40), "{name}");
+        let got = image.pyramid.pixel(0, 280, 20);
+        assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= off), "{name}: {got:?}");
+    }
+}
+
+const PIN: &str = "hadal {\n  required_commands {\n    hadal = 8\n  }\n}\n";
+
+/// Hadal is whole without it, and says nothing about it (ADR-062).
+#[test]
+fn without_tyrian_hadal_has_no_raster_engine_and_opens_images_itself() {
+    let d = tempfile::tempdir().unwrap();
+    picture(&d.path().join("in.png"));
+    std::fs::create_dir(d.path().join("no-apps")).unwrap();
+    std::fs::write(
+        d.path().join("run.hcl"),
+        format!("{PIN}command \"file.open\" {{\n  path = \"in.png\"\n}}\ncommand \"app.engine_status\" {{}}\n"),
+    )
+    .unwrap();
+    let hadal = |args: &[&str]| {
+        let mut c = common::hadal();
+        c.current_dir(d.path()).args(args).env("HADAL_APP_DIR", d.path().join("no-apps"));
+        c.env("HADAL_ADAPTER_DIR", IMAGE.path().unwrap().parent().unwrap());
+        for state in ["HADAL_CONFIG_DIR", "HADAL_STATE_DIR", "HADAL_CACHE_DIR"] {
+            c.env(state, d.path().join("state"));
+        }
+        let out = c.env_remove("HADAL_LOG").env_remove("RUST_LOG").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success() && !said.contains("yrian"), "{args:?}: {said}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let out = hadal(&["run", "run.hcl"]);
+    assert!(out.contains("doc 1 in.png") && out.contains(&format!("{W}x{H}")), "{out}");
+    let schema = Schema::parse(&hadal(&["commands", "--json", "--engines"])).unwrap();
+    assert!(!out.contains("raster") && schema.engines.iter().all(|e| e.port != "raster"), "{out}\n{:?}", schema.engines);
+}
+
+/// Neither Tyrian nor its engine runs before something needs it.
+#[test]
+fn hadal_starts_tyrian_only_when_it_is_needed() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("run.hcl"), format!("{PIN}command \"app.engine_status\" {{}}\n")).unwrap();
+    let out = hadal(d.path(), &["run", "run.hcl"]);
+    assert!(out.contains("raster: ") && !out.contains("pid "), "{out}");
 }

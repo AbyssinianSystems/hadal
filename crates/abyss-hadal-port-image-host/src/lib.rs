@@ -13,13 +13,11 @@
 //! An app that edits the pixels takes them as the file has them and writes them back, through [`Images`]
 //! (ADR-062).
 
-mod colour;
-
 pub use abyss_hadal_app::ImageData;
-use abyss_hadal_app::{EngineHealth, EngineState, Fill, Images};
+use abyss_hadal_app::colour::{Picked, pick};
+use abyss_hadal_app::{EngineHealth, EngineState, Fill, IMAGE_FILE_TYPES, Images};
 use abyss_hadal_core::{ImageOpener, OpenedImage};
 use abyss_hadal_port_image::{EncodeSpec, ImageClient, ImageInfo, ImagePort, OpenImage};
-use colour::Picked;
 use colour_convert::ToSrgb;
 use cpu_pool::{Pool, Priority};
 use gpu_canvas::{Pyramid, TILE_BYTES};
@@ -44,7 +42,7 @@ struct Running {
 
 #[derive(Default)]
 struct Engine {
-    running: Option<Running>,
+    running: Option<Arc<Running>>,
     /// Restarts by adapters already replaced.
     restarts_before: u32,
     /// Why the adapter last went down for good or could not start.
@@ -54,7 +52,10 @@ struct Engine {
 pub struct ImageHost {
     launch: Box<MakeLaunch>,
     /// Held for a whole open or write: one image at a time, so two large ones cannot run the adapter out
-    /// of its pixel budget.
+    /// of its pixel budget. [`ImageHost::size`] does not take it. If its file does not answer before the
+    /// deadline, as on a stalled network share, the adapter restarts, and what holds the turn fails too.
+    turn: Mutex<()>,
+    /// Held only to start the adapter or to look at it.
     engine: Mutex<Engine>,
     /// As of the last request. Its own lock, so the window can read it during one.
     health: Mutex<EngineHealth>,
@@ -74,7 +75,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl ImageHost {
     /// `launch` is asked for the adapter on each start; an `Err` is why there is none.
     pub fn new(launch: impl Fn() -> Result<Launch<ImagePort>, String> + Send + Sync + 'static) -> ImageHost {
-        ImageHost { launch: Box::new(launch), engine: Mutex::default(), health: Mutex::default() }
+        ImageHost { launch: Box::new(launch), turn: Mutex::default(), engine: Mutex::default(), health: Mutex::default() }
     }
 
     /// Out of process, from this manifest (the binary sits next to it).
@@ -101,6 +102,15 @@ impl ImageHost {
         self.load(path, |tile, _| tile.into())
     }
 
+    /// The size of an image file as [`ImageHost::read`] gives it, from the file's header. Blocks, but
+    /// not for an image that is being read or written: only until the adapter has started, if it is not up,
+    /// and has read the header.
+    pub fn size(&self, path: &Path) -> Result<(u32, u32), String> {
+        let running = self.running()?;
+        let info = running.rt.block_on(running.client.probe(path)).map_err(|e| e.to_string())?;
+        Ok((info.width, info.height))
+    }
+
     /// Writes an image file and returns its size in bytes. `fill(tx, ty, tile)` supplies the tiles row
     /// by row: RGBA at the spec's depth, with straight alpha, zeroed before the call. Nothing is
     /// converted, so a format that cannot hold the spec is refused. A failure leaves the file that was
@@ -120,7 +130,7 @@ impl ImageHost {
     /// The adapter and engine behind the port, with their versions, for an app whose exports depend on
     /// them (ADR-028). Starts the adapter if it is not running.
     pub fn version(&self) -> Result<String, String> {
-        self.with(|_| Ok(()))?;
+        self.running()?;
         self.health().version.ok_or_else(|| "the image adapter gave no version".into())
     }
 
@@ -129,27 +139,36 @@ impl ImageHost {
         self.with(|r| r.load(path, f))
     }
 
-    /// Runs `f` with the adapter, which starts if it has to.
+    /// Runs `f` with the adapter once no other image is open.
     fn with<T>(&self, f: impl FnOnce(&Running) -> Result<T, String>) -> Result<T, String> {
-        let mut engine = lock(&self.engine);
-        engine.drop_if_ended();
-        let result = engine.running(&self.launch).and_then(f);
-        *lock(&self.health) = engine.health();
+        let _turn = lock(&self.turn);
+        let result = self.running().and_then(|r| f(&r));
+        *lock(&self.health) = lock(&self.engine).health();
         result
     }
-}
 
-/// The extensions of the files the port reads.
-const FILE_TYPES: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "webp"];
+    /// The adapter, which starts if it has to.
+    fn running(&self) -> Result<Arc<Running>, String> {
+        let mut engine = lock(&self.engine);
+        engine.drop_if_ended();
+        let running = engine.running(&self.launch).cloned();
+        *lock(&self.health) = engine.health();
+        running
+    }
+}
 
 /// What an app gets of it.
 impl Images for ImageHost {
     fn file_types(&self) -> &'static [&'static str] {
-        FILE_TYPES
+        IMAGE_FILE_TYPES
     }
 
     fn read(&self, path: &Path) -> Result<ImageData, String> {
         ImageHost::read(self, path)
+    }
+
+    fn size(&self, path: &Path) -> Result<(u32, u32), String> {
+        ImageHost::size(self, path)
     }
 
     fn write(&self, path: &Path, spec: EncodeSpec, fill: &mut Fill<'_>) -> Result<u64, String> {
@@ -167,7 +186,7 @@ impl ImageOpener for ImageHost {
     }
 
     fn file_types(&self) -> &'static [&'static str] {
-        FILE_TYPES
+        IMAGE_FILE_TYPES
     }
 
     fn open(&self, path: &Path) -> Result<OpenedImage, String> {
@@ -175,7 +194,7 @@ impl ImageOpener for ImageHost {
     }
 
     fn busy(&self) -> bool {
-        matches!(self.engine.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+        matches!(self.turn.try_lock(), Err(std::sync::TryLockError::WouldBlock))
     }
 
     fn health(&self) -> EngineHealth {
@@ -198,9 +217,9 @@ impl Engine {
         Ok(Running { rt, client })
     }
 
-    fn running(&mut self, launch: &MakeLaunch) -> Result<&Running, String> {
+    fn running(&mut self, launch: &MakeLaunch) -> Result<&Arc<Running>, String> {
         if self.running.is_none() {
-            self.running = Some(Engine::start(launch).inspect_err(|e| self.last_loss = Some(e.clone()))?);
+            self.running = Some(Engine::start(launch).inspect_err(|e| self.last_loss = Some(e.clone()))?.into());
         }
         Ok(self.running.as_ref().expect("just started"))
     }
@@ -208,7 +227,7 @@ impl Engine {
     /// Lets go of an adapter whose supervisor has ended (restarts exhausted), so the next use
     /// starts a new one with a fresh restart budget.
     fn drop_if_ended(&mut self) {
-        let Some(why) = self.running.as_ref().and_then(ended) else { return };
+        let Some(why) = self.running.as_deref().and_then(ended) else { return };
         let r = self.running.take().expect("checked above");
         tracing::warn!(port = ImagePort::NAME, "replacing the image adapter: {why}");
         self.restarts_before += r.client.client.restarts();
@@ -238,7 +257,7 @@ impl Running {
         let Running { rt, client } = self;
         let image = rt.block_on(client.open(path)).map_err(|e| e.to_string())?;
         let info = image.info.clone();
-        let Picked { to_srgb, used, notice } = colour::pick(&info);
+        let Picked { to_srgb, used, notice } = pick(&info);
         let tiles = read_tiles(rt, client, &image, |tile| f(tile, &to_srgb));
         if let Err(e) = rt.block_on(client.close(image)) {
             // The adapter may keep the pixels; nothing else will retry.

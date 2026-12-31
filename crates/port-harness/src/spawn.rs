@@ -77,6 +77,9 @@ pub(crate) struct SpawnSpec {
     /// Linux and Windows share the pool another way (`pool.rs`).
     #[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
     pub pool_fd: Option<i32>,
+    /// `false` for a program that is no adapter (`program.rs`): it keeps the host's environment and
+    /// working dir, and gets no temp dir.
+    pub sandboxed: bool,
 }
 
 /// The fd number the child's end of the grant channel gets on Unix (`--grants 3`).
@@ -93,7 +96,7 @@ pub(crate) struct Spawned {
     pub grants: Option<std::os::unix::net::UnixStream>,
     // Fields drop in order: `guard` (closing the job) before `temp_dir` is removed.
     guard: platform::Guard,
-    temp_dir: TempDir,
+    temp_dir: Option<TempDir>,
 }
 
 impl Spawned {
@@ -103,7 +106,7 @@ impl Spawned {
 
     #[allow(dead_code)]
     pub fn temp_dir(&self) -> &Path {
-        &self.temp_dir.0
+        &self.temp_dir.as_ref().expect("a sandboxed program has one").0
     }
 
     /// Kills the process (and on Windows everything in its job), then reaps it.
@@ -224,16 +227,12 @@ pub(crate) fn scrubbed_env(temp: &Path) -> Vec<(OsString, OsString)> {
 
 /// The command with environment, working dir, stdio and the pre-spawn parts of the sandbox
 /// (rlimits and parent-death signal on Unix). The job object is applied in [`spawn`].
-pub(crate) fn build_command(spec: &SpawnSpec, temp: &Path, grant_fd: Option<i32>) -> tokio::process::Command {
+pub(crate) fn build_command(spec: &SpawnSpec, temp: Option<&Path>, grant_fd: Option<i32>) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(&spec.program);
-    cmd.args(&spec.args)
-        .env_clear()
-        .envs(scrubbed_env(temp))
-        .current_dir(temp)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    if let Some(temp) = temp {
+        cmd.env_clear().envs(scrubbed_env(temp)).current_dir(temp);
+    }
+    cmd.args(&spec.args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     platform::configure(&mut cmd, spec, grant_fd);
     cmd
 }
@@ -241,24 +240,35 @@ pub(crate) fn build_command(spec: &SpawnSpec, temp: &Path, grant_fd: Option<i32>
 /// Starts the adapter inside its sandbox and forwards its output to the log. Logs the declared
 /// access once. Must run inside a tokio runtime (the forwarders are tasks).
 pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
-    let temp_dir = make_temp_dir(&spec.prefix, &spec.label)?;
+    let temp_dir = if spec.sandboxed { Some(make_temp_dir(&spec.prefix, &spec.label)?) } else { None };
     #[cfg(unix)]
     let pair = if spec.grant_channel { Some(std::os::unix::net::UnixStream::pair()?) } else { None };
     #[cfg(unix)]
     let grant_fd = pair.as_ref().map(|(_, child)| std::os::fd::AsRawFd::as_raw_fd(child));
     #[cfg(not(unix))]
     let grant_fd = None;
-    let mut cmd = build_command(spec, &temp_dir.0, grant_fd);
+    let mut cmd = build_command(spec, temp_dir.as_ref().map(|t| &*t.0), grant_fd);
     let (mut child, guard) = platform::spawn(&mut cmd, spec)?;
     // The child has its copy (fd 3); close ours so the channel ends when the child does.
     #[cfg(unix)]
     let grants = pair.map(|(host, _child_end)| host);
     let pid = child.id().unwrap_or(0);
     if let Some(out) = child.stdout.take() {
-        forward(out, spec.label.clone(), pid, "stdout");
+        forward(out, spec.label.clone(), pid, "stdout", !spec.sandboxed);
     }
     if let Some(err) = child.stderr.take() {
-        forward(err, spec.label.clone(), pid, "stderr");
+        forward(err, spec.label.clone(), pid, "stderr", !spec.sandboxed);
+    }
+    if !spec.sandboxed {
+        tracing::info!(program = %spec.label, pid, "started");
+        return Ok(Spawned {
+            child,
+            pid,
+            #[cfg(unix)]
+            grants,
+            temp_dir,
+            guard,
+        });
     }
     tracing::info!(
         adapter = %spec.label,
@@ -289,7 +299,8 @@ const MAX_LINE: u64 = 16 * 1024;
 
 /// Reads `stream` until EOF and logs each line, tagged with the adapter. Invalid UTF-8 is
 /// replaced, not dropped. The task ends when the adapter (and any child holding the pipe) exits.
-fn forward(stream: impl AsyncRead + Unpin + Send + 'static, label: String, pid: u32, name: &'static str) {
+/// With `levels`, a line that starts with a level (`WARN ...`) is logged at that level.
+fn forward(stream: impl AsyncRead + Unpin + Send + 'static, label: String, pid: u32, name: &'static str, levels: bool) {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stream);
         let mut line = Vec::new();
@@ -300,7 +311,18 @@ fn forward(stream: impl AsyncRead + Unpin + Send + 'static, label: String, pid: 
                 Ok(_) => {
                     let text = String::from_utf8_lossy(&line);
                     let text = text.trim_end_matches(['\r', '\n']);
-                    tracing::info!(target: "port_harness::adapter", adapter = %label, pid, stream = name, "{text}");
+                    if !levels {
+                        tracing::info!(target: "port_harness::adapter", adapter = %label, pid, stream = name, "{text}");
+                        continue;
+                    }
+                    let (level, rest) = text.trim_start().split_once(' ').unwrap_or_default();
+                    match level {
+                        "ERROR" => tracing::error!(target: "port_harness::program", program = %label, pid, "{rest}"),
+                        "WARN" => tracing::warn!(target: "port_harness::program", program = %label, pid, "{rest}"),
+                        "INFO" => tracing::info!(target: "port_harness::program", program = %label, pid, "{rest}"),
+                        "DEBUG" | "TRACE" => tracing::debug!(target: "port_harness::program", program = %label, pid, "{rest}"),
+                        _ => tracing::info!(target: "port_harness::program", program = %label, pid, stream = name, "{text}"),
+                    }
                 }
             }
         }
@@ -324,6 +346,7 @@ mod tests {
             program: program.into(),
             args: args.iter().map(|s| s.to_string()).collect(),
             memory_mb: 256,
+            sandboxed: true,
             processes,
             declared_network: false,
             declared_folders: vec![],
@@ -337,7 +360,7 @@ mod tests {
     async fn env_is_scrubbed_and_cwd_is_temp_dir() {
         let s = spec("cmd.exe", &["/d", "/c", "set & cd"], 0);
         let temp = make_temp_dir("hadal", "envtest").unwrap();
-        let out = build_command(&s, &temp.0, None).stdout(Stdio::piped()).output().await.unwrap();
+        let out = build_command(&s, Some(&temp.0), None).stdout(Stdio::piped()).output().await.unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let names: Vec<String> =
             text.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k.to_ascii_uppercase())).filter(|k| !k.is_empty()).collect();
@@ -401,9 +424,10 @@ mod tests {
             declared_folders: vec!["/tmp".into()],
             grant_channel: false,
             pool_fd: None,
+            sandboxed: true,
         };
         let temp = make_temp_dir("hadal", "envtest").unwrap();
-        let out = build_command(&s, &temp.0, None).stdout(Stdio::piped()).output().await.unwrap();
+        let out = build_command(&s, Some(&temp.0), None).stdout(Stdio::piped()).output().await.unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let mut lines = text.lines();
         // macOS: the memory limit is declared only (see spawn_unix.rs).
@@ -437,6 +461,7 @@ mod tests {
             declared_folders: vec![],
             grant_channel: false,
             pool_fd: None,
+            sandboxed: true,
         };
         let mut sp = spawn(&s).unwrap();
         assert!(sp.pid() > 0);
@@ -465,6 +490,7 @@ mod tests {
             declared_folders: vec![],
             grant_channel: false,
             pool_fd: None,
+            sandboxed: true,
         };
         let mut sp = spawn(&s).unwrap();
         let status = tokio::time::timeout(Duration::from_secs(15), sp.child.wait()).await.expect("watchdog did not kill the hog").unwrap();
@@ -493,6 +519,7 @@ mod tests {
             declared_folders: vec![],
             grant_channel: false,
             pool_fd: None,
+            sandboxed: true,
         };
         // The runtime and the child come back to this thread; the thread that spawned exits.
         let (rt, mut sp) = std::thread::spawn(move || {
@@ -595,6 +622,7 @@ mod tests {
             declared_folders: vec![],
             grant_channel: false,
             pool_fd: None,
+            sandboxed: true,
         };
         let mut sp = spawn(&s).unwrap();
         let pid = sp.pid();

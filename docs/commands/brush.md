@@ -4,6 +4,7 @@ Versions of the brush commands (crate `brush-model`), newest first. A bump is a 
 
 | Version | Class | Change |
 | --- | --- | --- |
+| 2 | additive | `brush.mode` takes `inside`: paint that stays on what is there, so no pixel gets more or less see-through. A mask refuses it. Nothing to upgrade: files pinned at 1 run as before. |
 | 1 | | The first version. |
 
 How the window uses them:
@@ -16,3 +17,5 @@ How the window uses them:
 - In a command file, a relative image name in `brush.stroke` is relative to the file.
 - Any command but a `view.*` one finishes the stroke first.
 - The Brush panel, beside Properties, has a control for every setting and choice. Each runs its command when it is let go or Enter is pressed. `brush.use`, which takes a whole brush as text, has none: it is for command files. The button after a setting (`+`, or `~` and how many) opens its drives, each with its curve.
+- Turning on Second tip in the panel runs `brush.second_tip` with size 0.5 and scatter 0.5, so that it shows at once. The command's own defaults stay size 1 and scatter 0.
+- Mix like paint shows only where paint is see-through or wet. While the brush covers, the panel says to lower Opacity or raise Smudge.

@@ -5,6 +5,8 @@
 
 use crate::doc::Choices;
 use crate::engine::PortEngine;
+use crate::export::ExportType;
+use crate::panel::Shown;
 use brush_model::Stroke;
 use brush_model::commands::Target;
 use command_registry::{Args, CommandSpec, Invocation, Kind};
@@ -21,6 +23,11 @@ pub trait App: Send + 'static {
     /// Stable id: lowercase ASCII letters, digits and `_`. Every command the app registers is
     /// `<id>.<verb>`. Never rename it: workflow files and recipes name its commands.
     fn id(&self) -> &'static str;
+
+    /// What the window calls itself while one of the app's documents is in front. `None`: the suite's name.
+    fn title(&self) -> Option<&'static str> {
+        None
+    }
 
     /// The version of the app's command set, whose name is [`App::id`]. Command files, recipes and
     /// workflows pin it (ADR-007). A bump is a planned change with an upgrade step
@@ -42,17 +49,30 @@ pub trait App: Send + 'static {
         None
     }
 
-    /// The extension of the files `file.export` writes for the app's documents, lowercase, without the
-    /// dot: what the export dialog offers. `None`: they cannot be exported.
-    fn export_type(&self) -> Option<&'static str> {
-        None
+    /// The files `file.export` writes for the app's documents: what the export dialog offers, the usual one
+    /// first. Empty: they cannot be exported. The answer never changes.
+    fn exports(&self) -> &'static [ExportType] {
+        &[]
     }
 
     /// The state of a document freshly opened from `source`.
     fn new_doc(&self, source: &Path) -> Self::Doc;
 
+    /// What Hadal shows of a document in this state: its panels, as data. Called after every change, on the
+    /// thread the change was made on, so it should be quick.
+    fn show(&self, _doc: &Self::Doc) -> Shown {
+        Shown::default()
+    }
+
     /// How brushes work on the app's documents. `None`: they do not. The answer never changes.
     fn painter(&self) -> Option<&dyn Painter<Self::Doc>> {
+        None
+    }
+
+    /// The command that cuts a document to a rectangle: an edit with the whole numbers `x`, `y`, `width` and
+    /// `height`, in the document's pixels. Hadal's crop tool runs it. `None`: its documents cannot be
+    /// cropped. The answer never changes.
+    fn crop(&self) -> Option<&'static str> {
         None
     }
 

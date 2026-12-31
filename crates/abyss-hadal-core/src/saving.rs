@@ -220,7 +220,7 @@ impl Context {
         let app = entry.id;
         let was_active = self.docs.active_id();
         // Edits act on the active document, which this now is.
-        let id = self.open_in(app, source, name);
+        let id = self.open_in(app, source, name)?;
         let registry = Arc::clone(&self.registry);
         match History::restore(&registry, self, done, undone) {
             Ok(h) => {

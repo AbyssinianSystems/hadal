@@ -31,7 +31,7 @@ As of 2026-12-13. Mirrors the plan doc at https://claude.ai/artifact/5dYBjuGfdAU
 - Scope: 13 apps on three operating systems is years of work. Shell-first and feasibility-only 0.1 keep steps small.
 - The shared feel comes from the shell, not the theme. Building apps first and theming later gives 13 reskinned apps.
 - Automation can swallow the project. Workflow engine v0 stays small: steps, per-file runs, one pause, plan and apply. No conditionals or remote runners yet.
-- Several candidate "engines" are whole apps (darktable, Scribus, Inkscape, Kdenlive). Wrap their libraries (LibRaw, HarfBuzz, lib2geom, MLT). Every engine pick is a candidate until its spike passes.
+- Several candidate "engines" are whole apps (darktable, Scribus, Inkscape, Kdenlive). Wrap their libraries (LibRaw, HarfBuzz, lib2geom). Every engine pick is a candidate until its spike passes.
 - An engine, or a library it loads, may not fit GPL-3.0-or-later. No candidate is ruled out so far, and no GPL-3.0-only part ships (ADR-042). The port layer and its conformance tests keep a replacement cheap.
 - Rust has few ready-made pro widgets, so the reusable crates list is real work before apps move.
 
@@ -43,7 +43,7 @@ Layers, top to bottom; each calls only the layer below:
 2. Command API: one typed, versioned command per action. History records commands, so any session saves as code.
 3. Apps and shell services: 13 apps plus asset browser, export queue, font manager, generative. No engine code in apps.
 4. Engine ports: one stable interface per domain (raster, vector, RAW, timeline, audio, text, PDF, 3D, inference), plus one shared image codec port for reading and writing flat image files (ADR-009).
-5. Engine adapters (0.1: our own raster engine (ADR-047); wrap LibRaw, MLT, FFmpeg, PDFium and others; separate processes; pass conformance tests). Later: replacement engines (other libraries or home-built) on the same port.
+5. Engine adapters (0.1: our own raster engine (ADR-047); wrap LibRaw, FFmpeg, PDFium and others; separate processes; pass conformance tests). Later: replacement engines (other libraries or home-built) on the same port.
 
 Rules:
 - A tool never calls an engine library directly.
@@ -112,7 +112,7 @@ Names of apps and services: see `names.md`.
 | 2 | Photo library and RAW | Lightroom Classic | | rawler, then LibRaw; developing is our own (ADR-066) | Import folder, rate, develop exposure/WB/crop; edits in text sidecars; batch export headless | 1 |
 | 3 | PDF tool | Acrobat Pro | | PDFium, qpdf, Tesseract | View, merge, split, reorder, annotate, fill forms, OCR | 1 |
 | 4 | Vector editor | Illustrator | Quick design (Express) | Skia, lib2geom | Shapes, pen, booleans, text, SVG open/save, PDF export; templates, resize presets | 2 |
-| 5 | Video editor | Premiere Pro | | MLT, FFmpeg | 2 video + 2 audio tracks, cut, trim, crossfade, H.264 export; timeline as OpenTimelineIO | 2 |
+| 5 | Video editor | Premiere Pro | | FFmpeg, our own timeline (ADR-067) | 2 video + 2 audio tracks, cut, trim, crossfade, H.264 export; timeline as OpenTimelineIO | 2 |
 | 6 | Audio editor | Audition | | FFmpeg, libsndfile, RNNoise | Record, multitrack, fades, gain, noise reduction, loudness normalise; WAV/FLAC/MP3 | 2 |
 | 7 | Page layout | InDesign | Story editor (InCopy) | HarfBuzz, FreeType, ICU, Skia PDF | Threaded text frames, styles, image frames, PDF export; text-only editing view | 3 |
 | 8 | UI design | Adobe XD | | Vector editor core | Artboards, components, click-through prototype, token export | 3 |
@@ -148,7 +148,7 @@ The phases above group the apps. The work goes in this order:
 2. The app split: apps run as programs of their own (ADR-062, issues #308 to #312). It starts now, and it is a gate.
 3. After the gate: Moray and Dragonfish side by side, ahead of the PDF tool. Dragonfish and Tyrian work towards the Phase 1 gate (issue #20): a workflow develops a folder of RAWs, retouches them and exports.
 
-Gate: Tyrian runs as its own program (#312). Until then no new app is built, so that none is built twice. Not blocked: engine spikes, engine ports, shared widgets such as the timeline (#24), and work on Tyrian. Work on Tyrian that touches the same code as an open split issue waits for that issue.
+Gate: Tyrian runs as its own program (#312). It does since 2026-12-31. The gate is open until Rihoj accepts the brush delay on a real graphics card, which has been measured without the window only (`docs/raster-engine.md`). Until then no new app is built, so that none is built twice. Not blocked: engine spikes, engine ports, shared widgets such as the timeline (#24), and work on Tyrian.
 
 Every app's 0.1 gate:
 - Uses only shell regions and shared components; passes the feel checklist.

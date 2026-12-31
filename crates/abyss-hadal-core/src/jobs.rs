@@ -15,7 +15,9 @@ use crate::app::{AppEntry, OpenedImage};
 use crate::docs::{Document, Documents};
 use crate::journal::Folder;
 use crate::saved;
-use abyss_hadal_app::{DocAt, DocId, EngineHealth, EngineInfo, EngineRequest, HoldId, Kept, Link, LiveStroke, Revision, Synced};
+use abyss_hadal_app::{
+    DocAt, DocId, EngineHealth, EngineInfo, EngineRequest, ExportOptions, HoldId, Kept, Link, LiveStroke, Revision, Synced,
+};
 use abyss_hadal_remora::Listing;
 use port_harness::device::DeviceChoice;
 use std::collections::VecDeque;
@@ -95,6 +97,7 @@ impl Drop for Hold {
 pub(crate) struct Export {
     pub(crate) doc: DocId,
     pub(crate) path: PathBuf,
+    options: ExportOptions,
     pub(crate) ports: VecDeque<&'static str>,
     /// The app's documents as they were when `file.export` ran: the engine syncs to this first, so
     /// the file holds the edits made before the export and none made after.
@@ -104,11 +107,11 @@ pub(crate) struct Export {
 
 impl Export {
     /// Of `doc`, one of `app`'s in `docs`.
-    pub(crate) fn new(app: &AppEntry, doc: DocId, path: PathBuf, mut docs: Vec<Sent>) -> Export {
+    pub(crate) fn new(app: &AppEntry, doc: DocId, path: PathBuf, options: ExportOptions, mut docs: Vec<Sent>) -> Export {
         docs.retain(|d| d.app == app.id);
         let states: Vec<_> = docs.iter().map(|d| (d.id, d.revision)).collect();
         let hold = Hold(HeldBy(app.link.clone()), app.link.hold(&states));
-        Export { doc, path, ports: app.ports.iter().copied().collect(), docs, _hold: hold.into() }
+        Export { doc, path, options, ports: app.ports.iter().copied().collect(), docs, _hold: hold.into() }
     }
 }
 
@@ -287,6 +290,8 @@ pub(crate) struct EngineSlot {
     pub(crate) busy: bool,
     /// The app's documents as last sent. `None` until the first sync.
     pub(crate) sent: Option<Vec<Sent>>,
+    /// The states its last request that worked was for: what is on screen.
+    drawn: Vec<(DocId, Revision)>,
     /// The last request failed. The next command retries it even if the documents did not
     /// change (as every command synced before ADR-012); finishing a job does not, so a broken
     /// engine cannot loop.
@@ -307,12 +312,26 @@ impl EngineSlot {
             link,
             busy: false,
             sent: None,
+            drawn: vec![],
             failed: false,
             exports: VecDeque::new(),
             has_devices: engine.has_devices,
             sent_device: None,
             list_devices: false,
         }
+    }
+
+    /// Its request is done, and `worked` or not.
+    pub(crate) fn finished(&mut self, worked: bool) {
+        (self.busy, self.failed) = (false, !worked);
+        if worked {
+            self.drawn = self.sent.iter().flatten().map(|d| (d.id, d.revision)).collect();
+        }
+    }
+
+    /// Whether it has done what `doc` is now.
+    pub(crate) fn has_drawn(&self, doc: DocId, revision: Revision) -> bool {
+        self.drawn.contains(&(doc, revision))
     }
 
     pub(crate) fn health(&self) -> EngineHealth {
@@ -351,7 +370,8 @@ impl EngineSlot {
             self.sent_device = Some(device.0);
             self.send(EngineRequest::Device(device.1.clone()));
         }
-        self.send(EngineRequest::WarmUp);
+        // Nobody waits for it.
+        self.send(EngineRequest::WarmUp(mpsc::channel().0));
     }
 
     /// Starts the next request this slot owes, if it is idle: queued exports first (each
@@ -388,7 +408,7 @@ impl EngineSlot {
             None => format!("Waiting for {} engine", self.port),
         };
         self.send(match &export {
-            Some(e) => EngineRequest::Export { docs, doc: e.doc, path: e.path.clone(), reply },
+            Some(e) => EngineRequest::Export { docs, doc: e.doc, path: e.path.clone(), options: e.options, reply },
             None => EngineRequest::Sync { docs, list, reply },
         });
         Some(Job { label, kind: JobKind::Engine { port: self.port, reply: answer, export } })

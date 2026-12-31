@@ -32,6 +32,8 @@ pub use image::Image;
 pub use path::MAX_DABS;
 pub use stroke::{Device, Error, MAX_TILE_POSITION, MAX_TILES, Painted, Stroke, Target};
 
+#[cfg(test)]
+mod choices;
 #[cfg(all(test, feature = "wgpu"))]
 mod compare;
 #[cfg(test)]

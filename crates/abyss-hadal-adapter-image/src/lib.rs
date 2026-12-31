@@ -174,6 +174,7 @@ impl Handler<ImagePort> for ImageEngine {
                 lock(&self.images).insert(image, Arc::new(decoded));
                 Ok(Reply::Opened { image, info })
             }
+            Request::Probe { file } => Ok(Reply::Probed { info: decode::probe(std::io::BufReader::new(ctx.file(file)?))? }),
             Request::ReadTile { image, tx, ty, out } => {
                 let d = lock(&self.images).get(&image).cloned().ok_or_else(|| unknown("image", image))?;
                 let buf = pool(ctx)?.write(out)?;

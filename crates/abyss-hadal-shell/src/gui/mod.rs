@@ -7,15 +7,16 @@
 
 mod brush;
 mod colour;
+mod crop;
 mod dock;
 mod doctabs;
 pub mod frames;
 mod gallery;
-mod layers;
 mod loads;
 mod paint_bench;
 mod painting;
 mod palette;
+mod panels;
 mod queue;
 mod remora;
 mod settings;
@@ -27,16 +28,16 @@ mod tabstrip;
 mod unsaved;
 mod viewport;
 
+use abyss_hadal_app::ExportType;
 use abyss_hadal_core::frames::Frames;
 use abyss_hadal_core::{Config, Done, Invocation, Job, ParamKind, Shell, Value, View, panel_title};
 use abyss_hadal_log::TIMING_TARGET;
-use abyss_hadal_stub::StubState;
 use command_registry::{Key, Shortcut};
 use design_tokens::{Rgba, Tokens};
 use dock::Panes;
 use dock_layout::Layout;
 use gpu_canvas::render::Checker;
-use iced::widget::{Space, button, column, container, mouse_area, pane_grid, row, scrollable, shader, stack, text, text_input, tooltip};
+use iced::widget::{Space, button, column, container, mouse_area, pane_grid, row, scrollable, shader, stack, text, tooltip};
 use iced::{Alignment, Element, Length, Subscription, Task, keyboard, mouse, window};
 use palette::Palette;
 use std::path::PathBuf;
@@ -87,7 +88,7 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
         .iter()
         .fold(app, |app, f| app.font(*f))
         .default_font(style::UI_FONT)
-        .title(|app: &App| app.name().to_string())
+        .title(|app: &App| app.shell.title().to_string())
         .subscription(App::subscription)
         .theme(move |_: &App| theme.clone())
         .scale_factor(|app: &App| app.steps.as_ref().map_or(1.0, |s| s.scale))
@@ -103,7 +104,9 @@ pub fn run(config: Config, tokens: Tokens, opts: Options) -> Result<(), String> 
 const WINDOW: (f32, f32) = (1600.0, 1000.0);
 
 /// Commands whose path parameter names a file to write, so the GUI shows a save dialog.
-const SAVE_DIALOG: &[&str] = &["history.export_recipe", "file.export", "file.save_as", "app.save_frame_times"];
+const SAVE_DIALOG: &[&str] = &["history.export_recipe", EXPORT, "file.save_as", "app.save_frame_times"];
+
+const EXPORT: &str = "file.export";
 
 const MENUS: &[&str] = &["File", "Edit", "Image", "View", "Window"];
 
@@ -134,6 +137,8 @@ pub enum Message {
     /// During a tab drag, the cursor entered (true) or left a drop zone of a group's body: an
     /// edge, or the middle (`None`).
     ZoneHover(usize, Option<dock_layout::Side>, bool),
+    /// Which of Ctrl, Shift, Alt and Cmd are down.
+    Modifiers(keyboard::Modifiers),
     /// The left mouse button went down (true) or up anywhere in the window, captured or not.
     LeftButton(bool),
     Resized(pane_grid::ResizeEvent),
@@ -142,15 +147,15 @@ pub enum Message {
     NavKey(&'static str),
     Palette(palette::Msg),
     Remora(remora::Msg),
-    Layers(layers::Msg),
+    /// A control of a panel that an app describes.
+    Panels(panels::Msg),
     Brush(brush::Msg),
     /// The pointer on the canvas with a painting tool.
     Paint(painting::Msg),
-    TintDraft(String),
+    /// The pointer on the canvas with the crop tool.
+    Crop(crop::Msg),
     /// The settings page's thread count, as typed.
     ThreadsDraft(String),
-    /// The pointer on the tint picker.
-    TintPick(colour_widgets::Input),
     Frame(std::time::Instant),
     /// One of the window's first frames ([`App::frames_to_warm_up`]).
     EarlyFrame,
@@ -183,19 +188,16 @@ struct App {
     synced: Layout,
     palette: Palette,
     remora: remora::Remora,
-    layers: layers::Panel,
+    panels: panels::Panels,
     brush: brush::Panel,
     status: String,
     status_error: bool,
     /// When the last stroke began; its points count from here.
     stroke_start: Instant,
-    tint_draft: String,
+    /// What the crop tool has marked.
+    crop: Option<crop::Marked>,
     /// The thread count typed on the settings page, until a device command runs.
     threads_draft: Option<String>,
-    /// The Properties panel's tint picker. It and `tint_draft` show the same colour.
-    tint_picker: colour_widgets::Picker,
-    /// The active document's tint when last looked at ([`App::follow_tint`]).
-    tint_seen: Option<Rgba>,
     menu_open: Option<usize>,
     /// The right-click menu of a document tab.
     tab_menu: Option<doctabs::Menu>,
@@ -261,15 +263,13 @@ impl App {
             look,
             palette: Palette::default(),
             remora: Default::default(),
-            layers: Default::default(),
+            panels: Default::default(),
             brush: Default::default(),
             status: "Ready".into(),
             status_error: false,
             stroke_start: Instant::now(),
-            tint_draft: "#FF8800".into(),
+            crop: None,
             threads_draft: None,
-            tint_picker: colour_widgets::Picker::new(colour_widgets::Space::srgb(), [1.0, 136.0 / 255.0, 0.0]),
-            tint_seen: None,
             menu_open: None,
             tab_menu: None,
             shot: opts.shot,
@@ -337,6 +337,7 @@ impl App {
                 }
             }
             app.sync_layout();
+            panels::follow(&mut app);
             brush::follow(&mut app);
         }
         app.asks.offer = !app.capturing() && !app.shell.recoveries().is_empty();
@@ -370,6 +371,9 @@ impl App {
         if self.shell.is_painting() && !inv.id.starts_with("view.") {
             return Task::batch([painting::end(self), self.run(inv)]);
         }
+        if !inv.id.starts_with("view.") {
+            self.crop = None;
+        }
         // A capture run is scripted: nobody is there to answer.
         let goal = match (inv.id.as_str(), self.shell.docs().active_id()) {
             _ if self.capturing() => None,
@@ -400,7 +404,7 @@ impl App {
     /// Nothing here waits on an engine: the work a command starts runs off this thread.
     fn run_now(&mut self, inv: Invocation) -> Task<Message> {
         self.frame_times.command(&inv.id);
-        self.layers.opacity = None;
+        self.panels.sliding = None;
         let was_open = self.shell.palette_open();
         let (r, jobs) = self.shell.submit(&inv);
         match r {
@@ -412,7 +416,7 @@ impl App {
             Err(e) => self.set_status(e.to_string(), true),
         }
         self.sync_layout();
-        self.follow_tint();
+        panels::follow(self);
         brush::follow(self);
         if inv.id == "device.use" {
             self.threads_draft = None;
@@ -433,36 +437,6 @@ impl App {
             tasks.push(iced::widget::operation::focus(palette::INPUT_ID));
         }
         Task::batch(tasks)
-    }
-
-    fn active_tint(&self) -> Option<Rgba> {
-        self.shell.active_doc()?.state_as::<StubState>()?.tint
-    }
-
-    /// Shows the document's tint in the picker and hex field when a command changed it (undo, a
-    /// recipe, another document). A cleared tint leaves the last colour there to use again.
-    fn follow_tint(&mut self) {
-        let now = self.active_tint();
-        if self.tint_seen == now || self.tint_picker.dragging() {
-            return;
-        }
-        self.tint_seen = now;
-        if let Some(c) = now {
-            self.tint_draft = c.hex();
-            self.tint_picker.set_rgb8([c.r, c.g, c.b]);
-        }
-    }
-
-    /// The hex field follows the drag; the drag's end runs one command, so it is one undo step.
-    fn tint_pick(&mut self, input: colour_widgets::Input) -> Task<Message> {
-        let layout = colour::picker_layout(&self.look);
-        let Some(change) = self.tint_picker.input(input, &layout) else { return Task::none() };
-        let [r, g, b] = self.tint_picker.rgb8();
-        self.tint_draft = format!("#{r:02X}{g:02X}{b:02X}");
-        if change != colour_widgets::Change::Done || self.active_tint().is_some_and(|t| [t.r, t.g, t.b] == [r, g, b]) {
-            return Task::none();
-        }
-        self.run(Invocation::new("stub.set_tint").arg("color", Value::Text(self.tint_draft.clone())))
     }
 
     /// Runs each job off this thread and reports back as [`Message::Done`]. Plain threads, not the
@@ -536,14 +510,34 @@ impl App {
                     Task::none()
                 }
             },
-            [p] if p.kind == ParamKind::Path && spec.params.len() == 1 => self.file_dialog(id),
+            // An export's options depend on the kind of file: they come after the dialog.
+            [p] if p.kind == ParamKind::Path && (spec.params.len() == 1 || id == EXPORT) => self.file_dialog(id),
             _ => {
                 let form = palette::Form::new(spec, &self.shell);
-                let t = self.run(Invocation::new("palette.open"));
-                self.palette.form = Some(form);
-                t.chain(iced::widget::operation::focus(palette::field_id(0)))
+                self.open_form(form, 0)
             }
         }
+    }
+
+    /// Shows a form in the palette, with the cursor in one of its fields.
+    fn open_form(&mut self, form: palette::Form, field: usize) -> Task<Message> {
+        let t = self.run(Invocation::new("palette.open"));
+        self.palette.form = Some(form);
+        t.chain(iced::widget::operation::focus(palette::field_id(field)))
+    }
+
+    /// The user named the file for an export: asks for what that kind of file takes, or exports.
+    fn export_to(&mut self, path: String) -> Task<Message> {
+        let types = self.shell.active_doc().map_or(&[][..], |d| self.shell.exports(d.id()));
+        let of = ExportType::of(types, std::path::Path::new(&path)).filter(|t| t.quality.is_some() || t.background);
+        let (Some(of), Some(spec)) = (of, self.shell.registry().spec(EXPORT)) else {
+            return self.run(Invocation::new(EXPORT).arg("path", Value::Text(path)));
+        };
+        let mut form = palette::Form::new(spec, &self.shell);
+        form.set("path", path);
+        form.set("quality", of.quality.unwrap_or_default().to_string());
+        form.leave_out(|name| (name == "quality" && of.quality.is_none()) || (name == "background" && !of.background));
+        self.open_form(form, 1)
     }
 
     /// Asks for the file `id` reads or writes.
@@ -565,8 +559,8 @@ impl App {
                 Task::perform(dialog.save_file(), move |h| Message::PathChosen(id, h.map(|h| h.path().to_path_buf())))
             }
             _ => {
-                let export = self.shell.active_doc().and_then(|d| self.shell.export_type(d.id())).filter(|_| id == "file.export");
-                file_dialog(id, SAVE_DIALOG.contains(&id), export)
+                let doc = self.shell.active_doc().filter(|_| id == EXPORT);
+                file_dialog(id, SAVE_DIALOG.contains(&id), doc.map_or(&[], |d| self.shell.exports(d.id())))
             }
         }
     }
@@ -621,6 +615,7 @@ impl App {
             }
             Message::Unsaved(m) => unsaved::update(self, m),
             Message::CloseRequested => self.run(Invocation::new("app.quit")),
+            Message::PathChosen(EXPORT, Some(p)) => self.export_to(p.display().to_string()),
             Message::PathChosen(id, Some(p)) => self.run(Invocation::new(id).arg("path", Value::Text(p.display().to_string()))),
             Message::Dragged(pane_grid::DragEvent::Dropped { pane, target }) => {
                 self.panes.drop(pane, target);
@@ -639,6 +634,10 @@ impl App {
                 self.tab_drag.zone(g, side, inside);
                 Task::none()
             }
+            Message::Modifiers(m) => {
+                self.panels.modifiers = m;
+                Task::none()
+            }
             Message::LeftButton(true) => {
                 self.tab_drag.press(self.shell.layout());
                 Task::none()
@@ -646,7 +645,7 @@ impl App {
             Message::LeftButton(false) => match self.tab_drag.release(self.shell.layout()) {
                 Some((panel, drop)) => self.run(tab_drop(panel, drop)),
                 None if self.shell.is_painting() => painting::end(self),
-                None => layers::release(self),
+                None => panels::release(self),
             },
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
                 self.panes.resize(split, ratio);
@@ -663,6 +662,10 @@ impl App {
                     && modifiers.is_empty()
                 {
                     return if repeat { Task::none() } else { palette::update(self, palette::Msg::Submit) };
+                }
+                let enter = key == keyboard::Key::Named(keyboard::key::Named::Enter) && modifiers.is_empty();
+                if enter && !repeat && !self.covered() && crop::rect(self).is_some() {
+                    return crop::apply(self);
                 }
                 // Navigation keys arrive through `NavKey` instead, captured or not.
                 if self.covered() || NAV_KEYS.contains(&sc.key.as_str()) {
@@ -688,7 +691,10 @@ impl App {
                     return Task::none();
                 }
                 if !self.shell.palette_open() {
-                    if k == "escape" && self.layers.escape() {
+                    if k == "escape" && !self.shell.settings_open() && crop::drop_mark(self) {
+                        return Task::none();
+                    }
+                    if k == "escape" && self.panels.escape() {
                         return Task::none();
                     }
                     let close = k == "escape" && self.shell.settings_open();
@@ -705,21 +711,14 @@ impl App {
             Message::Key(_) => Task::none(),
             Message::Palette(pm) => palette::update(self, pm),
             Message::Remora(m) => remora::update(self, m),
-            Message::Layers(m) => layers::update(self, m),
+            Message::Panels(m) => panels::update(self, m),
             Message::Brush(m) => brush::update(self, m),
             Message::Paint(m) => painting::update(self, m),
-            Message::TintDraft(s) => {
-                if let Some(c) = Rgba::parse(&s) {
-                    self.tint_picker.set_rgb8([c.r, c.g, c.b]);
-                }
-                self.tint_draft = s;
-                Task::none()
-            }
+            Message::Crop(m) => crop::update(self, m),
             Message::ThreadsDraft(s) => {
                 self.threads_draft = Some(s);
                 Task::none()
             }
-            Message::TintPick(input) => self.tint_pick(input),
             Message::CanvasSize([w, h]) => {
                 self.shell.set_viewport([w as f64, h as f64]);
                 Task::none()
@@ -734,7 +733,7 @@ impl App {
                     Ok(None) => {}
                     Err(e) => self.set_status(e.to_string(), true),
                 }
-                self.follow_tint();
+                panels::follow(self);
                 let more = self.spawn_jobs(more);
                 match goal {
                     // Asks again if there were edits during the save.
@@ -949,6 +948,7 @@ impl App {
             iced::event::listen_with(nav_key),
             iced::event::listen_with(left_button),
             iced::event::listen_with(focus_change),
+            iced::event::listen_with(modifiers),
             self.queue.subscription(&self.shell),
         ])
     }
@@ -1087,15 +1087,15 @@ impl App {
 
     /// Wraps a control that runs `id` in a tooltip: the command's title, then its shortcut and
     /// command id (`design-system.md`: tooltips always show both).
-    fn tip<'a>(&self, content: impl Into<Element<'a, Message>>, id: &'static str) -> Element<'a, Message> {
+    fn tip<'a>(&self, content: impl Into<Element<'a, Message>>, id: &str) -> Element<'a, Message> {
         self.tip_at(content, id, tooltip::Position::Bottom)
     }
 
-    fn tip_at<'a>(&self, content: impl Into<Element<'a, Message>>, id: &'static str, position: tooltip::Position) -> Element<'a, Message> {
+    fn tip_at<'a>(&self, content: impl Into<Element<'a, Message>>, id: &str, position: tooltip::Position) -> Element<'a, Message> {
         let l = &self.look;
         let ty = &l.t.type_;
         let spec = self.shell.registry().spec(id);
-        let title = spec.map(|s| s.title).unwrap_or(id);
+        let title = spec.map_or(id, |s| s.title).to_string();
         let meta = match spec.and_then(|s| s.shortcut.as_ref()) {
             Some(sc) => format!("{} · {id}", sc.label()),
             None => id.to_string(),
@@ -1108,15 +1108,6 @@ impl App {
         .padding([l.t.space.s2, l.t.space.s3])
         .style(l.tooltip());
         tooltip(content, chip, position).gap(l.t.space.s2).into()
-    }
-
-    /// What the window title and the header call the window: the app whose document is active, or the
-    /// suite.
-    fn name(&self) -> &'static str {
-        match self.shell.active_doc().map(|d| d.app()) {
-            Some(abyss_hadal_tyrian::ID) => "Tyrian",
-            _ => "Hadal",
-        }
     }
 
     fn title_bar(&self) -> Element<'_, Message> {
@@ -1145,7 +1136,7 @@ impl App {
         .style(l.secondary())
         .on_press(Message::Command("palette.open"));
         let bar = row![
-            container(self.label(self.name(), &ty.heading).color(l.text)).width(app_name_width(l)).padding([0.0, l.t.space.s4]),
+            container(self.label(self.shell.title(), &ty.heading).color(l.text)).width(app_name_width(l)).padding([0.0, l.t.space.s4]),
             row(menus).spacing(l.t.space.s1),
             Space::new().width(Length::Fill),
             trigger,
@@ -1193,7 +1184,11 @@ impl App {
     fn menu_panel<'a>(&'a self, items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
         let l = &self.look;
         mouse_area(
-            container(column(items)).id(steps::region("menu")).width(self.menu_panel_width()).padding(l.t.space.s2).style(l.raised()),
+            container(scrollable(column(items)))
+                .id(steps::region("menu"))
+                .width(self.menu_panel_width())
+                .padding(l.t.space.s2)
+                .style(l.raised()),
         )
         .on_press(Message::Noop)
         .into()
@@ -1338,10 +1333,10 @@ impl App {
     fn panel(&self, id: &str) -> Element<'_, Message> {
         match id {
             "canvas" => self.canvas_panel(),
-            "properties" => self.properties_panel(),
+            "properties" => panels::properties(self),
             "history" => self.history_panel(),
             "remora" => remora::view(self),
-            "layers" => layers::view(self),
+            "layers" => panels::layers(self),
             "brush" => brush::view(self),
             "queue" => queue::panel(self),
             other => self.note(format!("Unknown panel `{other}`")),
@@ -1429,113 +1424,37 @@ impl App {
                 let log = self.bench.as_ref().map(|b| &b.log).or(self.paint_bench.as_ref().map(|b| &b.log)).cloned();
                 let pending = self.canvas_pending.clone();
                 let (paints, covered) = (painting::paints(self), self.covered());
-                return column![
-                    tabs,
-                    shader(viewport::Canvas {
-                        image,
-                        paints,
-                        covered,
-                        view,
-                        surround,
-                        checker,
-                        log,
-                        pending,
-                        frames: self.frame_times.clone()
-                    })
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                ]
-                .into();
+                let canvas = shader(viewport::Canvas {
+                    image,
+                    paints,
+                    crops: crop::crops(self),
+                    covered,
+                    view,
+                    surround,
+                    checker,
+                    log,
+                    pending,
+                    frames: self.frame_times.clone(),
+                })
+                .width(Length::Fill)
+                .height(Length::Fill);
+                // Always a stack: with another widget in its place the canvas would lose its state, and with
+                // it the drag that marks.
+                let marked = crop::overlay(self, view).unwrap_or_else(|| Space::new().into());
+                return column![tabs, stack![canvas, marked]].into();
             }
             Some(d) => {
                 let name = self.label(d.name().to_string(), &ty.title).color(l.text);
-                match d.state_as::<StubState>() {
-                    Some(s) => column![
-                        name,
-                        self.label(
-                            format!("invert {}   tint {}", on_off(s.invert), s.tint.map(|c| c.hex()).unwrap_or_else(|| "none".into())),
-                            &ty.mono
-                        )
-                        .color(l.text_secondary),
-                        self.label("No pixels: stub file. Open a PNG, or run doc.new_test.", &ty.body).color(l.text_muted),
-                    ],
-                    // Its engine has not sent the first pixels yet.
-                    None => column![name, self.label("Loading", &ty.body).color(l.text_muted)],
-                }
-                .spacing(l.t.space.s3)
-                .align_x(Alignment::Center)
-                .into()
+                // Without word from its app: its engine has not sent the first pixels yet.
+                let loading = || vec![self.label("Loading", &ty.body).color(l.text_muted).into()];
+                column![name]
+                    .extend(panels::canvas(self, d).unwrap_or_else(loading))
+                    .spacing(l.t.space.s3)
+                    .align_x(Alignment::Center)
+                    .into()
             }
         };
         column![tabs, container(centre).center(Length::Fill)].into()
-    }
-
-    fn properties_panel(&self) -> Element<'_, Message> {
-        let l = &self.look;
-        let ty = &l.t.type_;
-        let Some(d) = self.shell.active_doc() else { return self.note("No document.") };
-        let title = column![
-            self.label(d.name().to_string(), &ty.heading).color(l.text),
-            self.label(d.path().display().to_string(), &ty.mono).color(l.text_muted),
-        ]
-        .spacing(l.t.space.s3);
-        // App panels: only the stub's for now. A toolkit-neutral way for an app to describe its
-        // panel is not designed yet (ADR-003 leaves UI out of the app trait).
-        let Some(stub) = d.state_as::<StubState>() else {
-            return column![title, self.label("No properties for this document.", &ty.body).color(l.text_muted)]
-                .spacing(l.t.space.s3)
-                .padding(l.t.space.s5)
-                .into();
-        };
-        let heading = |s: &'static str| self.label(s.to_uppercase(), &ty.label).color(l.text_muted);
-        let swatch_color = stub.tint.map(style::color).unwrap_or(l.surface_3);
-        let swatch = container(Space::new()).width(l.t.space.s6).height(l.t.space.s6).style(move |_| container::Style {
-            background: Some(swatch_color.into()),
-            border: iced::Border { color: l.border_strong, width: 1.0, radius: l.t.radius.sm.into() },
-            ..Default::default()
-        });
-        let set = Invocation::new("stub.set_tint").arg("color", Value::Text(self.tint_draft.clone()));
-        let tint_row = row![
-            swatch,
-            text_input("RRGGBB", &self.tint_draft)
-                .on_input(Message::TintDraft)
-                .on_submit(Message::Run(set.clone()))
-                .size(ty.mono.size)
-                .font(l.font(&ty.mono))
-                .padding(l.t.space.s2)
-                .width(l.t.space.s8 * 2.0)
-                .style(l.field(design_tokens::Rgba::parse(&self.tint_draft).is_none())),
-            self.tip(
-                button(self.label("Set", &ty.ui)).padding([l.t.space.s2, l.t.space.s4]).style(l.primary()).on_press(Message::Run(set)),
-                "stub.set_tint"
-            ),
-            self.tip(
-                button(self.label("Clear", &ty.ui))
-                    .padding([l.t.space.s2, l.t.space.s4])
-                    .style(l.ghost())
-                    .on_press_maybe(stub.tint.map(|_| Message::Command("stub.clear_tint"))),
-                "stub.clear_tint"
-            ),
-        ]
-        .spacing(l.t.space.s3)
-        .align_y(Alignment::Center);
-        column![
-            title,
-            heading("Invert"),
-            self.tip(
-                button(self.label(format!("Invert: {}", on_off(stub.invert)), &ty.ui))
-                    .padding([l.t.space.s2, l.t.space.s4])
-                    .style(l.secondary())
-                    .on_press(Message::Command("stub.invert")),
-                "stub.invert"
-            ),
-            heading("Tint"),
-            colour::picker(l, &self.tint_picker, &colour::picker_layout(l), Some(Message::TintPick)),
-            tint_row,
-        ]
-        .spacing(l.t.space.s3)
-        .padding(l.t.space.s5)
-        .into()
     }
 
     fn history_panel(&self) -> Element<'_, Message> {
@@ -1575,10 +1494,6 @@ impl App {
             if list.is_empty() { self.note(if has_doc { "No edits yet." } else { "No document." }) } else { column(list).into() };
         column![actions, scrollable(list).height(Length::Fill)].spacing(l.t.space.s3).padding(l.t.space.s5).into()
     }
-}
-
-fn on_off(b: bool) -> &'static str {
-    if b { "on" } else { "off" }
 }
 
 // Title bar geometry. Fixed widths, built from spacing tokens, so a dropdown can sit under its
@@ -1651,6 +1566,14 @@ fn left_button(event: iced::Event, _status: iced::event::Status, _window: window
     }
 }
 
+/// The keys that change what a click does, also while a text field has the focus.
+fn modifiers(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
+        _ => None,
+    }
+}
+
 fn focus_change(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
     match event {
         iced::Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
@@ -1707,20 +1630,21 @@ fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut> {
     Some(Shortcut { primary: m.command(), ctrl: m.control(), shift: m.shift(), alt: m.alt(), key: Key::new(&name) })
 }
 
-/// `export` is the extension `file.export` writes.
-fn file_dialog(id: &'static str, save: bool, export: Option<&'static str>) -> Task<Message> {
+/// `exports` is what `file.export` writes.
+fn file_dialog(id: &'static str, save: bool, exports: &[ExportType]) -> Task<Message> {
     let mut d = rfd::AsyncFileDialog::new();
     if id.contains("recipe") {
         d = d.add_filter("Recipe", &["hcl"]);
-    } else if let Some(ext) = export {
-        d = d.add_filter(format!("{} file", ext.to_uppercase()), &[ext]);
+    }
+    for t in exports {
+        d = d.add_filter(format!("{} file", t.name), t.extensions);
     }
     let chosen = move |h: Option<rfd::FileHandle>| Message::PathChosen(id, h.map(|h| h.path().to_path_buf()));
     if id == "remora.browse" {
         return Task::perform(d.pick_folder(), chosen);
     }
     // Not the name of the file the document came from, which would be a click away from being replaced.
-    let name = export.map_or("history.recipe.hcl".into(), |ext| format!("export.{ext}"));
+    let name = exports.first().map_or("history.recipe.hcl".into(), |t| format!("export.{}", t.extensions[0]));
     if save { Task::perform(d.set_file_name(name).save_file(), chosen) } else { Task::perform(d.pick_file(), chosen) }
 }
 
@@ -1759,7 +1683,7 @@ mod tests {
         ("doctabs.rs", include_str!("doctabs.rs")),
         ("frames.rs", include_str!("frames.rs")),
         ("gallery.rs", include_str!("gallery.rs")),
-        ("layers.rs", include_str!("layers.rs")),
+        ("panels.rs", include_str!("panels.rs")),
         ("tabdrag.rs", include_str!("tabdrag.rs")),
         ("queue.rs", include_str!("queue.rs")),
         ("sheet.rs", include_str!("sheet.rs")),
@@ -1815,6 +1739,86 @@ mod tests {
         App::boot(config, look, Options::default()).0
     }
 
+    /// The manifest of the image adapter, next to it as hadal puts it there.
+    fn image_adapter() -> std::path::PathBuf {
+        use port_harness::conformance::AdapterBinary;
+        static IMAGE: AdapterBinary =
+            AdapterBinary::new("abyss-hadal-adapter-image", "hadal-adapter-image", "HADAL_ADAPTER_IMAGE_BIN", env!("CARGO_MANIFEST_DIR"));
+        let path = IMAGE.path().unwrap().with_file_name(crate::IMAGE_MANIFEST_NAME);
+        if std::fs::read(&path).ok().as_deref() != Some(crate::IMAGE_MANIFEST) {
+            std::fs::write(&path, crate::IMAGE_MANIFEST).unwrap();
+        }
+        path
+    }
+
+    /// With the image engine too, and documents in `dir`.
+    pub(super) fn with_engines(dir: &std::path::Path) -> App {
+        let images: std::sync::Arc<dyn abyss_hadal_app::Images> =
+            std::sync::Arc::new(abyss_hadal_port_image_host::ImageHost::from_manifest(image_adapter()));
+        let (apps, problems) = abyss_hadal_app::program::find(&crate::app_folder().unwrap(), env!("CARGO_PKG_VERSION"), Some(&images));
+        assert_eq!(problems, [""; 0]);
+        let mut app = app_with(Config::default());
+        let config = Config { documents_dir: Some(dir.into()), ..Config::default() };
+        app.shell = Shell::with_programs(config, vec![], apps).0;
+        app
+    }
+
+    /// Runs a task to its end, with all it starts, as the runtime would.
+    pub(super) fn finish(app: &mut App, task: Task<Message>) {
+        use iced::futures::{StreamExt, executor::block_on};
+        use iced_test::runtime::{Action, task::into_stream};
+        let mut running: Vec<_> = into_stream(task).into_iter().collect();
+        while let Some(mut stream) = running.pop() {
+            while let Some(action) = block_on(stream.next()) {
+                if let Action::Output(m) = action {
+                    running.extend(into_stream(app.update(m)));
+                }
+            }
+        }
+    }
+
+    /// From the save dialog's answer to the file.
+    #[test]
+    fn an_export_asks_for_what_its_format_takes() {
+        let d = tempfile::tempdir().unwrap();
+        let mut app = with_engines(d.path());
+        let new = Invocation::new("tyrian.new").arg("width", Value::Int(64)).arg("height", Value::Int(48));
+        app.shell.run(&new).unwrap();
+        let choose = |app: &mut App, name: &str| {
+            let to = d.path().join(name);
+            let task = app.update(Message::PathChosen(EXPORT, Some(to.clone())));
+            finish(app, task);
+            to
+        };
+        let first = |path: &std::path::Path| std::fs::read(path).unwrap()[..4].to_vec();
+
+        for (name, starts) in [("a.png", &b"\x89PNG"[..]), ("a.tif", b"II*\0")] {
+            let to = choose(&mut app, name);
+            assert!(app.palette.form.is_none() && !app.status_error, "{name}: {}", app.status);
+            assert_eq!(first(&to), starts, "{name}");
+        }
+
+        let webp = choose(&mut app, "a.webp");
+        assert!(app.shell.palette_open() && !webp.exists());
+        assert!(shows(&app, "Export") && !shows(&app, "background (optional): What goes behind transparent parts in a JPEG: RRGGBB, sRGB"));
+        let task = app.update(Message::Palette(palette::Msg::Submit));
+        finish(&mut app, task);
+        assert_eq!(first(&webp), b"RIFF", "{}", app.status);
+
+        let jpeg = choose(&mut app, "a.jpg");
+        assert!(!jpeg.exists());
+        assert!(shows(&app, "background (optional): What goes behind transparent parts in a JPEG: RRGGBB, sRGB"));
+        let mut write = |i: usize, text: &str| drop(app.update(Message::Palette(palette::Msg::Field(i, text.into()))));
+        write(1, "100");
+        write(2, "3080C0");
+        let task = app.update(Message::Palette(palette::Msg::Submit));
+        finish(&mut app, task);
+        assert!(!app.shell.palette_open() && app.status.ends_with("Transparent parts show the background colour."), "{}", app.status);
+        let images = std::sync::Arc::new(abyss_hadal_port_image_host::ImageHost::from_manifest(image_adapter()));
+        let px = images.open(&jpeg).unwrap().1.pyramid.pixel(0, 20, 20);
+        assert!(px.iter().zip([0x30, 0x80, 0xC0, 0xFF]).all(|(a, b)| a.abs_diff(b) <= 2), "{px:?}");
+    }
+
     #[test]
     fn the_watchdog_sees_updates_views_and_the_last_command() {
         let mut a = app();
@@ -1848,7 +1852,12 @@ mod tests {
     /// (a click that lands on the open menu's panel sends `Noop`). Tasks are dropped: nothing
     /// here needs a job to finish.
     pub(super) fn click(app: &mut App, label: &str) -> usize {
-        let mut ui = iced_test::simulator(app.view());
+        click_in(app, (1024.0, 768.0), label)
+    }
+
+    /// [`click`] in a window of this size.
+    pub(super) fn click_in(app: &mut App, (width, height): (f32, f32), label: &str) -> usize {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, height), app.view());
         ui.click(label).unwrap_or_else(|e| panic!("cannot click {label:?}: {e}"));
         let messages: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::Noop)).collect();
         let n = messages.len();
@@ -1863,7 +1872,7 @@ mod tests {
     }
 
     /// Opens a stub document without waiting for its engine (no adapter runs in this test).
-    fn open_stub(app: &mut App) -> std::path::PathBuf {
+    pub(super) fn open_stub(app: &mut App) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("hadal-gui-test-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("in.hstb");
@@ -1879,7 +1888,7 @@ mod tests {
         // The window title, whether the header says the same, and where the first menu is.
         let named = |app: &App| {
             let file = iced_test::simulator(app.view()).find("File").unwrap().bounds();
-            (app.name(), shows(app, app.name()), file)
+            (app.shell.title(), shows(app, app.shell.title()), file)
         };
         let run = |app: &mut App, i: Invocation| {
             let _ = app.update(Message::Run(i));
@@ -1915,48 +1924,54 @@ mod tests {
         let _ = app.update(Message::Run(Invocation::new("file.open").arg("path", Value::Text(file.display().to_string()))));
         let doc = app.shell.active_doc().unwrap();
         assert!(doc.name() == "picture.png" && doc.image().is_none(), "{}", app.status);
-        let state = format!("{:?}", doc.state_as::<abyss_hadal_tyrian::Layers>().unwrap());
-        assert_eq!((shows(&app, "Loading"), shows(&app, STUB), shows(&app, &state)), (true, false, false));
+        assert_eq!((shows(&app, "Loading"), shows(&app, STUB)), (true, false));
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn history(app: &App) -> (Vec<String>, Vec<String>) {
+    /// #311: an app that crashes takes neither the window nor its document with it.
+    #[test]
+    fn an_app_that_stops_working_leaves_its_document_as_it_was() {
+        use abyss_hadal_app::program;
+        use port_harness::conformance::AdapterBinary;
+        static PROBE: AdapterBinary =
+            AdapterBinary::new("abyss-hadal-app-conformance", "app-probe", "HADAL_APP_PROBE_BIN", env!("CARGO_MANIFEST_DIR"));
+        let probe = program::app(&PROBE.path().unwrap(), "0.0.0", program::Limits::default(), None).unwrap();
+        let mut app = app();
+        app.shell = Shell::with_programs(Config::default(), vec![], vec![probe.clone()]).0;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.probe");
+        std::fs::write(&file, "").unwrap();
+        let run = |app: &mut App, i: Invocation| {
+            let task = app.update(Message::Run(i));
+            finish(app, task);
+        };
+        let grey = |app: &App| app.shell.active_doc().and_then(|d| Some(d.image()?.pyramid.pixel(0, 0, 0)[0]));
+        run(&mut app, Invocation::new("doc.new_test"));
+        run(&mut app, Invocation::new("file.open").arg("path", Value::Text(file.display().to_string())));
+        run(&mut app, Invocation::new("probe.up"));
+        assert_eq!(grey(&app), Some(1), "{}", app.status);
+
+        run(&mut app, Invocation::new("probe.crash"));
+        assert!(app.status_error && app.status.contains("Probe stopped working"), "{}", app.status);
+        assert_eq!((grey(&app), app.shell.docs().len()), (Some(1), 2), "the picture and the tabs stay");
+        run(&mut app, Invocation::new("doc.next"));
+        run(&mut app, Invocation::new("view.zoom_in"));
+        assert!(!app.status_error, "the other document works: {}", app.status);
+
+        // Killed while nothing happens: the next edit finds everything as it was.
+        run(&mut app, Invocation::new("doc.next"));
+        run(&mut app, Invocation::new("probe.up"));
+        assert_eq!(grey(&app), Some(2), "{}", app.status);
+        abyss_hadal_app_conformance::process::kill(probe.pid().unwrap());
+        run(&mut app, Invocation::new("probe.up"));
+        assert_eq!(grey(&app), Some(3), "{}", app.status);
+        assert!(app.status.contains("Your edits are back"), "{}", app.status);
+        assert_eq!(history(&app).0, ["probe.up"; 3]);
+    }
+
+    pub(super) fn history(app: &App) -> (Vec<String>, Vec<String>) {
         let (done, undone) = app.shell.history();
         (done.iter().map(|e| e.invocation.id.clone()).collect(), undone.iter().map(|e| e.invocation.id.clone()).collect())
-    }
-
-    /// #23: a drag on the picker previews in the hex field and lands as one undo step, and the
-    /// picker follows undo.
-    #[test]
-    fn a_drag_on_the_tint_picker_is_one_command() {
-        use colour_widgets::{Input, Point};
-        let mut app = app();
-        let dir = open_stub(&mut app);
-        let pick = |app: &mut App, i| drop(app.update(Message::TintPick(i)));
-        let _ = app.update(Message::Run(Invocation::new("stub.set_tint").arg("color", Value::Text("#0000FF".into()))));
-        assert_eq!((app.tint_draft.as_str(), app.tint_picker.rgb8()), ("#0000FF", [0, 0, 255]));
-
-        // The square's top left corner is white, its bottom black.
-        pick(&mut app, Input::Press(Point::new(40.0, 40.0)));
-        pick(&mut app, Input::Move(Point::new(0.0, 0.0)));
-        assert_eq!(app.tint_draft, "#FFFFFF");
-        assert_eq!(history(&app).0.len(), 1, "a drag records nothing until it ends");
-        pick(&mut app, Input::Release);
-        assert_eq!(history(&app).0, ["stub.set_tint", "stub.set_tint"]);
-        assert_eq!(app.active_tint().unwrap().hex(), "#FFFFFF");
-
-        // The same colour again is no edit; a cancelled drag is none either.
-        pick(&mut app, Input::Press(Point::new(0.0, 0.0)));
-        pick(&mut app, Input::Release);
-        pick(&mut app, Input::Press(Point::new(0.0, 100.0)));
-        pick(&mut app, Input::Cancel);
-        assert_eq!((history(&app).0.len(), app.tint_draft.as_str()), (2, "#FFFFFF"));
-
-        let _ = app.update(Message::Run(Invocation::new("history.undo")));
-        assert_eq!((app.tint_draft.as_str(), app.tint_picker.rgb8()), ("#0000FF", [0, 0, 255]));
-        let _ = app.update(Message::TintDraft("#00FF00".into()));
-        assert_eq!(app.tint_picker.rgb8(), [0, 255, 0], "typing moves the picker");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// #62: menus drive the same commands as everything else, and disabled items do nothing.
@@ -1976,7 +1991,7 @@ mod tests {
         assert_eq!(click(&mut app, "Edit"), 1, "closes the menu");
 
         click(&mut app, "Image");
-        assert_eq!(click(&mut app, "Invert"), 1);
+        assert_eq!(click_in(&mut app, WINDOW, "Invert"), 1);
         assert_eq!(history(&app), (vec!["stub.invert".to_string()], vec![]));
         assert_eq!(app.menu_open, None, "picking an item closes the menu");
 
@@ -1986,6 +2001,25 @@ mod tests {
         click(&mut app, "Edit");
         assert_eq!(click(&mut app, "Redo"), 1);
         assert_eq!(history(&app).0, ["stub.invert"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The Image menu has every app's edits, which are more than a small window has room for.
+    #[test]
+    fn a_menu_longer_than_the_window_scrolls() {
+        let mut app = app();
+        let dir = open_stub(&mut app);
+        click(&mut app, "Image");
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1024.0, 400.0), app.view());
+        let mut place = |scroll: f32| {
+            let first = ui.find("Image").unwrap().bounds();
+            ui.point_at(iced::Point::new(first.center_x(), 200.0));
+            let delta = iced::mouse::ScrollDelta::Pixels { x: 0.0, y: scroll };
+            ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta })]);
+            ui.find("Flip image...").unwrap().visible_bounds().is_some_and(|b| b.height > 1.0)
+        };
+        assert!(!place(0.0), "below the window's edge");
+        assert!(place(-10_000.0));
         let _ = std::fs::remove_dir_all(dir);
     }
 

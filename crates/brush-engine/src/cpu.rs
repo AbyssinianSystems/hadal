@@ -216,6 +216,11 @@ impl Tile {
 
     fn finish(&mut self, style: &Style, part: Part) {
         match (style.wet, style.mode, style.pigment) {
+            (true, Mode::Inside, _) => {
+                self.settle(style, part, |b, p| if b.w == 0.0 || p.w == 0.0 || p == premultiplied(b) { b } else { inside_wet(b, p) })
+            }
+            (_, Mode::Inside, false) => self.settle(style, part, |b, s| if s.w == 0.0 || b.w == 0.0 { b } else { inside(b, s) }),
+            (_, Mode::Inside, true) => self.settle(style, part, |b, s| if s.w == 0.0 || b.w == 0.0 { b } else { inside_pigment(b, s) }),
             (true, ..) => self.settle(style, part, |b, p| if p == premultiplied(b) { b } else { straight(p) }),
             (_, Mode::Erase, _) => self.settle(style, part, |b, s| if s.w == 0.0 { b } else { straight(erased(premultiplied(b), s)) }),
             (_, Mode::Paint, false) => self.settle(style, part, |b, s| if s.w == 0.0 { b } else { straight(over(premultiplied(b), s)) }),

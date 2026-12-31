@@ -145,7 +145,7 @@ impl Context {
         match done.0 {
             Finished::Load { name, source, result } => {
                 let image = result.map_err(|e| format!("{}: {e}", source.display()))?;
-                let id = self.docs.add(source, name.clone(), crate::SHELL_DOCS, |_, _| DocState::default());
+                let id = self.docs.add(source, name.clone(), crate::SHELL_DOCS, |_, _| Ok(DocState::default()))?;
                 self.docs.set_image(id, image.pyramid);
                 Ok(Some(match image.notice {
                     Some(notice) => format!("Opened {name}. {notice}"),
@@ -154,7 +154,7 @@ impl Context {
             }
             Finished::Create { app, name, source, folder, result } => {
                 result.map_err(|e| format!("{name}: {e}"))?;
-                let id = self.open_in(app, source, name.clone());
+                let id = self.open_in(app, source, name.clone())?;
                 let d = self.docs.get_mut(id).expect("just opened");
                 (d.folder, d.stamp) = (Some(folder), None);
                 Ok(Some(format!("Created {name}")))
@@ -198,8 +198,7 @@ impl Context {
                     self.ui.device.set_list(e.port, list);
                 }
                 let slot = self.engines.get_mut(e.port).expect("an engine finishes only for a slot it has");
-                slot.busy = false;
-                slot.failed = e.done.synced.is_err();
+                slot.finished(e.done.synced.is_ok());
                 let (synced, notices) = (e.done.synced, e.done.notices);
                 match e.export {
                     None => synced.map(|()| (!notices.is_empty()).then(|| notices.join(" "))),
@@ -210,7 +209,8 @@ impl Context {
                             port: e.port.to_string(),
                             engine: slot.health().version,
                         });
-                        Ok(Some(format!("Exported {} ({bytes} bytes)", x.path.display())))
+                        let said = if notices.is_empty() { String::new() } else { format!(". {}", notices.join(" ")) };
+                        Ok(Some(format!("Exported {} ({bytes} bytes){said}", x.path.display())))
                     }
                     // The sync failed: that is the reason.
                     Some((_, Err(_))) if synced.is_err() => synced.map(|()| None),
@@ -241,6 +241,12 @@ impl Context {
     pub(crate) fn out_of_sync(&self, doc: DocId) -> bool {
         let Some(app) = self.docs.get(doc).and_then(|d| self.app(d.app)) else { return false };
         app.ports.iter().any(|p| self.engines.get(p).is_some_and(|e| e.failed))
+    }
+
+    /// Whether the document changed since its engines last gave it pixels.
+    pub(crate) fn is_behind(&self, doc: DocId) -> bool {
+        let Some((d, app)) = self.docs.get(doc).and_then(|d| Some((d, self.app(d.app)?))) else { return false };
+        app.ports.iter().any(|p| self.engines.get(p).is_some_and(|e| !e.has_drawn(doc, d.state.revision)))
     }
 
     /// Takes back what the current top-level command did to the documents' histories (edits,
@@ -320,7 +326,7 @@ impl Context {
     }
 
     /// Opens a document of `app`, which has to be here, and makes it active.
-    pub(crate) fn open_in(&mut self, app: &'static str, source: PathBuf, name: String) -> DocId {
+    pub(crate) fn open_in(&mut self, app: &'static str, source: PathBuf, name: String) -> Result<DocId, String> {
         let link = self.app(app).expect("the caller has found it").link.clone();
         self.docs.add(source, name, app, |id, source| link.open(id, source))
     }

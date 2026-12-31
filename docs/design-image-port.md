@@ -13,7 +13,7 @@ One port reads and writes flat image files for every app and for the shell's `fi
 
 ## Contract
 
-- Port name `image`, version 1.0.0. Requests: `Open`, `ReadTile`, `Close`; `BeginEncode`, `WriteTile`, `FinishEncode`, `AbortEncode`; `Debug` (tests only).
+- Port name `image`, version 1.0.0. Requests: `Open`, `Probe` (what `Open` says of a file, without decoding it; the host answers it also while another image loads), `ReadTile`, `Close`; `BeginEncode`, `WriteTile`, `FinishEncode`, `AbortEncode`; `Debug` (tests only).
 - Files cross as granted handles. The adapter opens no path and its sandbox has no filesystem rights (ADR-014).
 - Format is detected from content, not from the name.
 - Tiles are 256 x 256 RGBA with straight alpha, at the file's depth (`U8`, `U16`, `F32`), native byte order, transparent outside the image. Grey repeats into RGB; missing alpha is opaque. `ImageInfo::channels` says what the file had.
@@ -34,7 +34,7 @@ One port reads and writes flat image files for every app and for the shell's `fi
 
 ### Encoding
 
-The adapter never drops or converts. A spec the format cannot hold is refused at `BeginEncode`, and the caller converts first.
+The adapter never drops or converts. A spec the format cannot hold is refused at `BeginEncode`, and the caller converts first. For colour data that only a PNG holds, `colour_convert::profile_of` makes an ICC profile that means the same, so the pixels need no change.
 
 | Format | Depth | Channels | Colour data |
 | --- | --- | --- | --- |

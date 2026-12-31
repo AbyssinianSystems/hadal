@@ -5,7 +5,10 @@
 //! repo would be, register commands, open their own file types, edit with undo, sync an engine and export,
 //! without editing core.
 
-use abyss_hadal_app::{App, CommandSpec, Commands, DocId, EngineDocs, Kind, NewFile, ParamKind, ParamSpec, PortEngine, Pyramid, link};
+use abyss_hadal_app::{
+    App, CommandSpec, Commands, DocId, EngineDocs, ExportTo, ExportType, Kind, NewFile, ParamKind, ParamSpec, PortEngine, Pyramid, Shown,
+    link,
+};
 use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +41,13 @@ impl App for Counter {
     }
     fn file_types(&self) -> &'static [&'static str] {
         &["cnt"]
+    }
+    fn exports(&self) -> &'static [ExportType] {
+        const TEXT: ExportType = ExportType::new("Text", &["txt"]);
+        &[TEXT, ExportType::JPEG, ExportType::WEBP]
+    }
+    fn show(&self, doc: &u32) -> Shown {
+        Shown { summary: doc.to_string(), panels: vec![] }
     }
     fn new_doc(&self, source: &Path) -> u32 {
         // Start from the file's number, so new_doc sees the source.
@@ -79,9 +89,16 @@ impl PortEngine<u32> for CounterEngine {
         *self.seen.lock().unwrap() = self.held.clone();
         Ok(())
     }
-    fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String> {
+    fn export(&mut self, doc: DocId, to: &mut ExportTo) -> Result<u64, String> {
+        let path = to.path();
         let n = self.held.get(&doc).ok_or("not a counter document")?;
-        let text = n.to_string();
+        let mut text = n.to_string();
+        if !path.extension().is_some_and(|e| e == "txt") {
+            let o = to.options();
+            text += &format!(" {:?} {:?}", o.quality, o.background.unwrap().map(|v| (v * 255.0) as u8));
+            to.say("Digits became ink.");
+        }
+        let path = to.path();
         std::fs::write(path, &text).map_err(|e| e.to_string())?;
         Ok(text.len() as u64)
     }
@@ -127,6 +144,9 @@ impl App for Notes {
     fn document_type(&self) -> Option<&'static str> {
         Some("notedoc")
     }
+    fn show(&self, doc: &String) -> Shown {
+        Shown { summary: doc.clone(), panels: vec![] }
+    }
     fn new_doc(&self, source: &Path) -> String {
         std::fs::read_to_string(source).unwrap_or_default()
     }
@@ -163,7 +183,7 @@ fn bump(by: i64) -> Invocation {
 }
 
 fn count(s: &Shell) -> u32 {
-    *s.active_doc().unwrap().state_as::<u32>().unwrap()
+    s.active_doc().unwrap().shown().summary.parse().unwrap()
 }
 
 #[test]
@@ -201,13 +221,37 @@ fn two_apps_link_without_editing_core() {
     assert!(msg.starts_with("Exported"), "{msg}");
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "43");
 
+    // With what the kind of file takes, and nothing else.
+    let mut export = |name: &str, args: &[(&str, Value)]| {
+        let to = d.0.join(name);
+        let inv = Invocation::new("file.export").arg("path", Value::Text(to.display().to_string()));
+        let said = s.run(&args.iter().fold(inv, |i, (k, v)| i.arg(k, v.clone()))).map_err(|e| e.to_string())?;
+        Ok::<_, String>((said, std::fs::read_to_string(to).unwrap()))
+    };
+    let text = |s: &str| Value::Text(s.into());
+    let (quality, blue) = (("quality", Value::Int(70)), ("background", text("3080c0")));
+    let (said, wrote) = export("a.JPEG", &[quality.clone(), blue.clone()]).unwrap();
+    assert_eq!(wrote, "43 Some(70) [48, 128, 192]");
+    assert!(said.ends_with("bytes). Digits became ink."), "{said}");
+    assert_eq!(export("b.webp", &[]).unwrap().1, "43 None [255, 255, 255]");
+    for (name, option, why) in [
+        ("c.txt", &quality, "Text files take no quality"),
+        ("c.out", &quality, "these files take no quality"),
+        ("c.webp", &blue, "WebP files take no background colour"),
+        ("c.jpg", &("background", text("#3080C080")), "has to be opaque"),
+        ("c.jpg", &("quality", Value::Int(101)), "quality"),
+    ] {
+        let e = export(name, std::slice::from_ref(option)).unwrap_err();
+        assert!(e.contains(why) && !d.0.join(name).exists(), "{e}");
+    }
+
     // The second app's document; one app's edit refuses the other's.
     s.run(&open(&n)).unwrap();
     assert_eq!(s.active_doc().unwrap().app(), "notes");
     let e = s.run(&bump(1)).unwrap_err().to_string();
     assert_eq!(e, "Bump works on .cnt files, not on `b.note`");
     s.run(&Invocation::new("notes.append").arg("text", Value::Text("hi".into()))).unwrap();
-    assert_eq!(s.active_doc().unwrap().state_as::<String>().unwrap(), "hi");
+    assert_eq!(s.active_doc().unwrap().shown().summary, "hi");
     let e = s.run(&Invocation::new("file.export").arg("path", Value::Text(d.0.join("x").display().to_string()))).unwrap_err();
     assert!(e.to_string().contains("has no engine to export it"), "{e}");
 
@@ -303,7 +347,7 @@ fn an_app_creates_a_document_without_a_file() {
     };
     let with = |id: &str, name: &str, v: &str| Invocation::new(id).arg(name, Value::Text(v.into()));
     let folders = || std::fs::read_dir(&state).unwrap().flatten().filter(|e| e.path().is_dir()).count();
-    let text = |s: &Shell| s.active_doc().unwrap().state_as::<String>().unwrap().clone();
+    let text = |s: &Shell| s.active_doc().unwrap().shown().summary.clone();
 
     let mut s = shell();
     let e = s.run(&with("notes.new", "text", "")).unwrap_err().to_string();

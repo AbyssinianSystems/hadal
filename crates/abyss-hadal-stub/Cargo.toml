@@ -11,8 +11,14 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "hadal-app-stub"
+path = "src/main.rs"
+
 [dependencies]
 abyss-hadal-app.workspace = true
+# `--version` of its program.
+abyss-hadal-log.workspace = true
 design-tokens.workspace = true
 gpu-canvas.workspace = true
 # The stub port: host client and supervisor. Never the adapter (it runs out of process).

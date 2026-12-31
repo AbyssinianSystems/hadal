@@ -74,7 +74,7 @@ pub fn cancel(app: &mut App) -> Task<Message> {
 
 /// Whether a left drag on the canvas paints. If not, it pans.
 pub fn paints(app: &App) -> bool {
-    app.shell.tool() != Tool::Hand && app.shell.can_paint()
+    matches!(app.shell.tool(), Tool::Brush | Tool::Eraser) && app.shell.can_paint()
 }
 
 fn name(tool: Tool) -> &'static str {
@@ -82,6 +82,7 @@ fn name(tool: Tool) -> &'static str {
         Tool::Hand => "Hand",
         Tool::Brush => "Brush",
         Tool::Eraser => "Eraser",
+        Tool::Crop => "Crop",
     }
 }
 
@@ -89,7 +90,8 @@ pub fn rail(app: &App) -> Element<'_, Message> {
     let l = &app.look;
     // The others keep a clear line of the same thickness, so the labels stay in place.
     let thick = l.tab_indicator(true).map_or(1.0, |(_, w)| w);
-    let tools = Tool::ALL.into_iter().map(|tool| {
+    let shown = Tool::ALL.into_iter().filter(|t| *t != Tool::Crop || app.shell.has_crop());
+    let tools = shown.map(|tool| {
         let id = tool.command();
         let active = app.shell.tool() == tool;
         let label = container(app.label(name(tool), &l.t.type_.label)).center_x(Length::Fill);
@@ -116,7 +118,7 @@ mod tests {
     use super::super::tests::{app_with, click};
     use super::*;
     use abyss_hadal_core::{Config, Value};
-    use abyss_hadal_tyrian::Layers;
+    use brush_model::text::read_points;
     use std::time::Duration;
 
     fn run(app: &mut App, id: &str, args: &[(&str, Value)]) {
@@ -157,8 +159,8 @@ mod tests {
         assert!(app.shell.is_painting() && edits(&app).is_empty());
         let _ = app.update(Message::LeftButton(false));
         assert_eq!((app.shell.is_painting(), edits(&app)), (false, vec!["brush.stroke"]));
-        let strokes = &app.shell.active_doc().unwrap().state_as::<Layers>().unwrap().entry(1).unwrap().strokes;
-        let points = strokes.iter().next().unwrap().points.clone();
+        let Value::Text(points) = &app.shell.history().0[0].invocation.args["points"] else { panic!("not text") };
+        let points = read_points(points).unwrap();
         assert_eq!(points, [Point::new(1.0, 2.0, 0.0), Point::new(10.0, 2.0, 8.0), Point::new(20.0, 2.0, 16.0)]);
         let _ = app.update(Message::LeftButton(false));
         let _ = app.update(Message::Paint(Msg::Move([5.0, 5.0], Instant::now())));

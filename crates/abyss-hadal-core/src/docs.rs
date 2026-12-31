@@ -4,10 +4,9 @@
 //! The document model: open documents, each owned by one app, which has its state.
 
 use crate::journal::{Folder, Stamp};
-use abyss_hadal_app::{DocId, DocState, Thumbnail, Thumbnails};
+use abyss_hadal_app::{DocId, DocState, Panel, Shown, Thumbnail, Thumbnails};
 use brush_model::commands::Target;
 use gpu_canvas::{Pyramid, View};
-use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -140,10 +139,13 @@ impl Document {
     pub fn app(&self) -> &'static str {
         self.app
     }
-    /// The app's state as its own type, for panels written for one app until apps describe their panels
-    /// (#309), and for tests. `None` for another type, and for an app that does not share its states.
-    pub fn state_as<S: Any>(&self) -> Option<&S> {
-        self.state.view.as_ref()?.downcast_ref()
+    /// What the app has to show of it. Empty for a document of the shell.
+    pub fn shown(&self) -> &Shown {
+        &self.state.shown
+    }
+    /// What the app has to show in the panel `id`.
+    pub fn panel(&self, id: &str) -> Option<&Panel> {
+        self.shown().panels.iter().find(|p| p.id == id)
     }
     pub fn zoom(&self) -> Zoom {
         self.zoom
@@ -243,12 +245,18 @@ impl Documents {
         self.active = id;
     }
 
-    /// Adds a document and makes it active. `open` gives it its state.
-    pub(crate) fn add(&mut self, source: PathBuf, name: String, app: &'static str, open: impl FnOnce(DocId, &Path) -> DocState) -> DocId {
+    /// Adds a document and makes it active. `open` gives it its state, or says why there is no document.
+    pub(crate) fn add(
+        &mut self,
+        source: PathBuf,
+        name: String,
+        app: &'static str,
+        open: impl FnOnce(DocId, &Path) -> Result<DocState, String>,
+    ) -> Result<DocId, String> {
         let id = DocId(self.next_id);
         self.next_id += 1;
         let stamp = Stamp::of(&source).ok();
-        let state = open(id, &source);
+        let state = open(id, &source)?;
         self.docs.push(Document {
             id,
             source,
@@ -265,7 +273,7 @@ impl Documents {
             folder: None,
         });
         self.active = Some(id);
-        id
+        Ok(id)
     }
 
     /// Removes a document; the next one (or the last) becomes active if it was.
@@ -294,6 +302,8 @@ impl Documents {
     pub(crate) fn set_image(&mut self, id: DocId, pyramid: Arc<Pyramid>) {
         let image = Image::from_arc(self.next_image_id(), pyramid);
         if let Some(d) = self.get_mut(id) {
+            // Of another size, as after a crop, the old centre is somewhere else or nowhere: the zoom stays.
+            d.center.take_if(|_| d.image.as_ref().is_none_or(|i| i.size() != image.size()));
             d.image = Some(image);
         }
     }
@@ -327,9 +337,24 @@ mod tests {
     }
 
     #[test]
+    fn an_image_of_another_size_is_centred_at_the_same_zoom() {
+        let mut docs = Documents::default();
+        let state = DocState { revision: abyss_hadal_app::Revision(1), shown: Default::default() };
+        let id = docs.add("a".into(), "a".into(), "app", |_, _| Ok(state)).unwrap();
+        let image = |w| Arc::new(Pyramid::from_shared_tiles(w, 10, [tile(1)]));
+        docs.set_image(id, image(100));
+        let away = View { center: [90.0, 5.0], zoom: 2.0, size: [50.0, 50.0] };
+        docs.get_mut(id).unwrap().set_view(away);
+        docs.set_image(id, image(100));
+        assert_eq!(docs.get(id).unwrap().view(away.size), Some(away));
+        docs.set_image(id, image(40));
+        assert_eq!(docs.get(id).unwrap().view(away.size), Some(View { center: [20.0, 5.0], ..away }));
+    }
+
+    #[test]
     fn an_edit_keeps_the_image_id_and_the_mips_it_did_not_touch() {
         let mut docs = Documents::default();
-        let id = docs.add("a".into(), "a".into(), "app", |_, _| DocState::default());
+        let id = docs.add("a".into(), "a".into(), "app", |_, _| Ok(DocState::default())).unwrap();
         // Four tiles in a row: two level-1 tiles.
         let mut engine = Pyramid::from_shared_tiles(4 * TILE, TILE, (0..4).map(|_| tile(100)));
         docs.edit_image(id, Arc::new(engine.snapshot()));

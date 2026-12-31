@@ -7,6 +7,7 @@
 use crate::app::{App, Command, Commands, Handler, NewFile};
 use crate::doc::{Choices, DocId, DocState, Revision};
 use crate::engine::{EngineDoc, EngineHealth, Work, Worker};
+use crate::export::ExportTo;
 use crate::link::{DocAt, EngineInfo, EngineRequest, HoldId, Link, Manifest, ManifestCommand};
 use brush_model::Stroke;
 use brush_model::commands::Target;
@@ -16,10 +17,39 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+/// Whether a command takes the rectangle of [`App::crop`].
+pub(crate) fn can_crop(spec: &crate::CommandSpec) -> bool {
+    ["x", "y", "width", "height"].iter().all(|n| spec.params.iter().any(|p| p.name == *n))
+}
+
 /// Puts the messages around an app, in this process. Its engines start their threads now.
 ///
-/// Panics on a bug in the app's code: a command outside its prefix, or two engines for one port.
-pub fn link<A: App>(mut app: A) -> Arc<dyn Link> {
+/// Panics on a bug in the app's code: a command outside its prefix, two engines for one port, or a [`App::crop`]
+/// it does not have.
+pub fn link<A: App>(app: A) -> Arc<dyn Link> {
+    start(app)
+}
+
+/// As [`link`], with a way to read the states, which Hadal does not have. For an app's own tests.
+pub fn link_and_peek<A: App>(app: A) -> (Arc<dyn Link>, Peek<A::Doc>) {
+    let runner = start(app);
+    let peeked = runner.clone();
+    (runner, Peek(Box::new(move |doc| peeked.lock().states.now(doc).ok().map(|(_, s)| s.clone()))))
+}
+
+type Read<D> = dyn Fn(DocId) -> Option<Arc<D>> + Send + Sync;
+
+/// Reads the states of an app's documents ([`link_and_peek`]).
+pub struct Peek<D>(Box<Read<D>>);
+
+impl<D> Peek<D> {
+    /// The state the document is in. `None` if the app does not have it.
+    pub fn state(&self, doc: DocId) -> Option<Arc<D>> {
+        (self.0)(doc)
+    }
+}
+
+fn start<A: App>(mut app: A) -> Arc<Runner<A>> {
     let mut commands = Commands::new(app.id());
     app.commands(&mut commands);
     let mut engines = BTreeMap::new();
@@ -33,16 +63,22 @@ pub fn link<A: App>(mut app: A) -> Arc<dyn Link> {
         Handler::Create { ext, .. } => Some(ext),
         Handler::Change { .. } => None,
     };
+    if let Some(id) = app.crop() {
+        let fits = commands.list.iter().any(|c| c.spec.id == id && can_crop(&c.spec));
+        assert!(fits, "app `{}` crops with `{id}`, which it has not registered with x, y, width and height", app.id());
+    }
     let manifest = Manifest {
         id: app.id(),
+        title: app.title(),
         commands_version: app.commands_version(),
         oldest: commands.oldest,
         commands: commands.list.iter().map(|c| ManifestCommand { spec: c.spec.clone(), creates: creates(c) }).collect(),
         upgrades: commands.steps.iter().map(|(from, id, _)| (*from, *id)).collect(),
         file_types: app.file_types(),
         document_type: app.document_type(),
-        export_type: app.export_type(),
+        exports: app.exports(),
         paints: app.painter().is_some(),
+        crop: app.crop(),
         engines: infos,
     };
     let states = States { docs: BTreeMap::new(), held: BTreeMap::new(), last: 0 };
@@ -61,6 +97,9 @@ struct Inner<A: App> {
     states: States<A::Doc>,
     engines: BTreeMap<&'static str, Worker<A::Doc>>,
 }
+
+/// The state a document is in after a change, or why it did not change.
+type Changed<D> = Result<(Revision, Arc<D>), String>;
 
 /// The states of the open documents.
 struct States<D> {
@@ -88,12 +127,12 @@ impl<D: Clone + PartialEq + Send + Sync + 'static> States<D> {
 
     /// Changes a document's state. An error leaves it alone. With `undoable` the state from before stays
     /// for [`States::restore`].
-    fn change(&mut self, doc: DocId, undoable: bool, f: impl FnOnce(&mut D) -> Result<(), String>) -> Result<DocState, String> {
+    fn change(&mut self, doc: DocId, undoable: bool, f: impl FnOnce(&mut D) -> Result<(), String>) -> Changed<D> {
         let (revision, before) = self.now(doc)?;
         let mut state = D::clone(before);
         f(&mut state)?;
         if state == **before {
-            return Ok(shared(*revision, before));
+            return Ok((*revision, before.clone()));
         }
         let (revision, state) = (Revision(self.number()), Arc::new(state));
         let all = self.docs.get_mut(&doc).expect("found above");
@@ -101,19 +140,20 @@ impl<D: Clone + PartialEq + Send + Sync + 'static> States<D> {
             all.pop();
         }
         all.push((revision, state.clone()));
-        Ok(shared(revision, &state))
+        Ok((revision, state))
     }
 
-    fn restore(&mut self, doc: DocId, to: Revision) -> Result<DocState, String> {
+    fn restore(&mut self, doc: DocId, to: Revision) -> Changed<D> {
         let all = self.docs.get_mut(&doc).ok_or("the app does not have this document")?;
         let at = all.iter().rposition(|(r, _)| *r == to).ok_or("the app no longer has this state")?;
         all.truncate(at + 1);
-        Ok(shared(to, &all[at].1))
+        Ok(all[at].clone())
     }
 }
 
-fn shared<D: Send + Sync + 'static>(revision: Revision, state: &Arc<D>) -> DocState {
-    DocState { revision, view: Some(state.clone()) }
+/// The answer to a change, for Hadal.
+fn answer<A: App>(app: &A, changed: Changed<A::Doc>) -> Result<DocState, String> {
+    changed.map(|(revision, state)| DocState { revision, shown: Arc::new(app.show(&state)) })
 }
 
 impl<A: App> Runner<A> {
@@ -154,12 +194,12 @@ impl<A: App> Link for Runner<A> {
         step.map_or(Ok(command.clone()), |step| step(command))
     }
 
-    fn open(&self, doc: DocId, source: &Path) -> DocState {
+    fn open(&self, doc: DocId, source: &Path) -> Result<DocState, String> {
         let mut inner = self.lock();
         let state = Arc::new(inner.app.new_doc(source));
         let revision = Revision(inner.states.number());
         inner.states.docs.insert(doc, vec![(revision, state.clone())]);
-        shared(revision, &state)
+        Ok(DocState { revision, shown: Arc::new(inner.app.show(&state)) })
     }
 
     fn close(&self, doc: DocId) {
@@ -175,11 +215,11 @@ impl<A: App> Link for Runner<A> {
     }
 
     fn run(&self, doc: DocId, command: &str, args: &Args) -> Result<DocState, String> {
-        let Inner { commands, states, .. } = &mut *self.lock();
+        let Inner { app, commands, states, .. } = &mut *self.lock();
         let Command { spec, handler: Handler::Change { run, .. } } = find(commands, command)? else {
             return Err(format!("`{command}` works on no document"));
         };
-        states.change(doc, spec.kind == Kind::Edit, |state| run(state, args))
+        answer(app, states.change(doc, spec.kind == Kind::Edit, |state| run(state, args)))
     }
 
     fn create(&self, command: &str, args: &Args, to: PathBuf, done: Sender<Result<(), String>>) -> Result<String, String> {
@@ -194,7 +234,8 @@ impl<A: App> Link for Runner<A> {
     }
 
     fn restore(&self, doc: DocId, to: Revision) -> Result<DocState, String> {
-        self.lock().states.restore(doc, to)
+        let Inner { app, states, .. } = &mut *self.lock();
+        answer(app, states.restore(doc, to))
     }
 
     fn choices(&self, doc: DocId, source: &str) -> Choices {
@@ -210,7 +251,7 @@ impl<A: App> Link for Runner<A> {
     fn paint(&self, doc: DocId, target: Target, stroke: Stroke) -> Result<DocState, String> {
         let Inner { app, states, .. } = &mut *self.lock();
         let painter = app.painter().ok_or("this app does not paint")?;
-        states.change(doc, true, |state| painter.paint(state, target, stroke))
+        answer(app, states.change(doc, true, |state| painter.paint(state, target, stroke)))
     }
 
     fn hold(&self, states: &[(DocId, Revision)]) -> HoldId {
@@ -231,10 +272,12 @@ impl<A: App> Link for Runner<A> {
         engine.send(match request {
             EngineRequest::Device(choice) => Work::Device(choice),
             EngineRequest::Sync { docs, list, reply } => Work::Sync { docs: inner.engine_docs(docs), list, reply },
-            EngineRequest::Export { docs, doc, path, reply } => Work::Export { docs: inner.engine_docs(docs), doc, path, reply },
+            EngineRequest::Export { docs, doc, path, options, reply } => {
+                Work::Export { docs: inner.engine_docs(docs), doc, to: ExportTo::new(path, options), reply }
+            }
             EngineRequest::Version(reply) => Work::Version(reply),
             EngineRequest::Keep(doc, reply) => Work::Keep(doc, reply),
-            EngineRequest::WarmUp => Work::WarmUp,
+            EngineRequest::WarmUp(reply) => Work::WarmUp(reply),
         });
     }
 
@@ -267,7 +310,7 @@ mod tests {
             *n = to;
             Ok(())
         });
-        state.unwrap().revision
+        state.unwrap().0
     }
 
     fn now(s: &States<u32>) -> (Revision, u32) {
@@ -281,7 +324,7 @@ mod tests {
         let first = now(&s).0;
         let one = set(&mut s, true, 1);
         let two = set(&mut s, true, 2);
-        assert_eq!(s.restore(DOC, first).unwrap().revision, first);
+        assert_eq!(s.restore(DOC, first).unwrap().0, first);
         assert_eq!(now(&s), (first, 0));
         assert!(s.restore(DOC, one).is_err() && s.get(DOC, two).is_none());
         assert!(![first, one, two].contains(&set(&mut s, true, 1)), "a revision is never given twice");

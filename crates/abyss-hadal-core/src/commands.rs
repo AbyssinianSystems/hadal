@@ -16,7 +16,7 @@ use crate::queue::{self, Queue};
 use crate::recipe;
 use crate::shell::on_device;
 use crate::ui::{DEVICES, GROUPS, PANELS, SIDES, default_layout};
-use abyss_hadal_app::DocId;
+use abyss_hadal_app::{DocId, ExportOptions, ExportType};
 use brush_model::commands::rename_images;
 use command_registry::{Args, CommandError, CommandSet, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Value};
 use dock_layout::Layout;
@@ -63,6 +63,31 @@ fn load(ctx: &mut Context, source: PathBuf, name: String, build: impl FnOnce() -
 
 fn path_arg(a: &Args, name: &str) -> PathBuf {
     PathBuf::from(a.text(name))
+}
+
+const WHITE: &str = "#FFFFFF";
+
+/// The options of `file.export`, if `path` is a kind of file that takes them.
+fn export_options(types: &[ExportType], path: &Path, a: &Args) -> Result<ExportOptions, String> {
+    let of = ExportType::of(types, path);
+    let refuse = |what: &str| {
+        let name = of.map_or("these", |t| t.name);
+        Err(format!("{}: {name} files take no {what}", path.display()))
+    };
+    let quality = Some(a.int("quality") as u8).filter(|q| *q > 0);
+    if quality.is_some() && of.is_none_or(|t| t.quality.is_none()) {
+        return refuse("quality");
+    }
+    // The registry has checked it: # and six or eight capital digits.
+    let (rgb, alpha) = a.text("background").split_at(WHITE.len());
+    if !matches!(alpha, "" | "FF") {
+        return Err("the background has to be opaque: leave out the last two digits of the colour".into());
+    }
+    if rgb != WHITE && !of.is_some_and(|t| t.background) {
+        return refuse("background colour");
+    }
+    let part = |i: usize| u8::from_str_radix(&rgb[i..i + 2], 16).map_or(1.0, |v| f32::from(v) / 255.0);
+    Ok(ExportOptions { quality, background: Some([part(1), part(3), part(5)]) })
 }
 
 fn create_parent(p: &Path) -> Result<(), String> {
@@ -114,7 +139,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
         // after this returns.
         if let Some(app) = ctx.app_for(&abs) {
             let (id, name) = (app.id, name_of(&abs));
-            ctx.open_in(id, abs, name);
+            ctx.open_in(id, abs, name)?;
             return Ok(Effect::Done);
         }
         // Image files no app claims open as shell documents, through the image port (ADR-009).
@@ -131,18 +156,31 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             .needs_document()
             .menu("File")
             .shortcut("Mod+E")
-            .param(path("File to write"))
-            .help("Writes the active document, with its edits applied, through its app's engine"),
+            .param(path("File to write. Its extension says the format"))
+            .param(ParamSpec::optional(
+                "quality",
+                ParamKind::Int { min: Some(0), max: Some(100) },
+                Value::Int(0),
+                "1 to 100, for a JPEG or a smaller WebP. 0 is 90 for a JPEG, and keeps every pixel of a WebP",
+            ))
+            .param(ParamSpec::optional(
+                "background",
+                ParamKind::Color,
+                Value::Text(WHITE.into()),
+                "What goes behind transparent parts in a JPEG: RRGGBB, sRGB",
+            ))
+            .help("Writes the active document, with its edits applied, through its app's engine. Says what the format could not hold"),
         |ctx, a| {
             let path = path_arg(a, "path");
             let id = active_id(ctx)?;
             let doc = ctx.docs.get(id).ok_or_else(no_doc)?;
             let app = ctx.app(doc.app).filter(|a| !a.ports.is_empty());
             let app = app.ok_or_else(|| format!("`{}` has no engine to export it", doc.name))?;
+            let options = export_options(app.exports, &path, a)?;
             create_parent(&path)?;
             // The engine writes the file on its own thread, after syncing to the documents as
             // they are now. The status line becomes "Exported ..." when it is done.
-            let export = Export::new(app, id, path.clone(), snapshot(&ctx.docs, None));
+            let export = Export::new(app, id, path.clone(), options, snapshot(&ctx.docs, None));
             ctx.engines.get_mut(export.ports[0]).expect("each port has one").exports.push_back(export);
             ctx.say(format!("Exporting {}", path.display()));
             Ok(Effect::Done)
@@ -418,6 +456,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             "E",
             "A drag on the canvas erases on the selected layer, with the size and the settings of the brush",
         ),
+        (Tool::Crop, "Crop tool", "C", "A drag on the canvas marks a rectangle. Enter crops to it, Escape drops it"),
     ] {
         r.register(CommandSpec::new(tool.command(), title, App).shortcut(shortcut).help(help), move |ctx, _| {
             ctx.painting.take(tool);
