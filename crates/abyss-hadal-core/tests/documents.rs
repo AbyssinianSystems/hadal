@@ -4,7 +4,7 @@
 //! What a saved document holds besides its source and its edits (ADR-063): the images its brushes name,
 //! and what its engine wants kept.
 
-use abyss_hadal_app::{App, Commands, DocId, EngineDocs, Kept, Painter, Peek, PortEngine, link_and_peek};
+use abyss_hadal_app::{App, Commands, DocId, EngineDocs, ExportTo, Kept, Painter, Peek, PortEngine, link_and_peek};
 use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use brush_model::Stroke;
 use brush_model::commands::Target;
@@ -70,7 +70,7 @@ impl PortEngine<Canvas> for Engine {
         }
         Ok(())
     }
-    fn export(&mut self, _: DocId, _: &Path) -> Result<u64, String> {
+    fn export(&mut self, _: DocId, _: &mut ExportTo) -> Result<u64, String> {
         Err("no".into())
     }
     fn keep(&mut self, _: DocId) -> Option<Kept> {

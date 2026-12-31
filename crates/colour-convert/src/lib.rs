@@ -10,8 +10,9 @@
 //! cannot use, a panic in the ICC parser included, so the caller can fall back to another space.
 
 use moxcms::{
-    Chromaticity, CicpColorPrimaries, CicpProfile, ColorPrimaries, ColorProfile, DataColorSpace, Layout, MatrixCoefficients, ProfileClass,
-    RenderingIntent, ToneReprCurve, TransferCharacteristics, TransformExecutor, TransformOptions,
+    Chromaticity, CicpColorPrimaries, CicpProfile, ColorPrimaries, ColorProfile, DataColorSpace, Layout, LocalizableString,
+    MatrixCoefficients, ProfileClass, ProfileText, RenderingIntent, ToneReprCurve, TransferCharacteristics, TransformExecutor,
+    TransformOptions,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -151,6 +152,33 @@ impl ToSrgb {
             }
         }
     }
+}
+
+/// An ICC profile for a space that a file describes in another way, for formats that hold only profiles.
+/// The numbers of the pixels stay as they are. `None` for an HDR space, whose brightness a profile does not
+/// say in a way that other programs read alike, for one that cannot be used, and for sRGB and linear light.
+/// A profile comes back as it is.
+pub fn profile_of(space: Space<'_>) -> Option<Vec<u8>> {
+    if space.is_hdr() {
+        return None;
+    }
+    let make = || {
+        let mut p = match space {
+            Space::Icc(bytes) => return Some(bytes.to_vec()),
+            Space::Cicp(code) => cicp(code).ok()?,
+            Space::Gamma { gama, chrm } => gamma(gama, chrm).ok()?,
+            Space::Srgb | Space::LinearSrgb => return None,
+        };
+        let name = match space {
+            Space::Cicp([primaries, transfer, ..]) => format!("CICP {primaries}/{transfer}"),
+            _ => "Gamma and primaries of a PNG".to_string(),
+        };
+        let text = |s: &str| LocalizableString { language: "en".into(), country: "US".into(), value: s.into() };
+        p.description = Some(ProfileText::Localizable(vec![text(&name)]));
+        p.encode().ok()
+    };
+    // The engine's own state is dropped with the panic.
+    catch_unwind(AssertUnwindSafe(make)).ok().flatten()
 }
 
 /// To the nearest: 65535 / 255 is 257.

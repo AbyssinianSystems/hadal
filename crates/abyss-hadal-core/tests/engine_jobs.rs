@@ -7,8 +7,8 @@
 //! and that an engine which panics reports an error instead of hanging the shell.
 
 use abyss_hadal_app::{
-    App, CommandSpec, Commands, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, Kind, ParamKind, ParamSpec, PortEngine,
-    Pyramid, Shown, Thumbnail, link,
+    App, CommandSpec, Commands, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, ExportTo, Kind, ParamKind, ParamSpec,
+    PortEngine, Pyramid, Shown, Thumbnail, link,
 };
 use abyss_hadal_core::{Config, Done, Invocation, Job, Shell, Value};
 use brush_model::commands::Target;
@@ -114,7 +114,8 @@ impl PortEngine<u32> for Engine {
         self.probe.syncs.lock().unwrap().push(self.held.clone());
         Ok(())
     }
-    fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String> {
+    fn export(&mut self, doc: DocId, to: &mut ExportTo) -> Result<u64, String> {
+        let path = to.path();
         let text = self.held.get(&doc).ok_or("not held")?.to_string();
         std::fs::write(path, &text).map_err(|e| e.to_string())?;
         Ok(text.len() as u64)

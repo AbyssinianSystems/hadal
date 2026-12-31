@@ -17,7 +17,7 @@
 //! thread (ADR-012), so they never block the window.
 
 use crate::StubState;
-use abyss_hadal_app::{Device, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, PortEngine, Pyramid};
+use abyss_hadal_app::{Device, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, ExportTo, PortEngine, Pyramid};
 use abyss_hadal_port_stub::{Stub, StubClient, StubDelta, StubDoc};
 use port_harness::PortDescriptor;
 use port_harness::manifest::LoadedManifest;
@@ -256,7 +256,8 @@ impl PortEngine<StubState> for StubEngine {
     }
 
     /// Writes `id`'s rendered image as a stub file. Returns the bytes written.
-    fn export(&mut self, id: DocId, path: &Path) -> Result<u64, String> {
+    fn export(&mut self, id: DocId, to: &mut ExportTo) -> Result<u64, String> {
+        let path = to.path();
         const NO: &str = "export needs a stub document (.hstb) the stub engine holds";
         let r = self.running.as_ref().ok_or(NO)?;
         let s = self.docs.get(&id).ok_or(NO)?;

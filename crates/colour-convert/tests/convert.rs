@@ -3,7 +3,7 @@
 
 //! Conversions against the colour maths written out here, so an engine bug cannot hide.
 
-use colour_convert::{Sample, Space, ToSrgb};
+use colour_convert::{Sample, Space, ToSrgb, profile_of};
 use moxcms::ColorProfile;
 
 const D65: [f64; 2] = [0.3127, 0.3290];
@@ -98,6 +98,17 @@ fn png_colour_chunks_convert() {
     check(1, Space::Gamma { gama: 100_000, chrm: None }, SRGB, |v| v);
     check(1, Space::Cicp([12, 13, 0, 1]), P3, srgb_decode);
     check(1, Space::LinearSrgb, SRGB, |v| v);
+}
+
+#[test]
+fn a_profile_made_from_png_chunks_means_the_same() {
+    let gamma = profile_of(Space::Gamma { gama: 80_000, chrm: chrm(ADOBE) }).unwrap();
+    check(1, Space::Icc(&gamma), ADOBE, |v| v.powf(1.25));
+    let p3 = profile_of(Space::Cicp([12, 13, 0, 1])).unwrap();
+    check(1, Space::Icc(&p3), P3, srgb_decode);
+    for none in [Space::Cicp([9, 16, 0, 1]), Space::Cicp([12, 13, 0, 0]), Space::Gamma { gama: 1, chrm: None }, Space::Srgb] {
+        assert_eq!(profile_of(none), None, "{none:?}");
+    }
 }
 
 #[test]

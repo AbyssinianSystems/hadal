@@ -233,7 +233,7 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::{Config, Invocation, Value};
-    use abyss_hadal_app::{App, Commands, EngineDoc, EngineDocs, Painter, Peek, PortEngine, link, link_and_peek};
+    use abyss_hadal_app::{App, Commands, EngineDoc, EngineDocs, ExportTo, Painter, Peek, PortEngine, link, link_and_peek};
     use brush_model::Setting;
     use std::path::Path;
     use std::sync::Mutex;
@@ -286,7 +286,7 @@ mod tests {
                 None => Ok(()),
             }
         }
-        fn export(&mut self, _: DocId, _: &Path) -> Result<u64, String> {
+        fn export(&mut self, _: DocId, _: &mut ExportTo) -> Result<u64, String> {
             Err("no".into())
         }
     }

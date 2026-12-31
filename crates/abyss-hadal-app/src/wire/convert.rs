@@ -6,6 +6,7 @@
 
 use super::messages as m;
 use crate::doc::{self, Revision};
+use crate::export::{ExportOptions, ExportType};
 use crate::link;
 use crate::panel as p;
 use crate::{EngineHealth, EngineState};
@@ -88,7 +89,7 @@ impl From<link::Manifest> for m::Manifest {
             upgrades,
             file_types,
             document_type,
-            export_type,
+            exports,
             paints,
             crop,
             engines,
@@ -103,12 +104,24 @@ impl From<link::Manifest> for m::Manifest {
             upgrades: upgrades.into_iter().map(|(from, command)| m::UpgradeStep { from, command: command.into() }).collect(),
             file_types: file_types.iter().map(|t| t.to_string()).collect(),
             document_type: document_type.map(Into::into),
-            export_type: export_type.map(Into::into),
+            export_type: exports.first().and_then(|e| e.extensions.first()).map(|ext| ext.to_string()),
             paints,
             crop: crop.map(Into::into),
             engines: engines.into_iter().map(engine).collect(),
+            exports: exports.iter().map(export_type).collect(),
         }
     }
+}
+
+fn export_type(e: &ExportType) -> m::ExportType {
+    let ExportType { name, extensions, quality, background } = *e;
+    let extensions = extensions.iter().map(|e| e.to_string()).collect();
+    m::ExportType { name: name.into(), extensions, quality: quality.map(Into::into), background }
+}
+
+/// A quality that is too high stays so, for the engine to refuse.
+pub(super) fn export_options(quality: Option<u32>, background: Option<m::Rgba>) -> ExportOptions {
+    ExportOptions { quality: quality.map(|q| q.min(255) as u8), background: background.map(|c| [c.r, c.g, c.b]) }
 }
 
 fn command(c: link::ManifestCommand) -> m::Command {
@@ -221,6 +234,27 @@ pub(super) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
         }
         fits
     });
+    let mut exports = vec![];
+    let mut extensions = BTreeSet::new();
+    for e in &a.exports {
+        if e.name.is_empty() || e.extensions.is_empty() {
+            return wrong("exports a kind of file without a name or an extension".into());
+        }
+        if let Some(ext) = e.extensions.iter().find(|ext| !extensions.insert(*ext)) {
+            return wrong(format!("exports .{ext} files as two kinds"));
+        }
+        let quality = match e.quality {
+            Some(q @ 0..=100) => Some(q as u8),
+            Some(q) => return wrong(format!("exports {} files with a quality of {q}: it goes to 100", e.name)),
+            None => None,
+        };
+        let extensions = e.extensions.iter().cloned().map(keep).collect::<Vec<_>>().leak();
+        exports.push(ExportType { name: keep(e.name.clone()), extensions, quality, background: e.background });
+    }
+    // An app of version 1.0.
+    if let Some(ext) = a.export_type.filter(|_| exports.is_empty()) {
+        exports.push(ExportType::new(keep(ext.to_uppercase()), vec![keep(ext)].leak()));
+    }
     let file_types: Vec<_> = a.file_types.into_iter().map(keep).collect();
     Ok(link::Manifest {
         id,
@@ -232,7 +266,7 @@ pub(super) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
         // A few words for each start of the app.
         file_types: file_types.leak(),
         document_type: a.document_type.map(keep),
-        export_type: a.export_type.map(keep),
+        exports: exports.leak(),
         paints: a.paints,
         crop,
         engines: a.engines.into_iter().map(|e| link::EngineInfo { port: keep(e.port), has_devices: e.has_devices }).collect(),
@@ -748,11 +782,12 @@ mod tests {
             file_types: vec!["dots".into()],
             document_type: Some("dotsdoc".into()),
             engines: vec![m::Engine { port: "p".into(), has_devices: false }],
+            exports: vec![export_type(&ExportType::JPEG)],
             ..Default::default()
         };
         manifest(good.clone()).unwrap();
         type Spoil = fn(&mut m::Manifest);
-        let bad: [(&str, Spoil); 11] = [
+        let bad: [(&str, Spoil); 14] = [
             ("lowercase", |a| a.id = "A b".into()),
             ("version 0", |a| a.oldest = 0),
             ("version 0", |a| a.commands_version = 0),
@@ -762,6 +797,9 @@ mod tests {
             ("twice", |a| a.upgrades.push(a.upgrades[0].clone())),
             ("saves", |a| a.document_type = Some("dots".into())),
             ("two engines", |a| a.engines.push(a.engines[0].clone())),
+            ("without a name", |a| a.exports[0].name.clear()),
+            ("as two kinds", |a| a.exports.push(a.exports[0].clone())),
+            ("quality of 101", |a| a.exports[0].quality = Some(101)),
             (".png files", |a| a.commands[0].creates = Some("png".into())),
             ("`version`", |a| a.commands[0].params = vec![m::Param { name: "version".into(), ..Default::default() }]),
         ];

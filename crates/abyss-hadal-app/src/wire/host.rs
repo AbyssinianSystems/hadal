@@ -353,9 +353,11 @@ impl Link for Remote {
                 let waiting = Waiting::Synced { port: port.clone(), docs: ids(&docs), reply, so_far: SoFar::default() };
                 (Ask::Sync(m::Sync { docs: inner.docs(&port, docs), port, list_devices: list }), Some(waiting))
             }
-            EngineRequest::Export { docs, doc, path, reply } => {
+            EngineRequest::Export { docs, doc, path, options, reply } => {
                 let waiting = Waiting::Synced { port: port.clone(), docs: ids(&docs), reply, so_far: SoFar::default() };
-                (Ask::Export(m::Export { docs: inner.docs(&port, docs), port, doc: doc.0, path: convert::path(&path) }), Some(waiting))
+                let background = options.background.map(|[r, g, b]| m::Rgba { r, g, b, a: 1.0 });
+                let (docs, path, quality) = (inner.docs(&port, docs), convert::path(&path), options.quality.map(Into::into));
+                (Ask::Export(m::Export { docs, port, doc: doc.0, path, quality, background }), Some(waiting))
             }
             EngineRequest::Version(reply) => (Ask::AskVersion(m::AskVersion { port }), Some(Waiting::Version(reply))),
             EngineRequest::Keep(doc, reply) => (Ask::Keep(m::Keep { port, doc: doc.0 }), Some(Waiting::Kept { reply, parts: vec![] })),

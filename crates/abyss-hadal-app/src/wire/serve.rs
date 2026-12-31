@@ -374,7 +374,8 @@ impl Engine {
                 Ok(docs) => {
                     let (reply, answer) = mpsc::channel();
                     let ids = docs.iter().map(|d| d.id).collect();
-                    let request = EngineRequest::Export { docs, doc: DocId(e.doc), path: e.path.into(), reply };
+                    let options = convert::export_options(e.quality, e.background);
+                    let request = EngineRequest::Export { docs, doc: DocId(e.doc), path: e.path.into(), options, reply };
                     (request, Waiting::Synced { docs: ids, answer })
                 }
                 Err((why, refused_stroke)) => {

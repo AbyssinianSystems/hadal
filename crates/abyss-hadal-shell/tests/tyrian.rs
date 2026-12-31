@@ -470,3 +470,33 @@ fn strokes_survive_a_killed_hadal() {
     s.run(&open).unwrap();
     assert!(canvas(&s) == six && s.history().0.len() == 7);
 }
+
+#[test]
+fn a_command_file_exports_every_format() {
+    let d = tempfile::tempdir().unwrap();
+    let export = |file: &str, options: &str| format!("command \"file.export\" {{\n  path = \"{file}\"\n{options}}}\n");
+    let commands = [
+        "command \"tyrian.new\" {\n  width  = 300\n  height = 40\n  depth  = 16\n}\n".into(),
+        "command \"tyrian.add_fill_layer\" {\n  color = \"#FF000080\"\n}\n".into(),
+        export("a.png", ""),
+        export("a.tif", ""),
+        export("a.webp", ""),
+        export("lossy.webp", "  quality = 90\n"),
+        export("a.jpg", "  quality    = 100\n  background = \"#0000FF\"\n"),
+    ];
+    let file = format!("hadal {{\n  required_commands {{\n    hadal  = 8\n    tyrian = 5\n  }}\n}}\n{}", commands.concat());
+    std::fs::write(d.path().join("run.hcl"), file).unwrap();
+    let out = hadal(d.path(), &["run", "run.hcl"]);
+    assert!(out.contains("16 bits per channel became 8. Transparent parts show the background colour."), "{out}");
+    // Hadal has written the manifest next to the adapter.
+    let images = ImageHost::from_manifest(IMAGE.path().unwrap().with_file_name("hadal-adapter-image.toml"));
+    let red = [255, 0, 0, 128];
+    for (name, want, off) in
+        [("a.png", red, 0), ("a.tif", red, 0), ("a.webp", red, 0), ("lossy.webp", red, 3), ("a.jpg", [128, 0, 127, 255], 3)]
+    {
+        let (info, image) = images.open(&d.path().join(name)).unwrap();
+        assert_eq!((info.width, info.height), (300, 40), "{name}");
+        let got = image.pyramid.pixel(0, 280, 20);
+        assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= off), "{name}: {got:?}");
+    }
+}

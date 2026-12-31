@@ -5,7 +5,7 @@
 //! what to show of them. What a document holds is read from what its engine exports.
 
 use abyss_hadal_app::{
-    App, CommandSpec, Commands, DocId, EngineDocs, Kind, Painter, ParamKind, ParamSpec, PortEngine, Pyramid, Target, link,
+    App, CommandSpec, Commands, DocId, EngineDocs, ExportTo, Kind, Painter, ParamKind, ParamSpec, PortEngine, Pyramid, Target, link,
 };
 use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use brush_model::Stroke;
@@ -76,7 +76,8 @@ impl PortEngine<String> for Engine {
         }
         Ok(())
     }
-    fn export(&mut self, doc: DocId, path: &Path) -> Result<u64, String> {
+    fn export(&mut self, doc: DocId, to: &mut ExportTo) -> Result<u64, String> {
+        let path = to.path();
         std::fs::write(path, &self.0[&doc]).map_err(|e| e.to_string())?;
         Ok(self.0[&doc].len() as u64)
     }

@@ -7,6 +7,7 @@
 use crate::app::{App, Command, Commands, Handler, NewFile};
 use crate::doc::{Choices, DocId, DocState, Revision};
 use crate::engine::{EngineDoc, EngineHealth, Work, Worker};
+use crate::export::ExportTo;
 use crate::link::{DocAt, EngineInfo, EngineRequest, HoldId, Link, Manifest, ManifestCommand};
 use brush_model::Stroke;
 use brush_model::commands::Target;
@@ -75,7 +76,7 @@ fn start<A: App>(mut app: A) -> Arc<Runner<A>> {
         upgrades: commands.steps.iter().map(|(from, id, _)| (*from, *id)).collect(),
         file_types: app.file_types(),
         document_type: app.document_type(),
-        export_type: app.export_type(),
+        exports: app.exports(),
         paints: app.painter().is_some(),
         crop: app.crop(),
         engines: infos,
@@ -271,7 +272,9 @@ impl<A: App> Link for Runner<A> {
         engine.send(match request {
             EngineRequest::Device(choice) => Work::Device(choice),
             EngineRequest::Sync { docs, list, reply } => Work::Sync { docs: inner.engine_docs(docs), list, reply },
-            EngineRequest::Export { docs, doc, path, reply } => Work::Export { docs: inner.engine_docs(docs), doc, path, reply },
+            EngineRequest::Export { docs, doc, path, options, reply } => {
+                Work::Export { docs: inner.engine_docs(docs), doc, to: ExportTo::new(path, options), reply }
+            }
             EngineRequest::Version(reply) => Work::Version(reply),
             EngineRequest::Keep(doc, reply) => Work::Keep(doc, reply),
             EngineRequest::WarmUp(reply) => Work::WarmUp(reply),
