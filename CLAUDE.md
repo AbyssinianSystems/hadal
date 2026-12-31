@@ -31,7 +31,7 @@ Crates (`crates/`, root workspace; suite crates are `abyss-hadal-*`, reusable on
 - Stub app and port: `abyss-hadal-stub` (app 0), `abyss-hadal-port-stub`, `abyss-hadal-port-stub-conformance`, `abyss-hadal-adapter-stub` (out-of-process fake engine).
 - Image codec port (PNG, JPEG, TIFF, WebP): `abyss-hadal-port-image`, `abyss-hadal-adapter-image` (binary `hadal-adapter-image`), `abyss-hadal-port-image-conformance`, `abyss-hadal-port-image-host` (what the shell and apps use).
 - Raster port (layers, masks, blend modes, strokes): `abyss-hadal-port-raster`, `abyss-hadal-port-raster-conformance` (suite, reference compositor, fake adapter), `abyss-hadal-adapter-raster` (our engines, `raster-engine` and `brush-engine`, on CPU and GPU; binary `hadal-adapter-raster`).
-- Video port (timeline, pictures, sound, export; no engine yet): `abyss-hadal-port-video`, `abyss-hadal-port-video-conformance` (suite, test films, fake adapter).
+- Video port (timeline, pictures, sound, export): `abyss-hadal-port-video`, `abyss-hadal-port-video-conformance` (suite, test films, fake adapter), `abyss-hadal-adapter-video` (FFmpeg's libraries with our own timeline; binary `hadal-adapter-video`; empty until `scripts/build-ffmpeg` has run).
 - Reusable: `brush-engine` (paints strokes on tiles), `brush-model` (brushes and strokes as data, text and commands), `colour-convert`, `colour-widgets`, `command-registry`, `cpu-pool`, `design-tokens`, `design-components`, `dock-layout`, `gpu-canvas`, `port-harness`, `atomic-file`, `font-library`, `media-policy`, `raster-engine`.
 
 Source artifacts (claude.ai, owner only):
