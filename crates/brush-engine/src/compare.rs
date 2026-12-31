@@ -5,6 +5,7 @@
 //!
 //! With no GPU the tests record SKIPPED and pass, unless `HADAL_REQUIRE_GPU=1` (CI sets it).
 
+use crate::choices::{Case, every_pair};
 use crate::gpu::Gpu;
 use crate::tests::{SIZE, Sheet, everything, scenery, scribble};
 use crate::{Device, Error, Target};
@@ -94,6 +95,28 @@ fn the_gpu_paints_as_the_cpu_does() {
             wrong.push(format!("{name}, {depth:?}: {most} and {mean}"));
         }
         assert!(first == paint(&on_gpu, usize::MAX), "{name}: replays bit for bit, however its points come");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Every two choices of a brush meet in one of these.
+#[test]
+fn the_gpu_paints_every_pair_of_choices() {
+    let Some(gpu) = gpu("the_gpu_paints_every_pair_of_choices") else { return };
+    let mut wrong = vec![];
+    for Case { name, setup, images, layer } in every_pair() {
+        let paint = |device: &Device| {
+            let mut s = layer.clone();
+            s.paint(device, &setup, images.clone(), &scribble(), 9).unwrap();
+            s
+        };
+        let step = if layer.target.depth == Depth::U8 { 1.0 / 255.0 } else { 0.0 };
+        let (most, mean) = off(&paint(&Device::Cpu { threads: 4 }), &paint(&Device::Gpu(gpu.clone())));
+        let (may, may_mean) = tolerance(setup.brush.pigment, step);
+        println!("{name}: at most {most}, on average {mean}");
+        if most > may || mean > may_mean {
+            wrong.push(format!("{name}: {most} and {mean}"));
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

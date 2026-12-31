@@ -194,6 +194,14 @@ pub struct SecondTip {
     pub join: Join,
 }
 
+impl Default for SecondTip {
+    /// Breaks a stroke up, so that it shows at once. A round one that lies on the first and is as large
+    /// or larger takes next to nothing away.
+    fn default() -> SecondTip {
+        SecondTip { image: None, size: 0.5, angle: 0.0, scatter: 0.5, join: Join::Multiply }
+    }
+}
+
 /// Paper, or another texture, repeated without end. [`Setting::Grain`] says how much it counts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Grain {
@@ -220,7 +228,8 @@ pub struct Brush {
     pub color: [f32; 3],
     /// What [`Setting::ColorMix`] mixes in.
     pub second_color: [f32; 3],
-    /// Mixes like paint instead of like light, so that blue and yellow make green.
+    /// Mixes like paint instead of like light, so that blue and yellow make green. Only paint that lets
+    /// some of the layer through mixes with it: see [`Brush::covers`].
     pub pigment: bool,
     /// An image's name. `None`: round.
     pub tip: Option<String>,
@@ -286,6 +295,15 @@ impl Brush {
     pub fn driven(mut self, setting: Setting, input: Input, span: f32, curve: Curve) -> Brush {
         self.drive(Drive { setting, input, span, curve });
         self
+    }
+
+    /// Whether its paint lets nothing of the layer through but at the edges of a stroke, so that
+    /// [`Brush::pigment`] has nothing to mix with.
+    pub fn covers(&self) -> bool {
+        let thins = |s: Setting| self.drives.iter().any(|d| d.setting == s);
+        self.mode == Mode::Paint
+            && [Setting::Opacity, Setting::Flow].into_iter().all(|s| self.get(s) >= 1.0 && !thins(s))
+            && [Setting::Smudge, Setting::Load, Setting::Thinning].into_iter().all(|s| self.get(s) == 0.0)
     }
 
     /// The names of its images: the tip's, the second tip's and the grain's.
