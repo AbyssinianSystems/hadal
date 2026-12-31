@@ -543,6 +543,20 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
         },
     );
 
+    r.register(
+        CommandSpec::new("pen.use", "Use pen input (beta)", App)
+            .param(ParamSpec::required("on", ParamKind::Bool, "true: a pen paints with pressure and tilt. false: Hadal leaves pens alone"))
+            .help(
+                "Switches pen input on or off, and keeps it so. Windows only so far. It is a beta: expect bugs, or that it does not work",
+            ),
+        |ctx, a| {
+            let on = a.bool("on");
+            ctx.ui.pen.set(on)?;
+            ctx.say(if on { "Pen input (beta) is on" } else { "Pen input is off" });
+            Ok(Effect::Done)
+        },
+    );
+
     // Window: layout
     r.register(
         CommandSpec::new("layout.save", "Save panel layout", App).menu("Window").param(ParamSpec::optional(
@@ -768,7 +782,7 @@ mod tests {
 
     #[test]
     fn layout_pickers_name_panels_and_groups() {
-        let ui = Ui::new(default_layout(), None, Default::default());
+        let ui = Ui::new(default_layout(), None, Default::default(), crate::settings::PenSetting::load(None));
         let panels: Vec<_> = ui.choices(PANELS).into_iter().map(|c| (c.value, c.label)).collect();
         assert_eq!(panels[4], (Value::Text("layers".into()), "Layers".into()));
         let groups: Vec<_> = ui.choices(GROUPS).into_iter().map(|c| (c.value, c.label)).collect();

@@ -67,6 +67,36 @@ pub fn status_cells(app: &App) -> Vec<Element<'_, Message>> {
     out
 }
 
+/// Pen input is a beta and says so. Off leaves pens to the toolkit, as before there was any.
+fn pen_section(app: &App) -> Element<'_, Message> {
+    let l = &app.look;
+    let (ty, s) = (&l.t.type_, &l.t.space);
+    let on = app.shell.pen_input();
+    let state = match &app.pen.reader {
+        _ if !on => "Off".into(),
+        Some(Err(why)) => format!("On, but {why}"),
+        // It answers in the window's first frames.
+        Some(Ok(())) | None => "On".into(),
+    };
+    let switch = Message::Run(Invocation::new("pen.use").arg("on", Value::Bool(!on)));
+    let label = if on { "Turn pen off" } else { "Turn pen on" };
+    column![
+        app.label("PEN (BETA)", &ty.label).color(l.text_muted),
+        row![
+            // A long reason wraps. It must not push the switch out.
+            app.label(state, &ty.ui).color(l.text_secondary).width(Length::Fill),
+            app.tip(button(app.label(label, &ty.ui)).padding([s.s2, s.s4]).style(l.secondary()).on_press(switch), "pen.use"),
+        ]
+        .spacing(s.s3)
+        .align_y(Alignment::Center),
+        app.label(super::pen::WARNING, &ty.ui).color(l.warn),
+        app.label("To make a brush react, press the button after a setting in the Brush panel and add pressure or tilt.", &ty.ui)
+            .color(l.text_secondary),
+    ]
+    .spacing(s.s2)
+    .into()
+}
+
 pub fn view(app: &App) -> Element<'_, Message> {
     let l = &app.look;
     let ty = &l.t.type_;
@@ -160,6 +190,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         );
     }
+    page = page.push(pen_section(app));
     page = page.push(heading("Engines"));
     for e in app.shell.engines() {
         let (line, warn) = engine_line(&e);
@@ -217,6 +248,23 @@ mod tests {
         let again = app_with(config());
         assert_eq!(again.shell.device().saved(), &DeviceChoice::Auto);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pen_says_it_is_a_beta_and_can_be_switched_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = || Config { settings_path: Some(dir.path().join("settings.toml")), ..Config::default() };
+        let mut app = app_with(config());
+        let _ = app.update(Message::Command("settings.open"));
+        assert!(shows(&app, "PEN (BETA)") && shows(&app, super::super::pen::WARNING));
+        app.pen.reader = Some(Err(pen_input::Unavailable::System));
+        assert!(shows(&app, "On, but pen input is not available on this system yet"));
+        // Narrow, so that the reason has to wrap whatever the system's font is.
+        assert_eq!(super::super::tests::click_in(&mut app, (420.0, 768.0), "Turn pen off"), 1);
+        assert!(!app.shell.pen_input() && shows(&app, "Off"));
+        assert!(!app_with(config()).shell.pen_input(), "for good");
+        assert_eq!(click(&mut app, "Turn pen on"), 1);
+        assert!(app_with(config()).shell.pen_input());
     }
 
     #[test]

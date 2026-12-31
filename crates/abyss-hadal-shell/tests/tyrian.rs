@@ -469,6 +469,65 @@ fn strokes_survive_a_killed_hadal() {
     assert!(canvas(&s) == six && s.history().0.len() == 7);
 }
 
+/// What a pen measured comes back the same from everything that keeps a stroke.
+#[test]
+fn a_pens_stroke_keeps_its_pressure_and_tilt() {
+    let d = tempfile::tempdir().unwrap();
+    // Writes the manifests next to the adapters.
+    hadal(d.path(), &["commands"]);
+    let mut s = journalling(d.path());
+    let run = |s: &mut Shell, id: &str, args: &[(&str, Value)]| {
+        s.run(&args.iter().fold(Invocation::new(id), |i, (k, v)| i.arg(k, v.clone()))).unwrap_or_else(|e| panic!("{id}: {e}"));
+    };
+    let path = |name: &str| Value::Text(d.path().join(name).display().to_string());
+    run(&mut s, "tyrian.new", &[("width", Value::Int(300)), ("height", Value::Int(300))]);
+    run(&mut s, "brush.use", &[("brush", Value::Text("size=80".into()))]);
+    run(&mut s, "brush.drive", &[("setting", Value::Text("size".into())), ("input", Value::Text("pressure".into()))]);
+    let pen: Vec<Point> = (0..20u8)
+        .map(|i| {
+            let part = f32::from(i) / 19.0;
+            Point {
+                pressure: part,
+                tilt: 0.3 + part / 7.0,
+                tilt_direction: part / 3.0,
+                rotation: 1.0 - part,
+                ..Point::new(40.0 + 11.3 * f32::from(i), 150.0, 4.1 * f32::from(i))
+            }
+        })
+        .collect();
+    let jobs = s.begin_stroke(pen[0], 1).unwrap();
+    finish(&mut s, jobs);
+    let jobs = s.add_to_stroke(&pen[1..]);
+    finish(&mut s, jobs);
+    let (r, jobs) = s.end_stroke().unwrap();
+    r.unwrap();
+    finish(&mut s, jobs);
+
+    let points = |s: &Shell| {
+        let edits = s.history().0;
+        let stroke = edits.iter().find(|e| e.invocation.id == "brush.stroke").unwrap();
+        let Value::Text(p) = &stroke.invocation.args["points"] else { panic!("not text") };
+        brush_model::text::read_points(p).unwrap()
+    };
+    let painted = canvas(&s);
+    let thick = |x: usize| (0..300).filter(|y| painted[y * 300 + x][3] > 128).count();
+    assert!(thick(90) + 20 < thick(230), "{} {}", thick(90), thick(230));
+    assert_eq!(points(&s), pen);
+    run(&mut s, "history.undo", &[]);
+    run(&mut s, "history.redo", &[]);
+    assert!(points(&s) == pen && canvas(&s) == painted, "undone and redone");
+    run(&mut s, "history.export_recipe", &[("path", path("pen.hcl"))]);
+    run(&mut s, "file.save_as", &[("path", path("pen.tyr"))]);
+    drop(s);
+
+    let mut s = journalling(d.path());
+    run(&mut s, "file.open", &[("path", path("pen.tyr"))]);
+    assert!(points(&s) == pen && canvas(&s) == painted, "saved and opened");
+    run(&mut s, "tyrian.new", &[("width", Value::Int(300)), ("height", Value::Int(300))]);
+    run(&mut s, "recipe.apply", &[("path", path("pen.hcl"))]);
+    assert!(points(&s) == pen && canvas(&s) == painted, "exported and applied");
+}
+
 #[test]
 fn a_command_file_exports_every_format() {
     let d = tempfile::tempdir().unwrap();

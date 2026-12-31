@@ -7,7 +7,7 @@
 //! in the document (core); this module only reads it. With a painting tool a left drag is a stroke
 //! ([`painting`]), with the crop tool it marks a rectangle ([`crop`]), and the middle button, or the left one with Space held, still pans.
 
-use super::{Message, crop, painting};
+use super::{Message, crop, painting, pen};
 use abyss_hadal_core::frames::Frames;
 use abyss_hadal_core::{Image, Invocation, Value, View};
 use abyss_hadal_log::TIMING_TARGET;
@@ -38,6 +38,8 @@ pub struct Canvas {
     pub crops: bool,
     /// Something lies over the window. It lets the middle button through.
     pub covered: bool,
+    /// Told where the canvas is, and whether it takes a pen there.
+    pub pens: (Arc<pen::Place>, bool),
     /// In logical pixels.
     pub view: View,
     /// Linear RGBA.
@@ -116,16 +118,19 @@ impl shader::Program<Message> for Canvas {
             iced::Event::Mouse(ev) => ev,
             iced::Event::Keyboard(keyboard::Event::KeyPressed { key: SPACE, .. }) => {
                 state.space = true;
+                self.pens.0.space(true);
                 return None;
             }
             iced::Event::Keyboard(keyboard::Event::KeyReleased { key: SPACE, .. }) => {
                 state.space = false;
-                return None;
+                self.pens.0.space(false);
+                return Some(shader::Action::request_redraw());
             }
             // The window that has the focus now hears of the releases.
             iced::Event::Window(window::Event::Unfocused) => {
                 (state.space, state.drag) = (false, None);
-                return None;
+                self.pens.0.space(false);
+                return Some(shader::Action::request_redraw());
             }
             _ => return None,
         };
@@ -208,6 +213,7 @@ impl shader::Program<Message> for Canvas {
             view,
             surround: self.surround,
             checker: self.checker,
+            pens: self.pens.clone(),
             log: self.log.clone(),
             pending: self.pending.clone(),
             frames: self.frames.clone(),
@@ -221,6 +227,7 @@ pub struct Primitive {
     view: View,
     surround: [f64; 4],
     checker: Checker,
+    pens: (Arc<pen::Place>, bool),
     log: Option<FrameLog>,
     pending: Arc<AtomicUsize>,
     frames: Arc<Frames>,
@@ -247,6 +254,8 @@ impl shader::Primitive for Primitive {
         // The renderer works in physical pixels; iced sets the pass viewport to these bounds.
         let scale = viewport.scale_factor() as f64;
         let view = self.view.scaled(scale);
+        let (place, takes) = &self.pens;
+        place.draw(bounds, scale, *takes);
         let _span = tracing::info_span!(target: TIMING_TARGET, "canvas prepare").entered();
         let at = std::time::Instant::now();
         p.0.checker = Some(Checker { size: self.checker.size * scale as f32, ..self.checker });
@@ -285,6 +294,7 @@ mod tests {
             paints: true,
             crops: false,
             covered: false,
+            pens: Default::default(),
             view: View { center: [2.0, 2.0], zoom: 1.0, size: [64.0, 64.0] },
             surround: [0.0; 4],
             checker: Checker { light: [0.0; 3], dark: [0.0; 3], size: 8.0 },
@@ -375,14 +385,22 @@ mod tests {
         assert_eq!(does(&c, s, [10.0, 9.0], moved()).unwrap(), "view.pan");
         does(&c, s, [9.0, 9.0], release(Middle));
 
+        let takes_pen = || {
+            c.pens.0.draw(&BOUNDS, 1.0, true);
+            c.pens.0.reads([9.0, 9.0])
+        };
+        assert!(takes_pen());
         does(&c, s, [9.0, 9.0], key(true));
+        assert!(!c.pens.0.reads([9.0, 9.0]) && !takes_pen(), "a pen would paint where the mouse pans");
         does(&c, s, [9.0, 9.0], press(Left));
         does(&c, s, [9.0, 9.0], key(false));
         assert_eq!(does(&c, s, [10.0, 9.0], moved()).unwrap(), "view.pan", "until the button is up");
         does(&c, s, [9.0, 9.0], release(Left));
+        assert!(takes_pen());
 
         does(&c, s, [9.0, 9.0], key(true));
         does(&c, s, [9.0, 9.0], iced::Event::Window(window::Event::Unfocused));
+        assert!(takes_pen());
         assert!(does(&c, s, [9.0, 9.0], press(Left)).unwrap().starts_with("begin"), "Space was let go in another window");
         does(&c, s, [9.0, 9.0], release(Left));
 

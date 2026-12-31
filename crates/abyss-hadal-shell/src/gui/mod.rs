@@ -17,6 +17,7 @@ mod paint_bench;
 mod painting;
 mod palette;
 mod panels;
+mod pen;
 mod queue;
 mod remora;
 mod settings;
@@ -154,6 +155,8 @@ pub enum Message {
     Paint(painting::Msg),
     /// The pointer on the canvas with the crop tool.
     Crop(crop::Msg),
+    /// A pen, which the toolkit does not read.
+    Pen(pen::Msg),
     /// The settings page's thread count, as typed.
     ThreadsDraft(String),
     Frame(std::time::Instant),
@@ -190,6 +193,7 @@ struct App {
     remora: remora::Remora,
     panels: panels::Panels,
     brush: brush::Panel,
+    pen: pen::Pen,
     status: String,
     status_error: bool,
     /// When the last stroke began; its points count from here.
@@ -265,6 +269,7 @@ impl App {
             remora: Default::default(),
             panels: Default::default(),
             brush: Default::default(),
+            pen: Default::default(),
             status: "Ready".into(),
             status_error: false,
             stroke_start: Instant::now(),
@@ -584,6 +589,12 @@ impl App {
     }
 
     fn update(&mut self, m: Message) -> Task<Message> {
+        let task = self.handle(m);
+        pen::follow(self);
+        task
+    }
+
+    fn handle(&mut self, m: Message) -> Task<Message> {
         match m {
             Message::Run(inv) => self.run(inv),
             Message::Command(id) => self.command(id),
@@ -644,7 +655,7 @@ impl App {
             }
             Message::LeftButton(false) => match self.tab_drag.release(self.shell.layout()) {
                 Some((panel, drop)) => self.run(tab_drop(panel, drop)),
-                None if self.shell.is_painting() => painting::end(self),
+                None if self.shell.is_painting() && !self.pen.paints() => painting::end(self),
                 None => panels::release(self),
             },
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
@@ -715,6 +726,7 @@ impl App {
             Message::Brush(m) => brush::update(self, m),
             Message::Paint(m) => painting::update(self, m),
             Message::Crop(m) => crop::update(self, m),
+            Message::Pen(m) => pen::update(self, m),
             Message::ThreadsDraft(s) => {
                 self.threads_draft = Some(s);
                 Task::none()
@@ -772,6 +784,7 @@ impl App {
                     self.frames_to_warm_up = left;
                     if left == 0 {
                         self.shell.warm_up();
+                        return pen::listen(self);
                     }
                 }
                 Task::none()
@@ -1429,6 +1442,7 @@ impl App {
                     paints,
                     crops: crop::crops(self),
                     covered,
+                    pens: (self.pen.place.clone(), pen::takes(self)),
                     view,
                     surround,
                     checker,

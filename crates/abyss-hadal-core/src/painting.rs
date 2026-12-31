@@ -181,6 +181,15 @@ impl Shell {
     /// Starts a stroke with the brush in hand on the active document. `seed` is where its random
     /// numbers start. Points are in the document's pixels.
     pub fn begin_stroke(&mut self, at: Point, seed: u64) -> Result<Vec<Job>, String> {
+        self.begin(at, seed, false)
+    }
+
+    /// As [`Shell::begin_stroke`], but it erases whatever the brush's mode is: the other end of a pen.
+    pub fn begin_erasing(&mut self, at: Point, seed: u64) -> Result<Vec<Job>, String> {
+        self.begin(at, seed, true)
+    }
+
+    fn begin(&mut self, at: Point, seed: u64, erase: bool) -> Result<Vec<Job>, String> {
         if self.is_painting() {
             return Err("a stroke is already under way".into());
         }
@@ -190,6 +199,9 @@ impl Shell {
         let id = doc.id;
         // As the finished stroke will name them.
         let mut brush = self.ctx.painting.brush.clone();
+        if erase {
+            brush.mode = Mode::Erase;
+        }
         for image in brush.images_mut().into_iter().flatten() {
             *image = self.ctx.capture(id, image)?;
         }
@@ -516,6 +528,19 @@ mod tests {
         assert_eq!(t.shell.brush().mode, Mode::Behind);
         t.run("brush.mode", &[("mode", "erase")]).unwrap();
         assert_eq!(t.shell.tool(), Tool::Eraser);
+    }
+
+    #[test]
+    fn the_other_end_of_a_pen_erases_and_leaves_the_brush_as_it_is() {
+        let mut t = Test::new();
+        t.open("a.paint");
+        let jobs = t.shell.begin_erasing(point(0), 7).unwrap();
+        t.finish(jobs).unwrap();
+        t.end().unwrap();
+        assert_eq!((t.strokes()[0].setup.brush.mode, t.shell.brush().mode), (Mode::Erase, Mode::Paint));
+        t.begin();
+        t.end().unwrap();
+        assert_eq!(t.strokes()[1].setup.brush.mode, Mode::Paint);
     }
 
     #[test]

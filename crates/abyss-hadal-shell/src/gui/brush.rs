@@ -192,10 +192,10 @@ impl<T> std::fmt::Display for Named<T> {
 /// With the inputs that only a pen has marked: a mouse does not vary them.
 fn input_name(i: Input) -> &'static str {
     match i {
-        Input::Pressure => "pressure (pen)",
-        Input::Tilt => "tilt (pen)",
-        Input::TiltDirection => "tilt direction (pen)",
-        Input::Rotation => "rotation (pen)",
+        Input::Pressure => "pressure (pen, beta)",
+        Input::Tilt => "tilt (pen, beta)",
+        Input::TiltDirection => "tilt direction (pen, beta)",
+        Input::Rotation => "rotation (pen, beta)",
         _ => i.name(),
     }
 }
@@ -1230,7 +1230,7 @@ mod tests {
         send(&mut app, Msg::Add(Input::Pressure));
         let of = |app: &App, i: Input| find(brush(app), Setting::Size, i).cloned();
         assert_eq!(shown(&app).unwrap().input, Input::Pressure, "the new one");
-        assert!(shows(&app, "Pressure (pen)"));
+        assert!(shows(&app, "Pressure (pen, beta)"));
         assert_eq!(click(&mut app, "Speed"), 1);
         assert_eq!(shown(&app).unwrap().input, Input::Speed);
         let span = Num::Span(Setting::Size, Input::Speed);

@@ -13,7 +13,7 @@ use crate::journal::{self, Recovery, Syncer};
 use crate::painting;
 use crate::recipe;
 use crate::reply::{CommandResult, Reply};
-use crate::settings::DeviceSetting;
+use crate::settings::{DeviceSetting, PenSetting};
 use crate::ui::{RECOVERIES, Ui, default_layout, with_new_panels};
 use abyss_hadal_app::{Choice, Choices, DocId, EngineHealth, EngineState, ExportType, Link};
 use command_registry::{CommandError, HistoryEntry, Invocation, Registry, Value};
@@ -112,6 +112,7 @@ impl Shell {
             }
             _ => (default_layout(), None),
         };
+        let pen = PenSetting::load(config.settings_path.clone());
         let (device, problem) = DeviceSetting::load(config.settings_path, config.device);
         left_out.extend(warning.into_iter().chain(problem));
         let warning = (!left_out.is_empty()).then(|| left_out.join("; "));
@@ -126,7 +127,7 @@ impl Shell {
             apps: entries,
             docs: Documents::default(),
             painting: Default::default(),
-            ui: Ui::new(layout, config.layout_path, device),
+            ui: Ui::new(layout, config.layout_path, device, pen),
             queue_dir: config.queue_dir,
             fonts_dir: config.fonts_dir,
             images: config.images,
@@ -422,6 +423,11 @@ impl Shell {
     /// The device setting, and the devices the engines have listed (`device.list`).
     pub fn device(&self) -> &DeviceSetting {
         &self.ctx.ui.device
+    }
+
+    /// Whether the window reads pens itself (`pen.use`).
+    pub fn pen_input(&self) -> bool {
+        self.ctx.ui.pen.on()
     }
 
     pub fn quit_requested(&self) -> bool {
