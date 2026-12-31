@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 /// The set's name and version: `docs/commands/brush.md`.
 pub const SET: &str = "brush";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// What a stroke paints on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -152,11 +152,9 @@ pub fn register<C: BrushHost>(registry: &mut Registry<C>) {
         }
         Ok(Effect::Done)
     });
-    let spec = command("brush.mode", "Brush Mode", "Paints, paints behind what is there, or erases.").param(ParamSpec::required(
-        "mode",
-        ParamKind::Text,
-        "`paint`, `behind` or `erase`.",
-    ));
+    let spec = command("brush.mode", "Brush Mode", "Paints, paints behind what is there or only on it, or erases.").param(
+        ParamSpec::required("mode", ParamKind::Text, "`paint`, `behind`, `erase`, or `inside`, which leaves the transparency as it is."),
+    );
     set.register(spec, |c, args| {
         c.brush().mode = text::mode(args.text("mode"))?;
         Ok(Effect::Done)

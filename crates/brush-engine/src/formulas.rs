@@ -187,6 +187,20 @@ formulas! {
     fn erased(b: vec4f, s: vec4f) -> vec4f {
         return b * (1.0 - s.w);
     }
+
+    /// As on an opaque layer, with the alpha that is there. Here `b` is straight.
+    fn inside(b: vec4f, s: vec4f) -> vec4f {
+        return rgba(rgb(over(rgba(rgb(b), 1.0), s)), b.w);
+    }
+
+    fn inside_pigment(b: vec4f, s: vec4f) -> vec4f {
+        return rgba(rgb(over_pigment(rgba(rgb(b), 1.0), s)), b.w);
+    }
+
+    /// `p` is the layer as painted in the wet.
+    fn inside_wet(b: vec4f, p: vec4f) -> vec4f {
+        return rgba(rgb(straight(p)), b.w);
+    }
 }
 
 #[cfg(test)]

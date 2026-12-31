@@ -378,7 +378,7 @@ impl Placer {
 
 /// Whether dabs mix with the layer as they land, instead of making a stroke that then goes on top.
 pub fn wet(b: &Brush) -> bool {
-    b.mode == Mode::Paint && b.get(Setting::Smudge) > 0.0
+    matches!(b.mode, Mode::Paint | Mode::Inside) && b.get(Setting::Smudge) > 0.0
 }
 
 const ONE: [f64; 4] = [1.0, 0.0, 0.0, 1.0];

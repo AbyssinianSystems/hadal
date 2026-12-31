@@ -141,16 +141,19 @@ pub enum Mode {
     Behind,
     /// Takes paint away. On a mask it paints 0, which hides.
     Erase,
+    /// Only on what is there, whose transparency stays as it is. Not on masks.
+    Inside,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Paint, Mode::Behind, Mode::Erase];
+    pub const ALL: [Mode; 4] = [Mode::Paint, Mode::Behind, Mode::Erase, Mode::Inside];
 
     pub const fn name(self) -> &'static str {
         match self {
             Mode::Paint => "paint",
             Mode::Behind => "behind",
             Mode::Erase => "erase",
+            Mode::Inside => "inside",
         }
     }
 }
@@ -301,7 +304,7 @@ impl Brush {
     /// [`Brush::pigment`] has nothing to mix with.
     pub fn covers(&self) -> bool {
         let thins = |s: Setting| self.drives.iter().any(|d| d.setting == s);
-        self.mode == Mode::Paint
+        matches!(self.mode, Mode::Paint | Mode::Inside)
             && [Setting::Opacity, Setting::Flow].into_iter().all(|s| self.get(s) >= 1.0 && !thins(s))
             && [Setting::Smudge, Setting::Load, Setting::Thinning].into_iter().all(|s| self.get(s) == 0.0)
     }

@@ -812,6 +812,12 @@ pub struct Row {
     /// Only a row with this can have others in it.
     #[prost(message, optional, tag = "12")]
     pub bottom: Option<MoreArgs>,
+    /// What a click with Ctrl, or Cmd on a Mac, runs instead of `select`.
+    #[prost(message, optional, tag = "13")]
+    pub also: Option<Invocation>,
+    /// What a click with Shift runs instead of `select`.
+    #[prost(message, optional, tag = "14")]
+    pub through: Option<Invocation>,
 }
 
 /// Something that is on or off.
@@ -911,7 +917,7 @@ pub struct Brush {
     pub values: BTreeMap<String, f32>,
     #[prost(message, repeated, tag = "2")]
     pub drives: Vec<Drive>,
-    /// `paint`, `behind` or `erase`.
+    /// `paint`, `behind`, `erase` or `inside`.
     #[prost(string, tag = "3")]
     pub mode: String,
     /// Red, green, blue, in the document's own numbers.

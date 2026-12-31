@@ -137,6 +137,8 @@ pub enum Message {
     /// During a tab drag, the cursor entered (true) or left a drop zone of a group's body: an
     /// edge, or the middle (`None`).
     ZoneHover(usize, Option<dock_layout::Side>, bool),
+    /// Which of Ctrl, Shift, Alt and Cmd are down.
+    Modifiers(keyboard::Modifiers),
     /// The left mouse button went down (true) or up anywhere in the window, captured or not.
     LeftButton(bool),
     Resized(pane_grid::ResizeEvent),
@@ -632,6 +634,10 @@ impl App {
                 self.tab_drag.zone(g, side, inside);
                 Task::none()
             }
+            Message::Modifiers(m) => {
+                self.panels.modifiers = m;
+                Task::none()
+            }
             Message::LeftButton(true) => {
                 self.tab_drag.press(self.shell.layout());
                 Task::none()
@@ -942,6 +948,7 @@ impl App {
             iced::event::listen_with(nav_key),
             iced::event::listen_with(left_button),
             iced::event::listen_with(focus_change),
+            iced::event::listen_with(modifiers),
             self.queue.subscription(&self.shell),
         ])
     }
@@ -1177,7 +1184,11 @@ impl App {
     fn menu_panel<'a>(&'a self, items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
         let l = &self.look;
         mouse_area(
-            container(column(items)).id(steps::region("menu")).width(self.menu_panel_width()).padding(l.t.space.s2).style(l.raised()),
+            container(scrollable(column(items)))
+                .id(steps::region("menu"))
+                .width(self.menu_panel_width())
+                .padding(l.t.space.s2)
+                .style(l.raised()),
         )
         .on_press(Message::Noop)
         .into()
@@ -1555,6 +1566,14 @@ fn left_button(event: iced::Event, _status: iced::event::Status, _window: window
     }
 }
 
+/// The keys that change what a click does, also while a text field has the focus.
+fn modifiers(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
+        _ => None,
+    }
+}
+
 fn focus_change(event: iced::Event, _status: iced::event::Status, _window: window::Id) -> Option<Message> {
     match event {
         iced::Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
@@ -1838,7 +1857,12 @@ mod tests {
     /// (a click that lands on the open menu's panel sends `Noop`). Tasks are dropped: nothing
     /// here needs a job to finish.
     pub(super) fn click(app: &mut App, label: &str) -> usize {
-        let mut ui = iced_test::simulator(app.view());
+        click_in(app, (1024.0, 768.0), label)
+    }
+
+    /// [`click`] in a window of this size.
+    pub(super) fn click_in(app: &mut App, (width, height): (f32, f32), label: &str) -> usize {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, height), app.view());
         ui.click(label).unwrap_or_else(|e| panic!("cannot click {label:?}: {e}"));
         let messages: Vec<Message> = ui.into_messages().filter(|m| !matches!(m, Message::Noop)).collect();
         let n = messages.len();
@@ -1972,7 +1996,7 @@ mod tests {
         assert_eq!(click(&mut app, "Edit"), 1, "closes the menu");
 
         click(&mut app, "Image");
-        assert_eq!(click(&mut app, "Invert"), 1);
+        assert_eq!(click_in(&mut app, WINDOW, "Invert"), 1);
         assert_eq!(history(&app), (vec!["stub.invert".to_string()], vec![]));
         assert_eq!(app.menu_open, None, "picking an item closes the menu");
 
@@ -1982,6 +2006,25 @@ mod tests {
         click(&mut app, "Edit");
         assert_eq!(click(&mut app, "Redo"), 1);
         assert_eq!(history(&app).0, ["stub.invert"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The Image menu has every app's edits, which are more than a small window has room for.
+    #[test]
+    fn a_menu_longer_than_the_window_scrolls() {
+        let mut app = app();
+        let dir = open_stub(&mut app);
+        click(&mut app, "Image");
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1024.0, 400.0), app.view());
+        let mut place = |scroll: f32| {
+            let first = ui.find("Image").unwrap().bounds();
+            ui.point_at(iced::Point::new(first.center_x(), 200.0));
+            let delta = iced::mouse::ScrollDelta::Pixels { x: 0.0, y: scroll };
+            ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta })]);
+            ui.find("Invert").unwrap().visible_bounds().is_some_and(|b| b.height > 1.0)
+        };
+        assert!(!place(0.0), "below the window's edge");
+        assert!(place(-10_000.0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
