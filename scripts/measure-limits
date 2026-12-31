@@ -146,6 +146,8 @@ def main():
             keep("first canvas, engine not started", hadal.run(("tyrian.new", {"width": 1920, "height": 1080})))
             keep("next canvas", hadal.run(("tyrian.new", {"width": 1920, "height": 1080})))
             keep("open a 24 MP PNG", hadal.run(("file.open", {"path": text(png)})))
+            keep("place a 24 MP PNG as a layer", hadal.run(("tyrian.place_image", {"path": text(png)})))
+            hadal.run(("history.undo", {}))
             hadal.run(("tyrian.add_fill_layer", {"color": text("#336699")}))
             keep("layer opacity, 24 MP", hadal.run(("tyrian.set_layer_opacity", {"layer": 2, "opacity": 0.5})))
             keep("export 24 MP as PNG", hadal.run(("file.export", {"path": text(out)})))
