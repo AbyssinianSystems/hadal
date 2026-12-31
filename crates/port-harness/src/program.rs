@@ -8,20 +8,20 @@
 //! The host starts one with [`start`], which tells it the name of a local socket. The program calls
 //! [`join`]. Both get a connection as a [`Reading`] and a [`Writing`] half that block, and say over it what they
 //! like. A side closes the connection by dropping its writing half, although another thread waits for
-//! something to read from the other: that thread and the other side both read the end. (Nothing is closed while
-//! the reading half is neither read from nor dropped.)
+//! something to read from the other: that thread and the other side both read the end. (On Windows
+//! nothing is closed while the reading half is neither read from nor dropped.)
 
 use crate::link::{self, TokioListener, TokioStream, to_name};
 use crate::pool::{HostPool, PoolSpec};
+use crate::program_stream::halves;
+pub use crate::program_stream::{Reading, Writing};
 use crate::runtime::SharedRuntime;
 use crate::supervisor::spawn::{SpawnSpec, Spawned, spawn};
 use interprocess::local_socket::ListenerOptions;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::watch;
 
 /// The argument in front of the socket's name.
 pub const CONNECT: &str = "--connect";
@@ -91,8 +91,9 @@ pub fn start(label: &str, program: &Path, pool: &HostPool, within: Duration) -> 
             }
         }
     })?;
-    let (from, to) = halves(stream, rt.clone());
-    Ok(Started { program: Program { pid: spawned.pid(), running: Mutex::new(Some(spawned)), rt }, pool, from, to })
+    let program = Program { pid: spawned.pid(), running: Mutex::new(Some(spawned)), rt: rt.clone() };
+    let (from, to) = halves(stream, rt).map_err(|e| format!("its connection failed: {e}"))?;
+    Ok(Started { program, pool, from, to })
 }
 
 /// The connection of the process `pid`. Any other is refused before it sees a byte.
@@ -139,50 +140,6 @@ impl Drop for Program {
     }
 }
 
-/// What the other side says. The end comes when it closes the connection or ends, or when this side has
-/// dropped its [`Writing`].
-pub struct Reading {
-    stream: Arc<TokioStream>,
-    closed: watch::Receiver<()>,
-    rt: SharedRuntime,
-}
-
-impl Read for Reading {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let (mut stream, closed) = (&*self.stream, &mut self.closed);
-        let read = self.rt.wait(async {
-            tokio::select! {
-                biased;
-                r = stream.read(buf) => r,
-                _ = closed.changed() => Ok(0),
-            }
-        });
-        // A program that was killed.
-        read.or_else(|e| match e.kind() {
-            io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset => Ok(0),
-            _ => Err(e),
-        })
-    }
-}
-
-/// To the other side. Dropping it closes the connection.
-pub struct Writing {
-    stream: Arc<TokioStream>,
-    /// Dropped with this: the other half stops waiting and lets go of the stream.
-    _open: watch::Sender<()>,
-    rt: SharedRuntime,
-}
-
-impl Write for Writing {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.rt.wait((&*self.stream).write(buf))
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 /// In a program that was started with `--connect NAME`: connects to its host. From here on the program ends
 /// when the host does, also on macOS, which has nothing of its own for that.
 pub fn join(name: &str) -> io::Result<(Reading, Writing)> {
@@ -192,11 +149,5 @@ pub fn join(name: &str) -> io::Result<(Reading, Writing)> {
     let rt = SharedRuntime::get()?;
     let name = to_name(name).map_err(|e| io::Error::other(e.to_string()))?;
     let stream = rt.wait(TokioStream::connect(name))?;
-    Ok(halves(stream, rt))
-}
-
-/// One thread may read while others write. On Windows that takes a stream that never blocks, as tokio's.
-fn halves(stream: TokioStream, rt: SharedRuntime) -> (Reading, Writing) {
-    let (stream, (open, closed)) = (Arc::new(stream), watch::channel(()));
-    (Reading { stream: stream.clone(), closed, rt: rt.clone() }, Writing { stream, _open: open, rt })
+    halves(stream, rt)
 }

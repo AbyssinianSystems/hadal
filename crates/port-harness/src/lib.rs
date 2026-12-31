@@ -28,6 +28,9 @@ pub mod link;
 pub mod manifest;
 pub mod pool;
 pub mod program;
+#[cfg_attr(unix, path = "program_stream_unix.rs")]
+#[cfg_attr(windows, path = "program_stream_windows.rs")]
+mod program_stream;
 pub mod runtime;
 pub mod sandbox;
 pub mod supervisor;

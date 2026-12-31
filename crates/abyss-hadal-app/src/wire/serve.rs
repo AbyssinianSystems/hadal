@@ -181,8 +181,10 @@ impl Pool {
         items: impl IntoIterator<Item = (T, Option<&'a [u8]>)>,
         mut pass: impl FnMut(Vec<(T, Option<u32>)>, Vec<m::Slot>),
     ) -> Result<(), String> {
-        /// Enough that Hadal can copy them out while the next are filled.
+        /// The first goes alone and each time twice as many, up to this. So Hadal copies them out while the
+        /// next are filled, also when a brush changed only a few, and a whole picture takes few messages.
         const AT_ONCE: usize = 32;
+        let mut at_once = 1;
         let (mut ready, mut slots) = (vec![], vec![]);
         for (item, bytes) in items {
             let at = match bytes {
@@ -209,7 +211,8 @@ impl Pool {
                 }
             };
             ready.push((item, at));
-            if ready.len() == AT_ONCE {
+            if ready.len() == at_once {
+                at_once = AT_ONCE.min(at_once * 2);
                 pass(std::mem::take(&mut ready), std::mem::take(&mut slots));
             }
         }
