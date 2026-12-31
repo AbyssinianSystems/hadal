@@ -10,13 +10,14 @@
 use crate::text::{self, read_brush, read_points, read_symmetry, write_brush, write_points, write_symmetry};
 use crate::{Brush, Drive, Grain, MAX_SECTORS, SETTINGS, SecondTip, Setup, Stroke, Symmetry};
 use command_registry::{Args, CommandSpec, Effect, Invocation, Kind, ParamKind, ParamSpec, Registry, Undo, Value};
+use serde::{Deserialize, Serialize};
 
 /// The set's name and version: `docs/commands/brush.md`.
 pub const SET: &str = "brush";
 pub const VERSION: u32 = 1;
 
 /// What a stroke paints on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Target {
     pub layer: u64,
     /// A painted shape of the layer's mask, instead of its pixels.

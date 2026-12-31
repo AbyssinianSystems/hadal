@@ -328,6 +328,11 @@ impl Shell {
         self.ctx.registry.check(&self.ctx, id)
     }
 
+    /// What the window is called: after the app of the active document, if that has a name of its own.
+    pub fn title(&self) -> &'static str {
+        self.ctx.docs.active().and_then(|d| self.ctx.app(d.app)?.title).unwrap_or("Hadal")
+    }
+
     /// The valid values of the list named `source` (`ParamSpec::choices`), for pickers. A list of an
     /// app's has values only while one of its documents is active.
     pub fn choices(&self, source: &str) -> Choices {

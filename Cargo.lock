@@ -66,8 +66,18 @@ dependencies = [
  "command-registry",
  "gpu-canvas",
  "port-harness",
+ "serde",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "abyss-hadal-apps"
+version = "0.2.0"
+dependencies = [
+ "abyss-hadal-app",
+ "abyss-hadal-stub",
+ "abyss-hadal-tyrian",
 ]
 
 [[package]]
@@ -231,12 +241,10 @@ name = "abyss-hadal-shell"
 version = "0.2.0"
 dependencies = [
  "abyss-hadal-app",
+ "abyss-hadal-apps",
  "abyss-hadal-core",
  "abyss-hadal-log",
  "abyss-hadal-port-image-host",
- "abyss-hadal-port-raster",
- "abyss-hadal-stub",
- "abyss-hadal-tyrian",
  "brush-model",
  "colour-widgets",
  "command-registry",
@@ -252,6 +260,7 @@ dependencies = [
  "port-harness",
  "profiling",
  "rfd",
+ "serde_json",
  "tempfile",
  "tracing",
  "wgpu",

@@ -5,8 +5,6 @@
 
 use abyss_hadal_core::schema::Schema;
 use abyss_hadal_core::{Config, recipe};
-use abyss_hadal_stub::StubState;
-use abyss_hadal_tyrian::Layers;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -29,15 +27,8 @@ pub fn run(config: Config, file: &Path) -> ExitCode {
     };
     for d in shell.docs().iter() {
         let size = d.image().map(|i| format!("{}x{}", i.pyramid.width, i.pyramid.height)).unwrap_or_else(|| "none".into());
-        // App state: the stub's fields, how many layers a Tyrian document has.
-        let state = if let Some(s) = d.state_as::<StubState>() {
-            format!("invert={} tint={}", s.invert, s.tint.map(|c| c.hex()).unwrap_or_else(|| "none".into()))
-        } else if let Some(l) = d.state_as::<Layers>() {
-            format!("layers={}", l.entries().len())
-        } else {
-            // Documents the shell opened have no app.
-            "state=()".into()
-        };
+        // A document that the shell opened has no app to say anything.
+        let state = if d.shown().summary.is_empty() { "state=()" } else { &d.shown().summary };
         println!("doc {} {} ({}): {state} zoom={} pixels={size}", d.id().0, d.name(), d.app(), d.zoom_label(shell.viewport()));
     }
     code

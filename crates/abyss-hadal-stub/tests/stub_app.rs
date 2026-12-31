@@ -5,7 +5,7 @@
 //! test, `crates/abyss-hadal-tide/tests/gate.rs`).
 
 use abyss_hadal_app::link;
-use abyss_hadal_core::{Config, Invocation, Shell, Value};
+use abyss_hadal_core::{Config, Document, Invocation, Shell, Value};
 use abyss_hadal_stub::{EngineLaunch, StubApp, StubState};
 use design_tokens::Rgba;
 use std::path::{Path, PathBuf};
@@ -34,8 +34,14 @@ fn with(id: &str, k: &str, v: &str) -> Invocation {
     inv(id).arg(k, Value::Text(v.into()))
 }
 
+/// What the summary says of a document.
+fn state_of(d: &Document) -> StubState {
+    let said = d.shown().summary.strip_prefix("invert=").unwrap();
+    let (invert, tint) = said.split_once(" tint=").unwrap();
+    StubState { invert: invert.parse().unwrap(), tint: Rgba::parse(tint) }
+}
 fn state(s: &Shell) -> StubState {
-    s.active_doc().unwrap().state_as::<StubState>().expect("a stub document").clone()
+    state_of(s.active_doc().unwrap())
 }
 
 #[test]

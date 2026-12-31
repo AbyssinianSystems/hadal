@@ -816,7 +816,7 @@ fn paint(app: &App) -> Element<'_, Message> {
     column![
         row![choice("Colour", "brush.color", b.color, false), choice("Second colour", "brush.second_color", b.second_color, true)]
             .spacing(s.s2),
-        colour::picker(l, &app.brush.picker, &colour::picker_layout(l), Some(|i| Message::Brush(Msg::Pick(i)))),
+        colour::picker(l, &app.brush.picker, &colour::picker_layout(l), Some(Box::new(|i| Message::Brush(Msg::Pick(i))))),
         app.tip(field, set),
         switch(app, "Mix like paint", "brush.pigment", b.pigment, |on| Invocation::new("brush.pigment").arg("on", Value::Bool(on))),
     ]
@@ -902,7 +902,7 @@ fn drives(app: &App, setting: Setting) -> Element<'_, Message> {
         if d.input.has_span() {
             all = all.push(number(app, Num::Span(setting, d.input), d.span));
         }
-        all = all.push(colour::surface(shapes, size, cw::Space::srgb(), Some(|i| Message::Brush(Msg::Curve(i))))).push(
+        all = all.push(colour::surface(shapes, size, cw::Space::srgb(), Some(Box::new(|i| Message::Brush(Msg::Curve(i)))))).push(
             row![
                 press(app, "Remove point", "brush.drive", inner.then_some(Message::Brush(Msg::RemovePoint))),
                 press(app, "Remove input", "brush.undrive", Some(Message::Run(stop))),

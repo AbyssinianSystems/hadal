@@ -4,7 +4,7 @@
 //! What a saved document holds besides its source and its edits (ADR-063): the images its brushes name,
 //! and what its engine wants kept.
 
-use abyss_hadal_app::{App, Commands, DocId, EngineDocs, Kept, Painter, PortEngine, link};
+use abyss_hadal_app::{App, Commands, DocId, EngineDocs, Kept, Painter, Peek, PortEngine, link_and_peek};
 use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use brush_model::Stroke;
 use brush_model::commands::Target;
@@ -81,6 +81,7 @@ impl PortEngine<Canvas> for Engine {
 
 struct Test {
     s: Shell,
+    canvases: Peek<Canvas>,
     found: Found,
     dir: PathBuf,
 }
@@ -89,8 +90,9 @@ impl Test {
     fn new(dir: &Path) -> Test {
         let found = Found::default();
         let config = Config { documents_dir: Some(dir.join("state")), journal: true, ..Config::default() };
-        let s = Shell::new(config, vec![link(Paints(found.clone()))]).0;
-        Test { s, found, dir: dir.into() }
+        let (app, canvases) = link_and_peek(Paints(found.clone()));
+        let s = Shell::new(config, vec![app]).0;
+        Test { s, canvases, found, dir: dir.into() }
     }
     fn path(&mut self, id: &str, name: &str) -> Result<String, String> {
         let path = self.dir.join(name).to_str().unwrap().to_string();
@@ -103,7 +105,7 @@ impl Test {
     }
     /// What the images of the strokes hold.
     fn images(&self) -> Vec<Vec<u8>> {
-        let strokes = &self.s.active_doc().unwrap().state_as::<Canvas>().unwrap().0;
+        let strokes = &self.canvases.state(self.s.docs().active_id().unwrap()).unwrap().0;
         strokes.iter().flat_map(|s| s.setup.brush.images()).flatten().map(|p| std::fs::read(p).unwrap()).collect()
     }
     fn found(&self) -> Option<Vec<u8>> {

@@ -141,7 +141,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Get saving, undo and crash recovery from the shell | Yes | Tyrian does |
 | Use a shared canvas and colour controls | Yes | Tyrian does |
 | Run the app as its own program | No | ADR-062, #308 to #312 |
-| Describe panels without changing the shell | No | #309 |
+| Describe panels without changing the shell | Yes | Tyrian's Layers and the stub's Properties do (#309). Three places: Properties, Layers, Canvas |
 | Use a timeline | No | #24. Moray needs it |
 | Use a node graph | No | #25 |
 | Offer the app in workflows | No | Tide's list of apps is fixed in its code (#337) |

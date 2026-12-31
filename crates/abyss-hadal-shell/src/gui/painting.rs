@@ -116,7 +116,7 @@ mod tests {
     use super::super::tests::{app_with, click};
     use super::*;
     use abyss_hadal_core::{Config, Value};
-    use abyss_hadal_tyrian::Layers;
+    use brush_model::text::read_points;
     use std::time::Duration;
 
     fn run(app: &mut App, id: &str, args: &[(&str, Value)]) {
@@ -157,8 +157,8 @@ mod tests {
         assert!(app.shell.is_painting() && edits(&app).is_empty());
         let _ = app.update(Message::LeftButton(false));
         assert_eq!((app.shell.is_painting(), edits(&app)), (false, vec!["brush.stroke"]));
-        let strokes = &app.shell.active_doc().unwrap().state_as::<Layers>().unwrap().entry(1).unwrap().strokes;
-        let points = strokes.iter().next().unwrap().points.clone();
+        let Value::Text(points) = &app.shell.history().0[0].invocation.args["points"] else { panic!("not text") };
+        let points = read_points(points).unwrap();
         assert_eq!(points, [Point::new(1.0, 2.0, 0.0), Point::new(10.0, 2.0, 8.0), Point::new(20.0, 2.0, 16.0)]);
         let _ = app.update(Message::LeftButton(false));
         let _ = app.update(Message::Paint(Msg::Move([5.0, 5.0], Instant::now())));
