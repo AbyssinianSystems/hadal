@@ -6,6 +6,7 @@
 
 use design_components as dc;
 use design_tokens::{Family, Rgba, Tokens, TypeSpec};
+use gpu_canvas::render::LineStyle;
 use iced::overlay::menu;
 use iced::widget::{button, checkbox, container, pane_grid, pick_list, slider, text_input, toggler};
 use iced::{Background, Border, Color, Font, Shadow, Theme, Vector, font};
@@ -212,6 +213,16 @@ impl Look {
     /// The active tab's underline colour and thickness (None for an inactive tab).
     pub fn tab_indicator(&self, active: bool) -> Option<(Color, f32)> {
         dc::tab(&self.t, if active { dc::Tab::Active } else { dc::Tab::Idle }).indicator.map(|i| (color(i.color), i.width))
+    }
+
+    /// The line around what is selected on the canvas: dashes in the lightest and the darkest colour there is.
+    pub fn outline(&self) -> LineStyle {
+        let rgb = |c: Rgba| {
+            let [r, g, b, _] = c.linear_f32();
+            [r, g, b]
+        };
+        let c = &self.t.color;
+        LineStyle { light: rgb(c.text_primary), dark: rgb(c.bg_app), width: 1.0, dash: self.t.space.s2 }
     }
 
     /// Colour and thickness of the line where a dragged tab would land.

@@ -113,7 +113,7 @@ pub fn overlay(app: &App, view: View) -> Option<Element<'_, Message>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{app_with, click};
     use super::*;
     use abyss_hadal_app::{self as api, CommandSpec, Commands, EngineDocs, ExportTo, Kind, ParamKind, ParamSpec, PortEngine, Pyramid};
@@ -231,7 +231,7 @@ mod tests {
 
     /// Sends each event through the view it is for, as the window does: the widgets keep their state from one
     /// view to the next, if they are still in the same place.
-    struct Pointer {
+    pub(in super::super) struct Pointer {
         renderer: iced::Renderer,
         cache: Option<Cache>,
         at: [f32; 2],
@@ -239,7 +239,7 @@ mod tests {
 
     impl Pointer {
         /// At `at`, in a window of 1024 x 768.
-        fn new(app: &mut App, at: [f32; 2]) -> Pointer {
+        pub fn new(app: &mut App, at: [f32; 2]) -> Pointer {
             let renderer = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into(), None);
             let mut pointer = Pointer { renderer: block_on(renderer).unwrap(), cache: Some(Cache::default()), at };
             // The panes take their places and the canvas says how large it is.
@@ -247,7 +247,7 @@ mod tests {
             pointer
         }
 
-        fn send(&mut self, app: &mut App, event: Mouse) {
+        pub fn send(&mut self, app: &mut App, event: Mouse) {
             let mut messages = vec![];
             let size = iced::Size::new(1024.0, 768.0);
             let mut ui = UserInterface::build(app.view(), size, self.cache.take().unwrap(), &mut self.renderer);
@@ -257,13 +257,13 @@ mod tests {
             messages.into_iter().for_each(|m| drop(app.update(m)));
         }
 
-        fn to(&mut self, app: &mut App, at: [f32; 2]) {
+        pub fn to(&mut self, app: &mut App, at: [f32; 2]) {
             self.at = at;
             self.send(app, Mouse::CursorMoved { position: at.into() });
         }
 
         /// Drags by `by` in ten moves.
-        fn drag(&mut self, app: &mut App, by: [f32; 2]) {
+        pub fn drag(&mut self, app: &mut App, by: [f32; 2]) {
             self.send(app, Mouse::ButtonPressed(Button::Left));
             let from = self.at;
             (1..=10).for_each(|i| self.to(app, [0, 1].map(|c| from[c] + by[c] * i as f32 / 10.0)));

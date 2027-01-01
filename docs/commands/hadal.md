@@ -4,6 +4,7 @@ Versions of the shell's own commands, newest first. A bump is a planned change: 
 
 | Version | Class | Change |
 | --- | --- | --- |
+| 10 | additive | `tool.select_rectangle`, `tool.select_ellipse`, `tool.lasso` and `tool.polygon_lasso`: a drag, or clicks, on the canvas select with the app's own commands. Nothing to upgrade. |
 | 9 | additive | `pen.use`: whether the window reads pens itself, a beta. Nothing to upgrade. |
 | 8 | additive | `file.export` takes a `quality` and a `background`, for the formats that have them. Nothing to upgrade. |
 | 7 | additive | `tool.crop`: a drag on the canvas marks a rectangle, and Enter crops to it with the app's own command. Nothing to upgrade. |

@@ -185,6 +185,11 @@ impl Context {
                         d.thumbnails = thumbnails;
                     }
                 }
+                for (id, outline) in e.done.outlines {
+                    if let Some(d) = self.docs.get_mut(id) {
+                        d.outline = outline;
+                    }
+                }
                 // A document the engine refused is gone again, with its history.
                 for id in &e.done.refused {
                     // Not the user closing it: a journal stays, to be offered again.

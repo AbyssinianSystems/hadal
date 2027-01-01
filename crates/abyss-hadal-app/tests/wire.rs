@@ -11,8 +11,8 @@ use abyss_hadal_app::wire::messages::{Ask, Say};
 use abyss_hadal_app::wire::{self, connect, serve};
 use abyss_hadal_app::{
     App, Choice, Choices, CommandSpec, Commands, Device, DeviceChoice, DeviceKind, DocAt, DocId, EngineDocs, EngineHealth, EngineRequest,
-    EngineState, ExportOptions, ExportTo, ExportType, Invocation, Kept, Kind, Link, LiveStroke, NewFile, Painter, Panel, ParamKind,
-    ParamSpec, PortEngine, Pyramid, Revision, Shown, Synced, Target, Thumbnail, Thumbnails, Value, link,
+    EngineState, ExportOptions, ExportTo, ExportType, Invocation, Kept, Kind, Link, LiveStroke, NewFile, Outline, Painter, Panel,
+    ParamKind, ParamSpec, PortEngine, Pyramid, Revision, Selects, Shown, Synced, Target, Thumbnail, Thumbnails, Value, link,
 };
 use abyss_hadal_app::{Fill as FillTile, IMAGE_FILE_TYPES, ImageData, Images};
 use abyss_hadal_core::{Config, Shell};
@@ -72,6 +72,14 @@ impl App for Sketch {
         let side = |name| ParamSpec::required(name, ParamKind::Int { min: None, max: None }, name);
         let crop = ["x", "y", "width", "height"].into_iter().fold(edit("sketch.crop", "Crop"), |c, n| c.param(side(n)));
         r.register(crop, |_, _| Ok(()));
+        let word = |name| ParamSpec::required(name, ParamKind::Text, name);
+        for id in ["sketch.rectangle", "sketch.ellipse"] {
+            r.register(["x", "y", "width", "height"].into_iter().fold(edit(id, id).param(word("how")), |c, n| c.param(side(n))), |_, _| {
+                Ok(())
+            });
+        }
+        r.register(edit("sketch.lasso", "Lasso").param(word("points")).param(word("how")), |_, _| Ok(()));
+        r.register(edit("sketch.none", "None"), |_, _| Ok(()));
         r.upgrade(1, "sketch.level", |i| Ok(Invocation { args: [("to".into(), Value::Float(0.5))].into(), ..i }));
     }
     fn file_types(&self) -> &'static [&'static str] {
@@ -86,6 +94,9 @@ impl App for Sketch {
     }
     fn crop(&self) -> Option<&'static str> {
         Some("sketch.crop")
+    }
+    fn selects(&self) -> Option<Selects> {
+        Some(Selects { rectangle: "sketch.rectangle", ellipse: "sketch.ellipse", lasso: "sketch.lasso", none: "sketch.none" })
     }
     fn new_doc(&self, _: &Path) -> Dots {
         Dots::default()
@@ -130,6 +141,8 @@ fn at(p: &Point) -> (u32, u32) {
 struct Engine {
     drawn: BTreeMap<DocId, (Vec<(u32, u32)>, Pyramid)>,
     blank: Option<Thumbnail>,
+    /// Around the first two dots, which stay.
+    outline: Option<Outline>,
     /// Gives a thumbnail that no slot of the shared memory holds.
     large: bool,
     health: EngineHealth,
@@ -179,6 +192,12 @@ impl PortEngine<Dots> for Engine {
                 layers.insert(Target { layer: 8, mask: None }, Thumbnail::new(300, 300, vec![n; 360_000]));
             }
             docs.set_thumbnails(id, layers);
+            if self.drawn[&id].0.len() > 1 {
+                let at = |i: usize| self.drawn[&id].0[i];
+                let [(x, y), (to_x, to_y)] = [at(0), at(1)].map(|(x, y)| (x as i32, y as i32));
+                let around = || Outline::new(vec![vec![[x, y], [to_x, y], [to_x, to_y], [x, to_y]], vec![[-5, 2], [7, 2], [7, -9]]]);
+                docs.set_outline(id, self.outline.get_or_insert_with(around).clone());
+            }
         }
         Ok(())
     }
@@ -238,12 +257,14 @@ enum Between {
 
 /// What a later version could have added: fields, message kinds, and a kind of control. What one side does not
 /// know never reaches the other, whichever of the two it is.
-const MISSING: [&str; 23] = [
+const MISSING: [&str; 25] = [
     "Welcome.minor",
     "ToApp.list_choices",
     "ToApp.warm_up",
     "ToApp.release",
     "ToHadal.thumbnails",
+    "ToHadal.outline",
+    "Manifest.selects",
     "ToHadal.health",
     "Welcome.version",
     "Manifest.title",
@@ -441,9 +462,14 @@ fn tour(l: &dyn Link) -> Vec<String> {
     }
     answers.push(sync(l, painted, live(5, &[point(666, 0)])));
     answers.push(sync(l, painted, live(6, &[point(1, 1), point(2, 2)])));
+    let mut outline = Outline::default();
     for a in answers {
-        let (text, tiles) = seen(&a.recv().unwrap());
+        let a = a.recv().unwrap();
+        let (text, tiles) = seen(&a);
         note(text);
+        // An app far away says it once.
+        outline = a.outlines.into_iter().next().map_or(outline, |(_, o)| o);
+        note(format!("{:?}", outline.loops()));
         note(tiles.iter().map(|t| t.iter().filter(|b| **b != 0).count().to_string()).collect::<Vec<_>>().join(" "));
     }
 
@@ -575,7 +601,7 @@ fn hadal_works_with_an_app_that_is_older_or_newer() {
 fn what_an_older_side_lacks_is_as_if_it_was_never_there() {
     let (l, app) = far(Between::Older);
     let m = l.manifest();
-    assert!(m.title.is_none() && m.upgrades.is_empty() && m.crop.is_none() && m.commands.len() == 4);
+    assert!(m.title.is_none() && m.upgrades.is_empty() && m.crop.is_none() && m.selects.is_none() && m.commands.len() == 8);
     assert_eq!(m.exports, [ExportType::new("TXT", &["txt"])], "one kind, and no options that the app would not hear of");
     let first = l.open(DOC, Path::new("a.dots")).unwrap();
     // It cannot be asked, so there is no list and the field takes any text.
@@ -586,7 +612,7 @@ fn what_an_older_side_lacks_is_as_if_it_was_never_there() {
     for x in 1..200 {
         points.push(point(x, x));
         let done = sync(&*l, first.revision, live(1, &points)).recv().unwrap();
-        assert_eq!((done.pixels.len(), done.thumbnails.len(), done.devices.is_none()), (1, 0, true));
+        assert_eq!((done.pixels.len(), done.thumbnails.len(), done.outlines.len(), done.devices.is_none()), (1, 0, 0, true));
         assert_eq!(done.pixels[0].pyramid.pixel(0, i64::from(x), i64::from(x)), [255; 4]);
     }
     let (reply, answer) = channel();
@@ -679,8 +705,9 @@ fn a_thumbnail_that_is_too_large_is_left_out_and_nothing_else() {
     export("large");
     // More often than there is shared memory for, if some got lost each time.
     for x in 1..200 {
-        let done = sync(&*l, first.revision, live(x, &[point(x as u32, 1)])).recv().unwrap();
+        let done = sync(&*l, first.revision, live(x, &[point(x as u32, 1), point(2, 2)])).recv().unwrap();
         assert_eq!((done.synced, done.thumbnails[0].1.len()), (Ok(()), 2));
+        assert_eq!(done.outlines.len(), usize::from(x == 1), "the same outline is said once");
     }
     l.stop();
     app.join().unwrap().unwrap();

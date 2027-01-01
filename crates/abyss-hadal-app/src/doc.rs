@@ -10,6 +10,7 @@ use command_registry::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DocId(pub u64);
@@ -95,6 +96,62 @@ impl std::fmt::Debug for Thumbnail {
 
 /// The thumbnails of a document's layers and masks.
 pub type Thumbnails = BTreeMap<Target, Thumbnail>;
+
+/// Where a document's selection ends, for the canvas to draw: closed loops along the edges of pixels, each its
+/// corners in order, in the document's pixels. Empty: nothing is selected, or all of it is and there is nothing
+/// to show. Cheap to clone: the loops are shared.
+#[derive(Clone, Default)]
+pub struct Outline {
+    id: u64,
+    loops: Arc<[Vec<[i32; 2]>]>,
+}
+
+impl Outline {
+    /// The most corners an outline has. It is drawn over every frame, and a selection with more than this
+    /// (noise, for example) looks the same without its smallest loops.
+    pub const MAX_CORNERS: usize = 1 << 18;
+
+    /// Leaves out what is no loop, and the smallest ones if there are more corners than an outline can have.
+    pub fn new(mut loops: Vec<Vec<[i32; 2]>>) -> Outline {
+        loops.retain(|l| l.len() > 2);
+        if loops.iter().map(Vec::len).sum::<usize>() > Outline::MAX_CORNERS {
+            loops.sort_by_key(|l| std::cmp::Reverse(l.len()));
+            let mut room = Outline::MAX_CORNERS;
+            loops.retain(|l| {
+                let fits = l.len() <= room;
+                room -= if fits { l.len() } else { 0 };
+                fits
+            });
+        }
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Outline { id: LAST.fetch_add(1, Ordering::Relaxed) + 1, loops: loops.into() }
+    }
+
+    pub fn loops(&self) -> &[Vec<[i32; 2]>] {
+        &self.loops
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.loops.is_empty()
+    }
+
+    /// Another number for each one that is made, in this process. A clone has the same.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl PartialEq for Outline {
+    fn eq(&self, other: &Outline) -> bool {
+        self.id == other.id || self.loops == other.loops
+    }
+}
+
+impl std::fmt::Debug for Outline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Outline {{ {} loops, {} corners }}", self.loops.len(), self.loops.iter().map(Vec::len).sum::<usize>())
+    }
+}
 
 /// One valid value of a parameter, with the label a UI shows for it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

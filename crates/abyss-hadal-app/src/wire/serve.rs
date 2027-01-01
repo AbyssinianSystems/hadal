@@ -12,7 +12,7 @@ use super::convert::{self, need};
 use super::images::FarImages;
 use super::messages::{self as m, Ask, Say};
 use super::{VERSION, receive, send};
-use crate::doc::{DocId, DocState, LiveStroke, Revision, Thumbnails};
+use crate::doc::{DocId, DocState, LiveStroke, Outline, Revision, Thumbnails};
 use crate::engine::{EngineHealth, Kept};
 use crate::images::Images;
 use crate::link::{DocAt, EngineRequest, HoldId, Link, Synced};
@@ -402,7 +402,11 @@ impl Engine {
         let (waiting, asked) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name(format!("hadal-answers-{port}"))
-            .spawn(move || Answers { app, port, health: None, pictures: BTreeMap::new(), thumbnails: BTreeMap::new() }.run(asked))
+            .spawn(move || {
+                let answers =
+                    Answers { app, port, health: None, pictures: BTreeMap::new(), thumbnails: BTreeMap::new(), outlines: BTreeMap::new() };
+                answers.run(asked);
+            })
             .expect("cannot start a thread");
         Engine { port, stroke: None, waiting, thread }
     }
@@ -507,6 +511,7 @@ struct Answers {
     /// What Hadal has of each document from this engine. The other end keeps the same.
     pictures: BTreeMap<DocId, Arc<Pyramid>>,
     thumbnails: BTreeMap<DocId, Thumbnails>,
+    outlines: BTreeMap<DocId, Outline>,
 }
 
 impl Answers {
@@ -522,6 +527,7 @@ impl Answers {
                             // Hadal takes nothing from an answer that fails.
                             self.pictures.clear();
                             self.thumbnails.clear();
+                            self.outlines.clear();
                         })
                     }
                     Err(e) => Err(e),
@@ -585,8 +591,15 @@ impl Answers {
             })?;
             self.thumbnails.insert(doc, all);
         }
+        for (doc, outline) in done.outlines {
+            if !self.outlines.get(&doc).is_some_and(|o| o.id() == outline.id()) {
+                app.say(id, Say::Outline((doc, &outline).into()));
+                self.outlines.insert(doc, outline);
+            }
+        }
         self.pictures.retain(|doc, _| docs.contains(doc));
         self.thumbnails.retain(|doc, _| docs.contains(doc));
+        self.outlines.retain(|doc, _| docs.contains(doc));
         let exported = done.export.map(|e| match e {
             Ok(bytes) => m::Exported { failed: None, bytes },
             Err(why) => m::Exported { failed: Some(why), bytes: 0 },

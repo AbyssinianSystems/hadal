@@ -4,7 +4,7 @@
 //! The document model: open documents, each owned by one app, which has its state.
 
 use crate::journal::{Folder, Stamp};
-use abyss_hadal_app::{DocId, DocState, Panel, Shown, Thumbnail, Thumbnails};
+use abyss_hadal_app::{DocId, DocState, Outline, Panel, Shown, Thumbnail, Thumbnails};
 use brush_model::commands::Target;
 use gpu_canvas::{Pyramid, View};
 use std::path::{Path, PathBuf};
@@ -85,6 +85,8 @@ pub struct Document {
     pub(crate) image: Option<Image>,
     /// Behind the state while the engine works, and empty for an app without layers.
     pub(crate) thumbnails: Thumbnails,
+    /// As the thumbnails. Empty also if nothing is selected.
+    pub(crate) outline: Outline,
     /// The Hadal document it was opened from or last saved to.
     pub(crate) file: Option<PathBuf>,
     /// The history position (`History::position`) that is safe on disk; `None` if none is.
@@ -106,6 +108,7 @@ impl PartialEq for Document {
             && self.center == o.center
             && self.image == o.image
             && self.thumbnails == o.thumbnails
+            && self.outline == o.outline
             && self.file == o.file
             && self.saved == o.saved
     }
@@ -156,6 +159,11 @@ impl Document {
     /// What the engine last showed of a layer or a mask. `None` until it has, or if it gives none.
     pub fn thumbnail(&self, of: Target) -> Option<&Thumbnail> {
         self.thumbnails.get(&of)
+    }
+
+    /// Where the selection ends, as the engine last gave it. Empty if nothing is selected, or nothing to show.
+    pub fn outline(&self) -> &Outline {
+        &self.outline
     }
 
     /// Screen pixels per image pixel in a viewport of `viewport` logical pixels.
@@ -267,6 +275,7 @@ impl Documents {
             center: None,
             image: None,
             thumbnails: Thumbnails::new(),
+            outline: Outline::default(),
             file: None,
             saved: Some(0),
             stamp,
