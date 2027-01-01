@@ -48,6 +48,11 @@ fn caught_by(fault: Fault) -> (&'static str, &'static str) {
         Fault::EditsWhilePainting => ("an open stroke keeps edits out", "an edit while painting returned Ok"),
         Fault::IgnoresSampling => ("transformed layers", "twice the size, Linear: tile"),
         Fault::DirtyWithoutTransform => ("edits of transformed layers", "a tile: tile"),
+        Fault::OnlyReplacesTheSelection => ("areas join the selection", "Add without a selection: ("),
+        Fault::ShrinksFromTheCanvas => ("selections soften, grow and shrink", "shrunk by 1: (0, "),
+        Fault::HidesSoftTiles => ("areas select what they cover", "a rectangle: ("),
+        Fault::PaintsPastTheSelection => ("strokes stay inside the selection", "painting inside: ("),
+        Fault::FillsPastTheSelection => ("fills stay inside the selection", "Paint at 0.6: ("),
         Fault::HidesALostDevice => ("a lost GPU is reported and the CPU takes over", "expected Lost"),
     }
 }
