@@ -68,8 +68,10 @@ pub fn prepare(app: &mut App) -> Result<(), String> {
     let all = [("x", 0), ("y", 0), ("width", w), ("height", h)].map(|(k, v)| (k, Value::Int(v)));
     run(app, "tyrian.select_ellipse", &all)?;
     run(app, "tyrian.feather_selection", &[("radius", Value::Int(500))])?;
-    without_window(app, "in a soft selection", "size=500 hardness=0.5 color=0.9,0.3,0.1")?;
+    let wide = "size=500 hardness=0.5 color=0.9,0.3,0.1";
+    without_window(app, "in a soft selection", wide)?;
     run(app, "tyrian.select_none", &[])?;
+    without_window(app, "without a selection", wide)?;
     without_window(app, "without the window", BRUSH)
 }
 
