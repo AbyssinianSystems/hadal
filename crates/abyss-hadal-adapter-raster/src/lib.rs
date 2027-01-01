@@ -28,6 +28,7 @@ use port_harness::pool::{Access, AdapterPool, Lease};
 use port_harness::wire::Hello;
 use port_harness::{PortDescriptor, PortError, Version, fnv1a64};
 use raster_engine::Lost;
+use selections::{is_long, now_and_then};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -167,8 +168,13 @@ impl Slots {
 
     /// Every thread that is free, at least one.
     fn take_free(&self) -> Slot<'_> {
+        self.take_free_but(0)
+    }
+
+    /// The same, but leaves `others` of them if it can.
+    fn take_free_but(&self, others: u32) -> Slot<'_> {
         let mut state = self.freed.wait_while(self.lock(), |s| s.busy >= s.limit).unwrap_or_else(|e| e.into_inner());
-        let free = state.limit - state.busy;
+        let free = (state.limit - state.busy).saturating_sub(others).max(1);
         state.busy += free;
         Slot(self, free)
     }
@@ -273,8 +279,9 @@ impl Handler<RasterPort> for RasterEngine {
                 Ok(if there { Reply::Rendered { out } } else { Reply::Done })
             }
             Request::Select { doc, step } => {
-                let slot = self.slots.take_free();
-                self.documents.select(doc, &step, slot.1 as usize).map(|(full, partly)| Reply::Selected { full, partly })
+                let slot = self.slots.take_free_but(is_long(&step).into());
+                let going = now_and_then(|| ctx.progress(0, 0));
+                self.documents.select(doc, &step, slot.1 as usize, &going).map(|(full, partly)| Reply::Selected { full, partly })
             }
             Request::WriteSelection { doc, tx, ty, tile } => {
                 let tile = tile.map(|t| pool(ctx)?.read(want(t, Access::Read)?)).transpose()?;
@@ -287,7 +294,8 @@ impl Handler<RasterPort> for RasterEngine {
             }
             Request::Fill { doc, layer, plane, paint } => {
                 let slot = self.slots.take_free();
-                let (dirty, tiles) = self.documents.fill(doc, layer, plane, &paint, slot.1 as usize)?;
+                let going = now_and_then(|| ctx.progress(0, 0));
+                let (dirty, tiles) = self.documents.fill(doc, layer, plane, &paint, slot.1 as usize, &going)?;
                 Ok(Reply::Painted { dirty, tiles })
             }
             Request::Close { doc } => {

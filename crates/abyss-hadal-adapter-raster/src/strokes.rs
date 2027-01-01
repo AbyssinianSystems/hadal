@@ -10,11 +10,11 @@ use abyss_hadal_port_raster::{Graph, Layer, LayerId, MAX_OFFSET, Plane, Rect, TI
 use brush_engine::{Device, Error, Image, Painted, Stroke, Target};
 use brush_model::{Join, Point, Setting, Setup};
 use port_harness::PortError;
-use raster_engine::selection::{Cover, keep_unselected};
+use raster_engine::selection::{Cover, Selection, in_parallel, keep_unselected};
 use raster_engine::{Document, Lost, PlaneId};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 /// A document and the stroke on it.
 type Which = (u64, u64);
@@ -43,6 +43,24 @@ pub(crate) type Ended = (Vec<Rect>, Vec<(i32, i32)>);
 impl OpenStroke {
     pub fn bytes(&self) -> u64 {
         (self.stroke.tiles() * self.stroke.bytes_per_tile()) as u64
+    }
+
+    /// What of the painted tiles is selected, mixed with what was there.
+    fn selected(&self, tiles: Vec<Painted>, selection: &Selection, depth: raster_engine::Depth, threads: usize) -> Vec<Painted> {
+        let tiles: Vec<_> = tiles.into_iter().map(|(at, px)| (at, Mutex::new(px))).collect();
+        let kept = in_parallel(&tiles, threads, |(at, px)| {
+            let cover = selection.cover(on_canvas(self.offset, *at));
+            if cover == Cover::Nothing {
+                return None;
+            }
+            // Each is taken once.
+            let mut px = std::mem::take(&mut *px.lock().unwrap_or_else(|e| e.into_inner()));
+            if let Cover::Partly(cover) = cover {
+                keep_unselected(depth, self.stroke.tile_before(*at), self.outside, &mut px, &cover);
+            }
+            Some((*at, px))
+        });
+        kept.into_iter().flatten().collect()
     }
 }
 
@@ -152,20 +170,16 @@ impl Documents {
         let mut open = doc.take_stroke(id)?;
         // Each tile may also be new to the layer, which then holds it once more.
         let each = open.stroke.bytes_per_tile() * 4 / 3;
-        let left = self.max_tile_bytes.saturating_sub(self.used.load(Ordering::Relaxed));
-        open.stroke.set_max_tiles(open.stroke.tiles() + usize::try_from(left).unwrap_or(usize::MAX) / each);
+        open.stroke.set_max_tiles(open.stroke.tiles() + self.room() / each);
         open.stroke.set_threads(threads);
         match f(&mut open.stroke, &doc.engine, open.plane) {
             Ok(tiles) => {
+                let tiles = match &doc.selection {
+                    Some(selection) => open.selected(tiles, selection, convert::depth(doc.spec.depth), threads),
+                    None => tiles,
+                };
                 let mut dirty = vec![];
-                for (at, mut px) in tiles {
-                    match doc.selection.as_ref().map_or(Cover::All, |s| s.cover(on_canvas(open.offset, at))) {
-                        Cover::Nothing => continue,
-                        Cover::All => {}
-                        Cover::Partly(cover) => {
-                            keep_unselected(convert::depth(doc.spec.depth), open.stroke.tile_before(at), open.outside, &mut px, &cover);
-                        }
-                    }
+                for (at, px) in tiles {
                     dirty.extend(doc.engine.write_tile(open.plane, at, Some(&px)).into_iter().map(rect));
                     open.painted.insert(at);
                 }

@@ -79,6 +79,8 @@ Exact definitions are on `SelectStep`, `Area` and `FillPaint` in `selection.rs`.
 - Steps: a rectangle, an ellipse or a polygon, in place of the selection or combined with it like a shape in a mask; all, nothing, invert; feather, grow and shrink. Dropping it goes back to none.
 - While there is a selection, a stroke or a fill changes each pixel as much as it is selected. The result is mixed with what was there, with premultiplied colour. A tile in which nothing is selected is neither changed nor listed.
 - A fill covers the canvas, not the whole layer. It paints, paints behind, paints inside or erases, as a stroke does, and is refused on the same planes.
+- What is not selected at all keeps every bit, also the colour of a pixel that does not show.
+- `Select` and `Fill` can take long on a large canvas, so they have no deadline but a watchdog of 30 s, and the adapter reports progress.
 - All of it is refused while a stroke is open. The selection moves with no layer, and is not in the rendered picture: drawing its outline is the host's job.
 - The host makes a mask from a selection, and back, from the tiles: both have one sample per pixel.
 

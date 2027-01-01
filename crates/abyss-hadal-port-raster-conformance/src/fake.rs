@@ -758,7 +758,7 @@ impl Handler<RasterPort> for FakeEngine {
                 self.check_not_painting(doc)?;
                 check_canvas_tile((doc.spec.width, doc.spec.height), 0, (tx, ty))?;
                 let bytes = bytes.and_then(|b| b.get(..selection_tile_bytes(doc.spec.depth)));
-                doc.selection.as_mut().ok_or_else(no_selection)?.write_tile((tx, ty), bytes);
+                doc.selection.as_mut().ok_or_else(no_selection)?.write_tile((tx, ty), bytes, usize::MAX).expect("there is room");
                 Ok(Reply::Done)
             }
             Request::ReadSelection { doc, tx, ty, out } => {

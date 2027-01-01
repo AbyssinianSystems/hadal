@@ -487,3 +487,25 @@ pub(crate) async fn crash(rc: &RasterClient) -> Result<(), String> {
     s.stroke(1, Plane::Pixels, setup(hard(30.0)), NONE, &[Point::new(20.0, 20.0, 0.0), Point::new(60.0, 20.0, 9.0)]).await?;
     same("a stroke outside", s.doc.size().0, &s.now().await?, &want, step(Depth::U8))
 }
+
+/// The same stroke across a soft star, with and without a crash on the way.
+pub(crate) async fn crash_in_stroke(rc: &RasterClient) -> Result<(), String> {
+    let mut pictures = vec![];
+    for crashes in [false, true] {
+        let mut s = Shown::open(rc, spec(Depth::U8), vec![pixels(1)]).await?;
+        s.paint(1, noise(99)).await?;
+        s.select("a star", area(star(), None)).await?;
+        s.select("feathered", SelectStep::Feather(9)).await?;
+        s.begin(1, Plane::Pixels, setup(hard(60.0)), NONE).await?;
+        for (i, some) in wave(20).chunks(7).enumerate() {
+            if crashes && i == 1 {
+                crash_now(rc).await?;
+            }
+            s.add(some).await?;
+        }
+        s.end().await?;
+        pictures.push(s.now().await?);
+        s.check("the host has the stroke").await?;
+    }
+    same("a stroke with a crash on the way", spec(Depth::U8).width, &pictures[1], &pictures[0], 0.0)
+}

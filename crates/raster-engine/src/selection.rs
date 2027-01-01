@@ -122,34 +122,50 @@ impl Selection {
         true
     }
 
-    /// Replaces a tile. Samples that are no number count as 0, others are clamped to 0..=1.
-    pub fn write_tile(&mut self, at: (u32, u32), tile: Option<&[u8]>) {
-        match tile {
-            None => drop(self.tiles.remove(&at)),
-            Some(bytes) => self.put(at, decode(self.depth, bytes)),
+    /// Replaces a tile. Samples that are no number count as 0, others are clamped to 0..=1. If the selection
+    /// would take over `room` bytes more than it does, it stays as it is, and the error says how many.
+    pub fn write_tile(&mut self, at: (u32, u32), tile: Option<&[u8]>, room: usize) -> Result<(), usize> {
+        let new = tile.and_then(|bytes| self.kept(at, decode(self.depth, bytes)));
+        let bytes = |t: Option<&Tile>| if matches!(t, Some(Tile::Partly(_))) { Selection::tile_bytes(self.depth) } else { 0 };
+        let more = bytes(new.as_ref()).saturating_sub(bytes(self.tiles.get(&at)));
+        if more > room {
+            return Err(more);
         }
+        match new {
+            Some(tile) => drop(self.tiles.insert(at, tile)),
+            None => drop(self.tiles.remove(&at)),
+        }
+        Ok(())
     }
 
     /// The selection after a change, made on up to `threads` threads.
     pub fn changed(&self, by: &Select, threads: usize) -> Selection {
+        self.changed_with(by, threads, &|| {})
+    }
+
+    /// The same, and calls `going` every now and then, from any of the threads: after each tile, or for an
+    /// [`Area`] each row of tiles.
+    pub fn changed_with(&self, by: &Select, threads: usize, going: &(dyn Fn() + Sync)) -> Selection {
         let tiles = match by {
             Select::Nothing => return Selection::nothing(self.size, self.depth),
             Select::All => return Selection::all(self.size, self.depth),
-            Select::Area(area, combine) => self.with(area, *combine, threads),
-            Select::Invert => self.each(threads, |at| match self.tiles.get(&at) {
+            Select::Area(area, combine) => self.with(area, *combine, threads, going),
+            Select::Invert => self.each(threads, going, |at| match self.tiles.get(&at) {
                 None => self.kept(at, vec![1.0; PIXELS]),
                 Some(Tile::Full) => None,
                 Some(Tile::Partly(bytes)) => self.kept(at, decode(self.depth, bytes).into_iter().map(|v| 1.0 - v).collect()),
             }),
             Select::Feather(0) | Select::Grow(0) | Select::Shrink(0) => return self.clone(),
-            Select::Feather(r) => self.each(threads, |at| self.even(at, *r).unwrap_or_else(|| self.kept(at, self.feathered(at, *r)))),
+            Select::Feather(r) => {
+                self.each(threads, going, |at| self.even(at, *r).unwrap_or_else(|| self.kept(at, self.feathered(at, *r))))
+            }
             Select::Grow(r) => {
                 let disc = disc(*r);
-                self.each(threads, |at| self.even(at, *r).unwrap_or_else(|| self.kept(at, self.grown(at, &disc, |v| v))))
+                self.each(threads, going, |at| self.even(at, *r).unwrap_or_else(|| self.kept(at, self.grown(at, &disc, |v| v))))
             }
             Select::Shrink(r) => {
                 let disc = disc(*r);
-                self.each(threads, |at| self.even(at, *r).unwrap_or_else(|| self.kept(at, self.grown(at, &disc, |v| 1.0 - v))))
+                self.each(threads, going, |at| self.even(at, *r).unwrap_or_else(|| self.kept(at, self.grown(at, &disc, |v| 1.0 - v))))
             }
         };
         Selection { tiles, ..*self }
@@ -224,8 +240,17 @@ impl Selection {
     }
 
     /// Makes every tile of the canvas.
-    fn each(&self, threads: usize, make: impl Fn((u32, u32)) -> Option<Tile> + Sync) -> BTreeMap<(u32, u32), Tile> {
-        let made = in_parallel(&self.grid(), threads, |at| make(*at).map(|tile| (*at, tile)));
+    fn each(
+        &self,
+        threads: usize,
+        going: &(dyn Fn() + Sync),
+        make: impl Fn((u32, u32)) -> Option<Tile> + Sync,
+    ) -> BTreeMap<(u32, u32), Tile> {
+        let made = in_parallel(&self.grid(), threads, |at| {
+            let tile = make(*at);
+            going();
+            tile.map(|tile| (*at, tile))
+        });
         made.into_iter().flatten().collect()
     }
 
@@ -331,7 +356,7 @@ impl Selection {
     }
 
     /// The selection joined with a shape.
-    fn with(&self, area: &Area, combine: Option<Combine>, threads: usize) -> BTreeMap<(u32, u32), Tile> {
+    fn with(&self, area: &Area, combine: Option<Combine>, threads: usize, going: &(dyn Fn() + Sync)) -> BTreeMap<(u32, u32), Tile> {
         let rows: Vec<u32> = (0..self.size.1.div_ceil(TILE)).collect();
         let made = in_parallel(&rows, threads, |ty| {
             let band = band(area, *ty, self.size);
@@ -366,7 +391,9 @@ impl Selection {
                 }
                 self.kept(at, shape).map(|tile| (at, tile))
             });
-            tiles.collect::<Vec<_>>()
+            let tiles: Vec<_> = tiles.collect();
+            going();
+            tiles
         });
         made.into_iter().flatten().collect()
     }
@@ -455,16 +482,22 @@ fn band(area: &Area, ty: u32, (width, height): (u32, u32)) -> Option<Vec<f32>> {
     if below <= f64::from(top) || above >= f64::from(bottom) {
         return None;
     }
-    // Which edges each row of pixels meets.
-    let mut edges: Vec<Vec<[[f64; 2]; 2]>> = vec![vec![]; if matches!(area, Area::Polygon(_)) { (bottom - top) as usize } else { 0 }];
+    // The edges that are in these rows, by the first row they are in, and the last one.
+    let mut edges: Vec<(i64, i64, [[f64; 2]; 2])> = vec![];
     if let Area::Polygon(corners) = area {
+        let rows = i64::from(bottom - top);
         for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
             let (a, b) = (a.map(f64::from), b.map(f64::from));
-            let row = |y: f64| (y - f64::from(top)).floor().clamp(-1.0, edges.len() as f64) as i64;
-            let (first, last) = (row(a[1].min(b[1])).max(0), row(a[1].max(b[1])).min(edges.len() as i64 - 1));
-            (first..=last).for_each(|y| edges[y as usize].push([a, b]));
+            let row = |y: f64| (y - f64::from(top)).floor().clamp(-1.0, rows as f64) as i64;
+            let (first, last) = (row(a[1].min(b[1])).max(0), row(a[1].max(b[1])));
+            if first <= last && first < rows {
+                edges.push((first, last, [a, b]));
+            }
         }
+        edges.sort_unstable_by_key(|(first, ..)| *first);
     }
+    // Those the row of pixels meets.
+    let (mut coming, mut here) = (edges.iter().peekable(), vec![]);
     let width = width as usize;
     let mut out = vec![0.0; width * (bottom - top) as usize];
     // What changes from each pixel to the next in how many lines cover it whole.
@@ -472,6 +505,10 @@ fn band(area: &Area, ty: u32, (width, height): (u32, u32)) -> Option<Vec<f32>> {
     let mut crossings: Vec<(f64, i32)> = vec![];
     for (i, row) in out.chunks_exact_mut(width).enumerate() {
         steps.fill(0);
+        here.retain(|(last, _)| *last >= i as i64);
+        while let Some((_, last, edge)) = coming.next_if(|(first, ..)| *first <= i as i64) {
+            here.push((*last, edge));
+        }
         for n in 0..LINES {
             let y = f64::from(top) + i as f64 + (n as f64 + 0.5) / LINES as f64;
             match area {
@@ -490,7 +527,7 @@ fn band(area: &Area, ty: u32, (width, height): (u32, u32)) -> Option<Vec<f32>> {
                 }
                 Area::Polygon(_) => {
                     crossings.clear();
-                    for [a, b] in &edges[i] {
+                    for (_, [a, b]) in &here {
                         if (a[1] <= y) != (b[1] <= y) {
                             let x = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
                             crossings.push((x, if a[1] <= y { 1 } else { -1 }));
@@ -616,34 +653,55 @@ pub fn filled(
                 Onto::Inside => (a * was, was * (1.0 - a), was),
                 Onto::Erase => (0.0, was * (1.0 - a), was * (1.0 - a)),
             };
+            if was == 0.0 && alpha == 0.0 {
+                continue;
+            }
             *px = joined([r, g, b], new, [px[0], px[1], px[2]], old, alpha);
         }
     }
     Some(stored(depth, &px, outside.is_some()))
 }
 
-/// Puts back what of the tile `painted` is not selected: `before` it was painted.
+/// Puts back what of the tile `painted` is not selected: `before` it was painted. What is not selected at all
+/// keeps every bit, and so does what the paint did not change.
 pub fn keep_unselected(depth: Depth, before: Option<&[u8]>, outside: Option<f32>, painted: &mut [u8], cover: &[f32]) {
-    let was = samples(depth, before, outside);
-    let mut now = decode(depth, painted);
-    let sample = depth.sample_bytes();
-    let channels = if outside.is_some() { 1 } else { 4 };
-    let mut out = vec![0; channels * sample];
-    for (i, s) in cover.iter().copied().enumerate() {
-        // Untouched, a pixel keeps every bit.
-        if s >= 1.0 {
+    let mask = outside.is_some();
+    let channels = if mask { 1 } else { 4 };
+    let (bytes, across) = (channels * depth.sample_bytes(), channels * EDGE);
+    // What a row was where there was no tile.
+    let blank = stored(depth, &vec![outside.unwrap_or(0.0); across], mask);
+    let (mut was, mut now, mut mixed) = (vec![0.0; across], vec![0.0; across], vec![0; EDGE * bytes]);
+    for (y, (row, cover)) in painted.chunks_exact_mut(EDGE * bytes).zip(cover.chunks_exact(EDGE)).enumerate() {
+        let old = before.map_or(&blank[..], |t| &t[y * EDGE * bytes..][..EDGE * bytes]);
+        if row == old || cover.iter().all(|s| *s >= 1.0) {
             continue;
         }
-        let at = i * channels..(i + 1) * channels;
-        let (was, now) = (&was[at.clone()], &mut now[at.clone()]);
-        if outside.is_some() {
-            now[0] = was[0] + (now[0] - was[0]) * s;
-        } else {
-            let (new, old) = (now[3] * s, was[3] * (1.0 - s));
-            now.copy_from_slice(&joined([now[0], now[1], now[2]], new, [was[0], was[1], was[2]], old, new + old));
+        if cover.iter().all(|s| *s <= 0.0) {
+            row.copy_from_slice(old);
+            continue;
         }
-        put(depth, now, outside.is_some(), &mut out);
-        painted[at.start * sample..at.end * sample].copy_from_slice(&out);
+        decode_into(depth, old, &mut was);
+        decode_into(depth, row, &mut now);
+        if mask {
+            now.iter_mut().zip(&was).zip(cover).for_each(|((now, was), s)| *now = was + (*now - was) * s);
+        } else {
+            let px = now.as_chunks_mut::<4>().0.iter_mut().zip(was.as_chunks::<4>().0);
+            for ((now, was), s) in px.zip(cover) {
+                let (new, left) = (now[3] * s, was[3] * (1.0 - s));
+                *now = joined([now[0], now[1], now[2]], new, [was[0], was[1], was[2]], left, new + left);
+            }
+        }
+        put(depth, &now, mask, &mut mixed);
+        for (x, s) in cover.iter().enumerate() {
+            let at = x * bytes..(x + 1) * bytes;
+            let (px, old) = (&mut row[at.clone()], &old[at.clone()]);
+            if *s >= 1.0 || px == old {
+                continue;
+            }
+            // Neither shows, but the colour is there.
+            let clear = !mask && was[4 * x + 3] <= 0.0 && now[4 * x + 3] <= 0.0;
+            px.copy_from_slice(if *s <= 0.0 || clear { old } else { &mixed[at] });
+        }
     }
 }
 
@@ -810,7 +868,7 @@ mod tests {
             for at in full.into_iter().chain(partly) {
                 let mut tile = vec![0; Selection::tile_bytes(depth)];
                 assert!(s.read_tile(at, &mut tile));
-                copy.write_tile(at, Some(&tile));
+                copy.write_tile(at, Some(&tile), tile.len()).unwrap();
             }
             assert_eq!(copy, s);
         }
@@ -840,5 +898,57 @@ mod tests {
         let Cover::Partly(cover) = cover else { unreachable!() };
         keep_unselected(Depth::U8, Some(&blue), None, &mut painted, &cover);
         assert_eq!([px(&painted, 0), px(&painted, 1), px(&painted, 2)], [[255, 0, 0, 255], [128, 0, 128, 255], [0, 0, 255, 255]]);
+    }
+    #[test]
+    fn what_is_not_selected_keeps_every_bit() {
+        let mut cover = vec![0.0; PIXELS];
+        cover[..PIXELS / 4].fill(0.5);
+        for depth in [Depth::U8, Depth::U16, Depth::F32] {
+            // Every fourth pixel has a colour that does not show.
+            let px = |i: usize| [0.1 + i as f32 / 7e4, 0.3, 0.77, if i % 4 == 0 { 0.0 } else { 0.3 + i as f32 / 1e5 }];
+            let before = stored(depth, &(0..PIXELS).flat_map(px).collect::<Vec<_>>(), false);
+            let clear = stored(depth, &[0.0; 4 * PIXELS], false);
+            let red = stored(depth, &[1.0, 0.0, 0.0, 1.0].repeat(PIXELS), false);
+            let size = 4 * depth.sample_bytes();
+            let mut painted = red.clone();
+            keep_unselected(depth, Some(&before), None, &mut painted, &cover);
+            assert!(painted[size * PIXELS / 4..] == before[size * PIXELS / 4..], "{depth:?}");
+            assert!(painted[..size] != before[..size] && painted[..size] != red[..size], "{depth:?}");
+            let mut erased = clear.clone();
+            keep_unselected(depth, Some(&before), None, &mut erased, &cover);
+            assert!(erased[..size] == before[..size], "{depth:?}: erasing what does not show");
+            let mut same = before.clone();
+            keep_unselected(depth, Some(&before), None, &mut same, &[0.5; PIXELS]);
+            assert!(same == before, "{depth:?}: no paint");
+            let mask = stored(depth, &[0.25; PIXELS], true);
+            let mut painted = stored(depth, &[1.0; PIXELS], true);
+            keep_unselected(depth, None, Some(0.25), &mut painted, &cover);
+            assert!(painted[size / 4 * PIXELS / 4..] == mask[size / 4 * PIXELS / 4..], "{depth:?}: a mask");
+        }
+    }
+
+    #[test]
+    fn a_tile_is_refused_only_if_it_needs_more_room() {
+        let size = Selection::tile_bytes(Depth::U8);
+        let mut s = nothing();
+        assert_eq!(s.write_tile((0, 0), Some(&vec![9; size]), size - 1), Err(size));
+        assert_eq!(s, nothing());
+        s.write_tile((0, 0), Some(&vec![255; size]), 0).unwrap();
+        s.write_tile((0, 0), Some(&vec![9; size]), size).unwrap();
+        s.write_tile((0, 0), Some(&vec![8; size]), 0).unwrap();
+        s.write_tile((0, 0), None, 0).unwrap();
+        assert_eq!(s, nothing());
+    }
+
+    #[test]
+    fn long_changes_say_that_they_go_on() {
+        let s = only(rect([200.0, 100.0], [100.0, 50.0]));
+        for (by, want) in [(Select::Grow(300), 6), (Select::Area(rect([1.0, 1.0], [9.0, 9.0]), None), 2)] {
+            let count = AtomicUsize::new(0);
+            s.changed_with(&by, 2, &|| {
+                count.fetch_add(1, Ordering::Relaxed);
+            });
+            assert_eq!(count.into_inner(), want, "{by:?}");
+        }
     }
 }
