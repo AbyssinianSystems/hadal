@@ -240,8 +240,9 @@ message Selects {
   // As `rectangle`, which is around the ellipse.
   string ellipse = 2;
   // Takes the text `points`: the corners of a shape, each as `x,y`, with spaces between them.
+  // At most 32,768 of them.
   string lasso = 3;
-  // Selects nothing. It needs no argument.
+  // Drops the selection, so that all of the document can be changed. It needs no argument.
   string none = 4;
 }
 
