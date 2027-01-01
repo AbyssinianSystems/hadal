@@ -25,6 +25,7 @@ The ids are those of the speed table in `scorecard.md`, which has the numbers of
 | --- | --- | --- | --- | --- |
 | S1 | Mouse move to the frame that shows the paint: soft 250 px brush, layer 3 of 5, 3840 x 2160 | p99 ≤ 16.7 ms | 7.9, max 20.0, 18 of 4800 moves over (2026-12-31, d2d0254, 16 runs). Met | Not measured |
 | S2 | The same without the window | p99 ≤ 8 ms | 6.2 (2026-12-31, 278b0dc, 12 runs), was 3.8: small strokes now run on the CPU, so that fewer come late in the window (#396). Met | Not measured. 4.4 on all 12 threads |
+| S20 | S2 with a soft selection over the whole stroke, brush of 500 px | p99 ≤ 8 ms | Not measured, needs Tyrian's selection commands (#349) | Not measured |
 | S3 | Pan and zoom a 100 MP image, time between frames | p99 < 25 ms | Not measured | Not measured |
 | S4 | Slider on layer 2 of 5, 33 MP, engine only | median ≤ 50 ms, shown at 3840 x 2160 on the card and 1920 x 1080 on two cores | 31 (2026-12-24, 99312ec). Met | 16 (2026-12-31, 70a005e). Met. At 3840 x 2160: 63 |
 | S5a | 5 layers under a 20 px blur, 3840 x 2160, engine only | median ≤ 50 ms, on the card | 46 (2026-12-24, 99312ec). Met, barely | No limit: 131 |
@@ -55,6 +56,7 @@ Medians of 5 runs, 2026-12-31, 70a005e. They include about 5 ms for sending the 
 - **S3** is the line Rihoj approved on 2026-12-20 for the desktop, on a 60 Hz screen.
 - **The rest** are Claude's proposals, approved with the others. S6, S8, S9b, S10, S13 and S14 come from the scorecard. S9a is tighter than its 1 s there, which left ten times today's time as room. S17 and S18 are new.
 - **S19** came with #348, chosen before it was measured: placing a picture reads and shows as much as opening it (S6). Claude's proposal, not confirmed yet.
+- **S20** comes with #349, chosen before it was measured: painting inside a selection gets no more time than painting without one. Claude's proposal, not confirmed yet.
 
 ## The rules
 

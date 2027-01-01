@@ -70,8 +70,9 @@ impl PortDescriptor for RasterPort {
             Request::Device(_) => Liveness::Deadline(Duration::from_secs(60)),
             // The first tile after an edit may pay for a whole-image operation.
             Request::RenderTile { .. } => Liveness::Deadline(Duration::from_secs(30)),
-            // Every pixel of the largest canvas.
-            Request::Select { .. } | Request::Fill { .. } => Liveness::Deadline(Duration::from_secs(60)),
+            // Every pixel of the largest canvas, which at the largest radius takes minutes on one thread. The
+            // adapter reports as it goes on.
+            Request::Select { .. } | Request::Fill { .. } => Liveness::Watchdog(Duration::from_secs(30)),
             // Hundreds of large dabs, and at the end of a stroke that tapers all of them again.
             Request::StrokeAdd { .. } | Request::StrokeEnd { .. } => Liveness::Deadline(Duration::from_secs(120)),
             Request::Debug(DebugOp::Sleep { .. }) => Liveness::Watchdog(Duration::from_secs(1)),

@@ -162,6 +162,11 @@ impl Documents {
         Ok(dirty.into_iter().map(rect).collect())
     }
 
+    /// How many more bytes of tiles fit.
+    pub(crate) fn room(&self) -> usize {
+        usize::try_from(self.max_tile_bytes.saturating_sub(self.used.load(Ordering::Relaxed))).unwrap_or(usize::MAX)
+    }
+
     /// Refuses what needs more than is left for tiles.
     pub(crate) fn check_room(&self, bytes: usize) -> Result<(), PortError> {
         let used = self.used.load(Ordering::Relaxed);

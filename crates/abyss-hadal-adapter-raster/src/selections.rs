@@ -7,10 +7,12 @@
 use crate::convert;
 use crate::documents::{Doc, Documents, rect, write};
 use crate::strokes::{Ended, on_canvas};
-use abyss_hadal_port_raster::{FillPaint, LayerId, Plane, SelectStep, TILE, check_canvas_tile, check_fill, selection_tile_bytes};
+use abyss_hadal_port_raster::{Area, FillPaint, LayerId, Plane, SelectStep, TILE, check_canvas_tile, check_fill, selection_tile_bytes};
 use brush_model::Mode;
 use port_harness::PortError;
 use raster_engine::selection::{Cover, Onto, Selection, filled, in_parallel};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 type Tiles = Vec<(u32, u32)>;
 
@@ -28,9 +30,30 @@ impl Doc {
     }
 }
 
+/// Calls `report` at most once a second, however often it is called itself.
+pub fn now_and_then(report: impl Fn() + Sync) -> impl Fn() + Sync {
+    let last = Mutex::new(Instant::now());
+    move || {
+        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.elapsed() >= Duration::from_secs(1) {
+            *last = Instant::now();
+            report();
+        }
+    }
+}
+
+/// Whether a step can take many seconds on a large canvas, so that others should not wait for all of it.
+pub fn is_long(step: &SelectStep) -> bool {
+    match step {
+        SelectStep::Feather(r) | SelectStep::Grow(r) | SelectStep::Shrink(r) => *r > 100,
+        SelectStep::Area { area: Area::Polygon(corners), .. } => corners.len() > 4096,
+        _ => false,
+    }
+}
+
 impl Documents {
-    /// Returns the tiles that are selected whole, and in part.
-    pub fn select(&self, id: u64, step: &SelectStep, threads: usize) -> Result<(Tiles, Tiles), PortError> {
+    /// Returns the tiles that are selected whole, and in part. Calls `going` while it works.
+    pub fn select(&self, id: u64, step: &SelectStep, threads: usize, going: &(dyn Fn() + Sync)) -> Result<(Tiles, Tiles), PortError> {
         step.validate()?;
         let doc = self.get(id)?;
         let doc = &mut *write(&doc);
@@ -46,7 +69,7 @@ impl Documents {
                         (&all, 0)
                     }
                 };
-                let next = now.changed(&by, threads);
+                let next = now.changed_with(&by, threads, going);
                 // The old one makes room for it.
                 self.check_room(next.bytes().saturating_sub(held) as usize)?;
                 Some(next)
@@ -66,8 +89,10 @@ impl Documents {
         check_canvas_tile(doc.size(), 0, at)?;
         let bytes = selection_tile_bytes(doc.spec.depth);
         let tile = tile.map(|t| t.get(..bytes).ok_or_else(too_small)).transpose()?;
-        self.check_room(tile.map_or(0, <[u8]>::len))?;
-        doc.selection.as_mut().ok_or_else(no_selection)?.write_tile(at, tile);
+        let selection = doc.selection.as_mut().ok_or_else(no_selection)?;
+        if let Err(more) = selection.write_tile(at, tile, self.room()) {
+            self.check_room(more)?;
+        }
         doc.count();
         Ok(())
     }
@@ -82,7 +107,16 @@ impl Documents {
         Ok(doc.selection.as_ref().ok_or_else(no_selection)?.read_tile(at, out))
     }
 
-    pub fn fill(&self, id: u64, layer: LayerId, plane: Plane, paint: &FillPaint, threads: usize) -> Result<Ended, PortError> {
+    /// Calls `going` while it works.
+    pub fn fill(
+        &self,
+        id: u64,
+        layer: LayerId,
+        plane: Plane,
+        paint: &FillPaint,
+        threads: usize,
+        going: &(dyn Fn() + Sync),
+    ) -> Result<Ended, PortError> {
         let doc = self.get(id)?;
         let doc = &mut *write(&doc);
         doc.check_not_painting()?;
@@ -106,27 +140,33 @@ impl Documents {
         };
         // The plane's tiles on the canvas.
         let edge = TILE as i32;
-        let span = |offset: i32, size: u32| (-offset).div_euclid(edge)..=(size as i32 - 1 - offset).div_euclid(edge);
+        let most = brush_engine::MAX_TILE_POSITION;
+        let span = |offset: i32, size: u32| (-offset).div_euclid(edge).max(-most)..=(size as i32 - 1 - offset).div_euclid(edge).min(most);
         let (xs, ys) = (span(offset[0], doc.spec.width), span(offset[1], doc.spec.height));
-        let (engine, id, depth) = (&doc.engine, convert::plane(layer, plane), convert::depth(doc.spec.depth));
+        let (id, depth) = (convert::plane(layer, plane), convert::depth(doc.spec.depth));
         let tiles: Vec<_> = ys.flat_map(|ty| xs.clone().map(move |tx| (tx, ty))).collect();
+        // Nothing is there to keep the shape of, or to take away.
+        let skips = outside.is_none() && matches!(onto, Onto::Inside | Onto::Erase);
         // What the layer may grow by, before any of it is made.
         let covered = |at: &&(i32, i32)| selection.cover(on_canvas(offset, **at)) != Cover::Nothing;
-        let new = tiles.iter().filter(|at| engine.tile(id, **at).is_none()).filter(covered).count();
+        let new = if skips { 0 } else { tiles.iter().filter(|at| doc.engine.tile(id, **at).is_none()).filter(covered).count() };
         self.check_room(new * plane.tile_bytes(doc.spec.depth))?;
-        let painted = in_parallel(&tiles, threads, |at| {
-            let before = engine.tile(id, *at);
-            // Nothing is there to keep the shape of, or to take away.
-            if before.is_none() && outside.is_none() && matches!(onto, Onto::Inside | Onto::Erase) {
-                return None;
-            }
-            let cover = selection.cover(on_canvas(offset, *at));
-            filled(depth, before, outside, (paint.color, paint.opacity), onto, &cover).map(|px| (*at, px))
-        });
         let (mut dirty, mut changed) = (vec![], vec![]);
-        for (at, px) in painted.into_iter().flatten() {
-            dirty.extend(doc.engine.write_tile(id, at, Some(&px)).into_iter().map(rect));
-            changed.push(at);
+        // Not all at once: until they are written, they take memory that nobody counts.
+        for some in tiles.chunks(4 * threads.max(1)) {
+            let painted = in_parallel(some, threads, |at| {
+                let before = doc.engine.tile(id, *at);
+                if before.is_none() && skips {
+                    return None;
+                }
+                let cover = selection.cover(on_canvas(offset, *at));
+                filled(depth, before, outside, (paint.color, paint.opacity), onto, &cover).map(|px| (*at, px))
+            });
+            for (at, px) in painted.into_iter().flatten() {
+                dirty.extend(doc.engine.write_tile(id, at, Some(&px)).into_iter().map(rect));
+                changed.push(at);
+            }
+            going();
         }
         doc.count();
         Ok((dirty, changed))
@@ -152,16 +192,48 @@ mod tests {
         let graph = Graph { layers: vec![Layer::new(LayerId(1), Content::pixels([0, 0]))] };
         docs.open(1, spec(300), graph.clone()).unwrap();
         let used = || docs.used.load(Ordering::Relaxed);
-        docs.select(1, &SelectStep::All, 1).unwrap();
-        docs.select(1, &SelectStep::Feather(3), 2).unwrap();
+        docs.select(1, &SelectStep::All, 1, &|| {}).unwrap();
+        docs.select(1, &SelectStep::Feather(3), 2, &|| {}).unwrap();
         assert_eq!(used(), 3 * tile, "the first is selected whole");
         let red = FillPaint { color: [1.0, 0.0, 0.0], opacity: 1.0, mode: Mode::Paint };
-        assert!(matches!(docs.fill(1, LayerId(1), Plane::Pixels, &red, 2), Err(PortError::ResourceLimit(_))));
+        assert!(matches!(docs.fill(1, LayerId(1), Plane::Pixels, &red, 2, &|| {}), Err(PortError::ResourceLimit(_))));
         docs.open(2, spec(700), graph).unwrap();
-        assert!(matches!(docs.select(2, &SelectStep::All, 1), Err(PortError::ResourceLimit(_))));
+        assert!(matches!(docs.select(2, &SelectStep::All, 1, &|| {}), Err(PortError::ResourceLimit(_))));
         assert_eq!(used(), 3 * tile);
-        docs.select(1, &SelectStep::Drop, 1).unwrap();
+        docs.select(1, &SelectStep::Drop, 1, &|| {}).unwrap();
         assert_eq!(used(), 0);
         assert!(docs.write_selection(1, (0, 0), None).is_err(), "there is none");
+    }
+    #[test]
+    fn near_the_limit_only_what_needs_memory_is_refused() {
+        let tile = selection_tile_bytes(Depth::U8);
+        let docs = Documents::with_limit(tile as u64);
+        let spec = DocSpec { width: 512, height: 256, depth: Depth::U8, color_space: ColorSpace::Srgb };
+        docs.open(1, spec, Graph { layers: vec![Layer::new(LayerId(1), Content::pixels([0, 0]))] }).unwrap();
+        docs.select(1, &SelectStep::Nothing, 1, &|| {}).unwrap();
+        docs.write_selection(1, (0, 0), Some(&vec![9; tile])).unwrap();
+        docs.write_selection(1, (0, 0), Some(&vec![7; tile])).unwrap();
+        assert!(matches!(docs.write_selection(1, (1, 0), Some(&vec![9; tile])), Err(PortError::ResourceLimit(_))));
+        docs.write_selection(1, (1, 0), Some(&vec![255; tile])).unwrap();
+        let fill = |mode| docs.fill(1, LayerId(1), Plane::Pixels, &FillPaint { color: [1.0; 3], opacity: 1.0, mode }, 2, &|| {});
+        for mode in [Mode::Erase, Mode::Inside] {
+            assert_eq!(fill(mode).unwrap(), (vec![], vec![]), "{mode:?} on an empty layer");
+        }
+        assert!(matches!(fill(Mode::Paint), Err(PortError::ResourceLimit(_))));
+    }
+
+    #[test]
+    fn a_fill_far_out_makes_only_tiles_that_can_be_read() {
+        let docs = Documents::with_limit(1 << 30);
+        let spec = DocSpec { width: 512, height: 512, depth: Depth::U8, color_space: ColorSpace::Srgb };
+        let far = abyss_hadal_port_raster::MAX_OFFSET;
+        for (offset, at) in [(-far, far / 256), (far, -far / 256)] {
+            docs.open(1, spec.clone(), Graph { layers: vec![Layer::new(LayerId(1), Content::pixels([offset, 0]))] }).unwrap();
+            let red = FillPaint { color: [1.0, 0.0, 0.0], opacity: 1.0, mode: Mode::Paint };
+            let (_, tiles) = docs.fill(1, LayerId(1), Plane::Pixels, &red, 2, &|| {}).unwrap();
+            assert!(tiles.contains(&(at, 0)), "{tiles:?}");
+            let mut out = vec![0; Plane::Pixels.tile_bytes(Depth::U8)];
+            assert!(tiles.iter().all(|at| docs.read_tile(1, LayerId(1), Plane::Pixels, *at, &mut out).unwrap()));
+        }
     }
 }

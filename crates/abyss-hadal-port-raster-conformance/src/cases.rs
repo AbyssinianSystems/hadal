@@ -293,6 +293,14 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
         body: Box::new(|rc| Box::pin(selections::crash(rc))),
     });
     cases.push(Functional {
+        name: "a stroke inside a selection survives a crash".into(),
+        requires: vec![SELECTION, BRUSH, "debug.ops"],
+        crashes: 1,
+        each_device: true,
+        shared: shared.clone(),
+        body: Box::new(|rc| Box::pin(selections::crash_in_stroke(rc))),
+    });
+    cases.push(Functional {
         name: "strokes survive a crash".into(),
         requires: vec![BRUSH, "debug.ops"],
         crashes: 2,
