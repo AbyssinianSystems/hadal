@@ -671,7 +671,7 @@ pub fn keep_unselected(depth: Depth, before: Option<&[u8]>, outside: Option<f32>
     // What a row was where there was no tile.
     let blank = stored(depth, &vec![outside.unwrap_or(0.0); across], mask);
     let (mut was, mut now, mut mixed) = (vec![0.0; across], vec![0.0; across], vec![0; EDGE * bytes]);
-    for (y, (row, cover)) in painted.chunks_exact_mut(EDGE * bytes).zip(cover.chunks_exact(EDGE)).enumerate() {
+    for (y, (row, cover)) in painted.chunks_exact_mut(EDGE * bytes).zip(cover.as_chunks::<EDGE>().0).enumerate() {
         let old = before.map_or(&blank[..], |t| &t[y * EDGE * bytes..][..EDGE * bytes]);
         if row == old || cover.iter().all(|s| *s >= 1.0) {
             continue;
@@ -905,7 +905,7 @@ mod tests {
         cover[..PIXELS / 4].fill(0.5);
         for depth in [Depth::U8, Depth::U16, Depth::F32] {
             // Every fourth pixel has a colour that does not show.
-            let px = |i: usize| [0.1 + i as f32 / 7e4, 0.3, 0.77, if i % 4 == 0 { 0.0 } else { 0.3 + i as f32 / 1e5 }];
+            let px = |i: usize| [0.1 + i as f32 / 7e4, 0.3, 0.77, if i.is_multiple_of(4) { 0.0 } else { 0.3 + i as f32 / 1e5 }];
             let before = stored(depth, &(0..PIXELS).flat_map(px).collect::<Vec<_>>(), false);
             let clear = stored(depth, &[0.0; 4 * PIXELS], false);
             let red = stored(depth, &[1.0, 0.0, 0.0, 1.0].repeat(PIXELS), false);
