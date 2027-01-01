@@ -1,8 +1,8 @@
 # Design: raster port
 
-Status: built, 2026-12-22 (`tyrian` issue #3), extended 2026-12-23 with the layer engine (issue #188), strokes (issue #199) and transforms (issue #189). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension), ADR-058 (transforms), ADR-059 (strokes). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
+Status: built, 2026-12-22 (`tyrian` issue #3), extended 2026-12-23 with the layer engine (issue #188), strokes (issue #199) and transforms (issue #189), and 2027-01-01 with selections and fills (#349). Decisions: ADR-047 (own engine), ADR-048 (this contract), ADR-052 (the extension), ADR-058 (transforms), ADR-059 (strokes). Harness, tiles, sandbox and conformance runner: `design-engine-ports.md`.
 
-One port composites layered documents for Tyrian. Out of scope: files (the image codec port), colour conversion (the host, ADR-043) and selections.
+One port composites layered documents for Tyrian. Out of scope: files (the image codec port) and colour conversion (the host, ADR-043).
 
 | Crate | Holds |
 | --- | --- |
@@ -29,6 +29,10 @@ Port name `raster`, version 1.0.0.
 | `StrokeEnd` | Ends the stroke and lists the tiles it changed |
 | `StrokeCancel` | Ends the stroke and puts the layer back |
 | `ReadTile` | Copies one tile of a layer out, for the host to keep |
+| `Select` | Changes what is selected, and lists the tiles in which something is |
+| `WriteSelection` | Replaces or clears one tile of the selection |
+| `ReadSelection` | Copies one tile of the selection out, for the host to keep |
+| `Fill` | Puts a colour on a layer's pixels or mask, and lists the tiles it changed |
 | `Close` | Drops a document |
 | `Debug` | Tests only |
 
@@ -66,6 +70,18 @@ Brushes and points are the types of `brush-model`. Capability: `raster.brush`.
 - A layer or mask that is transformed or repeats takes no strokes (`InvalidRequest`): the points are canvas positions, and dabs are only moved from there. The app applies the transform first.
 - `StrokeAdd` and `StrokeEnd` have 120 seconds: a request can hold hundreds of large dabs.
 
+### Selections and fills
+
+Exact definitions are on `SelectStep`, `Area` and `FillPaint` in `selection.rs`. Capabilities: `raster.selection` and `raster.fill`.
+
+- A selection is one number from 0 to 1 per canvas pixel, in tiles at the document's depth. It is pixels and not a shape, so that soft edges, masks and later selecting by colour need nothing more.
+- A document starts without one, and everything can be painted. That is not the same as a selection of nothing.
+- Steps: a rectangle, an ellipse or a polygon, in place of the selection or combined with it like a shape in a mask; all, nothing, invert; feather, grow and shrink. Dropping it goes back to none.
+- While there is a selection, a stroke or a fill changes each pixel as much as it is selected. The result is mixed with what was there, with premultiplied colour. A tile in which nothing is selected is neither changed nor listed.
+- A fill covers the canvas, not the whole layer. It paints, paints behind, paints inside or erases, as a stroke does, and is refused on the same planes.
+- All of it is refused while a stroke is open. The selection moves with no layer, and is not in the rendered picture: drawing its outline is the host's job.
+- The host makes a mask from a selection, and back, from the tiles: both have one sample per pixel.
+
 ### Limits
 
 | Limit | Value | Over it |
@@ -80,6 +96,8 @@ Brushes and points are the types of `brush-model`. Capability: `raster.brush`.
 | Offsets, tiles from their origin, and the sides of a `repeat` | 2^23 pixels | `InvalidRequest` |
 | Numbers in a transform | 10^9, and the matrix needs an inverse | `InvalidRequest` |
 | Preview level | 10 (1/1024) | `InvalidRequest` |
+| Corners of an area | 32,768 | `InvalidRequest` |
+| Radius of a feather, and of growing and shrinking | 500 pixels | `InvalidRequest` |
 | Image of a brush | 1024 pixels each way | `InvalidRequest` |
 | Length of a stroke | The engine's (`raster-engine.md`, "The brush engine") | `ResourceLimit`, and the stroke is gone |
 
@@ -132,6 +150,7 @@ A pixel layer and a painted mask can have a `transform`: a 3 x 3 matrix that tak
 - The client moves to the CPU when the GPU is lost, does not come back after a restart, or takes the adapter down twice. `device()` says which device is in use, and why the client left the GPU. It stays on the CPU until the next `use_device`. These rules are `port_harness::device_client`, shared by every port.
 - `follow_device` is `use_device` for the user's setting: a device this machine lacks becomes Automatic, and one that does not work becomes the CPU. `device()` says why.
 - `begin_stroke`, `add_points` and `end_stroke` paint; `paint` does all three. Tiles of an open stroke are only in the adapter. The host keeps the points and sends them again after a restart, and has the tiles once the stroke ends.
+- `select` and `fill` fetch the tiles they changed before they return, so the host always has all of them. `set_selection` puts an earlier selection back, and sends only the tiles that differ.
 - If the engine refuses a stroke, the document is as it was before it.
 - A clone of a `RasterDoc` is a snapshot to go back to, and shares its tiles.
 - If the engine refuses an edit the port allows, `RasterDoc` keeps it. The caller keeps it too or goes back to a clone, so both answers to refused edits work: commands roll back, the GUI keeps the edit.
@@ -144,6 +163,7 @@ An adapter's test calls `all_cases` with its launchers and runs them in the part
 - Pictures are compared premultiplied with the reference: one 8-bit step in `U8`, 4 of 65,535 in `U16`, 0.0001 in `F32`, 0.03 in previews and for layers that shrink to half or less.
 - Every edit case keeps old tiles outside the reported area, so a report that is too small fails.
 - Strokes are checked for what the host relies on, and one plain dab against a circle. How brushes look is tested in `brush-engine`. The fake paints with that engine too, on the CPU.
+- Selections are compared with one worked out pixel by pixel. Strokes inside a selection are compared with the same stroke without one, mixed by how much is selected. The fake uses the engine's selections.
 - `tests/faults.rs` breaks the fake in one way at a time (`Fault`) and checks that the case meant for each one fails, at the expected step.
 
 ## Adding an operation
@@ -162,6 +182,8 @@ An adapter's test calls `all_cases` with its launchers and runs them in the part
 - Cubic (Catmull-Rom) and averaging in Linear when shrinking are Claude's picks. GEGL does neither (`raster-engine.md`, "Batch 2").
 - Dissolve noise depends on the layer's id, so a copied layer dissolves differently.
 - `raster-engine.md` puts more in Tyrian 0.1 than this version carries. Paint simulation (issue #202) changes tiles without an edit, so the adapter must report them itself: the harness has events for that, and this port's `Event` type is still empty. Adding any of these changes the message types, which is fine while host and adapter are built together (ADR-048).
+- The limits and formulas of selections are Claude's picks. Large radii are slow: growing by 500 pixels on 24 MP takes seconds.
+- A brush that smudges picks up paint from where it was not let through, until the stroke ends.
 - The suite has run on software GPUs only, not on a real one.
 - `n` in a GPU's id follows PCI addresses. An engine whose graphics API does not report them could swap two identical cards.
 - One tolerance serves all devices. Real GPUs may need a wider one for some filters.

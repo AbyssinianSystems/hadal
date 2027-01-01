@@ -10,24 +10,24 @@ use abyss_hadal_port_raster::{BrushImage, Depth, Layer, LayerId, Plane, RasterCl
 use brush_model::{Brush, Curve, Drive, Input, Mode, Point, Setting, Setup};
 use port_harness::PortError;
 
-type Images = [Option<BrushImage>; 3];
-const NONE: Images = [None, None, None];
+pub(crate) type Images = [Option<BrushImage>; 3];
+pub(crate) const NONE: Images = [None, None, None];
 
 /// As the host sends it, for a brush without images.
 pub(crate) fn begin(doc: u64, layer: LayerId, plane: Plane, setup: Setup) -> Request {
     Request::StrokeBegin { doc, stroke: u64::MAX, layer, plane, setup: Box::new(setup), images: [None; 3] }
 }
 
-fn hard(size: f32) -> Brush {
+pub(crate) fn hard(size: f32) -> Brush {
     Brush { color: [1.0, 0.5, 0.0], ..Brush::default().with(Setting::Size, size).with(Setting::Hardness, 1.0) }
 }
 
-fn setup(brush: Brush) -> Setup {
+pub(crate) fn setup(brush: Brush) -> Setup {
     Setup { brush, ..Setup::default() }
 }
 
 /// Across all four tiles of the canvas, and off it on both sides.
-fn wave(points: u32) -> Vec<Point> {
+pub(crate) fn wave(points: u32) -> Vec<Point> {
     let at = |i: u32| {
         let t = i as f32 / (points - 1) as f32;
         let pressure = 0.2 + 0.8 * t;
@@ -37,23 +37,23 @@ fn wave(points: u32) -> Vec<Point> {
 }
 
 impl Shown<'_> {
-    async fn begin(&mut self, layer: u64, plane: Plane, setup: Setup, images: Images) -> Result<(), String> {
+    pub(crate) async fn begin(&mut self, layer: u64, plane: Plane, setup: Setup, images: Images) -> Result<(), String> {
         self.rc.begin_stroke(&mut self.doc, LayerId(layer), plane, setup, images).await.map_err(err("begin a stroke"))
     }
 
-    async fn add(&mut self, points: &[Point]) -> Result<(), String> {
+    pub(crate) async fn add(&mut self, points: &[Point]) -> Result<(), String> {
         let dirty = self.rc.add_points(&mut self.doc, points).await.map_err(err("add points"))?;
         self.forget(&dirty);
         Ok(())
     }
 
-    async fn end(&mut self) -> Result<(), String> {
+    pub(crate) async fn end(&mut self) -> Result<(), String> {
         let dirty = self.rc.end_stroke(&mut self.doc).await.map_err(err("end a stroke"))?;
         self.forget(&dirty);
         Ok(())
     }
 
-    async fn stroke(&mut self, layer: u64, plane: Plane, setup: Setup, images: Images, points: &[Point]) -> Result<(), String> {
+    pub(crate) async fn stroke(&mut self, layer: u64, plane: Plane, setup: Setup, images: Images, points: &[Point]) -> Result<(), String> {
         self.begin(layer, plane, setup, images).await?;
         self.add(points).await?;
         self.end().await
@@ -66,7 +66,7 @@ impl Shown<'_> {
         Ok(if a == 0.0 { [0.0; 4] } else { [r / a, g / a, b / a, a] })
     }
 
-    async fn expect(&mut self, what: &str, at: (u32, u32), want: [f64; 4]) -> Result<(), String> {
+    pub(crate) async fn expect(&mut self, what: &str, at: (u32, u32), want: [f64; 4]) -> Result<(), String> {
         let got = self.at(at.0, at.1).await?;
         let near = got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 2.0 / 255.0);
         if near { Ok(()) } else { Err(format!("{what}: {at:?} is {got:.4?}, expected {want:.4?}")) }

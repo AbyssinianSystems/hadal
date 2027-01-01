@@ -10,17 +10,19 @@
 
 use crate::reference::{self, Image, Tiles};
 use abyss_hadal_port_raster::{
-    BLEND_IF, BRUSH, BlendMode, Composite, Content, DebugOp, Depth, DocSpec, Graph, GraphDelta, ImageLease, LIVE_MASK, Layer, LayerId,
-    MASK_FILTER, MaskSource, MaskStep, Op, Painted, Plane, REPEAT, RasterPort, Rect, Reply, Request, Sampling, Shape, TILE, TRANSFORM,
-    check_canvas_tile, check_stroke, check_tile_position, tile_rect,
+    Area, BLEND_IF, BRUSH, BlendMode, Combine, Composite, Content, DebugOp, Depth, DocSpec, FILL, FillPaint, Graph, GraphDelta, ImageLease,
+    LIVE_MASK, Layer, LayerId, MASK_FILTER, MaskSource, MaskStep, Op, Painted, Plane, REPEAT, RasterPort, Rect, Reply, Request, SELECTION,
+    Sampling, SelectStep, Shape, TILE, TRANSFORM, check_canvas_tile, check_fill, check_stroke, check_tile_position, selection_tile_bytes,
+    tile_rect,
 };
 use brush_engine::{Device as BrushDevice, Error, Image as BrushImage, Stroke, Target};
-use brush_model::{Point, Setup};
+use brush_model::{Mode, Point, Setup};
 use port_harness::adapter::{AdapterArgs, Handler, RequestCtx};
 use port_harness::device::{Device, DeviceChoice, DeviceKind, DeviceReply, DeviceRequest};
 use port_harness::pool::{Access, AdapterPool, Lease};
 use port_harness::wire::Hello;
 use port_harness::{PortDescriptor, PortError, Version, fnv1a64};
+use raster_engine::selection::{self, Cover, Onto, Select, Selection, filled, keep_unselected};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -91,10 +93,20 @@ pub enum Fault {
     IgnoresSampling,
     /// The changed area of a transformed layer is where it would be without its transform.
     DirtyWithoutTransform,
+    /// Every area takes the place of what was selected.
+    OnlyReplacesTheSelection,
+    /// Shrinks a selection from the edge of the canvas too.
+    ShrinksFromTheCanvas,
+    /// Leaves out tiles that are selected in part.
+    HidesSoftTiles,
+    /// Strokes paint everywhere.
+    PaintsPastTheSelection,
+    /// Fills change everything.
+    FillsPastTheSelection,
 }
 
 impl Fault {
-    pub const ALL: [Fault; 28] = [
+    pub const ALL: [Fault; 33] = [
         Fault::SwappedOverlay,
         Fault::IgnoresClip,
         Fault::IsolatesEveryGroup,
@@ -123,6 +135,11 @@ impl Fault {
         Fault::EditsWhilePainting,
         Fault::IgnoresSampling,
         Fault::DirtyWithoutTransform,
+        Fault::OnlyReplacesTheSelection,
+        Fault::ShrinksFromTheCanvas,
+        Fault::HidesSoftTiles,
+        Fault::PaintsPastTheSelection,
+        Fault::FillsPastTheSelection,
     ];
 }
 
@@ -133,6 +150,7 @@ struct Doc {
     /// The composite of this state, once someone asked for it.
     image: Option<Arc<Image>>,
     stroke: Option<OpenStroke>,
+    selection: Option<Selection>,
 }
 
 struct OpenStroke {
@@ -211,7 +229,19 @@ impl FakeEngine {
         let blends = BlendMode::ALL.iter().filter(|m| **m != BlendMode::Divide).filter_map(|m| m.capability());
         let blends = blends.chain(Composite::ALL.iter().filter_map(|c| c.capability()));
         let ops = ["raster.op.invert", "raster.op.levels", "raster.op.box-blur", "raster.op.slope-offset-power", "raster.op.clamp-alpha"];
-        let rest = [BLEND_IF, BRUSH, LIVE_MASK, MASK_FILTER, TRANSFORM, REPEAT, "raster.depth.u16", "raster.depth.f32", "debug.ops"];
+        let rest = [
+            BLEND_IF,
+            BRUSH,
+            FILL,
+            LIVE_MASK,
+            MASK_FILTER,
+            TRANSFORM,
+            REPEAT,
+            SELECTION,
+            "raster.depth.u16",
+            "raster.depth.f32",
+            "debug.ops",
+        ];
         blends.chain(ops).chain(rest).map(String::from).collect()
     }
 
@@ -307,11 +337,7 @@ impl FakeEngine {
         let target = Target {
             size: (doc.spec.width, doc.spec.height),
             offset: on.offset(plane).unwrap_or_default(),
-            depth: match doc.spec.depth {
-                Depth::U8 => raster_engine::Depth::U8,
-                Depth::U16 => raster_engine::Depth::U16,
-                Depth::F32 => raster_engine::Depth::F32,
-            },
+            depth: engine_depth(doc.spec.depth),
             outside: on.outside(plane),
         };
         let stroke = Stroke::new(&BrushDevice::Cpu { threads: 1 }, target, &setup, images.clone()).map_err(refused)?;
@@ -340,7 +366,20 @@ impl FakeEngine {
             }
         };
         let mut dirty = vec![];
-        for (at, px) in tiles {
+        let place = doc.graph.layer(open.layer).map(|l| (l.offset(open.plane).unwrap_or_default(), l.outside(open.plane)));
+        let (offset, outside) = place.unwrap_or_default();
+        for (at, mut px) in tiles {
+            match &doc.selection {
+                Some(s) if !self.has(Fault::PaintsPastTheSelection) => match s.cover(on_canvas(offset, at)) {
+                    Cover::Nothing => continue,
+                    Cover::All => {}
+                    Cover::Partly(cover) => {
+                        let was = open.was.get(&at).map(|t| &t[..]);
+                        keep_unselected(engine_depth(doc.spec.depth), was, outside, &mut px, &cover);
+                    }
+                },
+                _ => {}
+            }
             dirty.extend(self.write_tile(doc, open.layer, open.plane, at, Some(&px))?);
             open.painted.insert(at);
         }
@@ -372,6 +411,77 @@ impl FakeEngine {
             }
         }
         Ok(dirty)
+    }
+
+    fn select(&self, doc: &mut Doc, step: &SelectStep) -> Result<Reply, PortError> {
+        step.validate()?;
+        let size = (doc.spec.width, doc.spec.height);
+        let wide = |v: [f32; 2]| v.map(f64::from);
+        let by = match step {
+            SelectStep::Drop => {
+                doc.selection = None;
+                return Ok(Reply::Selected { full: vec![], partly: vec![] });
+            }
+            SelectStep::Nothing => Select::Nothing,
+            SelectStep::All => Select::All,
+            SelectStep::Area { area, combine } => {
+                let area = match area {
+                    Area::Rectangle { at, size } => selection::Area::Rectangle { at: wide(*at), size: wide(*size) },
+                    Area::Ellipse { at, size } => selection::Area::Ellipse { at: wide(*at), size: wide(*size) },
+                    Area::Polygon(corners) => selection::Area::Polygon(corners.clone()),
+                };
+                let combine = combine.filter(|_| !self.has(Fault::OnlyReplacesTheSelection)).map(|c| match c {
+                    Combine::Intersect => raster_engine::Combine::Intersect,
+                    Combine::Add => raster_engine::Combine::Add,
+                    Combine::Subtract => raster_engine::Combine::Subtract,
+                    Combine::Exclude => raster_engine::Combine::Exclude,
+                });
+                Select::Area(area, combine)
+            }
+            SelectStep::Invert => Select::Invert,
+            SelectStep::Feather(r) => Select::Feather(*r),
+            SelectStep::Grow(r) => Select::Grow(*r),
+            SelectStep::Shrink(r) => Select::Shrink(*r),
+        };
+        let now = doc.selection.take().unwrap_or_else(|| Selection::all(size, engine_depth(doc.spec.depth)));
+        let mut next = now.changed(&by, 1);
+        if let (true, SelectStep::Shrink(r)) = (self.has(Fault::ShrinksFromTheCanvas), step) {
+            let r = f64::from(*r);
+            let inner = selection::Area::Rectangle { at: [r, r], size: [f64::from(size.0) - 2.0 * r, f64::from(size.1) - 2.0 * r] };
+            next = next.changed(&Select::Area(inner, Some(raster_engine::Combine::Intersect)), 1);
+        }
+        let (full, partly) = next.tiles();
+        doc.selection = Some(next);
+        Ok(Reply::Selected { full, partly: if self.has(Fault::HidesSoftTiles) { vec![] } else { partly } })
+    }
+
+    fn fill(&self, doc: &mut Doc, layer: LayerId, plane: Plane, paint: &FillPaint) -> Result<Reply, PortError> {
+        check_fill(&doc.graph, doc.spec.depth, layer, plane, paint)?;
+        let on = doc.graph.layer(layer).ok_or_else(no_stroke)?;
+        let (offset, outside, depth) = (on.offset(plane).unwrap_or_default(), on.outside(plane), engine_depth(doc.spec.depth));
+        let all = Selection::all((doc.spec.width, doc.spec.height), depth);
+        let selection = doc.selection.clone().filter(|_| !self.has(Fault::FillsPastTheSelection)).unwrap_or(all);
+        let onto = match paint.mode {
+            Mode::Paint => Onto::Over,
+            Mode::Behind => Onto::Behind,
+            Mode::Inside => Onto::Inside,
+            Mode::Erase => Onto::Erase,
+        };
+        let was = doc.tiles.encoded(doc.spec.depth, layer, plane);
+        // Every tile that could be there, by its first pixel's place.
+        let span = |offset: i32, size: u32| (0..=size.div_ceil(TILE) as i32).map(move |t| t - offset.div_euclid(TILE as i32) - 1);
+        let (mut dirty, mut tiles) = (vec![], vec![]);
+        for ty in span(offset[1], doc.spec.height) {
+            for tx in span(offset[0], doc.spec.width) {
+                let (at, before) = ((tx, ty), was.get(&(tx, ty)).map(|t| &t[..]));
+                let cover = selection.cover(on_canvas(offset, at));
+                if let Some(px) = filled(depth, before, outside, (paint.color, paint.opacity), onto, &cover) {
+                    dirty.extend(self.write_tile(doc, layer, plane, at, Some(&px))?);
+                    tiles.push(at);
+                }
+            }
+        }
+        Ok(Reply::Painted { dirty, tiles })
     }
 
     /// The graph a faulty engine composites instead of the one it was given.
@@ -458,6 +568,23 @@ impl FakeEngine {
         }
         Ok(())
     }
+}
+
+fn engine_depth(depth: Depth) -> raster_engine::Depth {
+    match depth {
+        Depth::U8 => raster_engine::Depth::U8,
+        Depth::U16 => raster_engine::Depth::U16,
+        Depth::F32 => raster_engine::Depth::F32,
+    }
+}
+
+/// Where the first pixel of a plane's tile is on the canvas.
+fn on_canvas(offset: [i32; 2], (tx, ty): (i32, i32)) -> [i64; 2] {
+    [(offset[0], tx), (offset[1], ty)].map(|(offset, t)| i64::from(offset) + i64::from(t) * i64::from(TILE))
+}
+
+fn no_selection() -> PortError {
+    PortError::InvalidRequest("the document has no selection".into())
 }
 
 fn no_stroke() -> PortError {
@@ -560,7 +687,7 @@ impl Handler<RasterPort> for FakeEngine {
                 spec.validate()?;
                 graph.validate()?;
                 self.check_declared(&graph)?;
-                self.docs().insert(doc, Doc { spec, graph, tiles: Tiles::default(), image: None, stroke: None });
+                self.docs().insert(doc, Doc { spec, graph, tiles: Tiles::default(), image: None, stroke: None, selection: None });
                 Ok(Reply::Done)
             }
             Request::ApplyDelta { doc, deltas } => {
@@ -617,6 +744,39 @@ impl Handler<RasterPort> for FakeEngine {
                 let buf = buf.get_mut(..tile.len()).ok_or_else(|| PortError::InvalidRequest("the lease is too small for a tile".into()))?;
                 buf.copy_from_slice(tile);
                 Ok(Reply::Rendered { out })
+            }
+            Request::Select { doc, step } => {
+                let mut docs = self.docs();
+                let doc = docs.get_mut(&doc).ok_or_else(|| unknown(doc))?;
+                self.check_not_painting(doc)?;
+                self.select(doc, &step)
+            }
+            Request::WriteSelection { doc, tx, ty, tile } => {
+                let bytes = tile.map(|t| pool(ctx)?.read(want(t, Access::Read)?)).transpose()?;
+                let mut docs = self.docs();
+                let doc = docs.get_mut(&doc).ok_or_else(|| unknown(doc))?;
+                self.check_not_painting(doc)?;
+                check_canvas_tile((doc.spec.width, doc.spec.height), 0, (tx, ty))?;
+                let bytes = bytes.and_then(|b| b.get(..selection_tile_bytes(doc.spec.depth)));
+                doc.selection.as_mut().ok_or_else(no_selection)?.write_tile((tx, ty), bytes);
+                Ok(Reply::Done)
+            }
+            Request::ReadSelection { doc, tx, ty, out } => {
+                let buf = pool(ctx)?.write(want(out, Access::Write)?)?;
+                let docs = self.docs();
+                let doc = docs.get(&doc).ok_or_else(|| unknown(doc))?;
+                self.check_not_painting(doc)?;
+                check_canvas_tile((doc.spec.width, doc.spec.height), 0, (tx, ty))?;
+                let bytes = selection_tile_bytes(doc.spec.depth);
+                let buf = buf.get_mut(..bytes).ok_or_else(|| PortError::InvalidRequest("the lease is too small for a tile".into()))?;
+                let there = doc.selection.as_ref().ok_or_else(no_selection)?.read_tile((tx, ty), buf);
+                Ok(if there { Reply::Rendered { out } } else { Reply::Done })
+            }
+            Request::Fill { doc, layer, plane, paint } => {
+                let mut docs = self.docs();
+                let doc = docs.get_mut(&doc).ok_or_else(|| unknown(doc))?;
+                self.check_not_painting(doc)?;
+                self.fill(doc, layer, plane, &paint)
             }
             Request::Close { doc } => {
                 self.docs().remove(&doc);

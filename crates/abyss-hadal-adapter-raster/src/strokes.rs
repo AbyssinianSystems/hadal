@@ -10,6 +10,7 @@ use abyss_hadal_port_raster::{Graph, Layer, LayerId, MAX_OFFSET, Plane, Rect, TI
 use brush_engine::{Device, Error, Image, Painted, Stroke, Target};
 use brush_model::{Join, Point, Setting, Setup};
 use port_harness::PortError;
+use raster_engine::selection::{Cover, keep_unselected};
 use raster_engine::{Document, Lost, PlaneId};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -22,6 +23,9 @@ pub struct OpenStroke {
     id: u64,
     stroke: Stroke,
     plane: PlaneId,
+    offset: [i32; 2],
+    /// What counts where the plane has no tile, if it is a mask.
+    outside: Option<f32>,
     painted: BTreeSet<(i32, i32)>,
     /// It runs on the CPU, and what it paints is composited there.
     near: bool,
@@ -34,7 +38,7 @@ const _: () = assert!(brush_engine::MAX_TILE_POSITION == MAX_OFFSET / TILE as i3
 type Done<T> = Result<Result<T, Lost>, PortError>;
 
 /// What a stroke changed: canvas pixels since the last answer, and every tile of its plane.
-type Ended = (Vec<Rect>, Vec<(i32, i32)>);
+pub(crate) type Ended = (Vec<Rect>, Vec<(i32, i32)>);
 
 impl OpenStroke {
     pub fn bytes(&self) -> u64 {
@@ -75,6 +79,11 @@ fn is_small(setup: &Setup, graph: &Graph, threads: u32) -> bool {
         && graph.layers.iter().all(|l| !l.visible || light(l))
 }
 
+/// Where the first pixel of a plane's tile is on the canvas.
+pub(crate) fn on_canvas(offset: [i32; 2], (tx, ty): (i32, i32)) -> [i64; 2] {
+    [(offset[0], tx), (offset[1], ty)].map(|(offset, t)| i64::from(offset) + i64::from(t) * i64::from(TILE))
+}
+
 fn no_stroke() -> PortError {
     PortError::InvalidRequest("no such stroke is open".into())
 }
@@ -101,7 +110,8 @@ impl Documents {
         };
         match Stroke::new(&device, target, setup, images) {
             Ok(stroke) => {
-                doc.stroke = Some(OpenStroke { id, stroke, plane: convert::plane(layer, plane), painted: BTreeSet::new(), near });
+                let (Target { offset, outside, .. }, plane) = (target, convert::plane(layer, plane));
+                doc.stroke = Some(OpenStroke { id, stroke, plane, offset, outside, painted: BTreeSet::new(), near });
                 Ok(Ok(()))
             }
             Err(Error::Lost(lost)) => Ok(Err(lost)),
@@ -148,7 +158,14 @@ impl Documents {
         match f(&mut open.stroke, &doc.engine, open.plane) {
             Ok(tiles) => {
                 let mut dirty = vec![];
-                for (at, px) in tiles {
+                for (at, mut px) in tiles {
+                    match doc.selection.as_ref().map_or(Cover::All, |s| s.cover(on_canvas(open.offset, at))) {
+                        Cover::Nothing => continue,
+                        Cover::All => {}
+                        Cover::Partly(cover) => {
+                            keep_unselected(convert::depth(doc.spec.depth), open.stroke.tile_before(at), open.outside, &mut px, &cover);
+                        }
+                    }
                     dirty.extend(doc.engine.write_tile(open.plane, at, Some(&px)).into_iter().map(rect));
                     open.painted.insert(at);
                 }

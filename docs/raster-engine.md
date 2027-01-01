@@ -24,7 +24,7 @@ All of it is Tyrian 0.1.
 | 2. Port | Built (`tyrian` issue #3): messages, limits, device list and choice, conformance suite, strokes |
 | 3. Layer engine | Built for CPU and GPU, see "The layer engine": tile store, pixel and adjustment layers, groups, masks, opacity, clipping, batch 1, smaller layer copies for zoomed-out views |
 | 4. Brush engine | Built for CPU and GPU, see "The brush engine" |
-| 5. Selections and filters | Batch 2 is built in the engine and the port. Next: selections, then batches 3 to 10, in order |
+| 5. Selections and filters | Batch 2, selections and fills with one colour are built in the engine and the port. Next: batches 3 to 10, in order |
 | 6. Paint simulation | See "Paint simulation" |
 
 Batch 1 also holds what GEGL lacks or gets wrong: multiply, linear burn, hue, saturation, color, luminosity, overlay and soft light. They follow the W3C formulas, and linear burn is base + source - 1. Batch 3 also holds per-channel curves.
@@ -34,7 +34,7 @@ Batch 1 also holds what GEGL lacks or gets wrong: multiply, linear burn, hue, sa
 Crate `raster-engine`, whose only dependencies are for the GPU (feature `wgpu`, on by default). `abyss-hadal-adapter-raster` puts it behind the port. Decision: `adr/ADR-052-layer-engine-on-the-cpu.md`.
 
 - A document is a tree of layers and the tiles painted on them. The tree becomes a list of steps, and each 256 px canvas tile runs the list on its own.
-- The engine starts no threads. The adapter renders as many tiles at once as the user allows.
+- The engine starts no threads, but for selections. The adapter renders as many tiles at once as the user allows.
 - Pixels are premultiplied `f32` while it works. The loops run on blocks of 64 pixels, channel by channel, with AVX2 where the processor has it and the same results where it does not.
 - An operation that reads past its pixel takes what is below from a cache of whole tiles, so neighbours do not work it out twice.
 - What is below a layer that keeps changing is kept too, from the second change in a row (`adr/ADR-057-keep-what-is-below-a-changing-layer.md`).
@@ -128,6 +128,14 @@ Limits:
 - A repeated layer shows up to 2^23 pixels from its origin.
 
 Turning one of 5 layers in a 33 MP document takes 164 ms at a 3840 x 2160 view (Linear; Cubic 223) and 46 ms at 1920 x 1080 (Cubic 52), on the machine under "Speed". The budget is 50 ms, so at 4K the CPU is too slow for dragging. Moving a slider afterwards is as fast as without a transform. No graphics card has run this yet.
+
+### Selections
+
+`raster_engine::selection`, built 2027-01-01 (#349). What each step does is in `design-raster-port.md`, "Selections and fills".
+
+- It always runs on the CPU, on as many threads as the user allows. So a selection is the same on every device, and a stroke that is painted again gets the same edge.
+- A tile that is selected whole, or not at all, takes no memory and no work.
+- On a 24 MP canvas in `U8`, cloud machine, 2 and 4 threads: an ellipse 31 and 17 ms, a lasso with 3,000 corners 34 and 17, a feather of 20 pixels 66 and 34, growing by 10 pixels 35 and 18, by 100 pixels 338 and 171. The largest radius, 500, takes 1.8 and 0.9 s to feather, 5.7 and 3.0 s to grow.
 
 ### Speed
 

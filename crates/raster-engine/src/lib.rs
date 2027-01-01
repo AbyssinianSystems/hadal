@@ -5,7 +5,7 @@
 //!
 //! A [`Document`] holds a tree of [`Layer`]s and the tiles painted on them.
 //! [`Document::render_tile`] works from `&self`, so any number of threads can render tiles of one
-//! document at once; the engine starts no threads of its own. Edits say which part of the canvas
+//! document at once; the engine starts no threads of its own, except for a [`selection`]. Edits say which part of the canvas
 //! they can have changed.
 //!
 //! Pixels are RGBA. They go in and come out with straight alpha at the document's [`Depth`], and are
@@ -36,6 +36,7 @@ mod place;
 mod program;
 mod region;
 mod render;
+pub mod selection;
 pub mod simd;
 mod store;
 pub mod vector;

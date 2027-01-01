@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Raster port messages. The schema hash covers the shape of these types and of the layer graph
-//! (`graph.rs`); the constants are listed in `WIRE_CONSTS` (`lib.rs`). Changing either makes old
+//! Raster port messages. The schema hash covers the shape of these types, of the layer graph
+//! (`graph.rs`) and of selections (`selection.rs`); the constants are listed in `WIRE_CONSTS` (`lib.rs`). Changing either makes old
 //! adapter binaries refuse to connect, which is the point.
 
 use crate::graph::{Graph, GraphDelta, LayerId};
+use crate::selection::{FillPaint, SelectStep};
 use brush_model::{Point, Setup};
 use port_harness::PortError;
 use port_harness::device::{DeviceReply, DeviceRequest};
@@ -137,6 +138,11 @@ impl Plane {
     }
 }
 
+/// Bytes of one tile of a selection.
+pub const fn selection_tile_bytes(depth: Depth) -> usize {
+    (TILE * TILE) as usize * depth.sample_bytes()
+}
+
 /// What the adapter must declare to take strokes.
 pub const BRUSH: &str = "raster.brush";
 
@@ -256,6 +262,37 @@ pub enum Request {
         ty: i32,
         out: Lease,
     },
+    /// Changes what is selected. While a document has a selection, strokes and fills change each pixel only
+    /// as much as it is selected: the result is mixed with what was there, with premultiplied colour.
+    /// Answers `Selected`. Like the two below it is `InvalidRequest` while a stroke is open.
+    Select {
+        doc: u64,
+        step: SelectStep,
+    },
+    /// Replaces a tile of the selection the document has, as `WriteTile` does one of a layer. `None`:
+    /// nothing in it is selected. Answers `Done`.
+    WriteSelection {
+        doc: u64,
+        tx: u32,
+        ty: u32,
+        tile: Option<Lease>,
+    },
+    /// Puts a colour on a plane, wherever the canvas reaches. Answers `Painted`. `InvalidRequest` where a
+    /// stroke would be.
+    Fill {
+        doc: u64,
+        layer: LayerId,
+        plane: Plane,
+        paint: FillPaint,
+    },
+    /// Copies a tile of the selection into the write lease `out`, as `ReadTile` does one of a layer.
+    /// Answers `Rendered`, or `Done` if nothing in it is selected.
+    ReadSelection {
+        doc: u64,
+        tx: u32,
+        ty: u32,
+        out: Lease,
+    },
     /// Drops the document. Closing one the adapter does not have is fine.
     Close {
         doc: u64,
@@ -278,9 +315,15 @@ pub enum Reply {
         out: Lease,
     },
     /// Answers `StrokeEnd`: the canvas pixels it can have changed since the last answer, as in
-    /// `Applied`, and every tile of the plane that the whole stroke changed.
+    /// `Applied`, and every tile of the plane that the whole stroke changed. And `Fill`, the same way.
     Painted {
         dirty: Vec<Rect>,
         tiles: Vec<(i32, i32)>,
+    },
+    /// Answers `Select`: every tile whose samples are all full, and every other one in which something is
+    /// selected. The host fetches those.
+    Selected {
+        full: Vec<(u32, u32)>,
+        partly: Vec<(u32, u32)>,
     },
 }

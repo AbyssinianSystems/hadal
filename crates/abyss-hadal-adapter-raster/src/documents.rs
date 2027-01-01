@@ -8,6 +8,7 @@ use crate::strokes::OpenStroke;
 use abyss_hadal_port_raster::{DocSpec, Graph, GraphDelta, LayerId, Plane, Rect, check_canvas_tile, check_tile_position};
 use port_harness::PortError;
 use raster_engine::gpu::Gpu;
+use raster_engine::selection::Selection;
 use raster_engine::{Document, Lost, PlaneId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -39,6 +40,8 @@ pub struct Doc {
     pub(crate) graph: Graph,
     pub(crate) engine: Document,
     pub(crate) stroke: Option<OpenStroke>,
+    /// `None`: everything can be painted.
+    pub(crate) selection: Option<Selection>,
     /// This document's share of `used`.
     bytes: u64,
     used: Arc<AtomicU64>,
@@ -82,7 +85,7 @@ impl Documents {
             None => Document::new(size, depth, CACHE_BYTES),
         };
         engine.set_layers(convert::layers(&graph), &[]);
-        let doc = Doc { spec, graph, engine, stroke: None, bytes: 0, used: self.used.clone() };
+        let doc = Doc { spec, graph, engine, stroke: None, selection: None, bytes: 0, used: self.used.clone() };
         self.lock().insert(id, Arc::new(RwLock::new(doc)));
         self.share_cache();
         Ok(())
@@ -152,17 +155,23 @@ impl Documents {
         let bytes = plane.tile_bytes(doc.spec.depth);
         let short = || PortError::InvalidRequest("the lease is too small for a tile".into());
         let tile = tile.map(|t| t.get(..bytes).ok_or_else(short)).transpose()?;
+        self.check_room(tile.map_or(0, <[u8]>::len))?;
+        let id: PlaneId = convert::plane(layer, plane);
+        let dirty = doc.engine.write_tile(id, at, tile);
+        doc.count();
+        Ok(dirty.into_iter().map(rect).collect())
+    }
+
+    /// Refuses what needs more than is left for tiles.
+    pub(crate) fn check_room(&self, bytes: usize) -> Result<(), PortError> {
         let used = self.used.load(Ordering::Relaxed);
-        if tile.is_some() && used + bytes as u64 > self.max_tile_bytes {
+        if bytes > 0 && used + bytes as u64 > self.max_tile_bytes {
             return Err(PortError::ResourceLimit(format!(
                 "the open documents have {used} bytes of tiles, the limit is {}",
                 self.max_tile_bytes
             )));
         }
-        let id: PlaneId = convert::plane(layer, plane);
-        let dirty = doc.engine.write_tile(id, at, tile);
-        doc.count();
-        Ok(dirty.into_iter().map(rect).collect())
+        Ok(())
     }
 
     /// The outer error is the request's, the inner one the GPU's.
@@ -183,7 +192,9 @@ impl Doc {
 
     /// Brings the shared count up to date.
     pub(crate) fn count(&mut self) {
-        let now = self.engine.tile_bytes() + self.stroke.as_ref().map_or(0, OpenStroke::bytes);
+        let now = self.engine.tile_bytes()
+            + self.stroke.as_ref().map_or(0, OpenStroke::bytes)
+            + self.selection.as_ref().map_or(0, Selection::bytes);
         self.used.fetch_add(now, Ordering::Relaxed);
         self.used.fetch_sub(self.bytes, Ordering::Relaxed);
         self.bytes = now;
