@@ -456,6 +456,25 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             "A drag on the canvas erases on the selected layer, with the size and the settings of the brush",
         ),
         (Tool::Crop, "Crop tool", "C", "A drag on the canvas marks a rectangle. Enter crops to it, Escape drops it"),
+        (
+            Tool::SelectRectangle,
+            "Rectangle selection tool",
+            "M",
+            "A drag on the canvas selects a rectangle. Shift adds it to what is selected, Alt takes it away, and both keep only what is in both. A click selects nothing",
+        ),
+        (
+            Tool::SelectEllipse,
+            "Ellipse selection tool",
+            "Shift+M",
+            "A drag on the canvas selects an ellipse. Shift and Alt are as for the rectangle",
+        ),
+        (Tool::Lasso, "Lasso tool", "L", "A drag on the canvas selects what it goes round. Shift and Alt are as for the rectangle"),
+        (
+            Tool::PolygonLasso,
+            "Polygon lasso tool",
+            "Shift+L",
+            "Clicks on the canvas set the corners of a shape. Enter, a double click or a click on the first corner selects it, Escape drops it. Shift and Alt are as for the rectangle, at the first click",
+        ),
     ] {
         r.register(CommandSpec::new(tool.command(), title, App).shortcut(shortcut).help(help), move |ctx, _| {
             ctx.painting.take(tool);

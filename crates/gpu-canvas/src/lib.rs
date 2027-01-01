@@ -11,12 +11,14 @@
 //! - `render::CanvasRenderer` (feature `wgpu`): draws the plan. Tiles are premultiplied in
 //!   linear light and sit in an sRGB atlas, so the GPU decodes before filtering; tiles composite
 //!   over the surround colour in a linear float target; one final pass writes the result to the caller's target, encoding to sRGB in
-//!   the shader when the target format does not.
+//!   the shader when the target format does not. Dashed lines, such as a selection's outline, go over it.
 //!
 //! Toolkit-neutral: the caller supplies a wgpu device, a target format and a render pass.
 
 pub mod bench;
 mod cache;
+#[cfg(feature = "wgpu")]
+mod lines;
 pub mod patterns;
 mod pyramid;
 #[cfg(feature = "wgpu")]

@@ -8,12 +8,14 @@
 mod client;
 pub mod graph;
 pub mod messages;
+pub mod outline;
 pub mod selection;
 mod shared;
 
 pub use client::{BrushImage, LayerTiles, RasterClient, RasterDoc, RenderedTile, TileEdit};
 pub use graph::*;
 pub use messages::*;
+pub use outline::outline;
 pub use selection::*;
 pub use shared::{check_canvas_tile, check_fill, check_stroke, check_tile_position, level_size, tile_grid, tile_rect, tiles_under};
 
