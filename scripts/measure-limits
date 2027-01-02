@@ -148,14 +148,14 @@ def main():
             keep("open a 24 MP PNG", hadal.run(("file.open", {"path": text(png)})))
             keep("place a 24 MP PNG as a layer", hadal.run(("tyrian.place_image", {"path": text(png)})))
             hadal.run(("history.undo", {}))
-            oval = {"x": 500, "y": 500, "width": 5000, "height": 3000}
-            keep("select an ellipse, 24 MP", hadal.run(("tyrian.select_ellipse", oval)))
-            keep("feather it by 50 px", hadal.run(("tyrian.feather_selection", {"radius": 50})))
-            hadal.run(("tyrian.select_none", {}))
             hadal.run(("tyrian.add_fill_layer", {"color": text("#336699")}))
             keep("layer opacity, 24 MP", hadal.run(("tyrian.set_layer_opacity", {"layer": 2, "opacity": 0.5})))
             keep("export 24 MP as PNG", hadal.run(("file.export", {"path": text(out)})))
             keep("save 24 MP as .tyr", hadal.run(("file.save_as", {"path": text(tyr)})))
+            # After the others, which then run as they did before there were selections.
+            oval = {"x": 500, "y": 500, "width": 5000, "height": 3000}
+            keep("select an ellipse, 24 MP", hadal.run(("tyrian.select_ellipse", oval)))
+            keep("feather it by 50 px", hadal.run(("tyrian.feather_selection", {"radius": 50})))
             hadal.run(("file.close", {}))
             keep("open the 24 MP .tyr", hadal.run(("file.open", {"path": text(tyr)})))
             for layer in (3, 4, 5):
