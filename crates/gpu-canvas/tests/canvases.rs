@@ -8,7 +8,7 @@
 //! (`common/mod.rs`).
 
 use common::Gpu;
-use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer, FrameInfo};
+use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer, FrameInfo, LineStyle, Lines};
 use gpu_canvas::{Pyramid, UploadBudget, View};
 use std::time::Duration;
 
@@ -51,6 +51,14 @@ fn frame(gpu: &Gpu, r: &mut CanvasRenderer, canvases: &[CanvasFrame]) -> Vec<(u8
         r.set_origin(queue, c.canvas, [(i as u32 * SIDE) as f32, 0.0]);
         infos.push(r.last);
     }
+    let all = draw(gpu, r, canvases);
+    let middle = |i: usize| all[(SIDE / 2) as usize][i * SIDE as usize + SIDE as usize / 2][0];
+    infos.into_iter().enumerate().map(|(i, info)| (middle(i), info)).collect()
+}
+
+/// The pixels of these canvases side by side, by row, after each was prepared.
+fn draw(gpu: &Gpu, r: &CanvasRenderer, canvases: &[CanvasFrame]) -> Vec<Vec<[u8; 4]>> {
+    let (device, queue) = (&gpu.device, &gpu.queue);
     let size = wgpu::Extent3d { width: SIDE * canvases.len() as u32, height: SIDE, depth_or_array_layers: 1 };
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test target"),
@@ -101,8 +109,60 @@ fn frame(gpu: &Gpu, r: &mut CanvasRenderer, canvases: &[CanvasFrame]) -> Vec<(u8
     readback.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
     device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("poll");
     let data = readback.slice(..).get_mapped_range();
-    let middle = |i: usize| data[(SIDE / 2 * stride) as usize + (i * SIDE as usize + SIDE as usize / 2) * 4];
-    infos.into_iter().enumerate().map(|(i, info)| (middle(i), info)).collect()
+    data.chunks_exact(stride as usize).map(|row| row.as_chunks().0[..size.width as usize].to_vec()).collect()
+}
+
+/// Lines go along the edges of the image's pixels, one pixel wide at any zoom, with dashes in both colours. They
+/// stay when nothing but the view changes, and each canvas has its own.
+#[test]
+fn lines_go_over_the_image_they_belong_to() {
+    let Some(gpu) = common::gpu("lines_go_over_the_image_they_belong_to") else { return };
+    let (a, mut r) = (grey(64, 100), renderer(&gpu));
+    let both = [show(LEFT, &a, 1, 1.0), show(RIGHT, &a, 1, 2.0)];
+    frame(&gpu, &mut r, &both);
+    let style = LineStyle { light: [1.0; 3], dark: [0.0, 0.0, 0.2158605], width: 1.0, dash: 4.0 };
+    let on = |r: &CanvasRenderer| {
+        let all = draw(&gpu, r, &both);
+        let on: Vec<_> = (0..64).flat_map(|y| (0..128).map(move |x| (x, y))).filter(|&(x, y)| all[y][x] != [100, 100, 100, 255]).collect();
+        let light = on.iter().filter(|&&(x, y)| all[y][x] == [255; 4]).count();
+        let dark = on.iter().filter(|&&(x, y)| all[y][x] == [0, 0, 128, 255]).count();
+        assert!(
+            light + dark == on.len() && (on.is_empty() || light.min(dark) * 3 > on.len()),
+            "{light} light and {dark} dark of {}",
+            on.len()
+        );
+        on
+    };
+    assert!(on(&r).is_empty());
+    let box_of = |x: f32, y: f32, to: f32| vec![[x, y, to, y], [to, y, to, to], [to, to, x, to], [x, to, x, y]];
+    let asked = std::cell::Cell::new(0);
+    let set = |r: &mut CanvasRenderer, c: &CanvasFrame, key: Option<u64>, lines: Vec<[f32; 4]>| {
+        let segments = || {
+            asked.set(asked.get() + 1);
+            lines.clone()
+        };
+        let all = [Lines { key, segments: &segments }, Lines { key: Some(0), segments: &Vec::new }];
+        r.set_lines(&gpu.device, &gpu.queue, c.canvas, &c.view, &style, &all);
+    };
+    set(&mut r, &both[0], Some(1), box_of(20.0, 20.0, 40.0));
+    let round = |left: usize, top: usize, to: usize| {
+        let edge = move |v: usize, from: usize| v.abs_diff(from) <= 1 || v.abs_diff(to) <= 1;
+        move |&(x, y): &(usize, usize)| (left - 1..=to).contains(&x) && (top - 1..=to).contains(&y) && (edge(x, left) || edge(y, top))
+    };
+    let first = on(&r);
+    assert!((80..=84).contains(&first.len()) && first.iter().all(round(20, 20, 40)), "{first:?}");
+    // The same key: what it has stays.
+    set(&mut r, &both[0], Some(1), vec![]);
+    assert_eq!((on(&r), asked.get()), (first.clone(), 1));
+    // At 200%, 32 is in the middle of the canvas.
+    set(&mut r, &both[1], None, box_of(22.0, 22.0, 42.0));
+    let more = on(&r);
+    let right: Vec<_> = more.iter().filter(|(x, _)| *x >= 64).map(|(x, y)| (x - 64, *y)).collect();
+    assert!((160..=164).contains(&right.len()) && right.iter().all(round(12, 12, 52)), "{right:?}");
+    set(&mut r, &both[1], None, vec![]);
+    set(&mut r, &both[0], Some(2), vec![[0.0, 0.0, 64.0, 64.0], [64.0, 0.0, 0.0, 64.0]]);
+    let cross = on(&r);
+    assert!(cross.len() > 110 && cross.iter().all(|&(x, y)| x.abs_diff(y) <= 1 || (x + y).abs_diff(63) <= 1), "{cross:?}");
 }
 
 /// Each canvas keeps its own pixels and place, and neither pushes the other's tiles out.

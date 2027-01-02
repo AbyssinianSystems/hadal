@@ -7,7 +7,7 @@
 //! and that an engine which panics reports an error instead of hanging the shell.
 
 use abyss_hadal_app::{
-    App, CommandSpec, Commands, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, ExportTo, Kind, ParamKind, ParamSpec,
+    App, CommandSpec, Commands, DeviceChoice, DocId, EngineDocs, EngineHealth, EngineState, ExportTo, Kind, Outline, ParamKind, ParamSpec,
     PortEngine, Pyramid, Shown, Thumbnail, link,
 };
 use abyss_hadal_core::{Config, Done, Invocation, Job, Shell, Value};
@@ -106,6 +106,7 @@ impl PortEngine<u32> for Engine {
                 let v = (n % 256) as u8;
                 docs.set_pixels(id, Pyramid::from_rgba8(1, 1, &[v, v, v, 255]));
                 if n != 7 {
+                    docs.set_outline(id, Outline::new(vec![vec![[n as i32, 0], [0, 1], [1, 1]]]));
                     docs.set_thumbnails(id, [(LAYER, Thumbnail::new(1, 1, [v, v, v, 255]))].into());
                 }
                 self.held.insert(id, n);
@@ -256,7 +257,12 @@ fn thumbnails_reach_the_document_and_stay_until_replaced() {
     let gate = Gate::default();
     gate.open();
     let (mut s, _) = shell(gate);
-    let shown = |s: &Shell| s.active_doc().unwrap().thumbnail(LAYER).map(|t| t.rgba()[0]);
+    let shown = |s: &Shell| {
+        let doc = s.active_doc().unwrap();
+        let n = doc.thumbnail(LAYER).map(|t| t.rgba()[0]);
+        assert_eq!(doc.outline().loops().first().map(|l| l[0][0] as u8), n, "the outline comes and stays with them");
+        n
+    };
     let run = |s: &mut Shell, inv: &Invocation| {
         let (r, jobs) = s.submit(inv);
         r.unwrap();

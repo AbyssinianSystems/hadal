@@ -35,7 +35,9 @@ mod shell;
 pub mod steps;
 mod ui;
 
-pub use abyss_hadal_app::{Choice, Choices, DocId, DocState, EngineHealth, EngineState, Link, LiveStroke, Revision, Thumbnail, Thumbnails};
+pub use abyss_hadal_app::{
+    Choice, Choices, DocId, DocState, EngineHealth, EngineState, Link, LiveStroke, Outline, Revision, Selects, Thumbnail, Thumbnails,
+};
 pub use abyss_hadal_remora::{Asset, Listing, MAX_RATING};
 pub use app::{ImageOpener, OpenedImage, SHELL_DOCS, SHELL_GROUPS, SHELL_SET, SHELL_SET_VERSION};
 pub use command_registry::{

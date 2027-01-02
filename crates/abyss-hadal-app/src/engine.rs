@@ -3,7 +3,7 @@
 
 //! The host side of an engine, as an app writes it ([`PortEngine`]), and the thread it runs on.
 
-use crate::doc::{DocId, LiveStroke, Thumbnails};
+use crate::doc::{DocId, LiveStroke, Outline, Thumbnails};
 use crate::export::ExportTo;
 use crate::link::Synced;
 use gpu_canvas::Pyramid;
@@ -176,6 +176,7 @@ pub struct EngineDocs<D> {
     docs: Vec<EngineDoc<D>>,
     pixels: Vec<NewPixels>,
     thumbnails: Vec<(DocId, Thumbnails)>,
+    outlines: Vec<(DocId, Outline)>,
     refused: Vec<DocId>,
     refused_stroke: Option<u64>,
     notices: Vec<String>,
@@ -214,6 +215,13 @@ impl<D> EngineDocs<D> {
         self.thumbnails.push((id, thumbnails));
     }
 
+    /// Gives `id` the outline of its selection, for the canvas. Without a call it keeps the one it has, so pass an
+    /// empty one when the selection is gone. Passing the same one again (a clone) costs nothing.
+    pub fn set_outline(&mut self, id: DocId, outline: Outline) {
+        self.outlines.retain(|(doc, _)| *doc != id);
+        self.outlines.push((id, outline));
+    }
+
     /// Tells the user something about a document, for example that its colours could not be read: a full
     /// sentence for the status line. It shows if the sync succeeds.
     pub fn say(&mut self, notice: impl Into<String>) {
@@ -232,6 +240,7 @@ impl<D> EngineDocs<D> {
         self.docs.retain(|d| d.id != id);
         self.pixels.retain(|p| p.doc != id);
         self.thumbnails.retain(|(doc, _)| *doc != id);
+        self.outlines.retain(|(doc, _)| *doc != id);
         self.refused.push(id);
     }
 }
@@ -345,8 +354,9 @@ fn work<D>(mut engine: Box<dyn PortEngine<D>>, rx: mpsc::Receiver<Work<D>>, heal
 }
 
 fn sync<D>(engine: &mut dyn PortEngine<D>, docs: Vec<EngineDoc<D>>) -> Synced {
-    let mut docs = EngineDocs { docs, pixels: vec![], thumbnails: vec![], refused: vec![], refused_stroke: None, notices: vec![] };
+    let mut docs =
+        EngineDocs { docs, pixels: vec![], thumbnails: vec![], outlines: vec![], refused: vec![], refused_stroke: None, notices: vec![] };
     let synced = engine.sync(&mut docs);
-    let EngineDocs { pixels, thumbnails, refused, refused_stroke, notices, .. } = docs;
-    Synced { pixels, thumbnails, refused, refused_stroke, notices, synced, export: None, devices: None }
+    let EngineDocs { pixels, thumbnails, outlines, refused, refused_stroke, notices, .. } = docs;
+    Synced { pixels, thumbnails, outlines, refused, refused_stroke, notices, synced, export: None, devices: None }
 }

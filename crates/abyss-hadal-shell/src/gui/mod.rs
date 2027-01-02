@@ -21,6 +21,7 @@ mod panels;
 mod pen;
 mod queue;
 mod remora;
+mod select;
 mod settings;
 mod sheet;
 pub mod steps;
@@ -158,6 +159,8 @@ pub enum Message {
     Paint(painting::Msg),
     /// The pointer on the canvas with the crop tool.
     Crop(crop::Msg),
+    /// The same with a selection tool.
+    Select(select::Msg),
     /// A pen, which the toolkit does not read.
     Pen(pen::Msg),
     /// The settings page's thread count, as typed.
@@ -203,6 +206,8 @@ struct App {
     stroke_start: Instant,
     /// What the crop tool has marked.
     crop: Option<crop::Marked>,
+    /// The shape under way with a selection tool.
+    select: Option<select::Shape>,
     /// The thread count typed on the settings page, until a device command runs.
     threads_draft: Option<String>,
     menu_open: Option<usize>,
@@ -277,6 +282,7 @@ impl App {
             status_error: false,
             stroke_start: Instant::now(),
             crop: None,
+            select: None,
             threads_draft: None,
             menu_open: None,
             tab_menu: None,
@@ -380,7 +386,7 @@ impl App {
             return Task::batch([painting::end(self), self.run(inv)]);
         }
         if !inv.id.starts_with("view.") {
-            self.crop = None;
+            (self.crop, self.select) = (None, None);
         }
         // A capture run is scripted: nobody is there to answer.
         let goal = match (inv.id.as_str(), self.shell.docs().active_id()) {
@@ -666,6 +672,7 @@ impl App {
             Message::LeftButton(false) => match self.tab_drag.release(self.shell.layout()) {
                 Some((panel, drop)) => self.run(tab_drop(panel, drop)),
                 None if self.shell.is_painting() && !self.pen.paints() => painting::end(self),
+                None if select::drags(self) => select::finish(self),
                 None => panels::release(self),
             },
             Message::Resized(pane_grid::ResizeEvent { split, ratio }) => {
@@ -687,6 +694,9 @@ impl App {
                 let enter = key == keyboard::Key::Named(keyboard::key::Named::Enter) && modifiers.is_empty();
                 if enter && !repeat && !self.covered() && crop::rect(self).is_some() {
                     return crop::apply(self);
+                }
+                if enter && !repeat && !self.covered() && self.select.is_some() {
+                    return select::finish(self);
                 }
                 // Navigation keys arrive through `NavKey` instead, captured or not.
                 if self.covered() || NAV_KEYS.contains(&sc.key.as_str()) {
@@ -712,7 +722,7 @@ impl App {
                     return Task::none();
                 }
                 if !self.shell.palette_open() {
-                    if k == "escape" && !self.shell.settings_open() && crop::drop_mark(self) {
+                    if k == "escape" && !self.shell.settings_open() && (crop::drop_mark(self) || select::drop_shape(self)) {
                         return Task::none();
                     }
                     if k == "escape" && self.panels.escape() {
@@ -736,6 +746,7 @@ impl App {
             Message::Brush(m) => brush::update(self, m),
             Message::Paint(m) => painting::update(self, m),
             Message::Crop(m) => crop::update(self, m),
+            Message::Select(m) => select::update(self, m),
             Message::Pen(m) => pen::update(self, m),
             Message::ThreadsDraft(s) => {
                 self.threads_draft = Some(s);
@@ -1452,6 +1463,10 @@ impl App {
                     image,
                     paints,
                     crops: crop::crops(self),
+                    selects: select::selects(self),
+                    outline: d.outline().clone(),
+                    shape: select::lines(self, view).into(),
+                    lines: l.outline(),
                     covered,
                     pens: (self.pen.place.clone(), pen::takes(self)),
                     view,

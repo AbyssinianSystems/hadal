@@ -28,10 +28,10 @@ pub mod program;
 mod runner;
 pub mod wire;
 
-pub use app::{App, Commands, NewFile, Painter};
+pub use app::{App, Commands, NewFile, Painter, Selects};
 pub use brush_model::commands::Target;
 pub use command_registry::{Args, CommandSpec, Invocation, Kind, ParamKind, ParamSpec, Value};
-pub use doc::{Choice, Choices, DocId, DocState, LiveStroke, Revision, Thumbnail, Thumbnails};
+pub use doc::{Choice, Choices, DocId, DocState, LiveStroke, Outline, Revision, Thumbnail, Thumbnails};
 pub use engine::{EngineDoc, EngineDocs, EngineHealth, EngineState, Kept, NewPixels, PortEngine};
 pub use export::{ExportOptions, ExportTo, ExportType};
 pub use gpu_canvas::Pyramid;
