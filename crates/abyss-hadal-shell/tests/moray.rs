@@ -62,10 +62,9 @@ fn a_film_is_cut_exported_saved_and_opened_again() {
     assert!(status.contains("video: up, pid "), "the engine has its own process: {status}");
     assert!(std::fs::read_to_string(d.path().join("cut.recipe.hcl")).unwrap().contains("moray.move_clip"));
 
-    // The film and the document open, the timeline is imported, and the document is still the same edit.
+    // The film, the timeline and the document each open, and the document is still the same edit.
     let open = |file: &str| format!("command \"file.open\" {{\n  path = \"{file}\"\n}}\n");
-    let import = "command \"moray.new\" {}\ncommand \"moray.import_timeline\" {\n  path = \"cut.otio\"\n}\n".to_string();
-    let again = [open("cut.mp4"), import, open("cut.moray"), export("again.otio"), export("again.mp4")];
+    let again = [open("cut.mp4"), open("cut.otio"), open("cut.moray"), export("again.otio"), export("again.mp4")];
     let out = run(d.path(), "again.hcl", &again.concat());
     let docs: Vec<_> = out.lines().filter(|l| l.starts_with("doc ")).collect();
     assert_eq!(docs.len(), 3, "{out}");
