@@ -469,4 +469,58 @@ mod tests {
         take(&mut app, Tool::SelectRectangle);
         assert_eq!(selects(&app), None);
     }
+
+    /// Tyrian with its engines, from the pointer to the pixels.
+    #[test]
+    fn a_drag_keeps_paint_inside_it_in_tyrian() {
+        let d = tempfile::tempdir().unwrap();
+        let mut app = super::super::tests::with_engines(d.path());
+        let whole = |app: &mut App, id: &str, args: &[(&str, Value)]| {
+            let inv = args.iter().fold(Invocation::new(id), |i, (k, v)| i.arg(k, v.clone()));
+            app.shell.run(&inv).unwrap_or_else(|e| panic!("{id}: {e}"));
+        };
+        let text = |s: &str| Value::Text(s.into());
+        whole(&mut app, "tyrian.new", &[("width", Value::Int(300)), ("height", Value::Int(200))]);
+        assert_eq!(click(&mut app, "Rect"), 1);
+        let mut pointer = Pointer::new(&mut app, [420.0, 400.0]);
+        pointer.send(&mut app, Mouse::ButtonPressed(Button::Left));
+        pointer.to(&mut app, [480.0, 450.0]);
+        let task = app.update(Message::LeftButton(false));
+        super::super::tests::finish(&mut app, task);
+        assert!(!app.status_error && app.select.is_none(), "{}", app.status);
+
+        // What the command got is what the outline and the paint keep to.
+        let made = app.shell.history().0.last().unwrap().invocation.clone();
+        assert_eq!(made.id, "tyrian.select_rectangle");
+        let side = |name: &str| match made.args[name] {
+            Value::Float(v) => v as i64,
+            Value::Int(v) => v,
+            _ => panic!("{name} is a number"),
+        };
+        let [x, y, w, h] = ["x", "y", "width", "height"].map(side);
+        assert_eq!([w, h], [60, 50]);
+        let outline = app.shell.active_doc().unwrap().outline();
+        assert!(!outline.is_empty(), "it is shown");
+        let red = |app: &App| {
+            let image = app.shell.active_doc().unwrap().image().unwrap().pyramid.clone();
+            let all = (0..300 * 200).map(|i| (i % 300, i / 300));
+            all.filter(|(u, v)| image.pixel(0, *u, *v) == [255, 0, 0, 255]).collect::<Vec<_>>()
+        };
+        let inside: Vec<_> = (y..y + h).flat_map(|v| (x..x + w).map(move |u| (u, v))).collect();
+        let line = [("layer", text("1")), ("brush", text("size=400 hardness=1 color=1,0,0")), ("points", text("0,100,1 300,100,1"))];
+        whole(&mut app, "brush.stroke", &line);
+        assert_eq!(red(&app), inside);
+        whole(&mut app, "history.undo", &[]);
+        assert!(red(&app).is_empty());
+        whole(&mut app, "tyrian.fill", &[("layer", Value::Int(1)), ("color", text("#FF0000"))]);
+        assert_eq!(red(&app), inside);
+
+        // A click drops it.
+        let mut pointer = Pointer::new(&mut app, [700.0, 300.0]);
+        pointer.send(&mut app, Mouse::ButtonPressed(Button::Left));
+        let task = app.update(Message::LeftButton(false));
+        super::super::tests::finish(&mut app, task);
+        assert_eq!(app.shell.history().0.last().unwrap().invocation.id, "tyrian.select_none");
+        assert!(app.shell.active_doc().unwrap().outline().is_empty());
+    }
 }

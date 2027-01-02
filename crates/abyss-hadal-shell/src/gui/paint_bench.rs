@@ -62,8 +62,22 @@ pub fn prepare(app: &mut App) -> Result<(), String> {
         run(app, "brush.stroke", &[("layer", layer), ("brush", brush), ("points", Value::Text(text::write_points(&points)))])?;
     }
     run(app, "tyrian.select_layer", &[("layer", Value::Int(3))])?;
-    run(app, "brush.use", &[("brush", Value::Text(BRUSH.into()))])?;
     run(app, "tool.brush", &[])?;
+    println!("bench-paint: moves at 60 a second, {SPEED} px/s, layer 3 of 5, {w} x {h}");
+    // Nowhere selected in full, so every pixel of the paint is mixed.
+    let all = [("x", 0), ("y", 0), ("width", w), ("height", h)].map(|(k, v)| (k, Value::Int(v)));
+    run(app, "tyrian.select_ellipse", &all)?;
+    run(app, "tyrian.feather_selection", &[("radius", Value::Int(500))])?;
+    let wide = "size=500 hardness=0.5 color=0.9,0.3,0.1";
+    without_window(app, "in a soft selection", wide)?;
+    run(app, "tyrian.select_none", &[])?;
+    without_window(app, "without a selection", wide)?;
+    without_window(app, "without the window", BRUSH)
+}
+
+/// Times the moves of a stroke and the pixels they give. The brush stays in hand.
+fn without_window(app: &mut App, name: &str, brush: &str) -> Result<(), String> {
+    run(app, "brush.use", &[("brush", Value::Text(brush.into()))])?;
     let mut took = vec![];
     for i in 0..BEFORE {
         let [x, y] = place(i);
@@ -75,8 +89,7 @@ pub fn prepare(app: &mut App) -> Result<(), String> {
     }
     let jobs = app.shell.cancel_stroke();
     finish(app, jobs)?;
-    println!("bench-paint: moves at 60 a second, {SPEED} px/s, `{BRUSH}`, layer 3 of 5, {w} x {h}");
-    print("move to new pixels, without the window", took);
+    print(&format!("move to new pixels, {name}, `{brush}`"), took);
     Ok(())
 }
 

@@ -14,9 +14,9 @@ Last reviewed 2026-12-31, at `main` 0dd451d (Tyrian a13f7df). What it answers: w
 
 | Kind of user | Real work today? | Score | What stops them first |
 | --- | --- | --- | --- |
-| Tyrian: painter, with a mouse | Partly: a painting from a blank canvas to a PNG | 79% (9½ of 12) | Cannot select what is painted, or move it by hand |
-| Tyrian: photo retoucher | No | 54% (6½ of 12) | No tone or colour adjustments |
-| Tyrian: compositor or designer | No | 54% (6½ of 12) | Nothing can be selected or cut out |
+| Tyrian: painter, with a mouse | Partly: a painting from a blank canvas to a PNG | 79% (9½ of 12) | Cannot move what is painted by hand |
+| Tyrian: photo retoucher | No | 63% (7½ of 12) | No tone or colour adjustments |
+| Tyrian: compositor or designer | No | 58% (7 of 12) | No type, shadows or PSD files. Layers move by numbers only |
 | Tyrian: automation | No | 69% (5½ of 8) | Tide refuses Tyrian |
 | Hadal: somebody who installs it | No | 50% (6 of 12) | No build with an app in it |
 | Hadal: pipeline author | No: stub files only | 75% (7½ of 10) | Workflows reach no real app |
@@ -50,7 +50,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Have the paint keep up with the hand | Part | S1: about 1 of 300 moves took longer than 16.7 ms on the laptop. The desktop's window has not been measured |
 | Keep a set of brushes and switch between them | Part | `brush.use` takes a brush as text. The window has no control for it |
 | Pick up a colour from the canvas | No | No such command |
-| Select, move or transform what is painted | Part | Commands move, scale, turn and flip a whole layer, by numbers. Tests. No handles for the mouse, no selection, and no paint on a layer that is scaled or turned (#344) |
+| Select, move or transform what is painted | Part | Commands move, scale, turn and flip a whole layer, by numbers. Tests. No handles for the mouse, no paint on a layer that is scaled or turned (#344), and what is selected cannot be moved by itself (#351) |
 | Crop or resize the canvas | Yes | A drag with the crop tool, or commands by numbers. Tests |
 
 ### Photo retoucher
@@ -65,7 +65,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Export for delivery | Yes | PNG, JPEG, TIFF and WebP, with the document's colour profile. What a format cannot hold is converted and said, or refused. Tests |
 | Work on a 24 MP photo without waiting | Part | S6 to S9 |
 | Adjust tone and colour | No | The engine has levels and slope, offset, power. No command reaches them |
-| Select an area | No | No such command |
+| Select an area | Yes | Rectangle, ellipse, freehand and polygon, with the mouse or by command. Add, subtract, intersect, invert, feather, grow and shrink. Tests. Not by colour (#352) |
 | Clone or heal | No | No such command |
 | Crop, straighten or resize | Part | A drag with the crop tool. Straighten and resize are commands, by numbers, and the layers that were there take no paint after those two (#344). Tests |
 | Sharpen, blur or reduce noise | No | The engine has a box blur. No command reaches it |
@@ -83,7 +83,7 @@ Main evidence: the test build ([tyrian#8](https://github.com/AbyssinianSystems/t
 | Export for the web | Part | PNG, JPEG and WebP with a quality, at the document's size. Tests |
 | Place a second picture in a document | Yes | A command, or a file dropped on the canvas (not on Wayland). The document keeps a copy. It lands in the middle, at its own size. Tests |
 | Move, scale or turn a layer | Part | Commands, by numbers. Tests. No handles for the mouse (#344) |
-| Cut out a subject | No | No selections. A mask painted by hand is the only way |
+| Cut out a subject | Part | A lasso drawn by hand, or a painted mask, and one turns into the other. Nothing finds the edge or the colour (#352). Tests |
 | Set type | No | No such command |
 | Add shadows and glows | No | Not built |
 | Exchange files with Photoshop | No | Not built |
@@ -159,7 +159,7 @@ By how many kinds of user a gap stops, then by how early in their work. The orde
 | # | Gap | Stops | Issue |
 | --- | --- | --- | --- |
 | T1 | Move, scale and turn layers with the mouse, and paint on them after. The commands are there | Painter, compositor | #344 |
-| T2 | Selections | Painter, retoucher, compositor | Only in [tyrian#4](https://github.com/AbyssinianSystems/tyrian/issues/4) |
+| T2 | Move, copy and paste what is selected, and select by colour. Areas can be selected | Painter, retoucher, compositor | #351, #352 |
 | T4 | Adjust tone and colour, as layers. The engine has the first few | Retoucher, automation | #190 |
 | T6 | Tyrian in Tide workflows, policies included | Automation, and the Phase 1 gate (#20) | #337 |
 | T8 | Clone and heal brushes. #197 has the engine part of cloning only | Retoucher | No issue |
