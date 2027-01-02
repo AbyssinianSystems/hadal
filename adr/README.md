@@ -55,7 +55,7 @@ Rules:
 | [ADR-042](ADR-042-engine-licences.md) | Engines ship without GPL-3.0-only parts | Approved (shipping GEGL superseded by ADR-047) |
 | [ADR-043](ADR-043-colour-pipeline-scope.md) | Cuttle 0.1 honours a file's colour profile; wide-gamut display is 0.2 | Approved (open question on HDR PNGs settled by ADR-053) |
 | [ADR-044](ADR-044-colour-widgets.md) | Colour widgets are plain state that returns shapes, and always know their colour space | Approved |
-| [ADR-045](ADR-045-document-history-and-native-formats.md) | History is saved only in Hadal's own file formats | Approved (container and journal settled by ADR-056; autosave not built) |
+| [ADR-045](ADR-045-document-history-and-native-formats.md) | History is saved only in Hadal's own file formats | Approved (container and journal settled by ADR-056; paths in timeline files allowed by ADR-070; autosave not built) |
 | [ADR-046](ADR-046-board-intake-workflow.md) | A workflow adds new issues to the roadmap board, signing in by workload identity | Approved |
 | [ADR-047](ADR-047-own-raster-engine.md) | Cuttle runs on our own raster and brush engine, on CPU and GPU | Approved (open question on the headless default settled by ADR-051) |
 | [ADR-048](ADR-048-raster-port-contract.md) | The raster port carries layers, and the host keeps the pixels | Approved |
@@ -77,4 +77,6 @@ Rules:
 | [ADR-065](ADR-065-clean-room-formats.md) | Formats without a public spec are worked out clean-room, with a record per format | Approved |
 | [ADR-066](ADR-066-raw-decoding-and-developing.md) | RAW files are decoded by rawler, then LibRaw, and developed by our own code | Approved |
 | [ADR-067](ADR-067-video-engine.md) | Moray edits with FFmpeg's libraries and a timeline of our own | Approved |
+| [ADR-068](ADR-068-placed-pictures-are-copies.md) | A picture placed in a document is a copy | Approved |
 | [ADR-069](ADR-069-selections.md) | A selection is part of the document, and the engine holds it as pixels | Approved |
+| [ADR-070](ADR-070-paths-in-timeline-files.md) | Exported timeline files name their media with full paths | Approved |
