@@ -7,7 +7,8 @@
 //! - `history.hcl`: the applied edits, as a recipe;
 //! - `redo.hcl`: the undone edits in redo order, as a recipe;
 //! - `source.<ext>`: the file the edits apply to, byte for byte;
-//! - `files/<hash>.<ext>`: the images that brushes name. The histories name them like this;
+//! - `files/<hash>.<ext>`: the images that brushes name and the files that were placed. The histories
+//!   name them like this;
 //! - `kept/<port>`: what an engine wants back when the document opens, such as painted tiles
 //!   ([`PortEngine::keep`](abyss_hadal_app::PortEngine::keep)). A cache: without it the document is the same.
 //!
@@ -59,7 +60,7 @@ pub(crate) struct Save {
     /// Both as recipe text.
     pub(crate) done: String,
     pub(crate) undone: String,
-    /// The names of the captured files (`Folder::file`) that the brushes name.
+    /// The names of the captured files (`Folder::file`) that the edits name.
     pub(crate) files: BTreeSet<String>,
     /// Taken by the one write.
     pub(crate) keeping: Mutex<Keeping>,

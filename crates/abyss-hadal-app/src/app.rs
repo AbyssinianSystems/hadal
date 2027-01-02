@@ -76,6 +76,20 @@ pub trait App: Send + 'static {
         None
     }
 
+    /// The command that puts a file into a document that is open, such as a picture as a new layer: an edit
+    /// that needs nothing but the text `path`. Hadal runs it when a file the app opens ([`App::file_types`])
+    /// is dropped on one of its documents, and asks for the file when it is picked from a menu. `None`: the
+    /// file opens as a document of its own. The answer never changes.
+    fn place(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The commands that change which part of a document is selected. Hadal's selection tools run them. `None`:
+    /// its documents have no selection. The answer never changes.
+    fn selects(&self) -> Option<Selects> {
+        None
+    }
+
     /// The valid values of the list named `source` for `doc`, so a form offers a picker
     /// ([`ParamSpec::choices`](crate::ParamSpec::choices)). The app names its lists `<id>.<list>`. An
     /// empty list leaves a text field.
@@ -87,6 +101,30 @@ pub trait App: Send + 'static {
     fn engines(&mut self) -> Vec<Box<dyn PortEngine<Self::Doc>>> {
         vec![]
     }
+}
+
+/// The commands behind Hadal's selection tools ([`App::selects`]). All are edits. The first three take the text
+/// `how`: [`replace`](Selects::REPLACE) the selection, [`add`](Selects::ADD) to it,
+/// [`subtract`](Selects::SUBTRACT) from it, or keep only what is in both ([`intersect`](Selects::INTERSECT)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selects {
+    /// Takes the numbers `x`, `y`, `width` and `height`, in the document's pixels.
+    pub rectangle: &'static str,
+    /// As `rectangle`, which is around the ellipse.
+    pub ellipse: &'static str,
+    /// Takes the text `points`: the corners of a shape, each as `x,y`, with spaces between them.
+    /// At most [`MAX_CORNERS`](Selects::MAX_CORNERS) of them.
+    pub lasso: &'static str,
+    /// Drops the selection, so that all of the document can be changed. It needs no argument.
+    pub none: &'static str,
+}
+
+impl Selects {
+    pub const MAX_CORNERS: usize = 1 << 15;
+    pub const REPLACE: &'static str = "replace";
+    pub const ADD: &'static str = "add";
+    pub const SUBTRACT: &'static str = "subtract";
+    pub const INTERSECT: &'static str = "intersect";
 }
 
 /// How an app's documents are painted on ([`App::painter`]).

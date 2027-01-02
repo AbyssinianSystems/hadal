@@ -125,7 +125,7 @@ pub struct ToHadal {
     /// message. The message names a slot by its place in this list, from 0.
     #[prost(message, repeated, tag = "50")]
     pub slots: Vec<Slot>,
-    #[prost(oneof = "Say", tags = "2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 35, 36")]
+    #[prost(oneof = "Say", tags = "2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34, 35, 36")]
     pub say: Option<Say>,
 }
 
@@ -172,6 +172,9 @@ pub enum Say {
     Kept(Kept),
     #[prost(message, tag = "25")]
     EngineVersion(EngineVersion),
+    /// As pixels, but at most one for a document. Without one it keeps the outline it has.
+    #[prost(message, tag = "26")]
+    Outline(Outline),
 
     // Image files, which Hadal reads and writes for the app. Any time after the manifest. The app numbers what it
     // asks in `ask`, from 1, and does not use a number again.
@@ -338,6 +341,32 @@ pub struct Manifest {
     /// What it exports, the usual one first. Empty: only `export_type`, without options.
     #[prost(message, repeated, tag = "13")]
     pub exports: Vec<ExportType>,
+    /// The command that puts a file into a document, an edit that needs only the text `path`. Hadal runs it for
+    /// a file of one of `file_types` that is dropped on a document. Missing: such a file opens by itself.
+    #[prost(string, optional, tag = "14")]
+    pub place: Option<String>,
+    /// The commands that change which part of a document is selected. Hadal's selection tools run them. Missing:
+    /// the app's documents have no selection.
+    #[prost(message, optional, tag = "15")]
+    pub selects: Option<Selects>,
+}
+
+/// Edits. The first three take the text `how`: `replace`, `add`, `subtract` or `intersect`.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Selects {
+    /// Takes the numbers `x`, `y`, `width` and `height`, in the document's pixels.
+    #[prost(string, tag = "1")]
+    pub rectangle: String,
+    /// As `rectangle`, which is around the ellipse.
+    #[prost(string, tag = "2")]
+    pub ellipse: String,
+    /// Takes the text `points`: the corners of a shape, each as `x,y`, with spaces between them.
+    /// At most 32,768 of them.
+    #[prost(string, tag = "3")]
+    pub lasso: String,
+    /// Drops the selection, so that all of the document can be changed. It needs no argument.
+    #[prost(string, tag = "4")]
+    pub none: String,
 }
 
 /// A kind of file an app exports.
@@ -428,6 +457,10 @@ pub struct Param {
     /// The app has a list of valid values under this name.
     #[prost(string, optional, tag = "4")]
     pub choices: Option<String>,
+    /// Only for a path of an edit. The document keeps a copy of the file, and the command gets the copy's path.
+    /// The text parameter that this names gets what the file was called, if it is empty.
+    #[prost(string, optional, tag = "5")]
+    pub kept: Option<String>,
     /// Hadal leaves out a command with a type it does not know.
     #[prost(oneof = "ParamType", tags = "10, 11, 12, 13, 14, 15")]
     pub r#type: Option<ParamType>,
@@ -1258,6 +1291,24 @@ pub struct Thumbnail {
     /// as they were.
     #[prost(uint32, optional, tag = "4")]
     pub at: Option<u32>,
+}
+
+/// Where a document's selection ends, to draw over it. No loops: there is nothing to draw.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Outline {
+    #[prost(uint64, tag = "1")]
+    pub doc: u64,
+    #[prost(message, repeated, tag = "2")]
+    pub loops: Vec<Loop>,
+}
+
+/// A closed line along the edges of pixels.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Loop {
+    /// Its corners in order, in the document's pixels: x and y of the first, then how far each next one is from
+    /// the one before.
+    #[prost(sint32, repeated, tag = "1")]
+    pub steps: Vec<i32>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]

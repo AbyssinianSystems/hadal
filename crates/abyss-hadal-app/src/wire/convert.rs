@@ -5,7 +5,7 @@
 //! because it is older or newer, is decided here.
 
 use super::messages as m;
-use crate::doc::{self, Revision};
+use crate::doc::{self, DocId, Revision};
 use crate::export::{ExportOptions, ExportType};
 use crate::link;
 use crate::panel as p;
@@ -93,6 +93,8 @@ impl From<link::Manifest> for m::Manifest {
             exports,
             paints,
             crop,
+            place,
+            selects,
             engines,
         } = a;
         let engine = |e: link::EngineInfo| m::Engine { port: e.port.into(), has_devices: e.has_devices };
@@ -110,6 +112,13 @@ impl From<link::Manifest> for m::Manifest {
             crop: crop.map(Into::into),
             engines: engines.into_iter().map(engine).collect(),
             exports: exports.iter().map(export_type).collect(),
+            place: place.map(Into::into),
+            selects: selects.map(|s| m::Selects {
+                rectangle: s.rectangle.into(),
+                ellipse: s.ellipse.into(),
+                lasso: s.lasso.into(),
+                none: s.none.into(),
+            }),
         }
     }
 }
@@ -160,6 +169,7 @@ fn param(p: ParamSpec) -> m::Param {
         help: p.help.into(),
         default: p.default.map(Into::into),
         choices: p.choices.map(Into::into),
+        kept: p.kept.map(Into::into),
         r#type: Some(r#type),
     }
 }
@@ -218,6 +228,11 @@ pub(crate) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
         }
         let name = c.id.clone();
         match manifest_command(c) {
+            Some(c) if !crate::runner::can_keep(&c.spec) => {
+                return wrong(format!(
+                    "has the document keep a file in `{name}` that is no path of an edit, or without a text for its name"
+                ));
+            }
             Some(c) => {
                 let used: Vec<_> = commands.iter().flat_map(|have| shortcuts(&have.spec)).collect();
                 if let Some(s) = shortcuts(&c.spec).find(|s| used.contains(s)) {
@@ -234,6 +249,27 @@ pub(crate) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
             tracing::warn!("app `{id}` cannot crop: it names `{crop}`, which is no command of its own with x, y, width and height");
         }
         fits
+    });
+    let place = a.place.map(keep).filter(|place| {
+        let fits = commands.iter().any(|c| c.spec.id == *place && crate::runner::can_place(&c.spec));
+        if !fits {
+            tracing::warn!("app `{id}` cannot place files: it names `{place}`, which is no edit of its own that needs only a path");
+        }
+        fits
+    });
+    let selects = a.selects.map(|s| crate::Selects {
+        rectangle: keep(s.rectangle),
+        ellipse: keep(s.ellipse),
+        lasso: keep(s.lasso),
+        none: keep(s.none),
+    });
+    let selects = selects.filter(|s| {
+        let spec = |id: &str| commands.iter().map(|c| &c.spec).find(|c| c.id == id).cloned();
+        let cannot = crate::runner::cannot_select(s, spec);
+        if let Some(c) = cannot {
+            tracing::warn!("app `{id}` cannot select: `{c}` is no edit of its own with the parameters that a selection tool gives");
+        }
+        cannot.is_none()
     });
     let mut exports = vec![];
     let mut extensions = BTreeSet::new();
@@ -270,6 +306,8 @@ pub(crate) fn manifest(a: m::Manifest) -> Result<link::Manifest, String> {
         exports: exports.leak(),
         paints: a.paints,
         crop,
+        place,
+        selects,
         engines: a.engines.into_iter().map(|e| link::EngineInfo { port: keep(e.port), has_devices: e.has_devices }).collect(),
     })
 }
@@ -310,7 +348,7 @@ fn manifest_param(p: m::Param) -> Option<ParamSpec> {
         m::ParamType::Path(_) => ParamKind::Path,
     };
     let default = p.default.map(|v| value(v).ok_or(())).transpose().ok()?;
-    Some(ParamSpec { name: keep(p.name), kind, default, help: keep(p.help), choices: p.choices.map(keep) })
+    Some(ParamSpec { name: keep(p.name), kind, default, help: keep(p.help), choices: p.choices.map(keep), kept: p.kept.map(keep) })
 }
 
 // Documents.
@@ -347,6 +385,30 @@ impl From<m::Choices> for doc::Choices {
     fn from(c: m::Choices) -> doc::Choices {
         doc::Choices { list: choice_list(c.list), picked: c.picked.and_then(value) }
     }
+}
+
+impl From<(DocId, &doc::Outline)> for m::Outline {
+    fn from((doc, outline): (DocId, &doc::Outline)) -> m::Outline {
+        let steps = |l: &Vec<[i32; 2]>| {
+            let mut at = [0; 2];
+            l.iter()
+                .flat_map(|p| std::mem::replace(&mut at, *p).iter().zip(p).map(|(a, b)| b.wrapping_sub(*a)).collect::<Vec<_>>())
+                .collect()
+        };
+        m::Outline { doc: doc.0, loops: outline.loops().iter().map(|l| m::Loop { steps: steps(l) }).collect() }
+    }
+}
+
+pub(super) fn outline(o: &m::Outline) -> doc::Outline {
+    let corners = |l: &m::Loop| {
+        let mut at = [0i32; 2];
+        let step = |s: &[i32; 2]| {
+            at = [at[0].wrapping_add(s[0]), at[1].wrapping_add(s[1])];
+            at
+        };
+        l.steps.as_chunks().0.iter().map(step).collect()
+    };
+    doc::Outline::new(o.loops.iter().map(corners).collect())
 }
 
 pub(super) fn doc_state(s: m::State) -> doc::DocState {
@@ -891,6 +953,21 @@ mod tests {
     }
 
     #[test]
+    fn an_outline_arrives_as_it_was_sent() {
+        let o = doc::Outline::new(vec![vec![[3, 4], [9, 4], [9, -4]], vec![[i32::MIN, 0], [i32::MAX, 0], [5, 5], [0, 1]], vec![[1, 1]]]);
+        assert_eq!(o.loops().len(), 2, "a point is no loop");
+        assert_eq!(outline(&(DocId(1), &o).into()), o);
+        let odd = m::Outline { doc: 1, loops: vec![m::Loop { steps: vec![1, 2, 3, 4, 5, 6, 7] }] };
+        assert_eq!(outline(&odd).loops(), [vec![[1, 2], [4, 6], [9, 12]]]);
+        let many = vec![vec![[0, 0]; 4]; doc::Outline::MAX_CORNERS];
+        let long = vec![[1, 1]; doc::Outline::MAX_CORNERS - 6];
+        assert_eq!(
+            doc::Outline::new([many, vec![long]].concat()).loops().iter().map(Vec::len).collect::<Vec<_>>(),
+            [doc::Outline::MAX_CORNERS - 6, 4]
+        );
+    }
+
+    #[test]
     fn a_manifest_is_checked_and_loses_only_what_is_unknown() {
         let param = |r#type| m::Param { name: "to".into(), r#type, ..Default::default() };
         let c = |id: &str, kind, param| m::Command { id: id.into(), kind, params: vec![param], ..Default::default() };
@@ -910,6 +987,33 @@ mod tests {
         assert_eq!(manifest(a.clone()).unwrap().crop, None, "it takes no rectangle");
         a.commands[0].params = ["x", "y", "width", "height"].map(|n| m::Param { name: n.into(), ..text() }).into();
         assert_eq!(manifest(a.clone()).unwrap().crop, Some("a.x"));
+        a.place = Some("a.x".into());
+        assert_eq!(manifest(a.clone()).unwrap().place, None, "it needs more than a path");
+        let path = |kept: &str| m::Param { name: "path".into(), kept: Some(kept.into()), ..param(Some(m::ParamType::Path(m::AnyPath {}))) };
+        let named = m::Param { name: "name".into(), default: Some(Value::Text(String::new()).into()), ..text() };
+        a.commands.push(m::Command { params: vec![path("name"), named.clone()], ..c("a.put", 1, text()) });
+        a.place = Some("a.put".into());
+        let read = manifest(a.clone()).unwrap();
+        assert_eq!((read.place, read.commands[1].spec.params[0].kept), (Some("a.put"), Some("name")));
+        a.commands.last_mut().unwrap().params = vec![path("nothing"), named];
+        assert!(manifest(a.clone()).unwrap_err().contains("keep a file in `a.put`"));
+        a.commands.pop();
+        let shape = ["x", "y", "width", "height", "how"];
+        let takes = |id: &str, names: &[&str]| {
+            let params = names.iter().map(|n| m::Param { name: n.to_string(), ..text() }).collect();
+            m::Command { params, ..c(id, 1, text()) }
+        };
+        let used = a.commands.len();
+        a.commands.extend([takes("a.oval", &shape), takes("a.free", &["points", "how"]), takes("a.off", &[])]);
+        a.selects = Some(m::Selects { rectangle: "a.oval".into(), ellipse: "a.oval".into(), lasso: "a.free".into(), none: "a.off".into() });
+        let all = crate::Selects { rectangle: "a.oval", ellipse: "a.oval", lasso: "a.free", none: "a.off" };
+        assert_eq!(manifest(a.clone()).unwrap().selects, Some(all));
+        a.selects.as_mut().unwrap().rectangle = "a.x".into();
+        assert_eq!(manifest(a.clone()).unwrap().selects, None, "it cannot say how");
+        a.selects.as_mut().unwrap().rectangle = "a.oval".into();
+        a.selects.as_mut().unwrap().none = "a.free".into();
+        assert_eq!(manifest(a.clone()).unwrap().selects, None, "it needs more than a tool gives");
+        a.commands.truncate(used);
         a.commands.push(c("a.x", 1, text()));
         assert!(manifest(a.clone()).unwrap_err().contains("two commands `a.x`"));
         a.commands[0].id = "file.open".into();

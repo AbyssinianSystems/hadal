@@ -28,6 +28,8 @@
 //! image pixel shows as a sharp square when magnified, as in other raster editors.
 
 use crate::cache::{FramePlan, TileCache, UploadBudget};
+use crate::lines;
+pub use crate::lines::{LineStyle, Lines};
 use crate::pyramid::{GUTTER_BYTES, Pyramid, TILE, TileKey};
 use crate::view::View;
 use bytemuck::{Pod, Zeroable};
@@ -359,6 +361,8 @@ struct CanvasState {
     seen: u64,
     /// It still wanted tiles after its last `prepare`.
     waiting: bool,
+    /// Drawn over it ([`CanvasRenderer::set_lines`]). `None` until it gets some.
+    lines: Option<lines::State>,
 }
 
 /// Runs one job for the worker thread, on the process's CPU pool.
@@ -412,6 +416,7 @@ pub struct CanvasRenderer {
     capacity: usize,
     blit_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
+    lines: lines::Pipeline,
     canvases: HashMap<CanvasId, CanvasState>,
     /// The images those canvases show and those that still have cached tiles, by the caller's id.
     images: HashMap<u64, ImageState>,
@@ -591,6 +596,7 @@ impl CanvasRenderer {
             capacity,
             blit_pipeline,
             blit_layout,
+            lines: lines::Pipeline::new(device, target_format),
             canvases: HashMap::new(),
             images: HashMap::new(),
             frame: 0,
@@ -734,13 +740,32 @@ impl CanvasRenderer {
         queue.write_buffer(&c.blit_uniform, 0, bytemuck::cast_slice(&[origin[0], origin[1], self.encode, 0.0]));
     }
 
-    /// Copies `canvas` into the caller's pass, 1:1, encoding to the target format. The pass's
+    /// The lines `draw` puts over `canvas`, one list after the other, until the next call. `view` is the one it was
+    /// prepared with. Call it after the canvas's `prepare`, and again when the view changes.
+    pub fn set_lines(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        canvas: CanvasId,
+        view: &View,
+        style: &LineStyle,
+        all: &[Lines],
+    ) {
+        let Some(c) = self.canvases.get_mut(&canvas) else { return };
+        let state = c.lines.get_or_insert_with(|| self.lines.state(device));
+        self.lines.set(device, queue, state, view, style, all);
+    }
+
+    /// Copies `canvas` into the caller's pass, 1:1, encoding to the target format, and draws its lines. The pass's
     /// viewport and scissor should cover the canvas; `set_origin` gives its top-left corner.
     pub fn draw(&self, canvas: CanvasId, pass: &mut wgpu::RenderPass<'_>) {
         let Some(c) = self.canvases.get(&canvas) else { return };
         pass.set_pipeline(&self.blit_pipeline);
         pass.set_bind_group(0, &c.blit_bind, &[]);
         pass.draw(0..3, 0..1);
+        if let Some(lines) = &c.lines {
+            self.lines.draw(lines, pass);
+        }
     }
 
     /// Starts a new screen frame and drops what is no longer shown. A canvas goes after missing
@@ -789,8 +814,9 @@ impl CanvasRenderer {
         });
         let old = self.canvases.remove(&canvas);
         let waiting = old.as_ref().is_some_and(|c| c.waiting);
-        // The uniform outlives a resize, and with it the origin.
-        let blit_uniform = old.map(|c| c.blit_uniform).unwrap_or_else(|| {
+        // The uniform outlives a resize, and with it the origin. So do the lines.
+        let (uniform, lines) = old.map_or((None, None), |c| (Some(c.blit_uniform), c.lines));
+        let blit_uniform = uniform.unwrap_or_else(|| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("canvas blit uniform"),
                 size: 16,
@@ -809,7 +835,7 @@ impl CanvasRenderer {
                 },
             ],
         });
-        let state = CanvasState { target, blit_uniform, blit_bind, image, seen: self.frame, waiting };
+        let state = CanvasState { target, blit_uniform, blit_bind, image, seen: self.frame, waiting, lines };
         self.canvases.insert(canvas, state);
     }
 

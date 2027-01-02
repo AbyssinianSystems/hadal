@@ -3,7 +3,7 @@
 
 //! Conversions against the colour maths written out here, so an engine bug cannot hide.
 
-use colour_convert::{Sample, Space, ToSrgb, profile_of};
+use colour_convert::{Convert, Sample, Space, ToSrgb, profile_of};
 use moxcms::ColorProfile;
 
 const D65: [f64; 2] = [0.3127, 0.3290];
@@ -247,4 +247,84 @@ fn odd_floats_are_clipped() {
         ToSrgb::new(space, Sample::F32).unwrap().convert(&px, &mut out);
         assert_eq!((out[1], out[3]), (255, 255), "{space:?}");
     }
+}
+
+/// `rgb` in one space as numbers of another, at every pair of sample sizes, against `want`.
+fn check_between(from: Space<'_>, to: Space<'_>, off: f64, want: impl Fn([f64; 3]) -> [f64; 3]) {
+    let samples = [(Sample::U8, 1.0 / 255.0), (Sample::U16, 1.0 / 65535.0), (Sample::F32, 0.0)];
+    let steps = || (0..=255u8).step_by(51);
+    let grid: Vec<[u8; 4]> = steps().flat_map(|r| steps().flat_map(move |g| steps().map(move |b| [r, g, b, r ^ g]))).collect();
+    for (a, _) in samples {
+        for (b, step) in samples {
+            let t = Convert::new(from, a, to, b).unwrap();
+            assert!(t.changes_colours());
+            let bytes: Vec<u8> = grid
+                .iter()
+                .flatten()
+                .flat_map(|v| match a {
+                    Sample::U8 => vec![*v],
+                    Sample::U16 => (u16::from(*v) * 257).to_ne_bytes().to_vec(),
+                    Sample::F32 => (f32::from(*v) / 255.0).to_ne_bytes().to_vec(),
+                })
+                .collect();
+            let size = match b {
+                Sample::U8 => 1,
+                Sample::U16 => 2,
+                Sample::F32 => 4,
+            };
+            let mut out = vec![0; grid.len() * 4 * size];
+            t.convert(&bytes, &mut out);
+            let got: Vec<f64> = out
+                .chunks_exact(size)
+                .map(|s| match *s {
+                    [v] => f64::from(v) / 255.0,
+                    [x, y] => f64::from(u16::from_ne_bytes([x, y])) / 65535.0,
+                    [x, y, z, w] => f64::from(f32::from_ne_bytes([x, y, z, w])),
+                    _ => unreachable!(),
+                })
+                .collect();
+            for (px, got) in grid.iter().zip(got.as_chunks::<4>().0) {
+                let v = px.map(|v| f64::from(v) / 255.0);
+                let want = want([v[0], v[1], v[2]]);
+                assert!(want.iter().zip(got).all(|(w, g)| (w - g).abs() <= off + step), "{a:?} to {b:?} {px:?}: {got:?}, not {want:?}");
+                assert!((got[3] - v[3]).abs() <= step + 1e-6, "alpha {px:?}: {got:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn colours_go_from_any_space_to_any_other() {
+    let into = |from, to, rgb| mul(&inverse(&to_xyz(to)), mul(&to_xyz(from), rgb)).map(|v: f64| v.clamp(0.0, 1.0));
+    let p3 = Space::Cicp([12, 13, 0, 1]);
+    check_between(Space::Srgb, Space::LinearSrgb, 0.002, |v| v.map(srgb_decode));
+    check_between(Space::LinearSrgb, Space::Srgb, 0.004, |v| v.map(srgb_curve));
+    check_between(Space::Srgb, p3, 0.004, |v| into(SRGB, P3, v.map(srgb_decode)).map(srgb_curve));
+    check_between(p3, Space::Srgb, 0.004, |v| into(P3, SRGB, v.map(srgb_decode)).map(srgb_curve));
+    let icc = profile_of(p3).unwrap();
+    check_between(Space::Icc(&icc), Space::LinearSrgb, 0.004, |v| into(P3, SRGB, v.map(srgb_decode)));
+}
+
+#[test]
+fn spaces_that_are_the_same_change_only_the_sample_size() {
+    let srgb = ColorProfile::new_srgb().encode().unwrap();
+    let t = Convert::new(Space::Icc(&srgb), Sample::U8, Space::Srgb, Sample::U8).unwrap();
+    assert!(t.changes_nothing() && !t.changes_colours());
+    let t = Convert::new(Space::Srgb, Sample::U8, Space::Srgb, Sample::U16).unwrap();
+    assert!(!t.changes_nothing() && !t.changes_colours());
+    let mut out = [0; 8];
+    t.convert(&[0, 128, 255, 7], &mut out);
+    assert_eq!(out.as_chunks().0.iter().map(|v| u16::from_ne_bytes(*v)).collect::<Vec<_>>(), [0, 128 * 257, 65535, 7 * 257]);
+    assert!(Convert::new(Space::Icc(&[1; 200]), Sample::U8, Space::Srgb, Sample::U8).is_err());
+}
+
+#[test]
+fn white_stays_white_in_an_hdr_space() {
+    let pq = Space::Cicp([9, 16, 0, 1]);
+    let there = Convert::new(Space::Srgb, Sample::F32, pq, Sample::F32).unwrap();
+    let white: Vec<u8> = [1.0f32; 4].iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let mut signal = [0; 16];
+    there.convert(&white, &mut signal);
+    let v = f64::from(f32::from_ne_bytes(signal[..4].try_into().unwrap()));
+    assert!((pq_decode(v) - 1.0).abs() < 0.03, "{v}");
 }

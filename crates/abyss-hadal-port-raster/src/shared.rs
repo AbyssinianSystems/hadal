@@ -3,7 +3,7 @@
 
 //! Tile geometry and checks both sides use, so host and adapter agree on them.
 
-use crate::{Graph, LayerId, MAX_LEVEL, MAX_OFFSET, Plane, Rect, TILE};
+use crate::{Depth, FillPaint, Graph, LayerId, MAX_LEVEL, MAX_OFFSET, Plane, Rect, TILE};
 use brush_model::{Mode, Setup};
 use port_harness::PortError;
 use std::collections::BTreeSet;
@@ -57,20 +57,8 @@ pub fn check_tile_position(tx: i32, ty: i32) -> Result<(), PortError> {
 /// Refuses a stroke that cannot be: `images` are the sizes of the images that came with it.
 pub fn check_stroke(graph: &Graph, layer: LayerId, plane: Plane, setup: &Setup, images: [Option<(u32, u32)>; 3]) -> Result<(), PortError> {
     let invalid = |why: String| Err(PortError::InvalidRequest(why));
-    if !graph.has_plane(layer, plane) {
-        return invalid(format!("{layer:?} has no {plane:?} plane"));
-    }
-    // Its points are on the canvas, and dabs are only moved from there to the plane.
-    if graph.layer(layer).is_some_and(|l| l.is_resampled(plane)) {
-        return invalid(format!("{layer:?} is transformed or repeats there, which a stroke cannot follow"));
-    }
+    check_paintable(graph, layer, plane, setup.brush.mode)?;
     setup.validate().or_else(invalid)?;
-    if plane != Plane::Pixels && setup.brush.mode == Mode::Behind {
-        return invalid("a mask has nothing behind it".into());
-    }
-    if plane != Plane::Pixels && setup.brush.mode == Mode::Inside {
-        return invalid("a mask has no transparency to keep".into());
-    }
     for (name, size) in setup.brush.images().into_iter().zip(images) {
         let fits = |v: u32| (1..=brush_model::MAX_IMAGE_EDGE).contains(&v);
         match (name, size) {
@@ -78,6 +66,33 @@ pub fn check_stroke(graph: &Graph, layer: LayerId, plane: Plane, setup: &Setup, 
             (Some(_), Some((w, h))) if fits(w) && fits(h) => {}
             _ => return invalid(format!("the brush's image {name:?} came with the size {size:?}")),
         }
+    }
+    Ok(())
+}
+
+/// Refuses a plane that cannot be painted that way.
+fn check_paintable(graph: &Graph, layer: LayerId, plane: Plane, mode: Mode) -> Result<(), PortError> {
+    let invalid = |why: String| Err(PortError::InvalidRequest(why));
+    if !graph.has_plane(layer, plane) {
+        return invalid(format!("{layer:?} has no {plane:?} plane"));
+    }
+    // What is painted is given on the canvas, and only moved from there to the plane.
+    if graph.layer(layer).is_some_and(|l| l.is_resampled(plane)) {
+        return invalid(format!("{layer:?} is transformed or repeats there, which paint cannot follow"));
+    }
+    match mode {
+        Mode::Behind if plane != Plane::Pixels => invalid("a mask has nothing behind it".into()),
+        Mode::Inside if plane != Plane::Pixels => invalid("a mask has no transparency to keep".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a fill that cannot be.
+pub fn check_fill(graph: &Graph, depth: Depth, layer: LayerId, plane: Plane, paint: &FillPaint) -> Result<(), PortError> {
+    check_paintable(graph, layer, plane, paint.mode)?;
+    let fits = |v: &f32| v.is_finite() && (depth == Depth::F32 || (0.0..=1.0).contains(v));
+    if !paint.color.iter().all(fits) || !(paint.opacity > 0.0 && paint.opacity <= 1.0) {
+        return Err(PortError::InvalidRequest(format!("a fill with {paint:?}")));
     }
     Ok(())
 }

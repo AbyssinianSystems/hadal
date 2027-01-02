@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The interface between Hadal and an app (hadal ADR-062), version 1.4.
+// The interface between Hadal and an app (hadal ADR-062), version 1.6.
 //
 // Written from crates/abyss-hadal-app/src/wire/messages.rs in AbyssinianSystems/hadal, by
 // `HADAL_UPDATE_INTERFACE=1 cargo test -p abyss-hadal-app --test interface`. It records every field
@@ -107,6 +107,8 @@ message ToHadal {
     // Ends the answer to keep.
     Kept kept = 24;
     EngineVersion engine_version = 25;
+    // As pixels, but at most one for a document. Without one it keeps the outline it has.
+    Outline outline = 26;
     // Read an image file. Answer: image, its parts, then image done.
     ReadImage read_image = 30;
     // How large the image in a file is. Quick, and does not wait for other images. Answer: image, then image done.
@@ -223,6 +225,25 @@ message Manifest {
   optional string crop = 12;
   // What it exports, the usual one first. Empty: only `export_type`, without options.
   repeated ExportType exports = 13;
+  // The command that puts a file into a document, an edit that needs only the text `path`. Hadal runs it for
+  // a file of one of `file_types` that is dropped on a document. Missing: such a file opens by itself.
+  optional string place = 14;
+  // The commands that change which part of a document is selected. Hadal's selection tools run them. Missing:
+  // the app's documents have no selection.
+  Selects selects = 15;
+}
+
+// Edits. The first three take the text `how`: `replace`, `add`, `subtract` or `intersect`.
+message Selects {
+  // Takes the numbers `x`, `y`, `width` and `height`, in the document's pixels.
+  string rectangle = 1;
+  // As `rectangle`, which is around the ellipse.
+  string ellipse = 2;
+  // Takes the text `points`: the corners of a shape, each as `x,y`, with spaces between them.
+  // At most 32,768 of them.
+  string lasso = 3;
+  // Drops the selection, so that all of the document can be changed. It needs no argument.
+  string none = 4;
 }
 
 // A kind of file an app exports.
@@ -284,6 +305,9 @@ message Param {
   Value default = 3;
   // The app has a list of valid values under this name.
   optional string choices = 4;
+  // Only for a path of an edit. The document keeps a copy of the file, and the command gets the copy's path.
+  // The text parameter that this names gets what the file was called, if it is empty.
+  optional string kept = 5;
   oneof type {
     AnyBool bool = 10;
     IntRange int = 11;
@@ -824,6 +848,19 @@ message Thumbnail {
   // Which of the message's slots has its pixels, row by row, in the format of a tile. Without it they are
   // as they were.
   optional uint32 at = 4;
+}
+
+// Where a document's selection ends, to draw over it. No loops: there is nothing to draw.
+message Outline {
+  uint64 doc = 1;
+  repeated Loop loops = 2;
+}
+
+// A closed line along the edges of pixels.
+message Loop {
+  // Its corners in order, in the document's pixels: x and y of the first, then how far each next one is from
+  // the one before.
+  repeated sint32 steps = 1;
 }
 
 message Synced {

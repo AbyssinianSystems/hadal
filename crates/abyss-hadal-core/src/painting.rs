@@ -13,7 +13,7 @@ use crate::context::{Context, no_doc};
 use crate::docs::Documents;
 use crate::jobs::Job;
 use crate::shell::Shell;
-use abyss_hadal_app::{DocId, Link, LiveStroke};
+use abyss_hadal_app::{DocId, Link, LiveStroke, Selects};
 use brush_model::commands::{BrushHost, Target, stroke_invocation};
 use brush_model::{Brush, Mode, Point, Setup, Stroke, Symmetry};
 use command_registry::{CommandError, Undo};
@@ -29,11 +29,25 @@ pub enum Tool {
     Eraser,
     /// Marks a rectangle to crop to.
     Crop,
+    /// Marks a rectangle to select.
+    SelectRectangle,
+    /// The same for the ellipse in it.
+    SelectEllipse,
+    /// Selects what the drag goes round.
+    Lasso,
+    /// The same, with straight sides from click to click.
+    PolygonLasso,
 }
 
 impl Tool {
     /// In the order of the tool rail.
-    pub const ALL: [Tool; 4] = [Tool::Hand, Tool::Brush, Tool::Eraser, Tool::Crop];
+    pub const ALL: [Tool; 8] =
+        [Tool::Hand, Tool::SelectRectangle, Tool::SelectEllipse, Tool::Lasso, Tool::PolygonLasso, Tool::Brush, Tool::Eraser, Tool::Crop];
+
+    /// Whether it changes what is selected.
+    pub fn selects(self) -> bool {
+        matches!(self, Tool::SelectRectangle | Tool::SelectEllipse | Tool::Lasso | Tool::PolygonLasso)
+    }
 
     /// The command that takes the tool in hand.
     pub fn command(self) -> &'static str {
@@ -42,6 +56,10 @@ impl Tool {
             Tool::Brush => "tool.brush",
             Tool::Eraser => "tool.eraser",
             Tool::Crop => "tool.crop",
+            Tool::SelectRectangle => "tool.select_rectangle",
+            Tool::SelectEllipse => "tool.select_ellipse",
+            Tool::Lasso => "tool.lasso",
+            Tool::PolygonLasso => "tool.polygon_lasso",
         }
     }
 }
@@ -53,7 +71,8 @@ enum Held {
     Nothing,
     /// Whether it erases is up to its mode.
     Brush,
-    Crop,
+    /// One that has nothing to do with the brush.
+    Other(Tool),
 }
 
 #[derive(Default)]
@@ -70,14 +89,13 @@ impl Painting {
         self.held = match tool {
             Tool::Hand => Held::Nothing,
             Tool::Brush | Tool::Eraser => Held::Brush,
-            Tool::Crop => Held::Crop,
+            other => Held::Other(other),
         };
         match tool {
-            Tool::Hand | Tool::Crop => {}
             Tool::Eraser => self.brush.mode = Mode::Erase,
             // One that paints behind stays as it is.
             Tool::Brush if self.brush.mode == Mode::Erase => self.brush.mode = Mode::Paint,
-            Tool::Brush => {}
+            _ => {}
         }
     }
 
@@ -142,7 +160,7 @@ impl Shell {
     pub fn tool(&self) -> Tool {
         match &self.ctx.painting {
             Painting { held: Held::Nothing, .. } => Tool::Hand,
-            Painting { held: Held::Crop, .. } => Tool::Crop,
+            Painting { held: Held::Other(tool), .. } => *tool,
             Painting { brush, .. } if brush.mode == Mode::Erase => Tool::Eraser,
             _ => Tool::Brush,
         }
@@ -171,6 +189,17 @@ impl Shell {
     /// Whether any linked app crops. Without one the crop tool has nothing to work on.
     pub fn has_crop(&self) -> bool {
         self.ctx.apps.iter().any(|a| a.crop.is_some())
+    }
+
+    /// The commands that change what is selected in the active document, if its app has them
+    /// ([`abyss_hadal_app::App::selects`]).
+    pub fn selects(&self) -> Option<Selects> {
+        self.ctx.app(self.active_doc()?.app)?.selects
+    }
+
+    /// Whether any app selects. Without one the selection tools have nothing to work on.
+    pub fn has_selections(&self) -> bool {
+        self.ctx.apps.iter().any(|a| a.selects.is_some())
     }
 
     /// Whether a stroke is under way.
@@ -518,7 +547,7 @@ mod tests {
         let mut t = Test::new();
         assert_eq!(t.shell.tool(), Tool::Hand);
         t.shell.run(&Invocation::new("brush.size").arg("value", Value::Float(40.0))).unwrap();
-        for tool in [Tool::Eraser, Tool::Brush, Tool::Crop, Tool::Hand] {
+        for tool in Tool::ALL.into_iter().rev() {
             t.run(tool.command(), &[]).unwrap();
             assert_eq!((t.shell.tool(), t.shell.brush().get(Setting::Size)), (tool, 40.0));
         }

@@ -10,12 +10,14 @@
 //! - The device, and when to leave a GPU for the CPU, are the harness's: [`DeviceClient`].
 //! - A stroke is not in the host's tiles until it ends. Until then the host keeps its points, and paints
 //!   it again after the document was sent again.
+//! - A selection and what a fill changes are worked out in the adapter. The host fetches the tiles at once.
 //! - Shared memory only carries tiles across (ADR-029): a slot is free again as soon as its
 //!   tile has been copied out.
 
 use crate::{
-    ColorSpace, Content, Depth, DocSpec, Graph, GraphDelta, ImageLease, Layer, LayerId, MAX_TILE_BYTES, Plane, RasterPort, Rect, Reply,
-    Request, TILE, check_canvas_tile, check_stroke, check_tile_position,
+    ColorSpace, Content, Depth, DocSpec, FillPaint, Graph, GraphDelta, ImageLease, Layer, LayerId, MAX_TILE_BYTES, Plane, RasterPort, Rect,
+    Reply, Request, SelectStep, SelectionTiles, TILE, check_canvas_tile, check_fill, check_stroke, check_tile_position,
+    selection_tile_bytes,
 };
 use brush_model::{Point, Setup};
 use port_harness::device::{Device, DeviceChoice, DeviceReply, DeviceRequest, DeviceStatus};
@@ -74,6 +76,8 @@ pub struct RasterDoc {
     graph: Graph,
     tiles: BTreeMap<(LayerId, Plane), LayerTiles>,
     stroke: Option<OpenStroke>,
+    /// `None`: everything can be painted.
+    selection: Option<SelectionTiles>,
     /// Names this exact state among all clones.
     rev: u64,
     link: Arc<Mutex<Link>>,
@@ -118,6 +122,11 @@ impl RasterDoc {
     /// The tiles of one plane. `None` if none was written.
     pub fn tiles(&self, layer: LayerId, plane: Plane) -> Option<&LayerTiles> {
         self.tiles.get(&(layer, plane))
+    }
+
+    /// The selection. `None` if there is none, and everything can be painted.
+    pub fn selection(&self) -> Option<&SelectionTiles> {
+        self.selection.as_ref()
     }
 
     /// Whether a stroke is open.
@@ -165,6 +174,19 @@ impl RasterDoc {
     fn options(&self) -> CallOptions<RasterPort> {
         CallOptions { rev: Some(Revision { doc: self.id, rev: self.rev }), ..CallOptions::default() }
     }
+}
+
+/// What the adapter works out and the host then fetches.
+enum Job {
+    StrokeEnd,
+    Fill(LayerId, Plane, FillPaint),
+    Select(SelectStep),
+}
+
+/// What came of a [`Job`].
+enum Fetched {
+    Painted { dirty: Vec<Rect>, on: (LayerId, Plane), tiles: Vec<TileEdit> },
+    Selected(SelectionTiles),
 }
 
 /// A tile to write: its layer, plane and position, and its bytes (`None` clears it).
@@ -220,7 +242,7 @@ impl RasterClient {
         spec.validate()?;
         graph.validate()?;
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let mut doc = RasterDoc { id, spec, graph, tiles: BTreeMap::new(), stroke: None, rev: 0, link: Arc::default() };
+        let mut doc = RasterDoc { id, spec, graph, tiles: BTreeMap::new(), stroke: None, selection: None, rev: 0, link: Arc::default() };
         self.sync(&mut doc).await?;
         Ok(doc)
     }
@@ -322,11 +344,47 @@ impl RasterClient {
         if !doc.is_painting() {
             return Err(no_stroke());
         }
-        let done = self.fetch_stroke(doc).await;
+        let done = self.fetch(doc, &Job::StrokeEnd).await;
         or_drop_stroke(doc, done)
     }
 
-    async fn fetch_stroke(&self, doc: &mut RasterDoc) -> Result<Vec<Rect>, PortError> {
+    /// Changes what is selected (`Request::Select`). The picture stays as it is.
+    ///
+    /// A step the port forbids is refused here. After any error `doc` has the selection it had.
+    pub async fn select(&self, doc: &mut RasterDoc, step: SelectStep) -> Result<(), PortError> {
+        doc.check_not_painting()?;
+        step.validate()?;
+        self.fetch(doc, &Job::Select(step)).await.map(|_| ())
+    }
+
+    /// Replaces the selection whole, as to go back to an earlier one. Only tiles that differ are sent. Errors
+    /// as in [`RasterClient::apply`].
+    pub async fn set_selection(&self, doc: &mut RasterDoc, selection: Option<SelectionTiles>) -> Result<(), PortError> {
+        doc.check_not_painting()?;
+        let bytes = selection_tile_bytes(doc.spec.depth);
+        for (at, tile) in selection.iter().flatten() {
+            check_canvas_tile(doc.size(), 0, *at)?;
+            if tile.len() != bytes {
+                return Err(PortError::InvalidRequest(format!("selection tile {at:?} has {} bytes, expected {bytes}", tile.len())));
+            }
+        }
+        let before = std::mem::replace(&mut doc.selection, selection);
+        let Some(epoch) = self.begin_edit(doc) else { return self.resend(doc).await.map(|_| ()) };
+        let sent = self.send_selection(doc, before.as_ref()).await.map(|()| vec![]);
+        self.end_edit(doc, epoch, sent).await.map(|_| ())
+    }
+
+    /// Puts a colour on a plane as far as it is selected, and returns the canvas pixels to render again.
+    ///
+    /// A fill the port forbids is refused here. After any error `doc` is as it was before.
+    pub async fn fill(&self, doc: &mut RasterDoc, layer: LayerId, plane: Plane, paint: FillPaint) -> Result<Vec<Rect>, PortError> {
+        doc.check_not_painting()?;
+        check_fill(&doc.graph, doc.spec.depth, layer, plane, &paint)?;
+        self.fetch(doc, &Job::Fill(layer, plane, paint)).await
+    }
+
+    /// Has the adapter do `job`, and takes over what came of it. Returns the canvas pixels to render again.
+    async fn fetch(&self, doc: &mut RasterDoc, job: &Job) -> Result<Vec<Rect>, PortError> {
         let (mut losses, mut resent) = (0, false);
         loop {
             // In doubt until the tiles are here: they are nowhere else.
@@ -339,39 +397,79 @@ impl RasterClient {
                     epoch
                 }
             };
-            match self.fetch_stroke_once(doc).await {
-                Ok((dirty, painted)) => {
-                    let Some(stroke) = doc.stroke.take() else { return Err(no_stroke()) };
-                    write_all(doc.tiles.entry((stroke.layer, stroke.plane)).or_default(), &painted);
-                    doc.set_held(epoch);
-                    return Ok(if resent { doc.whole() } else { dirty });
+            let dirty = match self.fetch_once(doc, job).await {
+                Ok(Fetched::Painted { dirty, on, tiles }) => {
+                    write_all(doc.tiles.entry(on).or_default(), &tiles);
+                    doc.stroke = None;
+                    dirty
                 }
-                Err(e) if self.device.lost(epoch, &e) && self.device.may_repeat(&mut losses) => {}
+                Ok(Fetched::Selected(tiles)) => {
+                    doc.selection = if matches!(job, Job::Select(SelectStep::Drop)) { None } else { Some(tiles) };
+                    vec![]
+                }
+                Err(e) if self.device.lost(epoch, &e) && self.device.may_repeat(&mut losses) => continue,
                 Err(e) => return Err(e),
-            }
+            };
+            doc.set_held(epoch);
+            return Ok(if resent { doc.whole() } else { dirty });
         }
     }
 
-    async fn fetch_stroke_once(&self, doc: &RasterDoc) -> Result<(Vec<Rect>, Vec<TileEdit>), PortError> {
-        let stroke = doc.stroke.as_ref().ok_or_else(no_stroke)?;
-        let (dirty, tiles) = match self.device.start_call(Request::StrokeEnd { doc: doc.id, stroke: stroke.id }, doc.options()).await? {
+    async fn fetch_once(&self, doc: &RasterDoc, job: &Job) -> Result<Fetched, PortError> {
+        let id = doc.id;
+        let (req, on) = match job {
+            Job::StrokeEnd => {
+                let stroke = doc.stroke.as_ref().ok_or_else(no_stroke)?;
+                (Request::StrokeEnd { doc: id, stroke: stroke.id }, (stroke.layer, stroke.plane))
+            }
+            Job::Fill(layer, plane, paint) => (Request::Fill { doc: id, layer: *layer, plane: *plane, paint: *paint }, (*layer, *plane)),
+            Job::Select(step) => return self.fetch_selection(doc, step).await.map(Fetched::Selected),
+        };
+        let (dirty, tiles) = match self.device.start_call(req, doc.options()).await? {
             Reply::Painted { dirty, tiles } => (dirty, tiles),
             other => return Err(unexpected(&other)),
         };
-        let bytes = stroke.plane.tile_bytes(doc.spec.depth);
-        let start = |&(tx, ty): &(i32, i32)| {
-            let out = self.pool.alloc_write()?;
-            let req = Request::ReadTile { doc: doc.id, layer: stroke.layer, plane: stroke.plane, tx, ty, out };
-            Ok((out, self.device.start_call(req, doc.options())))
+        let read = |&(tx, ty): &_, out| Request::ReadTile { doc: id, layer: on.0, plane: on.1, tx, ty, out };
+        let tiles = self.fetch_tiles(doc, tiles, on.1.tile_bytes(doc.spec.depth), read).await?;
+        Ok(Fetched::Painted { dirty, on, tiles })
+    }
+
+    async fn fetch_selection(&self, doc: &RasterDoc, step: &SelectStep) -> Result<SelectionTiles, PortError> {
+        let select = Request::Select { doc: doc.id, step: step.clone() };
+        let (full, partly) = match self.device.start_call(select, doc.options()).await? {
+            Reply::Selected { full, partly } => (full, partly),
+            other => return Err(unexpected(&other)),
         };
-        let painted = self.pipeline(tiles, start, |at, out, reply| match reply {
+        let bytes = selection_tile_bytes(doc.spec.depth);
+        let read = |&(tx, ty): &_, out| Request::ReadSelection { doc: doc.id, tx, ty, out };
+        // The full ones are all the same, and mostly the most.
+        let one = self.fetch_tiles(doc, full.first().copied().into_iter().collect(), bytes, read).await?;
+        let whole = one.into_iter().find_map(|(_, tile)| tile);
+        let partly = self.fetch_tiles(doc, partly, bytes, read).await?;
+        let full = full.into_iter().filter_map(|at| Some((at, whole.clone()?)));
+        Ok(full.chain(partly.into_iter().filter_map(|(at, tile)| Some((at, tile?)))).collect())
+    }
+
+    /// Copies tiles of `bytes` out of the adapter. `None`: it has no such tile.
+    async fn fetch_tiles<K>(
+        &self,
+        doc: &RasterDoc,
+        tiles: Vec<K>,
+        bytes: usize,
+        read: impl Fn(&K, Lease) -> Request,
+    ) -> Result<Vec<(K, Option<Arc<[u8]>>)>, PortError> {
+        let start = |at: &K| {
+            let out = self.pool.alloc_write()?;
+            Ok((out, self.device.start_call(read(at, out), doc.options())))
+        };
+        let end = |at, out, reply| match reply {
             Ok(Reply::Done) => {
                 self.release(out);
                 Ok((at, None))
             }
             reply => Ok((at, Some(self.fetched(out, reply, bytes)?))),
-        });
-        Ok((dirty, painted.await?))
+        };
+        self.pipeline(tiles, start, end).await
     }
 
     /// Ends the stroke and leaves the document as it was before. Returns the canvas pixels to render
@@ -550,7 +648,36 @@ impl RasterClient {
         let tiles =
             doc.tiles.iter().flat_map(|(&(layer, plane), tiles)| tiles.iter().map(move |(&at, t)| (layer, plane, at, Some(t.clone()))));
         self.send_tiles(doc, tiles.collect()).await?;
+        self.send_selection(doc, None).await?;
         self.send_stroke(doc).await.map(|_| ())
+    }
+
+    /// Gives the adapter the document's selection in place of `before`, which it has.
+    async fn send_selection(&self, doc: &RasterDoc, before: Option<&SelectionTiles>) -> Result<(), PortError> {
+        let select = async |step| match self.device.start_call(Request::Select { doc: doc.id, step }, doc.options()).await? {
+            Reply::Selected { .. } => Ok(()),
+            other => Err(unexpected(&other)),
+        };
+        let Some(now) = &doc.selection else {
+            return if before.is_some() { select(SelectStep::Drop).await } else { Ok(()) };
+        };
+        if before.is_none() {
+            select(SelectStep::Nothing).await?;
+        }
+        let none = SelectionTiles::new();
+        let before = before.unwrap_or(&none);
+        let same = |at: &(u32, u32), tile: &Arc<[u8]>| before.get(at).is_some_and(|b| Arc::ptr_eq(b, tile) || b == tile);
+        let new = now.iter().filter(|(at, tile)| !same(at, tile)).map(|(at, tile)| (*at, Some(tile.clone())));
+        let gone = before.keys().filter(|at| !now.contains_key(at)).map(|at| (*at, None));
+        let start = |((tx, ty), bytes): &((u32, u32), Option<Arc<[u8]>>)| {
+            let tile = bytes.as_ref().map(|b| self.filled(b)).transpose()?;
+            Ok((tile, self.device.start_call(Request::WriteSelection { doc: doc.id, tx: *tx, ty: *ty, tile }, doc.options())))
+        };
+        let end = |_, tile: Option<Lease>, reply: Result<Reply, PortError>| {
+            tile.into_iter().for_each(|t| self.release(t));
+            expect_done(reply?)
+        };
+        self.pipeline(new.chain(gone).collect(), start, end).await.map(|_| ())
     }
 
     /// Returns every rect the tiles changed.

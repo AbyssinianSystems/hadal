@@ -5,13 +5,14 @@
 //!
 //! Input becomes commands: a drag runs `view.pan`, the wheel runs `view.zoom_at`. The view itself lives
 //! in the document (core); this module only reads it. With a painting tool a left drag is a stroke
-//! ([`painting`]), with the crop tool it marks a rectangle ([`crop`]), and the middle button, or the left one with Space held, still pans.
+//! ([`painting`]), with the crop tool it marks a rectangle ([`crop`]), with a
+//! selection tool a shape ([`select`]), and the middle button, or the left one with Space held, still pans.
 
-use super::{Message, crop, painting, pen};
+use super::{Message, crop, painting, pen, select};
 use abyss_hadal_core::frames::Frames;
-use abyss_hadal_core::{Image, Invocation, Value, View};
+use abyss_hadal_core::{Image, Invocation, Outline, Value, View};
 use abyss_hadal_log::TIMING_TARGET;
-use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer, Checker, FrameInfo};
+use gpu_canvas::render::{CanvasFrame, CanvasId, CanvasRenderer, Checker, FrameInfo, LineStyle, Lines};
 use iced::widget::shader;
 use iced::{Rectangle, keyboard, mouse, window};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -36,6 +37,14 @@ pub struct Canvas {
     pub paints: bool,
     /// Whether it marks a rectangle to crop to.
     pub crops: bool,
+    /// What the left button does for a selection tool, if one is in hand.
+    pub selects: Option<select::By>,
+    /// Where the document's selection ends.
+    pub outline: Outline,
+    /// The shape under way with such a tool: lines, in the image's pixels.
+    pub shape: Arc<[[f32; 4]]>,
+    /// How both look; sizes in logical pixels.
+    pub lines: LineStyle,
     /// Something lies over the window. It lets the middle button through.
     pub covered: bool,
     /// Told where the canvas is, and whether it takes a pen there.
@@ -76,6 +85,7 @@ enum Drag {
     Pan(mouse::Button, iced::Point),
     Paint,
     Crop,
+    Select,
 }
 
 impl Default for State {
@@ -137,6 +147,7 @@ impl shader::Program<Message> for Canvas {
         // The document's view was computed for the last reported size, which is this one by now.
         let on_image = |p: iced::Point| self.view.screen_to_image([p.x.into(), p.y.into()]);
         let paint = |msg| Some(shader::Action::publish(Message::Paint(msg)).and_capture());
+        let select = |msg| Some(shader::Action::publish(Message::Select(msg)).and_capture());
         let mark = |msg| Some(shader::Action::publish(Message::Crop(msg)).and_capture());
         match ev {
             mouse::Event::ButtonPressed(button @ (mouse::Button::Left | mouse::Button::Middle)) => {
@@ -152,25 +163,34 @@ impl shader::Program<Message> for Canvas {
                     state.drag = Some(Drag::Crop);
                     return mark(crop::Msg::Begin(on_image(at)));
                 }
+                if let Some(by) = self.selects.filter(|_| *button == mouse::Button::Left && !state.space) {
+                    state.drag = (by == select::By::Drag).then_some(Drag::Select);
+                    return select(select::Msg::Begin(on_image(at), Instant::now()));
+                }
                 state.drag = Some(Drag::Pan(*button, at));
                 Some(shader::Action::capture())
             }
             mouse::Event::ButtonReleased(button) => {
                 let with = match state.drag? {
                     Drag::Pan(with, _) => with,
-                    Drag::Paint | Drag::Crop => mouse::Button::Left,
+                    Drag::Paint | Drag::Crop | Drag::Select => mouse::Button::Left,
                 };
                 state.drag.take_if(|_| with == *button);
                 None
             }
             mouse::Event::CursorMoved { .. } => {
-                let drag = state.drag?;
+                let Some(drag) = state.drag else {
+                    let clicked = !self.covered && self.selects == Some(select::By::Clicks { begun: true });
+                    let at = cursor.position_in(bounds).filter(|_| clicked)?;
+                    return Some(shader::Action::publish(Message::Select(select::Msg::Move(on_image(at)))));
+                };
                 // A drag goes on when the cursor leaves the canvas.
                 let to = cursor.position()? - iced::Vector::new(bounds.x, bounds.y);
                 let (button, from) = match drag {
                     Drag::Pan(button, from) => (button, from),
                     Drag::Paint => return paint(painting::Msg::Move(on_image(to), Instant::now())),
                     Drag::Crop => return mark(crop::Msg::Move(on_image(to))),
+                    Drag::Select => return select(select::Msg::Move(on_image(to))),
                 };
                 state.drag = Some(Drag::Pan(button, to));
                 Some(
@@ -197,8 +217,10 @@ impl shader::Program<Message> for Canvas {
     fn mouse_interaction(&self, state: &State, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
         match state.drag {
             Some(Drag::Pan(..)) => mouse::Interaction::Grabbing,
-            Some(Drag::Paint | Drag::Crop) => mouse::Interaction::Crosshair,
-            None if self.covered || !(self.paints || self.crops) || !cursor.is_over(bounds) => mouse::Interaction::default(),
+            Some(Drag::Paint | Drag::Crop | Drag::Select) => mouse::Interaction::Crosshair,
+            None if self.covered || !(self.paints || self.crops || self.selects.is_some()) || !cursor.is_over(bounds) => {
+                mouse::Interaction::default()
+            }
             None if state.space => mouse::Interaction::Grab,
             None => mouse::Interaction::Crosshair,
         }
@@ -213,6 +235,9 @@ impl shader::Program<Message> for Canvas {
             view,
             surround: self.surround,
             checker: self.checker,
+            outline: self.outline.clone(),
+            shape: self.shape.clone(),
+            lines: self.lines,
             pens: self.pens.clone(),
             log: self.log.clone(),
             pending: self.pending.clone(),
@@ -227,6 +252,9 @@ pub struct Primitive {
     view: View,
     surround: [f64; 4],
     checker: Checker,
+    outline: Outline,
+    shape: Arc<[[f32; 4]]>,
+    lines: LineStyle,
     pens: (Arc<pen::Place>, bool),
     log: Option<FrameLog>,
     pending: Arc<AtomicUsize>,
@@ -264,6 +292,20 @@ impl shader::Primitive for Primitive {
         let show = CanvasFrame { canvas: self.id, pyramid: &self.image.pyramid, image: self.image.id, view, surround: self.surround };
         p.0.prepare(device, queue, &show);
         p.0.set_origin(queue, self.id, [(bounds.x as f64 * scale) as f32, (bounds.y as f64 * scale) as f32]);
+        let around = || {
+            let sides = |l: &Vec<[i32; 2]>| {
+                let at = |i: usize| l[i % l.len()].map(|v| v as f32);
+                (0..l.len()).map(|i| [at(i)[0], at(i)[1], at(i + 1)[0], at(i + 1)[1]]).collect::<Vec<_>>()
+            };
+            self.outline.loops().iter().flat_map(sides).collect()
+        };
+        let style = LineStyle { width: (self.lines.width * scale as f32).round(), dash: self.lines.dash * scale as f32, ..self.lines };
+        let all = [
+            Lines { key: Some(self.outline.id()), segments: &around },
+            // An empty one is the same in every frame.
+            Lines { key: self.shape.is_empty().then_some(0), segments: &|| self.shape.to_vec() },
+        ];
+        p.0.set_lines(device, queue, self.id, &view, &style, &all);
         let last = p.0.last;
         self.pending.store(last.unbuilt + last.stale + last.deferred, Ordering::Relaxed);
         let took = at.elapsed();
@@ -293,6 +335,10 @@ mod tests {
             image,
             paints: true,
             crops: false,
+            selects: None,
+            outline: Outline::default(),
+            shape: Arc::default(),
+            lines: LineStyle { light: [1.0; 3], dark: [0.0; 3], width: 1.0, dash: 4.0 },
             covered: false,
             pens: Default::default(),
             view: View { center: [2.0, 2.0], zoom: 1.0, size: [64.0, 64.0] },

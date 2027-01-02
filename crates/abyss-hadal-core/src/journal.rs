@@ -8,8 +8,8 @@
 //! - `lock`: held while the document is open. The OS lets go of it when the process dies, however
 //!   it dies, which is how a later start tells a crash from a document open in another window.
 //! - `source.<ext>`: for a document that has a Hadal document, the file its edits apply to.
-//! - `files/<hash>.<ext>`: the images its strokes' brushes name, as they were when the stroke ran
-//!   (ADR-063).
+//! - `files/<hash>.<ext>`: the images its strokes' brushes name and the files its edits placed, as they were
+//!   when the edit ran (ADR-063).
 //! - `kept-<port>`: what an engine had the document keep ([`abyss_hadal_app::PortEngine::keep`]), if it was opened
 //!   from a Hadal document.
 //! - `journal-<n>.jsonl`: the unsaved edits. The first line ([`Start`]) is the whole history when

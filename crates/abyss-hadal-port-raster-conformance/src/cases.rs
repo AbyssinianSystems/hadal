@@ -5,11 +5,11 @@
 //! process one per device for all cases that leave it running.
 
 use crate::pictures::{COVER, SIZE, Shown, all_tiles, err, flat, mask_tile, noise, pixel_tile, pixels, smooth};
-use crate::strokes;
+use crate::{selections, strokes};
 use abyss_hadal_port_raster::{
-    BLEND_IF, BRUSH, Band, BlendMode, BlendRange, Channel, ColorSpace, Combine, Composite, Content, DebugOp, Depth, DocSpec, Graph,
+    BLEND_IF, BRUSH, Band, BlendMode, BlendRange, Channel, ColorSpace, Combine, Composite, Content, DebugOp, Depth, DocSpec, FILL, Graph,
     GraphDelta, LIVE_MASK, Layer, LayerId, MASK_FILTER, MAX_LEVEL, MAX_PIXELS, Mask, MaskInput, MaskSource, MaskStep, Op, Painted, Plane,
-    REPEAT, RasterClient, RasterPort, Reply, Request, Sampling, Shape, TILE, TRANSFORM, Transform,
+    REPEAT, RasterClient, RasterPort, Reply, Request, SELECTION, Sampling, Shape, TILE, TRANSFORM, Transform,
 };
 use brush_model::Setup;
 use port_harness::conformance::{CASE_TIMEOUT, Case, CaseKind, Env, Outcome, SHUTDOWN_GRACE, Transport};
@@ -268,6 +268,38 @@ pub(crate) fn functional() -> Vec<Box<dyn Case<RasterPort>>> {
     add("strokes erase, paint behind, use images and work on masks", &[BRUSH], Box::new(|rc| Box::pin(strokes::ways(rc))));
     add("strokes in the wet pick up colour", &[BRUSH], Box::new(|rc| Box::pin(strokes::wet(rc))));
     add("an open stroke keeps edits out", &[BRUSH], Box::new(|rc| Box::pin(strokes::refusals(rc))));
+    add("areas select what they cover", &[SELECTION], Box::new(|rc| Box::pin(selections::areas(rc, Depth::U8))));
+    add("areas in U16", &[SELECTION, "raster.depth.u16"], Box::new(|rc| Box::pin(selections::areas(rc, Depth::U16))));
+    add("areas in F32", &[SELECTION, "raster.depth.f32"], Box::new(|rc| Box::pin(selections::areas(rc, Depth::F32))));
+    add("areas join the selection", &[SELECTION], Box::new(|rc| Box::pin(selections::joins(rc))));
+    add("selections soften, grow and shrink", &[SELECTION], Box::new(|rc| Box::pin(selections::edges(rc, Depth::U8))));
+    add("soft selections in F32", &[SELECTION, "raster.depth.f32"], Box::new(|rc| Box::pin(selections::edges(rc, Depth::F32))));
+    add("strokes stay inside the selection", &[SELECTION, BRUSH], Box::new(|rc| Box::pin(selections::strokes_inside(rc, Depth::U8))));
+    let wide = [SELECTION, BRUSH, "raster.depth.f32"];
+    add("strokes inside the selection in F32", &wide, Box::new(|rc| Box::pin(selections::strokes_inside(rc, Depth::F32))));
+    add("fills", &[FILL], Box::new(|rc| Box::pin(selections::fills(rc, Depth::U8, None))));
+    let star = || Some(selections::star());
+    add("fills stay inside the selection", &[FILL, SELECTION], Box::new(move |rc| Box::pin(selections::fills(rc, Depth::U8, star()))));
+    let deep = [FILL, SELECTION, "raster.depth.u16"];
+    add("fills in U16", &deep, Box::new(move |rc| Box::pin(selections::fills(rc, Depth::U16, star()))));
+    add("an earlier selection is put back", &[FILL, SELECTION], Box::new(|rc| Box::pin(selections::put_back(rc))));
+    add("bad selections and fills are refused", &[FILL, SELECTION, BRUSH], Box::new(|rc| Box::pin(selections::refusals(rc))));
+    cases.push(Functional {
+        name: "selections survive a crash".into(),
+        requires: vec![FILL, SELECTION, BRUSH, "debug.ops"],
+        crashes: 2,
+        each_device: true,
+        shared: shared.clone(),
+        body: Box::new(|rc| Box::pin(selections::crash(rc))),
+    });
+    cases.push(Functional {
+        name: "a stroke inside a selection survives a crash".into(),
+        requires: vec![SELECTION, BRUSH, "debug.ops"],
+        crashes: 1,
+        each_device: true,
+        shared: shared.clone(),
+        body: Box::new(|rc| Box::pin(selections::crash_in_stroke(rc))),
+    });
     cases.push(Functional {
         name: "strokes survive a crash".into(),
         requires: vec![BRUSH, "debug.ops"],

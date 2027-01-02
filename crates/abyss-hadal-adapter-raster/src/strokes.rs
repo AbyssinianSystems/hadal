@@ -10,10 +10,11 @@ use abyss_hadal_port_raster::{Graph, Layer, LayerId, MAX_OFFSET, Plane, Rect, TI
 use brush_engine::{Device, Error, Image, Painted, Stroke, Target};
 use brush_model::{Join, Point, Setting, Setup};
 use port_harness::PortError;
+use raster_engine::selection::{Cover, Selection, in_parallel, keep_unselected};
 use raster_engine::{Document, Lost, PlaneId};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 /// A document and the stroke on it.
 type Which = (u64, u64);
@@ -22,6 +23,9 @@ pub struct OpenStroke {
     id: u64,
     stroke: Stroke,
     plane: PlaneId,
+    offset: [i32; 2],
+    /// What counts where the plane has no tile, if it is a mask.
+    outside: Option<f32>,
     painted: BTreeSet<(i32, i32)>,
     /// It runs on the CPU, and what it paints is composited there.
     near: bool,
@@ -34,11 +38,29 @@ const _: () = assert!(brush_engine::MAX_TILE_POSITION == MAX_OFFSET / TILE as i3
 type Done<T> = Result<Result<T, Lost>, PortError>;
 
 /// What a stroke changed: canvas pixels since the last answer, and every tile of its plane.
-type Ended = (Vec<Rect>, Vec<(i32, i32)>);
+pub(crate) type Ended = (Vec<Rect>, Vec<(i32, i32)>);
 
 impl OpenStroke {
     pub fn bytes(&self) -> u64 {
         (self.stroke.tiles() * self.stroke.bytes_per_tile()) as u64
+    }
+
+    /// What of the painted tiles is selected, mixed with what was there.
+    fn selected(&self, tiles: Vec<Painted>, selection: &Selection, depth: raster_engine::Depth, threads: usize) -> Vec<Painted> {
+        let tiles: Vec<_> = tiles.into_iter().map(|(at, px)| (at, Mutex::new(px))).collect();
+        let kept = in_parallel(&tiles, threads, |(at, px)| {
+            let cover = selection.cover(on_canvas(self.offset, *at));
+            if cover == Cover::Nothing {
+                return None;
+            }
+            // Each is taken once.
+            let mut px = std::mem::take(&mut *px.lock().unwrap_or_else(|e| e.into_inner()));
+            if let Cover::Partly(cover) = cover {
+                keep_unselected(depth, self.stroke.tile_before(*at), self.outside, &mut px, &cover);
+            }
+            Some((*at, px))
+        });
+        kept.into_iter().flatten().collect()
     }
 }
 
@@ -75,6 +97,11 @@ fn is_small(setup: &Setup, graph: &Graph, threads: u32) -> bool {
         && graph.layers.iter().all(|l| !l.visible || light(l))
 }
 
+/// Where the first pixel of a plane's tile is on the canvas.
+pub(crate) fn on_canvas(offset: [i32; 2], (tx, ty): (i32, i32)) -> [i64; 2] {
+    [(offset[0], tx), (offset[1], ty)].map(|(offset, t)| i64::from(offset) + i64::from(t) * i64::from(TILE))
+}
+
 fn no_stroke() -> PortError {
     PortError::InvalidRequest("no such stroke is open".into())
 }
@@ -101,7 +128,8 @@ impl Documents {
         };
         match Stroke::new(&device, target, setup, images) {
             Ok(stroke) => {
-                doc.stroke = Some(OpenStroke { id, stroke, plane: convert::plane(layer, plane), painted: BTreeSet::new(), near });
+                let (Target { offset, outside, .. }, plane) = (target, convert::plane(layer, plane));
+                doc.stroke = Some(OpenStroke { id, stroke, plane, offset, outside, painted: BTreeSet::new(), near });
                 Ok(Ok(()))
             }
             Err(Error::Lost(lost)) => Ok(Err(lost)),
@@ -142,11 +170,14 @@ impl Documents {
         let mut open = doc.take_stroke(id)?;
         // Each tile may also be new to the layer, which then holds it once more.
         let each = open.stroke.bytes_per_tile() * 4 / 3;
-        let left = self.max_tile_bytes.saturating_sub(self.used.load(Ordering::Relaxed));
-        open.stroke.set_max_tiles(open.stroke.tiles() + usize::try_from(left).unwrap_or(usize::MAX) / each);
+        open.stroke.set_max_tiles(open.stroke.tiles() + self.room() / each);
         open.stroke.set_threads(threads);
         match f(&mut open.stroke, &doc.engine, open.plane) {
             Ok(tiles) => {
+                let tiles = match &doc.selection {
+                    Some(selection) => open.selected(tiles, selection, convert::depth(doc.spec.depth), threads),
+                    None => tiles,
+                };
                 let mut dirty = vec![];
                 for (at, px) in tiles {
                     dirty.extend(doc.engine.write_tile(open.plane, at, Some(&px)).into_iter().map(rect));

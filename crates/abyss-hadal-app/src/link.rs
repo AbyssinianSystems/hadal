@@ -3,7 +3,8 @@
 
 //! The messages between Hadal and an app.
 
-use crate::doc::{Choices, DocId, DocState, LiveStroke, Revision, Thumbnails};
+use crate::app::Selects;
+use crate::doc::{Choices, DocId, DocState, LiveStroke, Outline, Revision, Thumbnails};
 use crate::engine::{EngineHealth, Kept, NewPixels};
 use crate::export::{ExportOptions, ExportType};
 use brush_model::Stroke;
@@ -91,6 +92,10 @@ pub struct Manifest {
     pub paints: bool,
     /// See [`crate::App::crop`].
     pub crop: Option<&'static str>,
+    /// See [`crate::App::place`].
+    pub place: Option<&'static str>,
+    /// See [`crate::App::selects`].
+    pub selects: Option<Selects>,
     pub engines: Vec<EngineInfo>,
 }
 
@@ -152,6 +157,7 @@ pub enum EngineRequest {
 pub struct Synced {
     pub pixels: Vec<NewPixels>,
     pub thumbnails: Vec<(DocId, Thumbnails)>,
+    pub outlines: Vec<(DocId, Outline)>,
     pub refused: Vec<DocId>,
     pub refused_stroke: Option<u64>,
     /// What to tell the user, also about an export.
@@ -170,6 +176,7 @@ impl Synced {
         Synced {
             pixels: vec![],
             thumbnails: vec![],
+            outlines: vec![],
             refused: vec![],
             refused_stroke: None,
             notices: vec![],

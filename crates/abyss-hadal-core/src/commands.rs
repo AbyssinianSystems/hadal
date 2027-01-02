@@ -7,7 +7,7 @@
 //! upgrade step (ADR-007).
 
 use crate::app::OpenedImage;
-use crate::context::{Context, no_doc, read_command_file};
+use crate::context::{Context, no_doc, read_command_file, rename_files};
 use crate::docs::{Zoom, name_of};
 use crate::frames;
 use crate::jobs::{Export, Job, snapshot};
@@ -17,7 +17,6 @@ use crate::recipe;
 use crate::shell::on_device;
 use crate::ui::{DEVICES, GROUPS, PANELS, SIDES, default_layout};
 use abyss_hadal_app::{DocId, ExportOptions, ExportType};
-use brush_model::commands::rename_images;
 use command_registry::{Args, CommandError, CommandSet, CommandSpec, Effect, History, Kind, ParamKind, ParamSpec, Value};
 use dock_layout::Layout;
 use port_harness::device::DeviceChoice;
@@ -323,7 +322,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             .needs_document()
             .menu("Edit")
             .param(path("Recipe file to write"))
-            .help("Writes the active document's applied edits as an HCL recipe, and the images its brushes use to a folder beside it"),
+            .help("Writes the active document's applied edits as an HCL recipe, and the pictures they use to a folder beside it"),
         |ctx, a| {
             let path = path_arg(a, "path");
             let doc = ctx.docs.active().ok_or_else(no_doc)?;
@@ -332,8 +331,8 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             let dir = dir.parent().unwrap_or(Path::new("."));
             let mut edits: Vec<_> = ctx.histories.get(&doc.id).map(History::applied).unwrap_or_default();
             create_parent(&path)?;
-            // A brush image that only the document has goes beside the recipe, or the recipe would name one that
-            // goes when the document closes.
+            // A file that only the document has goes beside the recipe, or the recipe would name one that goes
+            // when the document closes.
             let beside = dir.join(format!("{}-files", path.file_stem().unwrap_or_default().to_string_lossy()));
             let write_beside = |p: &str| {
                 let Some(name) = doc.folder.as_ref().and_then(|f| f.captured_name(Path::new(p))) else { return Ok(p.to_string()) };
@@ -341,7 +340,7 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
                 let copied = std::fs::read(p).and_then(|b| std::fs::create_dir_all(&beside).and_then(|()| atomic_file::write(&to, &b)));
                 copied.map(|()| to.display().to_string()).map_err(|e| format!("{}: {e}", to.display()))
             };
-            edits.iter_mut().try_for_each(|e| rename_images(e, write_beside))?;
+            edits.iter_mut().try_for_each(|e| rename_files(&ctx.registry, e, write_beside))?;
             let edits: Vec<_> = edits.iter().map(|e| ctx.portable_paths(e, dir)).collect();
             let source = crate::paths::portable(dir, doc.path());
             let source = (!doc.is_new()).then(|| Path::new(&source));
@@ -457,6 +456,25 @@ pub(crate) fn register(r: &mut CommandSet<'_, Context>) {
             "A drag on the canvas erases on the selected layer, with the size and the settings of the brush",
         ),
         (Tool::Crop, "Crop tool", "C", "A drag on the canvas marks a rectangle. Enter crops to it, Escape drops it"),
+        (
+            Tool::SelectRectangle,
+            "Rectangle selection tool",
+            "M",
+            "A drag on the canvas selects a rectangle. Shift adds it to what is selected, Alt takes it away, and both keep only what is in both. A click selects nothing",
+        ),
+        (
+            Tool::SelectEllipse,
+            "Ellipse selection tool",
+            "Shift+M",
+            "A drag on the canvas selects an ellipse. Shift and Alt are as for the rectangle",
+        ),
+        (Tool::Lasso, "Lasso tool", "L", "A drag on the canvas selects what it goes round. Shift and Alt are as for the rectangle"),
+        (
+            Tool::PolygonLasso,
+            "Polygon lasso tool",
+            "Shift+L",
+            "Clicks on the canvas set the corners of a shape. Enter, a double click or a click on the first corner selects it, Escape drops it. Shift and Alt are as for the rectangle, at the first click",
+        ),
     ] {
         r.register(CommandSpec::new(tool.command(), title, App).shortcut(shortcut).help(help), move |ctx, _| {
             ctx.painting.take(tool);

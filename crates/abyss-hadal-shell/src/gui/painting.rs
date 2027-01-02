@@ -96,6 +96,10 @@ fn name(tool: Tool) -> &'static str {
         Tool::Brush => "Brush",
         Tool::Eraser => "Eraser",
         Tool::Crop => "Crop",
+        Tool::SelectRectangle => "Rect",
+        Tool::SelectEllipse => "Ellipse",
+        Tool::Lasso => "Lasso",
+        Tool::PolygonLasso => "Poly",
     }
 }
 
@@ -103,7 +107,10 @@ pub fn rail(app: &App) -> Element<'_, Message> {
     let l = &app.look;
     // The others keep a clear line of the same thickness, so the labels stay in place.
     let thick = l.tab_indicator(true).map_or(1.0, |(_, w)| w);
-    let shown = Tool::ALL.into_iter().filter(|t| *t != Tool::Crop || app.shell.has_crop());
+    let shown = Tool::ALL.into_iter().filter(|t| match t {
+        Tool::Crop => app.shell.has_crop(),
+        t => !t.selects() || app.shell.has_selections(),
+    });
     let tools = shown.map(|tool| {
         let id = tool.command();
         let active = app.shell.tool() == tool;

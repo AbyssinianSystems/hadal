@@ -5,6 +5,7 @@
 
 use abyss_hadal_port_raster as port;
 use raster_engine as engine;
+use raster_engine::selection::{Area, Select};
 use std::collections::HashMap;
 
 type Children<'a> = HashMap<Option<port::LayerId>, Vec<&'a port::Layer>>;
@@ -72,15 +73,40 @@ fn mask_step(step: &port::MaskStep) -> engine::MaskStep {
     match step {
         port::MaskStep::Filter(o) => engine::MaskStep::Filter(op(o)),
         port::MaskStep::Shape(port::Shape { source, invert, combine }) => {
-            let combine = match combine {
-                port::Combine::Intersect => engine::Combine::Intersect,
-                port::Combine::Add => engine::Combine::Add,
-                port::Combine::Subtract => engine::Combine::Subtract,
-                port::Combine::Exclude => engine::Combine::Exclude,
-            };
-            engine::MaskStep::Shape { source: mask_source(source), invert: *invert, combine }
+            engine::MaskStep::Shape { source: mask_source(source), invert: *invert, combine: self::combine(*combine) }
         }
     }
+}
+
+fn combine(c: port::Combine) -> engine::Combine {
+    match c {
+        port::Combine::Intersect => engine::Combine::Intersect,
+        port::Combine::Add => engine::Combine::Add,
+        port::Combine::Subtract => engine::Combine::Subtract,
+        port::Combine::Exclude => engine::Combine::Exclude,
+    }
+}
+
+/// `None`: there is no selection any more.
+pub fn select(step: &port::SelectStep) -> Option<Select> {
+    let wide = |v: [f32; 2]| v.map(f64::from);
+    Some(match step {
+        port::SelectStep::Drop => return None,
+        port::SelectStep::Nothing => Select::Nothing,
+        port::SelectStep::All => Select::All,
+        port::SelectStep::Area { area, combine } => {
+            let area = match area {
+                port::Area::Rectangle { at, size } => Area::Rectangle { at: wide(*at), size: wide(*size) },
+                port::Area::Ellipse { at, size } => Area::Ellipse { at: wide(*at), size: wide(*size) },
+                port::Area::Polygon(corners) => Area::Polygon(corners.clone()),
+            };
+            Select::Area(area, combine.map(self::combine))
+        }
+        port::SelectStep::Invert => Select::Invert,
+        port::SelectStep::Feather(r) => Select::Feather(*r),
+        port::SelectStep::Grow(r) => Select::Grow(*r),
+        port::SelectStep::Shrink(r) => Select::Shrink(*r),
+    })
 }
 
 fn mask_source(source: &port::MaskSource) -> engine::MaskSource {

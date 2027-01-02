@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Abyssinian Systems
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Pixels in a file's colour space to 8-bit sRGB for display (ADR-043).
+//! Pixels in a file's colour space to 8-bit sRGB for display (ADR-043), or to another space and sample size to
+//! work on.
 //!
-//! Build one [`ToSrgb`] per image, then call [`ToSrgb::convert`] for each tile, from any thread.
+//! Build one [`ToSrgb`] or [`Convert`] per image, then call its `convert` for each tile, from any thread.
 //! Pixels are RGBA with straight alpha, which is carried over. Colours outside sRGB are clipped.
 //!
 //! Colour data comes from untrusted files. [`ToSrgb::new`] returns [`Unusable`] for anything it
@@ -154,6 +155,94 @@ impl ToSrgb {
     }
 }
 
+/// A conversion from one space and sample size to another, ready for any number of tiles. It goes through 32-bit
+/// float.
+pub struct Convert {
+    from: Sample,
+    to: Sample,
+    /// `None`: only the sample size changes.
+    how: Option<Transform<f32>>,
+}
+
+impl std::fmt::Debug for Convert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Convert").field("from", &self.from).field("to", &self.to).field("colours", &self.changes_colours()).finish()
+    }
+}
+
+impl Convert {
+    /// Fails if either space cannot be used, or if colours cannot be converted to the second one, as with some
+    /// printer profiles.
+    pub fn new(from: Space<'_>, from_sample: Sample, to: Space<'_>, to_sample: Sample) -> Result<Convert, Unusable> {
+        let same = Convert { from: from_sample, to: to_sample, how: None };
+        if from == to {
+            return Ok(same);
+        }
+        // The parser's own state is dropped with the panic.
+        let how = catch_unwind(AssertUnwindSafe(|| between(from, to))).unwrap_or_else(|_| Err(unusable("it broke the colour engine")))?;
+        Ok(Convert { how, ..same })
+    }
+
+    /// Whether the numbers mean other colours before and after. If not, the spaces differ by no more than rounding.
+    pub fn changes_colours(&self) -> bool {
+        self.how.is_some()
+    }
+
+    /// Pixels come out as they go in.
+    pub fn changes_nothing(&self) -> bool {
+        self.how.is_none() && self.from == self.to
+    }
+
+    /// Converts whole RGBA pixels. Samples past 0 to 1 are clipped, unless nothing changes.
+    ///
+    /// # Panics
+    /// If the lengths do not match, or `pixels` is not whole pixels.
+    pub fn convert(&self, pixels: &[u8], out: &mut [u8]) {
+        let (from, to) = (self.from.bytes(), self.to.bytes());
+        assert!(
+            pixels.len().is_multiple_of(4 * from) && out.len() / to == pixels.len() / from && out.len().is_multiple_of(to),
+            "pixel lengths"
+        );
+        if self.changes_nothing() {
+            return out.copy_from_slice(pixels);
+        }
+        let mut px: Vec<f32> = floats(self.from, pixels).collect();
+        if let Some(t) = &self.how {
+            let mut done = vec![0.0; px.len()];
+            t.transform(&px, &mut done).expect("lengths checked");
+            // Carried over exactly.
+            done.iter_mut().skip(3).step_by(4).zip(px.iter().skip(3).step_by(4)).for_each(|(o, a)| *o = *a);
+            px = done;
+        }
+        match self.to {
+            Sample::U8 => out.iter_mut().zip(px).for_each(|(o, v)| *o = byte(v)),
+            Sample::U16 => out.as_chunks_mut().0.iter_mut().zip(px).for_each(|(o, v)| {
+                *o = ((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_ne_bytes();
+            }),
+            Sample::F32 => out.as_chunks_mut().0.iter_mut().zip(px).for_each(|(o, v)| {
+                *o = (if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }).to_ne_bytes();
+            }),
+        }
+    }
+}
+
+/// The transform, or `None` if the spaces differ by no more than rounding.
+fn between(from: Space<'_>, to: Space<'_>) -> Result<Option<Transform<f32>>, Unusable> {
+    let ((source, intent), (target, _)) = (profile(from)?, profile(to)?);
+    let options = TransformOptions {
+        rendering_intent: intent,
+        allow_use_cicp_transfer: matches!(from, Space::Cicp(_)) || matches!(to, Space::Cicp(_)),
+        prefer_fixed_point: false,
+        ..TransformOptions::default()
+    };
+    let t = source.create_transform_f32(Layout::Rgba, &target, Layout::Rgba, options).map_err(unusable)?;
+    let probe: Vec<f32> = probe().iter().map(|v| f32::from(*v) / 255.0).collect();
+    let mut done = vec![0.0; probe.len()];
+    t.transform(&probe, &mut done).map_err(unusable)?;
+    let same = probe.iter().zip(&done).all(|(a, b)| (a - b).abs() <= 1.0 / 255.0);
+    Ok((!same).then_some(t))
+}
+
 /// An ICC profile for a space that a file describes in another way, for formats that hold only profiles.
 /// The numbers of the pixels stay as they are. `None` for an HDR space, whose brightness a profile does not
 /// say in a way that other programs read alike, for one that cannot be used, and for sRGB and linear light.
@@ -219,13 +308,32 @@ fn plain(sample: Sample, pixels: &[u8], out: &mut [u8]) {
     }
 }
 
-fn build(space: Space<'_>, sample: Sample) -> Result<How, Unusable> {
-    let (profile, intent) = match space {
+/// The space as the engine has it, and how to convert from it.
+fn profile(space: Space<'_>) -> Result<(ColorProfile, RenderingIntent), Unusable> {
+    let plain = RenderingIntent::RelativeColorimetric;
+    Ok(match space {
         Space::Icc(bytes) => icc(bytes)?,
-        Space::Cicp(code) => (cicp(code)?, RenderingIntent::RelativeColorimetric),
-        Space::Gamma { gama, chrm } => (gamma(gama, chrm)?, RenderingIntent::RelativeColorimetric),
-        Space::Srgb | Space::LinearSrgb => unreachable!("need no transform"),
-    };
+        Space::Cicp(code) => (cicp(code)?, plain),
+        Space::Gamma { gama, chrm } => (gamma(gama, chrm)?, plain),
+        Space::Srgb => (ColorProfile::new_srgb(), plain),
+        Space::LinearSrgb => (gamma(100_000, None)?, plain),
+    })
+}
+
+/// Greys and a grid of colours, to try a transform with inside the caller's guard.
+fn probe() -> Vec<u8> {
+    let steps = (0..=255u8).step_by(17);
+    let colours = steps.clone().flat_map(|r| {
+        steps.clone().flat_map({
+            let steps = steps.clone();
+            move |g| steps.clone().map(move |b| [r, g, b, 255])
+        })
+    });
+    (0..=255).map(|v| [v, v, v, 255]).chain(colours).flatten().collect()
+}
+
+fn build(space: Space<'_>, sample: Sample) -> Result<How, Unusable> {
+    let (profile, intent) = profile(space)?;
     let options = TransformOptions {
         rendering_intent: intent,
         // An ICC profile's own curves are what other programs use. `cicp` tables are exact.
@@ -240,15 +348,8 @@ fn build(space: Space<'_>, sample: Sample) -> Result<How, Unusable> {
         Sample::U16 => How::U16(profile.create_transform_16bit(rgba, &srgb, rgba, options).map_err(unusable)?),
         Sample::F32 => How::F32(profile.create_transform_f32(rgba, &srgb, rgba, options).map_err(unusable)?),
     };
-    // Run it here, inside the caller's guard, over greys and a grid of colours.
-    let steps = (0..=255u8).step_by(17);
-    let colours = steps.clone().flat_map(|r| {
-        steps.clone().flat_map({
-            let steps = steps.clone();
-            move |g| steps.clone().map(move |b| [r, g, b, 255])
-        })
-    });
-    let probe: Vec<u8> = (0..=255).map(|v| [v, v, v, 255]).chain(colours).flatten().collect();
+    // Run it here, inside the caller's guard.
+    let probe = probe();
     let pixels: Vec<u8> = match sample {
         Sample::U8 => probe.clone(),
         Sample::U16 => probe.iter().flat_map(|v| (u16::from(*v) * 257).to_ne_bytes()).collect(),

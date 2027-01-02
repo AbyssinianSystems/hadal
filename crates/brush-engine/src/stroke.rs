@@ -189,6 +189,11 @@ impl Stroke {
         self.paint(&dabs, layer, again)
     }
 
+    /// A tile the stroke touched, as it was before. `None`: there was none.
+    pub fn tile_before(&self, at: At) -> Option<&[u8]> {
+        self.before.get(&at)?.as_deref()
+    }
+
     /// The tiles the stroke touched as they were, to go back to.
     pub fn before(self) -> impl Iterator<Item = (At, Option<Box<[u8]>>)> {
         self.before.into_iter()

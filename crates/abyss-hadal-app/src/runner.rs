@@ -11,7 +11,7 @@ use crate::export::ExportTo;
 use crate::link::{DocAt, EngineInfo, EngineRequest, HoldId, Link, Manifest, ManifestCommand};
 use brush_model::Stroke;
 use brush_model::commands::Target;
-use command_registry::{Args, Invocation, Kind};
+use command_registry::{Args, Invocation, Kind, ParamKind};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -22,10 +22,36 @@ pub(crate) fn can_crop(spec: &crate::CommandSpec) -> bool {
     ["x", "y", "width", "height"].iter().all(|n| spec.params.iter().any(|p| p.name == *n))
 }
 
+/// The first of an app's commands for selections that cannot do what [`App::selects`] says, if there is one.
+pub(crate) fn cannot_select(s: &crate::Selects, spec: impl Fn(&str) -> Option<crate::CommandSpec>) -> Option<&'static str> {
+    let fits = |id: &str, takes: &[&str]| {
+        spec(id).is_some_and(|c| {
+            let needed = |p: &crate::ParamSpec| p.default.is_some() || takes.contains(&p.name);
+            c.kind == Kind::Edit && takes.iter().all(|n| c.params.iter().any(|p| p.name == *n)) && c.params.iter().all(needed)
+        })
+    };
+    let (shape, lasso) = (["x", "y", "width", "height", "how"], ["points", "how"]);
+    let all = [(s.rectangle, &shape[..]), (s.ellipse, &shape), (s.lasso, &lasso), (s.none, &[])];
+    all.into_iter().find(|(id, takes)| !fits(id, takes)).map(|(id, _)| id)
+}
+
+/// Whether a command is an edit that needs nothing but the file of [`App::place`].
+pub(crate) fn can_place(spec: &crate::CommandSpec) -> bool {
+    let mut needed = spec.params.iter().filter(|p| p.default.is_none());
+    spec.kind == Kind::Edit && needed.next().is_some_and(|p| p.name == "path" && p.kind == ParamKind::Path) && needed.next().is_none()
+}
+
+/// Whether what a command says about the files it has the document keep ([`crate::ParamSpec::kept`]) makes
+/// sense: they are paths, and their names go in a text that can be left out.
+pub(crate) fn can_keep(spec: &crate::CommandSpec) -> bool {
+    let is_text = |name| spec.params.iter().any(|p| p.name == name && p.kind == ParamKind::Text && p.default.is_some());
+    spec.params.iter().all(|p| p.kept.is_none_or(|name| spec.kind == Kind::Edit && p.kind == ParamKind::Path && is_text(name)))
+}
+
 /// Puts the messages around an app, in this process. Its engines start their threads now.
 ///
-/// Panics on a bug in the app's code: a command outside its prefix, two engines for one port, or a [`App::crop`]
-/// it does not have.
+/// Panics on a bug in the app's code: a command outside its prefix, two engines for one port, or a command of
+/// [`App::crop`], [`App::place`] or [`App::selects`] that it does not have.
 pub fn link<A: App>(app: A) -> Arc<dyn Link> {
     start(app)
 }
@@ -67,6 +93,17 @@ fn start<A: App>(mut app: A) -> Arc<Runner<A>> {
         let fits = commands.list.iter().any(|c| c.spec.id == id && can_crop(&c.spec));
         assert!(fits, "app `{}` crops with `{id}`, which it has not registered with x, y, width and height", app.id());
     }
+    if let Some(id) = app.place() {
+        let fits = commands.list.iter().any(|c| c.spec.id == id && can_place(&c.spec));
+        assert!(fits, "app `{}` places files with `{id}`, which it has not registered as an edit that needs only a path", app.id());
+    }
+    let spec = |id: &str| commands.list.iter().map(|c| &c.spec).find(|c| c.id == id).cloned();
+    if let Some(id) = app.selects().and_then(|s| cannot_select(&s, spec)) {
+        panic!("app `{}` selects with `{id}`, which it has not registered as an edit with the parameters of `Selects`", app.id());
+    }
+    if let Some(c) = commands.list.iter().find(|c| !can_keep(&c.spec)) {
+        panic!("`{}` has the document keep a file: that is for a path of an edit, with an optional text for its name", c.spec.id);
+    }
     let manifest = Manifest {
         id: app.id(),
         title: app.title(),
@@ -79,6 +116,8 @@ fn start<A: App>(mut app: A) -> Arc<Runner<A>> {
         exports: app.exports(),
         paints: app.painter().is_some(),
         crop: app.crop(),
+        place: app.place(),
+        selects: app.selects(),
         engines: infos,
     };
     let states = States { docs: BTreeMap::new(), held: BTreeMap::new(), last: 0 };

@@ -4,7 +4,9 @@
 //! What a saved document holds besides its source and its edits (ADR-063): the images its brushes name,
 //! and what its engine wants kept.
 
-use abyss_hadal_app::{App, Commands, DocId, EngineDocs, ExportTo, Kept, Painter, Peek, PortEngine, link_and_peek};
+use abyss_hadal_app::{
+    App, CommandSpec, Commands, DocId, EngineDocs, ExportTo, Kept, Kind, Painter, ParamKind, ParamSpec, Peek, PortEngine, link_and_peek,
+};
 use abyss_hadal_core::{Config, Invocation, Shell, Value};
 use brush_model::Stroke;
 use brush_model::commands::Target;
@@ -233,4 +235,111 @@ fn a_document_cannot_reach_outside_itself() {
     t.path("file.open", "cache.painted").unwrap();
     assert_eq!((t.found(), t.images().len()), (None, 2));
     assert!(!reached());
+}
+
+/// An app whose documents hold files: where each one is, and what it was called.
+struct Holds;
+
+type Held = Vec<(PathBuf, String)>;
+
+impl App for Holds {
+    type Doc = Held;
+
+    fn id(&self) -> &'static str {
+        "holds"
+    }
+    fn commands(&self, r: &mut Commands<Held>) {
+        let path = ParamSpec::required("path", ParamKind::Path, "The file").kept("name");
+        let name = ParamSpec::optional("name", ParamKind::Text, Value::Text(String::new()), "Its name");
+        r.register(CommandSpec::new("holds.put", "Put", Kind::Edit).needs_document().param(path).param(name), |d, a| {
+            if a.text("name") == "bad" {
+                return Err("not that one".into());
+            }
+            d.push((a.text("path").into(), a.text("name").into()));
+            Ok(())
+        });
+    }
+    fn file_types(&self) -> &'static [&'static str] {
+        &["thing"]
+    }
+    fn document_type(&self) -> Option<&'static str> {
+        Some("things")
+    }
+    fn new_doc(&self, _: &Path) -> Held {
+        vec![]
+    }
+    fn place(&self) -> Option<&'static str> {
+        Some("holds.put")
+    }
+}
+
+/// The files an edit names are the document's own from then on (#348).
+#[test]
+fn a_document_holds_the_files_that_are_put_in_it() {
+    let d = tempfile::tempdir().unwrap();
+    let at = |name: &str| d.path().join(name);
+    let start = || {
+        let config = Config { documents_dir: Some(at("state")), journal: true, ..Config::default() };
+        let (app, docs) = link_and_peek(Holds);
+        (Shell::new(config, vec![app]).0, docs)
+    };
+    let (mut s, docs) = start();
+    let run = |s: &mut Shell, id: &str, name: &str| {
+        s.run(&Invocation::new(id).arg("path", Value::Text(at(name).display().to_string()))).map_err(|e| e.to_string())
+    };
+    // What each file holds, and its name.
+    let has = |s: &Shell, docs: &Peek<Held>| -> Vec<(String, String)> {
+        let held = docs.state(s.docs().active_id().unwrap()).unwrap();
+        held.iter().map(|(p, name)| (std::fs::read_to_string(p).unwrap(), name.clone())).collect()
+    };
+    let want = |all: &[(&str, &str)]| all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+    std::fs::write(at("in.thing"), "in").unwrap();
+    assert_eq!((s.place(), s.drop_file(&at("in.thing")).id.as_str()), (None, "file.open"), "nothing is open");
+    run(&mut s, "file.open", "in.thing").unwrap();
+    assert_eq!(s.drop_file(&at("a.THING")).id, "holds.put");
+    assert_eq!(s.drop_file(&at("saved.things")).id, "file.open", "a document of its own");
+
+    assert!(run(&mut s, "holds.put", "a b.thing").unwrap_err().contains("a b.thing"), "no such file");
+    std::fs::write(at("a b.thing"), "one").unwrap();
+    s.run(&s.drop_file(&at("a b.thing"))).unwrap();
+    std::fs::write(at("a b.thing"), "two").unwrap();
+    s.run(&s.drop_file(&at("a b.thing")).arg("name", Value::Text("Mine".into()))).unwrap();
+    std::fs::write(at("bad.thing"), "bad").unwrap();
+    assert!(run(&mut s, "holds.put", "bad.thing").unwrap_err().contains("not that one"));
+    std::fs::remove_file(at("a b.thing")).unwrap();
+    let both = want(&[("one", "a b"), ("two", "Mine")]);
+    assert_eq!(has(&s, &docs), both);
+    run(&mut s, "history.export_recipe", "out/r.hcl").unwrap();
+    s.run(&Invocation::new("history.undo")).unwrap();
+    run(&mut s, "file.save_as", "saved.things").unwrap();
+    s.run(&Invocation::new("app.quit")).unwrap();
+    drop((s, docs));
+
+    // Only what the document and the recipe have is left, somewhere else.
+    std::fs::create_dir(at("moved")).unwrap();
+    for name in ["saved.things", "out"] {
+        std::fs::rename(at(name), at("moved").join(name)).unwrap();
+    }
+    let (mut s, docs) = start();
+    run(&mut s, "file.open", "moved/saved.things").unwrap();
+    assert_eq!(has(&s, &docs), both[..1]);
+    s.run(&Invocation::new("history.redo")).unwrap();
+    assert_eq!(has(&s, &docs), both);
+    run(&mut s, "file.open", "in.thing").unwrap();
+    run(&mut s, "recipe.apply", "moved/out/r.hcl").unwrap();
+    std::fs::remove_dir_all(at("moved/out")).unwrap();
+    assert_eq!(has(&s, &docs), both);
+    s.run(&Invocation::new("app.quit")).unwrap();
+
+    // One of the user's own files, named by a document from somebody else.
+    std::fs::write(at("mine.thing"), "mine").unwrap();
+    let mine = at("mine.thing").display().to_string().replace('\\', "\\\\");
+    rewrite(&at("moved/saved.things"), &at("moved/bad.things"), |name, bytes| {
+        let Some(text) = String::from_utf8(bytes.clone()).ok().filter(|_| name == "history.hcl") else { return Some((name.into(), bytes)) };
+        let (before, rest) = text.split_once("\"files/").unwrap();
+        Some((name.into(), format!("{before}\"{mine}\"{}", rest.split_once('"').unwrap().1).into_bytes()))
+    });
+    let (mut s, _docs) = start();
+    let e = run(&mut s, "file.open", "moved/bad.things").unwrap_err();
+    assert!(e.contains("which it does not hold"), "{e}");
 }

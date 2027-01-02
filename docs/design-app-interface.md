@@ -1,6 +1,6 @@
 # Design: the interface between Hadal and an app
 
-Status: version 1.4, built 2026-12-31 (#310; 1.1 adds the kinds of file an app exports and an export's options, #346; 1.2 adds the ping and the manifest file, #311; 1.3 adds picking several rows of a list, #347; 1.4 adds image files, #312). The stub app and Tyrian use it. Decision: ADR-062. Contract: `hadal-app-interface` in `AbyssinianSystems/Contracts`, as a draft.
+Status: version 1.6, built 2027-01-01 (#310; 1.1 adds the kinds of file an app exports and an export's options, #346; 1.2 adds the ping and the manifest file, #311; 1.3 adds picking several rows of a list, #347; 1.4 adds image files, #312; 1.5 adds files that a document keeps and the command that places one, #348; 1.6 adds selections, #349). The stub app and Tyrian use it. Decision: ADR-062. Contract: `hadal-app-interface` in `AbyssinianSystems/Contracts`, as a draft.
 
 An app that is a program of its own exchanges messages with Hadal over a local connection. The messages carry everything that crosses `abyss_hadal_app::Link`, so Hadal cannot tell such an app from one that is linked in.
 
@@ -38,6 +38,20 @@ An app reads and writes no image file itself. It asks Hadal, whose image engine 
 - **End.** Every request ends with one message: done, or why not. If the app stops, Hadal gives up what it was doing for it and leaves no part of a file behind. If the next tile does not come within 60 s, the write fails.
 - **Time.** The 5 s for an answer do not run while Hadal itself is looking up a size for the app.
 - A Hadal older than 1.4 cannot do this. The app gets an error that says to update Hadal.
+
+### Files a document keeps
+
+A path parameter of an edit can say that the document keeps the file (`Param.kept`). Hadal copies the file into the document before the app sees the command, and the command names the copy, so saving, crash recovery and an exported recipe bring it along. The copy is named by its contents. What the file was called goes in the text parameter that `kept` names, if that is empty.
+
+An app can name one such command for files that are dropped on its documents (`Manifest.place`). It needs only `path`. A Hadal older than 1.5 ignores both: the command then gets the file's own path, and a dropped file does nothing.
+
+### Selections
+
+An app whose documents have a selection names four commands in its manifest (`Manifest.selects`): one each for a rectangle, an ellipse and a lasso, and one that drops the selection. Hadal's selection tools run them when a shape is finished, with the corners in the document's pixels and the word `replace`, `add`, `subtract` or `intersect`. Hadal checks that they are edits that need nothing else. If one is not, the app counts as one without a selection, with a warning. The decision: ADR-069.
+
+With the pictures of a sync, the app sends where the selection ends (`Outline`): closed loops along the edges of pixels, which Hadal draws over the document. It sends one only if it changed, and one without loops when there is nothing to draw. Hadal keeps at most 262,144 corners of it and leaves out the smallest loops.
+
+A Hadal older than 1.6 ignores both. The commands are still in its menus.
 
 ## An app's program
 

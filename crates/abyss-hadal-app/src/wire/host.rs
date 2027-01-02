@@ -14,7 +14,7 @@ use super::convert::{self, need};
 use super::images::{self, Desk};
 use super::messages::{self as m, Ask, Say};
 use super::{VERSION, Version, receive, send, settle};
-use crate::doc::{Choices, DocId, DocState, Revision, Thumbnail, Thumbnails};
+use crate::doc::{Choices, DocId, DocState, Outline, Revision, Thumbnail, Thumbnails};
 use crate::engine::{EngineHealth, EngineState, Kept, NewPixels};
 use crate::images::Images;
 use crate::link::{DocAt, EngineRequest, HoldId, Link, Manifest, Synced};
@@ -226,6 +226,7 @@ enum Waiting {
 struct SoFar {
     pictures: BTreeMap<DocId, Tiles>,
     thumbnails: BTreeMap<DocId, Thumbnails>,
+    outlines: BTreeMap<DocId, Outline>,
     /// What was wrong with them.
     broken: Option<String>,
 }
@@ -572,6 +573,13 @@ impl Reader {
         let say = match say {
             Some(Say::Pixels(p)) => return self.pixels(id, slots, p),
             Some(Say::Thumbnails(t)) => return self.thumbnails(id, slots, t),
+            Some(Say::Outline(o)) => {
+                let outline = convert::outline(&o);
+                return self.gather(id, |so_far| {
+                    so_far.outlines.insert(DocId(o.doc), outline);
+                    Ok(())
+                });
+            }
             Some(Say::Part(p)) => return self.part(id, slots, p),
             other => other,
         };
@@ -714,6 +722,7 @@ impl Reader {
         Synced {
             pixels,
             thumbnails: so_far.thumbnails.into_iter().collect(),
+            outlines: so_far.outlines.into_iter().collect(),
             refused: s.refused.into_iter().map(DocId).collect(),
             refused_stroke: s.refused_stroke,
             notices: s.notices,
