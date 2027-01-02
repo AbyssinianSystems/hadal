@@ -1,6 +1,6 @@
 # Scorecard: how ready Tyrian and Hadal are
 
-Last reviewed 2026-12-31, at `main` 0dd451d (Tyrian a13f7df). What it answers: who can do real work with this today, what stops the others, and how fast it is. What is built is in `phase-0b-progress.md` and `phase-0c-progress.md`; this page starts from the user.
+Last reviewed 2027-01-02 for selections (Tyrian c95172b), the rest on 2026-12-31 at `main` 0dd451d (Tyrian a13f7df). What it answers: who can do real work with this today, what stops the others, and how fast it is. What is built is in `phase-0b-progress.md` and `phase-0c-progress.md`; this page starts from the user.
 
 **Nobody can replace their current tool with it yet.** The nearest is somebody who paints with a mouse. No release has Tyrian in it: the newest, v0.2.0 of 2026-12-22, is older than Tyrian's place in the suite.
 
